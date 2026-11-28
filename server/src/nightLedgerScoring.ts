@@ -257,8 +257,9 @@ export function minOverSpans(
  *  row's pv_basis_slots are that evening's verdict, the one report both selections read), the
  *  window's PV is the live row's rule over the window: the per-slot resolver over pv_basis_slots
  *  (panelRowPvActual: the panel's own reading for a P slot, the slot's Core's meter for a C slot,
- *  each at the same 90 % coverage), null when either side was held over the window (the live panel
- *  row's rule), and null unless the 7-day energy balance admitted the window's day
+ *  each at the same 90 % coverage), null when a device it reads was held over the window (the live
+ *  panel row's rule; v1.210.2: a C slot's Core, or the panel where a P slot reads it, panelPvHeld),
+ *  and null unless the 7-day energy balance admitted the window's day
  *  (panelPvAdmission: pending until it is judged, withheld where it did not pass). The row's PV
  *  set-aside does not null it: on a panel row it is the panel's own ("no independent meter"), the
  *  rule the row's actual_pv_kwh is written under too. A row the panel path does not cover — the
@@ -298,8 +299,11 @@ export function shadowWindowActuals(i: {
   }
   if (i.pvSetAside != null) pvKwh = null;
   // ★★★ v1.210.1 — the panel path (above) REPLACES the figure, as the live row's panel block does: the resolver over the row's
-  // slots on the window, null on either side held, and only once the energy balance admitted the window's day.
-  const panelPv = shadowWindowPanelPv({ row: i.row, a, b, held, panel: i.panel });
+  // slots on the window, null on held telemetry (v1.210.2: on the devices the slots read), and only once the energy balance admitted
+  // the window's day.
+  const panelPv = shadowWindowPanelPv({
+    row: i.row, a, b, held, panel: i.panel, heldOn: (coreSns) => shadowWindowHeld({ homeSns: coreSns, held: i.held }, a, b),
+  });
   if (panelPv != null) pvKwh = panelPv.pvKwh;
   const load = i.queryLoad(a, b);
   const loadKwh = !held.load && load.length > 0 && coverageFrac(load, a, b) >= LEDGER_SPAN_MIN_COVERAGE
@@ -332,7 +336,7 @@ export function shadowWindowHeld(
 
 /** ★★★ v1.210.1 — THE PANEL PATH of the shadow's window PV (shadowWindowActuals, above), over the closed window [a, b] on the held
  *  sides over it: null where the path does not apply (the figure is then the Cores' meter's, as before); else the per-slot resolver's
- *  figure, null on either side held and unless the 7-day energy balance admitted the window's day, with the sources (`basis`, the
+ *  figure, null on held telemetry on a device it reads (v1.210.2) and unless the 7-day energy balance admitted the window's day, with the sources (`basis`, the
  *  row's actual_pv_basis form), the admission it was read through, and why it is null (null when it is a figure). PURE. */
 export function shadowWindowPanelPv(i: {
   row: Partial<Pick<NightLedgerRow, 'plan_date' | 'pv_basis' | 'actual_pv_basis' | 'pv_basis_slots'>>;
@@ -340,6 +344,9 @@ export function shadowWindowPanelPv(i: {
   b: number;
   held: HeldSides;
   panel: ShadowWindowPanelInput | null | undefined;
+  /** ★★★ v1.210.2 — the held sides over [a, b] for these Cores and the house panel (shadowWindowHeld): the window's PV is withheld on
+   *  the devices its slots read (panelRowPvScope, panelPvHeld); `held` (every home Core) only where the slots do not resolve. */
+  heldOn: (coreSns: readonly string[]) => HeldSides;
 }): { pvKwh: number | null; basis: string | null; admission: PanelPvAdmission; why: string | null } | null {
   const { a, b, held } = i;
   const p = i.panel;
@@ -352,8 +359,10 @@ export function shadowWindowPanelPv(i: {
     : null;
   if (p != null && panelPv != null && panelPv.basis != null) {
     const admission = panelPvAdmission({ basis: panelPv.basis, span: { startMs: a, endMs: b }, admission: p.admission });
-    const pvKwh = held.pv || held.load || admission.state !== 'admitted' ? null : panelPv.kwh;
-    const why = held.pv || held.load ? 'held telemetry over the window'
+    const scope = panelRowPvScope(i.row.pv_basis_slots, p.coreOfSlot);
+    const pvHeld = scope != null ? panelPvHeld(scope, i.heldOn(scope.coreSns)) : held.pv || held.load;
+    const pvKwh = pvHeld || admission.state !== 'admitted' ? null : panelPv.kwh;
+    const why = pvHeld ? 'held telemetry over the window'
       : panelPv.why != null ? panelPv.why
         : admission.state === 'pending' ? `pending the 7-day energy balance (${admission.lastDay} not yet judged)`
           : admission.state === 'withheld' ? `slot ${admission.slot}'s ${admission.day} was not passed by the 7-day energy balance as of ${admission.asOfDay}`
@@ -656,6 +665,52 @@ export function panelRowPvActual(i: {
     kwh: ok ? Math.round(wh / 10) / 100 : null, basis, worstCoverage: Math.round(worst * 100) / 100,
     why: ok ? null : `worst per-slot PV coverage ${worst.toFixed(2)} < ${i.minCoverage}`,
   };
+}
+
+/**
+ * ★★★ v1.210.2 — THE HELD VERDICT ON WHAT A FIGURE READS. Held telemetry (heldLedgerVerdict) withholds a figure only on the devices
+ * it reads. The load is the house panel's panel_load on every row (its side is the panel, as before), and a Cores-basis row's PV is
+ * the home Cores' sum (its side is every home Core, as before). A panel row's PV is the per-slot resolver (panelRowPvActual): the
+ * panel's own reading for a P slot, the slot's Core's meter for a C slot. Its scope is therefore the Cores of its C slots, and the panel
+ * where a P slot reads it (the panel's hold is the load side's, panelPvHeld). A home Core no slot of the row reads is not in it: its
+ * held span withholds none of the row's figures. Null where the resolver withholds the figure on the slots alone (no slots recorded or
+ * unreadable, an unresolved slot, a C slot whose Core is not connected). PURE.
+ */
+export interface LedgerPvHeldScope {
+  /** The Cores the PV actual reads, for heldLedgerVerdict's PV side. */
+  coreSns: string[];
+  /** A P slot reads the panel: the panel's hold withholds the PV too. */
+  readsPanel: boolean;
+}
+export function panelRowPvScope(slots: string | null | undefined, coreOfSlot: (slot: number) => string | null): LedgerPvHeldScope | null {
+  const parts = String(slots ?? '').split(',').filter((x) => x !== '').map((x) => /^(\d+):([CPN])$/.exec(x));
+  if (parts.length === 0 || parts.some((m) => m == null || m[2] === 'N')) return null;
+  const cores = new Set<string>();
+  for (const m of parts as RegExpExecArray[]) {
+    if (m[2] !== 'C') continue;
+    const sn = coreOfSlot(Number(m[1]));
+    if (sn == null) return null;
+    cores.add(sn);
+  }
+  return { coreSns: [...cores].sort(), readsPanel: (parts as RegExpExecArray[]).some((m) => m[2] === 'P') };
+}
+
+/** ★★★ v1.210.2 — the scope a row's held verdict is taken over (scoreNightRow, the held repair): a panel row's own (panelRowPvScope)
+ *  where its slots resolve; every home Core and either side withholding a panel figure — the verdict as before — on every other row
+ *  and where they do not. PURE. */
+export function ledgerPvHeldScope(
+  row: Pick<NightLedgerRow, 'pv_basis'> & Partial<Pick<NightLedgerRow, 'actual_pv_basis' | 'pv_basis_slots'>>,
+  homeSns: readonly string[],
+  coreOfSlot: (slot: number) => string | null,
+): LedgerPvHeldScope {
+  const scope = isPanelBasisRow(row) ? panelRowPvScope(row.pv_basis_slots, coreOfSlot) : null;
+  return scope ?? { coreSns: [...homeSns], readsPanel: true };
+}
+
+/** ★★★ v1.210.2 — does held telemetry withhold a panel row's PV figure? A held Core it reads (the PV side over its scope), or the held
+ *  panel where a P slot reads it. PURE. */
+export function panelPvHeld(scope: Pick<LedgerPvHeldScope, 'readsPanel'>, sides: HeldSides): boolean {
+  return sides.pv || (scope.readsPanel && sides.load);
 }
 
 /**
@@ -1339,6 +1394,9 @@ export function heldLedgerRepair(
     spans: ReadonlyArray<LedgerHeldSpan>; coreSns: readonly string[]; panelSn: string; nowMs: number; horizonMs: number;
     /** v1.188.1 (review 5) — the restored spans over the same days (recorder.restoredHeldSpans). */
     restored?: ReadonlyArray<LedgerHeldSpan>;
+    /** ★★★ v1.210.2 — the Cores whose restored span re-captures a row stated as held on its PV side (default `coreSns`): every home
+     *  Core, where `coreSns` is a panel row's scope (ledgerPvHeldScope). A row captured before the scope may name a Core it does not read. */
+    restoredCoreSns?: readonly string[];
   },
 ): HeldLedgerRepair | null {
   const cap = row.outcome_captured_at_ms;
@@ -1355,7 +1413,7 @@ export function heldLedgerRepair(
   // A side stated but no longer held counts as restored only when a restored span of one of its
   // devices lies in the span: a Core no longer on the panel is not held by today's roster either.
   const restoredIn = (sns: readonly string[]) => (i.restored ?? []).some((r) => sns.includes(r.sn) && overlapOf(r, span) > 0);
-  const restored = sidesWhere(noted.pv && !held.pv && restoredIn(i.coreSns), noted.load && !held.load && restoredIn([i.panelSn]));
+  const restored = sidesWhere(noted.pv && !held.pv && restoredIn(i.restoredCoreSns ?? i.coreSns), noted.load && !held.load && restoredIn([i.panelSn]));
   if (added.length === 0 && restored.length === 0) return null;
   const inside = i.nowMs - issued <= i.horizonMs && forecastSpanRecapturable(row);
   if (inside) return { action: 'recapture', verdict, span, added, restored };

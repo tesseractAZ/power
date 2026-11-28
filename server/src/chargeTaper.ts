@@ -45,6 +45,22 @@ export function meanChargeCeilingPct(ceilings: ReadonlyArray<number | null | und
   return reported.reduce((s, v) => s + v, 0) / reported.length;
 }
 
+/**
+ * ★★★ v1.210.2 — each home Core's charge ceiling as the taper line reads it (meanChargeCeilingPct's input): its own `chgMaxSoc` while
+ * its projection is a fresh reading that carries one (a finite number above 0, as meanChargeCeilingPct counts one), and
+ * DEFAULT_CHARGE_CEILING_PCT otherwise. A dark Core's projection is its last cached reading, however old; its setting may have changed
+ * since. A fresh one whose readings carry no ceiling (its quota without the settings block that holds it) leaves its setting
+ * unknown: left out, the mean would be the other Cores' alone, under the true one wherever its setting is the higher.
+ * The panel reports no ceiling of this kind: its force-charge ceiling and its scheduled charge task's ceiling bound a grid charge,
+ * not where a Core stops taking solar. 100 is the most a ceiling can be, so the mean is never below the mean of the Cores' true
+ * settings: the taper line is never placed under where they shed. A higher line raises the mid-day cost leg's ceiling (the buy can
+ * only grow) and marks fewer days saturated (a day kept in the cost ceiling's PV factor with its solar shed can only lower that
+ * factor and raise the buy). With every Core fresh and reporting a ceiling, each is its own setting, as before. PURE.
+ */
+export function chargeCeilingPctsOf(cores: ReadonlyArray<{ chgMaxSoc: unknown; fresh: boolean }>): number[] {
+  return cores.map((c) => (c.fresh && Number.isFinite(c.chgMaxSoc) && Number(c.chgMaxSoc) > 0 ? Number(c.chgMaxSoc) : DEFAULT_CHARGE_CEILING_PCT));
+}
+
 /** How far past an overnight window's close the morning surplus reaches. */
 export const MORNING_SURPLUS_HOURS = 14;
 const HOUR_MS = 3_600_000;

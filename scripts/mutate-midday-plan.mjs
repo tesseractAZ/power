@@ -14,6 +14,7 @@
  *   Backup anchors  M-xxviii..M-xxxii
  *   Re-entry hold   M-xxxiii..M-xxxvii (a write under floor + 25 holds; the shadow says why)
  *   Arming          M-xxxviii (a leg arms on the worst case, not on the expected figure alone)
+ *   Dark Cores      M-xxxix..M-xlvii (v1.210.2: a Core's own ceiling only while its projection is fresh and carries one, else 100)
  *
  *   node scripts/mutate-midday-plan.mjs
  */
@@ -25,6 +26,7 @@ const NCA = resolve(REPO, 'server/src/nightChargeAdvisor.ts');
 const CT = resolve(REPO, 'server/src/chargeTaper.ts');
 const ACT = resolve(REPO, 'server/src/nightChargeActuator.ts');
 const SHADOW = resolve(REPO, 'server/src/middayShadow.ts');
+const IDX = resolve(REPO, 'server/src/index.ts');
 const SUBSET = [
   'test/middayPlan.test.ts',
   'test/chargeTaper.test.ts',
@@ -35,6 +37,7 @@ const SUBSET = [
   'test/middayShadow.test.ts',
   'test/chargeCycle.test.ts',
   'test/onPeakGuard.test.ts',
+  'test/heldScopeAndTaperCeiling.test.ts',
 ];
 
 const MUTANTS = [
@@ -314,6 +317,71 @@ const MUTANTS = [
     find: '  if (plan.buyKwh == null || plan.buyKwh <= 0) return null;',
     to: '  { const e = (plan as unknown as { expectedBuyKwh?: number | null }).expectedBuyKwh; if (e != null ? e <= 0 : (plan.buyKwh == null || plan.buyKwh <= 0)) return null; } /* MUTANT */',
     why: 'A leg the median says needs nothing, but the islanded worst case needs, never arms: the resilience lift is lost.',
+  },
+
+  /* ── dark Cores (v1.210.2): the taper line never from a stale cached setting ── */
+  {
+    id: 'M-xxxix. ★★★ a dark Core left out of the mean',
+    file: CT,
+    find: '  return cores.map((c) => (c.fresh && Number.isFinite(c.chgMaxSoc) && Number(c.chgMaxSoc) > 0 ? Number(c.chgMaxSoc) : DEFAULT_CHARGE_CEILING_PCT));',
+    to: '  return cores.map((c) => (!c.fresh ? null : Number.isFinite(c.chgMaxSoc) && Number(c.chgMaxSoc) > 0 ? Number(c.chgMaxSoc) : DEFAULT_CHARGE_CEILING_PCT)) as number[]; /* MUTANT */',
+    why: 'A dark Core takes the fresh Cores\' ceiling: a line under its true one lowers C_mid and the buy.',
+  },
+  {
+    id: 'M-xl. ★★★ a dark Core\'s cached setting read',
+    file: CT,
+    find: '  return cores.map((c) => (c.fresh && Number.isFinite(c.chgMaxSoc) && Number(c.chgMaxSoc) > 0 ? Number(c.chgMaxSoc) : DEFAULT_CHARGE_CEILING_PCT));',
+    to: '  return cores.map((c) => (Number.isFinite(c.chgMaxSoc) && Number(c.chgMaxSoc) > 0 ? Number(c.chgMaxSoc) : DEFAULT_CHARGE_CEILING_PCT)); /* MUTANT */',
+    why: 'The defect this release removes: a setting cached days ago places the taper line.',
+  },
+  {
+    id: 'M-xli. ★★★ a fresh Core with no setting left out of the mean',
+    file: CT,
+    find: '  return cores.map((c) => (c.fresh && Number.isFinite(c.chgMaxSoc) && Number(c.chgMaxSoc) > 0 ? Number(c.chgMaxSoc) : DEFAULT_CHARGE_CEILING_PCT));',
+    to: '  return cores.map((c) => (!c.fresh ? DEFAULT_CHARGE_CEILING_PCT : Number.isFinite(c.chgMaxSoc) ? Number(c.chgMaxSoc) : null)) as number[]; /* MUTANT */',
+    why: 'The line is the other Cores\' alone, under the true one where that Core is set higher: a day wrongly saturated, C_mid and the buy lower.',
+  },
+  {
+    id: 'M-xlvi. ★★ a fresh Core\'s 0 taken for its ceiling',
+    file: CT,
+    find: '  return cores.map((c) => (c.fresh && Number.isFinite(c.chgMaxSoc) && Number(c.chgMaxSoc) > 0 ? Number(c.chgMaxSoc) : DEFAULT_CHARGE_CEILING_PCT));',
+    to: '  return cores.map((c) => (c.fresh && Number.isFinite(c.chgMaxSoc) ? Number(c.chgMaxSoc) : DEFAULT_CHARGE_CEILING_PCT)); /* MUTANT */',
+    why: 'A 0 the mean does not count leaves that Core out again: the line can fall under the true one.',
+  },
+  {
+    id: 'M-xlvii. ★ a ceiling that is not a finite number taken for one',
+    file: CT,
+    find: '  return cores.map((c) => (c.fresh && Number.isFinite(c.chgMaxSoc) && Number(c.chgMaxSoc) > 0 ? Number(c.chgMaxSoc) : DEFAULT_CHARGE_CEILING_PCT));',
+    to: '  return cores.map((c) => (c.fresh && Number(c.chgMaxSoc) > 0 ? Number(c.chgMaxSoc) : DEFAULT_CHARGE_CEILING_PCT)); /* MUTANT */',
+    why: 'A string or an infinite value in a projection places the taper line.',
+  },
+  {
+    id: 'M-xlii. ★★★ every Core taken as fresh',
+    file: IDX,
+    find: '.chgMaxSoc, fresh: dpuContentFresh(d, nowMs) })));',
+    to: '.chgMaxSoc, fresh: true }))); /* MUTANT */',
+    why: 'A dark Core\'s cached ceiling is read again.',
+  },
+  {
+    id: 'M-xliii. ★★★ no Core taken as fresh',
+    file: IDX,
+    find: '.chgMaxSoc, fresh: dpuContentFresh(d, nowMs) })));',
+    to: '.chgMaxSoc, fresh: false }))); /* MUTANT */',
+    why: 'Every Core reads 100 though it reports its own ceiling: fresh Cores no longer give today\'s line.',
+  },
+  {
+    id: 'M-xliv. ★★ freshness judged at the epoch',
+    file: IDX,
+    find: '  const nowMs = Date.now();\n  return chargeCeilingPctsOf(',
+    to: '  const nowMs = 0; /* MUTANT */\n  return chargeCeilingPctsOf(',
+    why: 'Every content clock reads fresh: the cached settings come back.',
+  },
+  {
+    id: 'M-xlv. ★★ the ceilings read from the store\'s every Core, the panel\'s off-roster ones included',
+    file: IDX,
+    find: '  return chargeCeilingPctsOf(Object.values(devices)\n    .filter((d) => home.has(d.sn))',
+    to: '  return chargeCeilingPctsOf(Object.values(devices)\n    .filter((d) => home.has(d.sn) || d.projection?.kind === \'dpu\') /* MUTANT */',
+    why: 'A spare\'s or another site\'s Core moves the pool\'s line.',
   },
 ];
 
