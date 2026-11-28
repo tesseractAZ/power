@@ -407,12 +407,11 @@ test('panel basis, the panel held two hours: NULL, one WITHHELD line for held te
   assert.match(r.logs[0].text, /held/);
 });
 
-test('panel basis, a Core held two hours: NULL (the live row\'s rule), one line, and it is not the Cores\' held line', () => {
+test('panel basis, a Core no slot reads held two hours (v1.210.2): the panel\'s figure, no line, and the row is not stated held', () => {
   const r = capture({ basis: PANEL_BASIS, cores: [], held: [{ sn: 'CORE-2', startMs: ISSUED + HOUR, endMs: ISSUED + 3 * HOUR }] });
-  assert.equal(r.row.actual_pv_kwh, null);
-  assert.equal(r.logs.length, 1, JSON.stringify(r.logs));
-  assert.ok(!isCoresOnlyLine(r.logs[0].text), r.logs[0].text);
-  assert.match(r.logs[0].text, /WITHHELD/);
+  assert.equal(r.row.actual_pv_kwh, PANEL_SPAN_KWH);
+  assert.deepEqual(pvLogs(r), []);
+  assert.doesNotMatch(String(r.row.score_notes), /telemetry held/i);
 });
 
 test('panel basis, a slot thin over the span: NULL, never the sum of the other slots, and one line', () => {
@@ -508,8 +507,9 @@ test('the shadow: NULL on held telemetry inside the window (the panel or a Core)
   const panelHeld = capture({ basis: PANEL_BASIS, cores: [], held: [inside(PANEL)], shadow: shadowCols({ costBand: D }) });
   assert.equal(panelHeld.row.shadow_window_pv_kwh, null);
   assert.equal(panelHeld.row.shadow_window_load_kwh, null);
+  // v1.210.2 — a Core no slot of the row reads withholds nothing.
   const coreHeld = capture({ basis: PANEL_BASIS, cores: [], held: [inside('CORE-1')], shadow: shadowCols({ costBand: D }) });
-  assert.equal(coreHeld.row.shadow_window_pv_kwh, null);
+  assert.equal(coreHeld.row.shadow_window_pv_kwh, PANEL_WINDOW_KWH);
   assert.equal(coreHeld.row.shadow_window_load_kwh, LOAD_WINDOW_KWH);
   const outside = capture({ basis: PANEL_BASIS, cores: [], held: [{ sn: PANEL, startMs: ISSUED, endMs: ISSUED + 2 * HOUR }], shadow: shadowCols({ costBand: D }) });
   assert.equal(outside.row.actual_pv_kwh, null, 'the live row is withheld over its own span');
@@ -749,7 +749,6 @@ test('★★★ the sweep grades nothing the capture would not: NULL and nothing
   const cases: Array<[string, Telemetry, PanelAdmission, string]> = [
     ['the window\'s day not passed', SLOT3_THIN_AT_NIGHT, NOT_PASSED_D1_SLOT2, `slot 2's ${D1} was not passed by the 7-day energy balance as of ${D2}`],
     ['the panel held inside the window', { ...SLOT3_THIN_AT_NIGHT, held: [{ sn: PANEL, ...inWindow(2) }] }, ADMIT_ALL, 'held telemetry over the window'],
-    ['a Core held inside the window', { ...SLOT3_THIN_AT_NIGHT, held: [{ sn: 'CORE-2', ...inWindow(2) }] }, ADMIT_ALL, 'held telemetry over the window'],
     ['slot 1 thin inside the window', {
       cores: [], panelOverride: [
         ['src3_pv_w', (ts) => (ts < ISSUED + 40 * FIVE_MIN ? null : W.p3)],
@@ -771,6 +770,11 @@ test('★★★ the sweep grades nothing the capture would not: NULL and nothing
     bootMemo = new Set();
     assert.equal(sweepOnce([row], { ...t, admission }).logs.length, 1, `${label}: once in the next boot`);
   }
+  // v1.210.2 — a Core no slot of the row reads, held inside the window, withholds nothing: the sweep writes the panel's figure.
+  const coreHeld: Telemetry = { ...SLOT3_THIN_AT_NIGHT, held: [{ sn: 'CORE-2', ...inWindow(2) }] };
+  const { row } = captured({ basis: PANEL_BASIS, ...coreHeld });
+  bootMemo = new Set();
+  assert.deepEqual(sweepOnce([row], { ...coreHeld, admission: ADMIT_ALL }).writes, [{ day: D, cols: { shadow_window_pv_kwh: PANEL_WINDOW_KWH } }]);
 });
 
 test('★★★ not the sweep\'s, and nothing is read: a row its own re-capture revisits, a Cores row, a Cores-band leg, another evening\'s band, a row the capture judged, past the horizon, the day still unjudged', () => {

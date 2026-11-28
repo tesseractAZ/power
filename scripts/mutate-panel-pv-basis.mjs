@@ -19,7 +19,9 @@
  * before; on a panel row whose own actual was settled at its capture, the window measured alone once the balance judged its day (the
  * sweep: its own column only, once per boot, nothing read for a row it does not own). (T) THE WORDS: figures only (M3),
  * every hold's end, G4's grid input and force-charge, en and es, the push, the card. (H) HOME ASSISTANT (L6). (L) THE LEDGER (L5;
- * v1.210.1: a panel row's log line is the panel path's own outcome, never the Cores' coverage warning) and (G) THE GATE. (O) THE OWNER'S DECISIONS: the haircut 1.00, every connected slot resolves, the runway at zero sun, 1.05 strict.
+ * v1.210.1: a panel row's log line is the panel path's own outcome, never the Cores' coverage warning) and (G) THE GATE. (D) THE DEVICES A
+ * FIGURE READS (v1.210.2): held telemetry withholds a panel row's PV, its shadow window and its held repair only on the panel where a P
+ * slot reads it and on a C slot's Core, never on a Core no slot reads; a restored span still re-captures a row on any home Core. (O) THE OWNER'S DECISIONS: the haircut 1.00, every connected slot resolves, the runway at zero sun, 1.05 strict.
  *
  *   node scripts/mutate-panel-pv-basis.mjs [--only <id prefix>]
  *
@@ -60,6 +62,8 @@ const T_MSB = 'test/middayShadowPanelBasis.test.ts';
 const T_MSI = 'test/middayShadowBasisIndependent.test.ts';
 const T_GRADE = 'test/ledgerPanelPvGrading.test.ts';
 const T_IND = 'test/panelPvGradingIndependent.test.ts';
+const T_HSC = 'test/heldScopeAndTaperCeiling.test.ts';
+const T_NHT = 'test/noCoreHeldTaperIndependent.test.ts';
 
 const MUTANTS = [
   /* ── R: the resolver ── */
@@ -1270,8 +1274,8 @@ const MUTANTS = [
   },
   {
     id: 'PB-L-xiii. ★★ the held panel left unnamed',
-    file: IDX, tests: [T_GRADE],
-    find: '      ? [...heldVerdict.pv, ...heldVerdict.load].map(',
+    file: IDX, tests: [T_GRADE, T_HSC],
+    find: '      ? [...heldVerdict.pv, ...(pvScope.readsPanel ? heldVerdict.load : [])].map(',
     to: '      ? [...heldVerdict.pv].map( /* MUTANT */',
     why: 'A row withheld because the panel was held names no device.',
   },
@@ -1350,22 +1354,22 @@ const MUTANTS = [
   {
     id: 'PB-N-vii. ★★★ an unadmitted panel reading graded',
     file: NLS, tests: [T_GRADE],
-    find: "    const pvKwh = held.pv || held.load || admission.state !== 'admitted' ? null : panelPv.kwh;",
-    to: '    const pvKwh = held.pv || held.load ? null : panelPv.kwh; /* MUTANT */',
+    find: "    const pvKwh = pvHeld || admission.state !== 'admitted' ? null : panelPv.kwh;",
+    to: '    const pvKwh = pvHeld ? null : panelPv.kwh; /* MUTANT */',
     why: 'A x1.25 fault\'s first day is graded as forecast skill before the balance has judged it.',
   },
   {
     id: 'PB-N-viii. ★★★ the held panel\'s readings graded',
     file: NLS, tests: [T_GRADE],
-    find: "    const pvKwh = held.pv || held.load || admission.state !== 'admitted' ? null : panelPv.kwh;",
-    to: "    const pvKwh = held.pv || admission.state !== 'admitted' ? null : panelPv.kwh; /* MUTANT */",
+    find: '    const pvHeld = scope != null ? panelPvHeld(scope, i.heldOn(scope.coreSns)) : held.pv || held.load;',
+    to: '    const pvHeld = scope != null ? i.heldOn(scope.coreSns).pv : held.pv || held.load; /* MUTANT */',
     why: 'A restated reading from a panel offline in the cloud is summed as the window\'s solar.',
   },
   {
     id: 'PB-N-ix. ★★ a held Core leaves the panel\'s figure',
-    file: NLS, tests: [T_GRADE],
-    find: "    const pvKwh = held.pv || held.load || admission.state !== 'admitted' ? null : panelPv.kwh;",
-    to: "    const pvKwh = held.load || admission.state !== 'admitted' ? null : panelPv.kwh; /* MUTANT */",
+    file: NLS, tests: [T_GRADE, T_HSC],
+    find: '    const pvHeld = scope != null ? panelPvHeld(scope, i.heldOn(scope.coreSns)) : held.pv || held.load;',
+    to: '    const pvHeld = scope != null ? panelPvHeld(scope, { ...i.heldOn(scope.coreSns), pv: false }) : held.pv || held.load; /* MUTANT */',
     why: 'The window is graded on a rule the live row of the same night does not follow.',
   },
   {
@@ -1513,8 +1517,8 @@ const MUTANTS = [
   {
     id: 'PB-N-xxx. ★★★ the sweep ignores held telemetry',
     file: IDX, tests: [T_IND],
-    find: '        held: { spans: (from, to) => recorder.heldSpans?.(from, to) ?? [], panelSn: shp2Sn },',
-    to: '        held: null, /* MUTANT */',
+    find: '      const heldSpans = { spans: (from: number, to: number) => recorder.heldSpans?.(from, to) ?? [], panelSn: shp2Sn };',
+    to: '      const heldSpans = { spans: (_from: number, _to: number) => [] as Array<{ sn: string; startMs: number; endMs: number }>, panelSn: shp2Sn }; /* MUTANT */',
     why: 'A restated reading from a panel offline in the cloud is summed as the window\'s solar.',
   },
   {
@@ -1562,9 +1566,165 @@ const MUTANTS = [
   {
     id: 'PB-N-xxxvii. ★★ a held window\'s NULL given the resolver\'s reason',
     file: NLS, tests: [T_IND],
-    find: "    const why = held.pv || held.load ? 'held telemetry over the window'",
+    find: "    const why = pvHeld ? 'held telemetry over the window'",
     to: "    const why = (false as boolean) ? 'held telemetry over the window' /* MUTANT */",
     why: 'A window withheld for held telemetry is said to be pending the balance.',
+  },
+
+  /* ── D (v1.210.2): held telemetry withholds a figure only on the devices it reads ── */
+  {
+    id: 'PB-D-i. ★★★ an unresolved slot taken for a scope',
+    file: NLS, tests: [T_HSC],
+    find: "  if (parts.length === 0 || parts.some((m) => m == null || m[2] === 'N')) return null;",
+    to: '  if (parts.length === 0 || parts.some((m) => m == null)) return null; /* MUTANT */',
+    why: 'A row the resolver withholds on its slots is read over no Core, and its held reason becomes the resolver\'s.',
+  },
+  {
+    id: 'PB-D-ii. ★★★ a C slot with no Core leaves its Core out',
+    file: NLS, tests: [T_HSC],
+    find: '    if (sn == null) return null;\n    cores.add(sn);',
+    to: '    if (sn == null) continue; /* MUTANT */\n    cores.add(sn);',
+    why: 'A C slot whose Core the panel no longer lists is read as reading no Core.',
+  },
+  {
+    id: 'PB-D-iii. ★★★ a P slot\'s Core in the scope',
+    file: NLS, tests: [T_HSC],
+    find: "    if (m[2] !== 'C') continue;\n    const sn = coreOfSlot(Number(m[1]));",
+    to: "    if (m[2] === 'N') continue; /* MUTANT */\n    const sn = coreOfSlot(Number(m[1]));",
+    why: 'A Core no slot reads withholds the panel\'s figure again: the defect this release removes.',
+  },
+  {
+    id: 'PB-D-iv. ★★ every row reads the panel',
+    file: NLS, tests: [T_HSC],
+    find: "  return { coreSns: [...cores].sort(), readsPanel: (parts as RegExpExecArray[]).some((m) => m[2] === 'P') };",
+    to: '  return { coreSns: [...cores].sort(), readsPanel: true }; /* MUTANT */',
+    why: 'The panel\'s hold withholds a figure no slot of which reads the panel.',
+  },
+  {
+    id: 'PB-D-v. ★★★ a Cores row scoped by its slots',
+    file: NLS, tests: [T_HSC],
+    find: '  const scope = isPanelBasisRow(row) ? panelRowPvScope(row.pv_basis_slots, coreOfSlot) : null;',
+    to: '  const scope = panelRowPvScope(row.pv_basis_slots, coreOfSlot); /* MUTANT */',
+    why: 'A row on the Cores\' sum is read over a slot list it was not summed on.',
+  },
+  {
+    id: 'PB-D-vi. ★★★ the unresolved scope stops reading the panel',
+    file: NLS, tests: [T_HSC],
+    find: '  return scope ?? { coreSns: [...homeSns], readsPanel: true };',
+    to: '  return scope ?? { coreSns: [...homeSns], readsPanel: false }; /* MUTANT */',
+    why: 'Where the slots do not resolve the verdict is no longer the one before.',
+  },
+  {
+    id: 'PB-D-vii. ★★★ the held panel never withholds a panel figure',
+    file: NLS, tests: [T_HSC, T_GRADE],
+    find: '  return sides.pv || (scope.readsPanel && sides.load);',
+    to: '  return sides.pv; /* MUTANT */',
+    why: 'A restated reading from a panel offline in the cloud is summed as the row\'s solar.',
+  },
+  {
+    id: 'PB-D-viii. ★★ the held panel withholds what does not read it',
+    file: NLS, tests: [T_HSC],
+    find: '  return sides.pv || (scope.readsPanel && sides.load);',
+    to: '  return sides.pv || sides.load; /* MUTANT */',
+    why: 'The rule is no longer "only on the devices it reads".',
+  },
+  {
+    id: 'PB-D-ix. ★★★ the window read over every home Core',
+    file: NLS, tests: [T_HSC, T_GRADE, T_IND],
+    find: '    const scope = panelRowPvScope(i.row.pv_basis_slots, p.coreOfSlot);',
+    to: '    const scope = null as LedgerPvHeldScope | null; /* MUTANT */',
+    why: 'A Core no slot reads withholds the shadow\'s window again.',
+  },
+  {
+    id: 'PB-D-x. ★★★ the capture\'s window held on every home Core',
+    file: NLS, tests: [T_HSC, T_GRADE, T_IND],
+    find: '    row: i.row, a, b, held, panel: i.panel, heldOn: (coreSns) => shadowWindowHeld({ homeSns: coreSns, held: i.held }, a, b),',
+    to: '    row: i.row, a, b, held, panel: i.panel, heldOn: () => held, /* MUTANT */',
+    why: 'The capture\'s window and the live row of the same night follow different rules.',
+  },
+  {
+    id: 'PB-D-xi. ★★ an unresolved window never held',
+    file: NLS, tests: [T_HSC],
+    find: '    const pvHeld = scope != null ? panelPvHeld(scope, i.heldOn(scope.coreSns)) : held.pv || held.load;',
+    to: '    const pvHeld = scope != null ? panelPvHeld(scope, i.heldOn(scope.coreSns)) : false; /* MUTANT */',
+    why: 'A window withheld for held telemetry is given the resolver\'s reason.',
+  },
+  {
+    id: 'PB-D-xii. ★★★ the capture scopes nothing',
+    file: IDX, tests: [T_HSC, T_IND],
+    find: '  const pvScope = ledgerPvHeldScope(y, [...homeSns], coreOfSlot);',
+    to: '  const pvScope = { coreSns: [...homeSns], readsPanel: true }; /* MUTANT */',
+    why: 'Any home Core held an hour withholds every panel row: the defect this release removes.',
+  },
+  {
+    id: 'PB-D-xiii. ★★★ the verdict over every home Core',
+    file: IDX, tests: [T_HSC, T_IND],
+    find: '    coreSns: pvScope.coreSns, panelSn: shp2Sn, span: { startMs: fcSpanStart, endMs: fcSpanEnd },',
+    to: '    coreSns: [...homeSns], panelSn: shp2Sn, span: { startMs: fcSpanStart, endMs: fcSpanEnd }, /* MUTANT */',
+    why: 'The note says PV held and the row is not scored for a Core it does not read.',
+  },
+  {
+    id: 'PB-D-xiv. ★★ the panel block withholds on either side',
+    file: IDX, tests: [T_HSC],
+    find: '    const held = panelPvHeld(pvScope, heldSide);',
+    to: '    const held = heldSide.pv || heldSide.load; /* MUTANT */',
+    why: 'The panel\'s hold withholds a figure no slot of which reads the panel.',
+  },
+  {
+    id: 'PB-D-xv. ★★★ the panel block ignores the Cores it reads',
+    file: IDX, tests: [T_HSC, T_GRADE],
+    find: '    const held = panelPvHeld(pvScope, heldSide);',
+    to: '    const held = panelPvHeld(pvScope, { ...heldSide, pv: false }); /* MUTANT */',
+    why: 'A C slot\'s Core restating a stale reading is summed as its slot\'s solar.',
+  },
+  {
+    id: 'PB-D-xvi. ★★ the panel named where no slot reads it',
+    file: IDX, tests: [T_HSC],
+    find: '      ? [...heldVerdict.pv, ...(pvScope.readsPanel ? heldVerdict.load : [])].map(',
+    to: '      ? [...heldVerdict.pv, ...heldVerdict.load].map( /* MUTANT */',
+    why: 'The line names a device that withheld nothing.',
+  },
+  {
+    id: 'PB-D-xvii. ★★★ the repair reads every home Core',
+    file: IDX, tests: [T_HSC],
+    find: '      const coreSns = ledgerPvHeldScope(y, homeCoreSns, coreOfSlot).coreSns;',
+    to: '      const coreSns = homeCoreSns; /* MUTANT */',
+    why: 'A panel row past an unread Core\'s hold is reset and re-captured on every sweep.',
+  },
+  {
+    id: 'PB-D-xviii. ★★ the repair resolves no slot',
+    file: IDX, tests: [T_HSC],
+    find: "    const coreOfSlot = (slot: number): string | null => houseSlots.find((x) => x.slot === slot && x.isConnected === true && typeof x.sn === 'string')?.sn ?? null;\n    for (const y of rows) {",
+    to: '    const coreOfSlot = (_slot: number): string | null => null; /* MUTANT */\n    for (const y of rows) {',
+    why: 'A mixed row is read over every home Core by the repair and over its own by the capture: reset on every sweep.',
+  },
+  {
+    id: 'PB-D-xix. ★★★ the sweep\'s window held on every home Core',
+    file: IDX, tests: [T_HSC, T_IND],
+    find: '        heldOn: (coreSns) => shadowWindowHeld({ homeSns: coreSns, held: heldSpans }, a, b),',
+    to: '        heldOn: () => held, /* MUTANT */',
+    why: 'The sweep leaves NULL a window its capture would grade.',
+  },
+  {
+    id: 'PB-D-xx. ★★★ the repair\'s restored spans read on the row\'s scope only',
+    file: IDX, tests: [T_HSC, T_NHT],
+    find: '      const r = heldLedgerRepair(y, { spans, coreSns, restoredCoreSns: homeCoreSns, panelSn: shp2Sn, nowMs, horizonMs, restored });',
+    to: '      const r = heldLedgerRepair(y, { spans, coreSns, panelSn: shp2Sn, nowMs, horizonMs, restored }); /* MUTANT */',
+    why: 'A panel row 1.210.1 left NULL for a Core it does not read stays NULL for good once that span is restored.',
+  },
+  {
+    id: 'PB-D-xxi. ★★★ the restored roster ignored',
+    file: NLS, tests: [T_HSC, T_NHT],
+    find: '  const restored = sidesWhere(noted.pv && !held.pv && restoredIn(i.restoredCoreSns ?? i.coreSns), noted.load && !held.load && restoredIn([i.panelSn]));',
+    to: '  const restored = sidesWhere(noted.pv && !held.pv && restoredIn(i.coreSns), noted.load && !held.load && restoredIn([i.panelSn])); /* MUTANT */',
+    why: 'The same: no re-capture once the span of a Core outside the row\'s scope is restored.',
+  },
+  {
+    id: 'PB-D-xxii. ★★★ the restored roster read for the held verdict too',
+    file: NLS, tests: [T_HSC, T_NHT],
+    find: '  const verdict = heldLedgerVerdict({ spans: i.spans, coreSns: i.coreSns, panelSn: i.panelSn, span });',
+    to: '  const verdict = heldLedgerVerdict({ spans: i.spans, coreSns: i.restoredCoreSns ?? i.coreSns, panelSn: i.panelSn, span }); /* MUTANT */',
+    why: 'A panel row past an unread Core\'s hold is reset and re-captured on every sweep.',
   },
 ];
 

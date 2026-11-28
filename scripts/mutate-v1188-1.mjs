@@ -1743,7 +1743,7 @@ const MUTANTS = [
   {
     id: 'H-xxvii. ★★ a side whose span was restored is never repaired',
     file: NLS,
-    find: '  const restored = sidesWhere(noted.pv && !held.pv && restoredIn(i.coreSns), noted.load && !held.load && restoredIn([i.panelSn]));',
+    find: '  const restored = sidesWhere(noted.pv && !held.pv && restoredIn(i.restoredCoreSns ?? i.coreSns), noted.load && !held.load && restoredIn([i.panelSn]));',
     to: '  const restored = sidesWhere(false, false); /* MUTANT */',
     why: 'After a restore the row says "not scored — telemetry held" with its actual empty for good, against history that says the readings were real.',
   },
@@ -1841,8 +1841,8 @@ const MUTANTS = [
   {
     id: 'H-xli. ★★ the repair is handed no restored spans',
     file: IDX,
-    find: '      const r = heldLedgerRepair(y, { spans, coreSns, panelSn: shp2Sn, nowMs, horizonMs, restored });',
-    to: '      const r = heldLedgerRepair(y, { spans, coreSns, panelSn: shp2Sn, nowMs, horizonMs }); void restored; /* MUTANT */',
+    find: '      const r = heldLedgerRepair(y, { spans, coreSns, restoredCoreSns: homeCoreSns, panelSn: shp2Sn, nowMs, horizonMs, restored });',
+    to: '      const r = heldLedgerRepair(y, { spans, coreSns, restoredCoreSns: homeCoreSns, panelSn: shp2Sn, nowMs, horizonMs }); void restored; /* MUTANT */',
     why: 'A row refused for a restored span stays "not scored — telemetry held" for good.',
   },
   // ── review round 6 ──
@@ -2024,15 +2024,15 @@ const MUTANTS = [
   {
     id: 'J-xxvi. ★★ the restored side ignores what is still held (survivor L1)',
     file: NLS,
-    find: '  const restored = sidesWhere(noted.pv && !held.pv && restoredIn(i.coreSns), noted.load && !held.load && restoredIn([i.panelSn]));',
-    to: '  const restored = sidesWhere(noted.pv && restoredIn(i.coreSns), noted.load && restoredIn([i.panelSn])); /* MUTANT */',
+    find: '  const restored = sidesWhere(noted.pv && !held.pv && restoredIn(i.restoredCoreSns ?? i.coreSns), noted.load && !held.load && restoredIn([i.panelSn]));',
+    to: '  const restored = sidesWhere(noted.pv && restoredIn(i.restoredCoreSns ?? i.coreSns), noted.load && restoredIn([i.panelSn])); /* MUTANT */',
     why: 'One of two held Cores restored: the row is reset and re-captured on every sweep for the whole horizon, the other Core still holding PV.',
   },
   {
     id: 'J-xxvii. ★ the PV side is matched against the panel\'s restored span too (survivor L2)',
     file: NLS,
-    find: '  const restored = sidesWhere(noted.pv && !held.pv && restoredIn(i.coreSns), noted.load && !held.load && restoredIn([i.panelSn]));',
-    to: '  const restored = sidesWhere(noted.pv && !held.pv && restoredIn([...i.coreSns, i.panelSn]), noted.load && !held.load && restoredIn([i.panelSn])); /* MUTANT */',
+    find: '  const restored = sidesWhere(noted.pv && !held.pv && restoredIn(i.restoredCoreSns ?? i.coreSns), noted.load && !held.load && restoredIn([i.panelSn]));',
+    to: '  const restored = sidesWhere(noted.pv && !held.pv && restoredIn([...(i.restoredCoreSns ?? i.coreSns), i.panelSn]), noted.load && !held.load && restoredIn([i.panelSn])); /* MUTANT */',
     why: 'A row refused for a Core no longer on the panel is reset once, its note saying the readings were restored.',
   },
   {

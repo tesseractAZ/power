@@ -147,7 +147,9 @@ test('★★★ SOURCE PIN: the scorer measures the shadow\'s window on the reco
   assert.ok(call.includes('    held: { spans: (a, b) => recorder.heldSpans?.(a, b) ?? [], panelSn: shp2Sn },'), call);
   // The same panel the row's own actuals and the held verdict over its span read.
   assert.ok(score.includes("const loadPts = recorder.query(shp2Sn, 'panel_load', fcSpanStart, fcSpanEnd);"));
-  assert.ok(score.includes('coreSns: [...homeSns], panelSn: shp2Sn, span: { startMs: fcSpanStart, endMs: fcSpanEnd },'));
+  // v1.210.2 — over the devices the row's figures read (ledgerPvHeldScope: every home Core on a Cores row), the same panel.
+  assert.ok(score.includes('coreSns: pvScope.coreSns, panelSn: shp2Sn, span: { startMs: fcSpanStart, endMs: fcSpanEnd },'));
+  assert.ok(score.includes('const pvScope = ledgerPvHeldScope(y, [...homeSns], coreOfSlot);'));
 });
 
 /* ══ a database as v1.188.1 leaves it ══════════════════════════════════════ */

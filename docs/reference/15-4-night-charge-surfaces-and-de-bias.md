@@ -205,8 +205,14 @@ panel-load query and the tariff timezone's clock hour as callbacks):
   the highest pool SoC over the forecast span the PV actual is summed over (`backup_pct`, after
   the 3-sample median filter the trough uses) as `actual_max_soc_pct`, and `pv_saturated` = 1
   when it reached the charge taper — `saturationThresholdPct` of the home Cores' mean `chgMaxSoc`
-  (90 with a 100% ceiling or none reported), where the Cores start shedding PV. NULL with no
-  reading. The held-telemetry and forecast-span resets clear both with the PV actual.
+  (90 with a 100% ceiling or none reported), where the Cores start shedding PV. A Core's own
+  `chgMaxSoc` counts only while its projection is a fresh reading (`dpuContentFresh`) that carries
+  one; a dark Core, and a fresh one that reports none, counts at 100 (`chargeCeilingPctsOf`,
+  v1.210.2), the most a ceiling can be, never its last cached setting. The panel reports no charge ceiling of its own (its force-charge ceiling is
+  another setting). A line placed too high can only keep a day whose PV was shed, at a ratio no
+  higher than its true one, so the factor can only come out lower and the ceiling higher; one
+  placed too low could drop a real day and move the factor either way. NULL with no reading.
+  The held-telemetry and forecast-span resets clear both with the PV actual.
 - **Use** (`debiasedCostSurplusKwh`): the de-biased P50 (or P90 stand-in) replaces the raw one
   only where it is **larger**, and never so large that the ceiling falls below the pack the
   resilience lift arrives at (`targetPackKwh`; the force-charge stops at the ceiling) — unless

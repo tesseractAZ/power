@@ -494,7 +494,8 @@ test('★★ SOURCE PIN: the sweep waits for the first held-sample scan, then re
   const capture = sweep.indexOf('for (const { row: y, spans: s } of ledgerRowsDueForCapture(rows, nowMs, nightSpansForRow)) {');
   assert.ok(wait > 0 && repair > wait && capture > repair, `${wait} < ${repair} < ${capture}`);
   const fix = fnBody('function repairHeldNightOutcomes(');
-  assert.ok(fix.includes('const r = heldLedgerRepair(y, { spans, coreSns, panelSn: shp2Sn, nowMs, horizonMs, restored });'));
+  assert.ok(fix.includes('const r = heldLedgerRepair(y, { spans, coreSns, restoredCoreSns: homeCoreSns, panelSn: shp2Sn, nowMs, horizonMs, restored });'),
+    'v1.210.2 — held on the row\'s scope, restored on every home Core');
   assert.ok(fix.includes('const restored = recorder.restoredHeldSpans?.(nowMs - (LEDGER_BACKFILL_SWEEP_DAYS + 2) * 86_400_000, nowMs) ?? [];'), '★ the restored spans over the same days');
   // v1.188.1 (review 5) — one write for a reset and a tag (heldRepairColumns, tested above).
   assert.ok(fix.includes('recorder.recordNightOutcome(String(y.plan_date), heldRepairColumns(y, r, nameOf, heldRows));'), 'the row as captured names its own actuals');
@@ -509,7 +510,10 @@ test('★★ SOURCE PIN: the sweep waits for the first held-sample scan, then re
   assert.ok(fix.includes('if (spans == null) return false;') && !fix.includes('spans.length === 0'), '★ only a recorder with no span log returns early');
   assert.ok(fix.includes('side.some((p) => recorder.heldRowsWithin?.(p.sn, metric, r.span.startMs, r.span.endMs) ?? true)'), 'over the span the verdict measured');
   assert.ok(!fix.includes('actuals were integrated from held readings'), 'the tag line does not claim an integration');
-  assert.ok(fix.includes('const coreSns = [...shp2ConnectedDpuSns(store.get().devices)];'), 'the same Cores the capture reads');
+  assert.ok(fix.includes('const homeCoreSns = [...shp2ConnectedDpuSns(store.get().devices)];'), 'the same Cores the capture reads');
+  // v1.210.2 — per row, on the scope the capture's verdict is taken over (ledgerPvHeldScope), before the repair reads it.
+  const scoped = fix.indexOf('      const coreSns = ledgerPvHeldScope(y, homeCoreSns, coreOfSlot).coreSns;\n      const r = heldLedgerRepair(');
+  assert.ok(scoped > 0, 'the per-row scope feeds the repair');
   // v1.188.1 (review 6) — a reset says so (the caller then reads the ledger again before it
   // captures): the flag is set after the tag's early continue, for a reset only, and returned.
   // Without it the reset row waited a whole 30-min tick, uncaptured, and the evening job's
@@ -524,7 +528,8 @@ test('★★ SOURCE PIN: the sweep waits for the first held-sample scan, then re
 test('★★ SOURCE PIN: the scorer withholds a held actual and states the reason before any coverage reason', () => {
   const score = fnBody('function scoreNightRow(');
   assert.ok(score.includes('spans: recorder.heldSpans?.(fcSpanStart, fcSpanEnd) ?? [],'));
-  assert.ok(score.includes('coreSns: [...homeSns], panelSn: shp2Sn, span: { startMs: fcSpanStart, endMs: fcSpanEnd },'));
+  assert.ok(score.includes('coreSns: pvScope.coreSns, panelSn: shp2Sn, span: { startMs: fcSpanStart, endMs: fcSpanEnd },'));
+  assert.ok(score.includes('const pvScope = ledgerPvHeldScope(y, [...homeSns], coreOfSlot);'), 'v1.210.2 — every home Core on a Cores row');
   assert.ok(score.includes('actualPvKwh = worstCov >= PV_LEDGER_MIN_CORE_COVERAGE && !pvHeld ? round2(pvWh / 1000) : null;'));
   // v1.188.1 (review 5) — each side from heldSides (tested above), PV from the PV side.
   assert.ok(score.includes('const heldSide = heldSides(heldVerdict);'));

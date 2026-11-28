@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { transformSync } from 'esbuild';
 import {
   shadowWindowActuals, panelPvActualLogLine, panelPvActualNote, panelRowPvActual, panelPvAdmission, isPanelBasisRow,
-  integrateWh, coverageFrac, panelPvVerdictSetAside, forecastSpanResetColumns, heldSides,
+  integrateWh, coverageFrac, panelPvVerdictSetAside, forecastSpanResetColumns, heldSides, ledgerPvHeldScope, panelPvHeld,
   PANEL_PV_PENDING_MARKER, FORECAST_SPAN_MS,
   type PanelAdmission, type PanelPvAdmission, type HeldLedgerVerdict, type LedgerHeldSpan,
 } from '../src/nightLedgerScoring.js';
@@ -180,7 +180,7 @@ interface BlockOut { actualPvKwh: number | null; actualPvCoverage: number | null
 const compile = (body: string): ((env: Any) => BlockOut) => new Function(`${transformSync(`function __run(env: any) {
 const { y, homeSns, recorder, heldSide, heldVerdict, deviceNameOf, app, yDate, fcSpanStart, fcSpanEnd, shp2Sn, store, findShp2,
   panelAdmissionMem, isPanelBasisRow, panelRowPvActual, panelPvAdmission, panelPvActualNote, panelPvActualLogLine, integrateWh,
-  coverageFrac, round2, PV_LEDGER_MIN_CORE_COVERAGE } = env;
+  coverageFrac, round2, PV_LEDGER_MIN_CORE_COVERAGE, coreOfSlot, pvScope, panelPvHeld } = env;
 let scoreNotes = '';
 ${body}
 return { actualPvKwh, actualPvCoverage, panelPv, panelAdmission, scoreNotes };
@@ -209,8 +209,12 @@ function runBlock(run: (env: Any) => BlockOut, c: BlockCase): BlockOut & { logs:
     return w == null ? [] : flat(w, a, c.thin?.includes(sn) ? a + 8 * H : b);
   };
   const heldVerdict = c.held ?? null;
+  // v1.210.2 — the slot lookup and the scope the scorer takes them from above the block (index.ts: before the verdict).
+  const coreOfSlot = (slot: number): string | null => SOURCES.find((x) => x.slot === slot)?.sn ?? null;
+  const row = { plan_date: D, issued_at_ms: ISSUED, pv_upper_ratio: 1.0123, ...c.row } as Any;
   const out = run({
-    y: { plan_date: D, issued_at_ms: ISSUED, pv_upper_ratio: 1.0123, ...c.row }, homeSns: new Set(c.homeSns ?? CORES),
+    coreOfSlot, pvScope: ledgerPvHeldScope(row, c.homeSns ?? CORES, coreOfSlot), panelPvHeld,
+    y: row, homeSns: new Set(c.homeSns ?? CORES),
     recorder: { query }, heldSide: heldSides(heldVerdict), heldVerdict, deviceNameOf: (sn: string) => `Device ${sn}`,
     app: { log: { warn: (text: string) => logs.push({ level: 'warn', text }), info: (text: string) => logs.push({ level: 'info', text }) } },
     yDate: D, fcSpanStart: SPAN.startMs, fcSpanEnd: SPAN.endMs, shp2Sn: PANEL,
@@ -227,7 +231,10 @@ const STALE = `night-charge ledger: actual_pv_kwh WITHHELD — worst per-core PV
 test('★★★ SOURCE PIN: the stubs are the scorer\'s own: the coverage minimum, round2, the slot lookup', () => {
   assert.match(INDEX, /\nexport const PV_LEDGER_MIN_CORE_COVERAGE = 0\.9;\n/);
   assert.match(INDEX, /\nfunction round2\(n: number\): number \{ return Math\.round\(n \* 100\) \/ 100; \}\n/);
-  assert.ok(PV_BLOCK.includes('const houseSrc = (findShp2(store.get().devices)?.projection?.sources ?? [])'));
+  // v1.210.2 — the lookup is read above the verdict (its scope) and handed to the resolver: the stub's SOURCES are that table.
+  assert.ok(SCORE.includes('const houseSrc = (findShp2(store.get().devices)?.projection?.sources ?? [])'));
+  assert.ok(SCORE.includes("const coreOfSlot = (slot: number): string | null => houseSrc.find((x) => x.slot === slot && x.isConnected === true && typeof x.sn === 'string')?.sn ?? null;"));
+  assert.ok(PV_BLOCK.includes('      coreOfSlot,\n'));
   // The block reads nothing the stubs do not give: every free name it uses is in the destructuring above.
   assert.ok(!/\bnowMs\b|\bcols\b/.test(PV_BLOCK + NOTE_BLOCK));
 });
@@ -280,8 +287,9 @@ test('★★★ a panel-basis row no longer logs the Cores-only warning: its fig
       line: { level: 'warn', text: `night-charge ledger: actual_pv_kwh WITHHELD for ${D} (actual_pv_basis 1:P,2:P,3:P) — worst per-slot PV coverage 0.09 < 0.9` } },
     { name: 'Cores dark, the panel held', row: P, panelW: 1000, admission: judged(D1, days), held: { pv: [], load: [{ sn: PANEL, heldMs: 2 * H }] },
       line: { level: 'warn', text: `night-charge ledger: actual_pv_kwh WITHHELD for ${D} (actual_pv_basis 1:P,2:P,3:P) — held telemetry over the span (Device PANEL 2.0 h with no fresh readings)` } },
-    { name: 'a Core held', row: P, panelW: 1000, coreW: ALL_ON, admission: judged(D1, days), held: { pv: [{ sn: 'CORE1', heldMs: 1.5 * H }], load: [] },
-      line: { level: 'warn', text: `night-charge ledger: actual_pv_kwh WITHHELD for ${D} (actual_pv_basis 1:P,2:P,3:P) — held telemetry over the span (Device CORE1 1.5 h with no fresh readings)` } },
+    // v1.210.2 — the verdict lists a Core on its PV side only where a C slot reads it (ledgerPvHeldScope, before this block).
+    { name: 'a Core its C slot reads held', row: { pv_basis: 'mixed', pv_basis_slots: '1:C,2:P,3:P' }, panelW: 1000, coreW: ALL_ON, admission: judged(D1, days), held: { pv: [{ sn: 'CORE1', heldMs: 1.5 * H }], load: [] },
+      line: { level: 'warn', text: `night-charge ledger: actual_pv_kwh WITHHELD for ${D} (actual_pv_basis 1:C,2:P,3:P) — held telemetry over the span (Device CORE1 1.5 h with no fresh readings)` } },
     { name: 'mixed, its Core slot dark', row: { pv_basis: 'mixed', pv_basis_slots: '1:P,2:P,3:C' }, panelW: 1000, admission: judged(D1, days),
       line: { level: 'warn', text: `night-charge ledger: actual_pv_kwh WITHHELD for ${D} (actual_pv_basis 1:P,2:P,3:C) — worst per-slot PV coverage 0.00 < 0.9` } },
     { name: 'mixed, its Core slot reporting', row: { pv_basis: 'mixed', pv_basis_slots: '1:P,2:P,3:C' }, panelW: 1000, coreW: { CORE3: 500 }, admission: judged(D1, days), line: null },
@@ -400,9 +408,14 @@ test('★★★ pending until the energy balance judges the window\'s day, withh
   // Withheld: a slot whose window day the balance did not pass. The plan's own evening is not the window's day.
   assert.deepEqual(measure(PANEL_ROW, c, { admission: judged(D1, [D1], { 2: [D] }) }), { pvKwh: null, loadKwh: 15 });
   assert.deepEqual(measure(PANEL_ROW, c, { admission: judged(D1, [D1], { 1: [D1], 2: [D1], 3: [D1] }) }), { pvKwh: 30, loadKwh: 15 });
-  // Held over the window, either side (the live panel row's rule): the panel held leaves both figures empty, a Core held the PV.
+  // Held over the window on a device it reads (the live panel row's rule): the panel held leaves both figures empty; v1.210.2 — a Core
+  // no slot reads withholds nothing, and the Core of a C slot withholds the PV.
   assert.deepEqual(measure(PANEL_ROW, { ...c, held: [{ sn: PANEL, startMs: WA, endMs: WA + 2 * H }] }), { pvKwh: null, loadKwh: null });
-  assert.deepEqual(measure(PANEL_ROW, { ...c, held: [{ sn: 'CORE2', startMs: WA, endMs: WA + 2 * H }] }), { pvKwh: null, loadKwh: 15 });
+  assert.deepEqual(measure(PANEL_ROW, { ...c, held: [{ sn: 'CORE2', startMs: WA, endMs: WA + 2 * H }] }), { pvKwh: 30, loadKwh: 15 });
+  const mixed = { ...PANEL_ROW, pv_basis: 'mixed', pv_basis_slots: '1:P,2:C,3:P' } as Partial<NightLedgerRow>;
+  const core2 = { ...c, coreW: { CORE2: 2000 } };
+  assert.deepEqual(measure(mixed, { ...core2, held: [{ sn: 'CORE2', startMs: WA, endMs: WA + 2 * H }] }, { admission: judged(D1, [D1], { 2: [] }) }), { pvKwh: null, loadKwh: 15 });
+  assert.deepEqual(measure(mixed, { ...core2, held: [{ sn: 'CORE1', startMs: WA, endMs: WA + 2 * H }] }, { admission: judged(D1, [D1], { 2: [] }) }), { pvKwh: 30, loadKwh: 15 });
   assert.deepEqual(measure(PANEL_ROW, { ...c, held: [{ sn: PANEL, startMs: WA, endMs: WA + 30 * 60_000 }] }), { pvKwh: 30, loadKwh: 15 }, 'under an hour: not held');
   // Thin panel readings (an hour of the five), or a slot with no source: withheld, never a partial sum.
   assert.deepEqual(measure(PANEL_ROW, { panelW: 2000, panelThin: true }), { pvKwh: null, loadKwh: 15 });

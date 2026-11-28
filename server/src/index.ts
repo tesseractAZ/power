@@ -26,7 +26,7 @@ import { exportDatabase, describeExistingExport, exportInProgress, DEFAULT_EXPOR
 import { createAuth, isAllowedOrigin } from './auth.js';
 import { SnapshotStore, startPollLoop, alarmPathShp2Sns } from './snapshot.js';
 import type { FleetSnapshot } from './snapshot.js';
-import { shp2ConnectedDpuSns, isShp2Connected, aggregateFleetFlow, findShp2, onlineDpus, isHomePoolDpu, setLastKnownHomeRoster, shp2Panels, shp2ReadbackFresh, nightPlanPanelVerdict, secondaryShp2s, houseSnOf, panelForClient, backupTimerGate, slotKey } from './shp2Membership.js';
+import { shp2ConnectedDpuSns, isShp2Connected, aggregateFleetFlow, findShp2, onlineDpus, isHomePoolDpu, setLastKnownHomeRoster, shp2Panels, shp2ReadbackFresh, nightPlanPanelVerdict, secondaryShp2s, houseSnOf, panelForClient, backupTimerGate, slotKey, dpuContentFresh } from './shp2Membership.js';
 import { loadMembershipHistory, membershipVerdict } from './membershipHistory.js';
 import {
   loadReconnectWatchState, saveReconnectWatchState, evaluateReconnectWatch,
@@ -349,7 +349,7 @@ import {
   costLegSizing, REFRESH_DEADLINE_MS,
   type MiddayShadowRecord, type ShadowLegSizing, type ShadowSized, type ShadowArmCandidate, type ShadowArmVerdict,
 } from './middayShadow.js';
-import { pvSurplusFromBand, surplusSpanEndMs } from './chargeTaper.js';
+import { pvSurplusFromBand, surplusSpanEndMs, chargeCeilingPctsOf } from './chargeTaper.js';
 import {
   buildNightChargeMessage, sendNotification, loadNotifyConfig,
   // v1.187.22 — the after-the-fact night-charge pushes, built where their text is tested.
@@ -390,6 +390,8 @@ import {
   isPanelBasisRow, panelRowPvActual, panelPvActualNote,
   // ★★★ v1.210.1 — a panel row's PV actual, said in the log by the panel path itself (the Cores' gate says nothing on it).
   panelPvActualLogLine,
+  // ★★★ v1.210.2 — held telemetry withholds a figure only on the devices it reads.
+  ledgerPvHeldScope, panelPvHeld,
   // v1.204.0 (L5) — a panel row's PV actual only on slot-days the 7-day energy balance admitted, judged after its span.
   panelPvAdmission, panelPvRecaptureDue, panelPvRecaptureColumns, type PanelAdmission,
   // ★★★ v1.210.1 — the shadow's window on the panel band, measured alone on a row whose own PV actual no re-capture revisits.
@@ -5049,9 +5051,15 @@ function scoreNightRow(
   // v1.188.1 — HELD TELEMETRY (nightLedgerScoring.heldLedgerVerdict): a home Core or the house
   // panel with an hour or more of the span held — offline in the cloud with its last reading
   // restated, or not recorded at all — leaves its actual empty, and the row is not scored.
+  // ★★★ v1.210.2 — over the devices the row's figures read (ledgerPvHeldScope): on a panel row the PV side is the Cores of its C
+  // slots only, so a Core no slot reads withholds nothing; every home Core on every other row, as before. The slot lookup is the
+  // house panel's own connector table, the one the per-slot resolver reads below.
+  const houseSrc = (findShp2(store.get().devices)?.projection?.sources ?? []) as Array<{ slot?: number; sn?: string; isConnected?: boolean }>;
+  const coreOfSlot = (slot: number): string | null => houseSrc.find((x) => x.slot === slot && x.isConnected === true && typeof x.sn === 'string')?.sn ?? null;
+  const pvScope = ledgerPvHeldScope(y, [...homeSns], coreOfSlot);
   const heldVerdict = heldLedgerVerdict({
     spans: recorder.heldSpans?.(fcSpanStart, fcSpanEnd) ?? [],
-    coreSns: [...homeSns], panelSn: shp2Sn, span: { startMs: fcSpanStart, endMs: fcSpanEnd },
+    coreSns: pvScope.coreSns, panelSn: shp2Sn, span: { startMs: fcSpanStart, endMs: fcSpanEnd },
   });
   // v1.188.1 (review 5) — each actual is withheld on its own side only (nightLedgerScoring.heldSides).
   const heldSide = heldSides(heldVerdict);
@@ -5090,14 +5098,14 @@ function scoreNightRow(
   let panelPv: ReturnType<typeof panelRowPvActual> | null = null;
   let panelAdmission: ReturnType<typeof panelPvAdmission> | null = null;
   if (panelRow) {
-    const houseSrc = (findShp2(store.get().devices)?.projection?.sources ?? []) as Array<{ slot?: number; sn?: string; isConnected?: boolean }>;
     panelPv = panelRowPvActual({
       slots: y.pv_basis_slots, span: { startMs: fcSpanStart, endMs: fcSpanEnd }, panelSn: shp2Sn,
-      coreOfSlot: (slot) => houseSrc.find((x) => x.slot === slot && x.isConnected === true && typeof x.sn === 'string')?.sn ?? null,
+      coreOfSlot,
       query: (sn, metric, a, b) => recorder.query(sn, metric, a, b),
       minCoverage: PV_LEDGER_MIN_CORE_COVERAGE,
     });
-    const held = heldSide.pv || heldSide.load;
+    // ★★★ v1.210.2 — held on a device it reads: a C slot's Core (the verdict's PV side, over pvScope), or the panel where a P slot reads it.
+    const held = panelPvHeld(pvScope, heldSide);
     // v1.204.0 (L5) — and only on slot-days the 7-day energy balance admitted, as of an evening after the span, read after the
     // morning its last day's daily total comes in (panelPvAdmission): pending until then (re-captured: repairPendingPanelPv), withheld
     // where a span day was not passed. The PV-independent columns are captured now either way.
@@ -5242,8 +5250,9 @@ function scoreNightRow(
     const why = panelPv.why != null ? panelPv.why : panelPv.kwh == null && panelAdmission?.state === 'admitted' ? 'withheld' : null;
     scoreNotes += panelPvActualNote(y, panelPv.basis, why, why != null ? null : panelAdmission);
     // ★★★ v1.210.1 — and the log says the same, once: withheld (why), pending or withheld by the balance; nothing when written.
-    const heldParts = heldVerdict != null && (heldSide.pv || heldSide.load)
-      ? [...heldVerdict.pv, ...heldVerdict.load].map((p) => `${deviceNameOf(p.sn)} ${(p.heldMs / 3_600_000).toFixed(1)} h`).join(', ') : null;
+    // v1.210.2 — the devices that withheld it: the Cores it reads, and the panel where a P slot reads it.
+    const heldParts = heldVerdict != null && panelPvHeld(pvScope, heldSide)
+      ? [...heldVerdict.pv, ...(pvScope.readsPanel ? heldVerdict.load : [])].map((p) => `${deviceNameOf(p.sn)} ${(p.heldMs / 3_600_000).toFixed(1)} h`).join(', ') : null;
     const pvLog = panelPvActualLogLine(yDate, panelPv.basis, why, why != null ? null : panelAdmission, heldParts);
     if (pvLog != null) app.log[pvLog.level](pvLog.text);
   }
@@ -5840,16 +5849,17 @@ function persistMiddayShadow(r: MiddayShadowRecord): void {
   }
 }
 
-/** The house Cores' configured charge ceilings (chgMaxSoc): the mid-day leg's taper line. */
+/** The house Cores' configured charge ceilings (chgMaxSoc): the mid-day leg's taper line, and the ledger's pv_saturated.
+ *  ★★★ v1.210.2 — a Core's own setting only while its projection is a fresh reading (dpuContentFresh: its readings changed within the
+ *  last 5 minutes) and it carries one, DEFAULT_CHARGE_CEILING_PCT for a dark one or one that reports none (chargeTaper.chargeCeilingPctsOf:
+ *  never below its true setting). */
 function homeChgMaxSocPcts(): Array<number | null> {
   const devices = store.get().devices;
   const home = shp2ConnectedDpuSns(devices);
-  return Object.values(devices)
+  const nowMs = Date.now();
+  return chargeCeilingPctsOf(Object.values(devices)
     .filter((d) => home.has(d.sn))
-    .map((d) => {
-      const v = (d.projection as { chgMaxSoc?: unknown } | null | undefined)?.chgMaxSoc;
-      return Number.isFinite(v) ? Number(v) : null;
-    });
+    .map((d) => ({ chgMaxSoc: (d.projection as { chgMaxSoc?: unknown } | null | undefined)?.chgMaxSoc, fresh: dpuContentFresh(d, nowMs) })));
 }
 
 /** One shadow leg, sized: the plan only (recomputeNightChargePlan sets no holder and writes no
@@ -6018,12 +6028,15 @@ function remeasurePendingShadowPv(rows: NightLedgerRow[], shp2Sn: string, nowMs:
       const a = Number(y.shadow_cost_window_start_ms);
       const b = Number(y.shadow_cost_window_end_ms);
       const houseSlots = (findShp2(store.get().devices)?.projection?.sources ?? []) as Array<{ slot?: number; sn?: string; isConnected?: boolean }>;
+      const heldSpans = { spans: (from: number, to: number) => recorder.heldSpans?.(from, to) ?? [], panelSn: shp2Sn };
       const held = shadowWindowHeld({
         homeSns: [...shp2ConnectedDpuSns(store.get().devices)],
-        held: { spans: (from, to) => recorder.heldSpans?.(from, to) ?? [], panelSn: shp2Sn },
+        held: heldSpans,
       }, a, b);
       const m = shadowWindowPanelPv({
         row: y, a, b, held,
+        // ★★★ v1.210.2 — held on the devices the row's slots read, as the capture's own window (shadowWindowActuals).
+        heldOn: (coreSns) => shadowWindowHeld({ homeSns: coreSns, held: heldSpans }, a, b),
         panel: {
           bandAsOfDay: band, panelSn: shp2Sn,
           coreOfSlot: (slot) => houseSlots.find((x) => x.slot === slot && x.isConnected === true && typeof x.sn === 'string')?.sn ?? null,
@@ -6051,11 +6064,18 @@ function repairHeldNightOutcomes(rows: NightLedgerRow[], shp2Sn: string, nowMs: 
     const horizonMs = forecastSpanRecaptureHorizonMs(
       config.retentionDays, LEDGER_BACKFILL_SWEEP_DAYS,
     );
-    const coreSns = [...shp2ConnectedDpuSns(store.get().devices)];
+    const homeCoreSns = [...shp2ConnectedDpuSns(store.get().devices)];
     const nameOf = (sn: string) => store.get().devices[sn]?.deviceName ?? sn;
     const restored = recorder.restoredHeldSpans?.(nowMs - (LEDGER_BACKFILL_SWEEP_DAYS + 2) * 86_400_000, nowMs) ?? [];
+    // ★★★ v1.210.2 — per row, the Cores its PV actual reads (ledgerPvHeldScope, the scope its capture's verdict is taken over, on the
+    // same connector table): a panel row is never reset, sweep after sweep, for a Core none of its slots reads. A restored span is read
+    // on every home Core, as before: a row an earlier release left empty for a Core it does not read is re-captured once that span is
+    // restored, and its re-capture then names no such Core.
+    const houseSlots = (findShp2(store.get().devices)?.projection?.sources ?? []) as Array<{ slot?: number; sn?: string; isConnected?: boolean }>;
+    const coreOfSlot = (slot: number): string | null => houseSlots.find((x) => x.slot === slot && x.isConnected === true && typeof x.sn === 'string')?.sn ?? null;
     for (const y of rows) {
-      const r = heldLedgerRepair(y, { spans, coreSns, panelSn: shp2Sn, nowMs, horizonMs, restored });
+      const coreSns = ledgerPvHeldScope(y, homeCoreSns, coreOfSlot).coreSns;
+      const r = heldLedgerRepair(y, { spans, coreSns, restoredCoreSns: homeCoreSns, panelSn: shp2Sn, nowMs, horizonMs, restored });
       if (!r) continue;
       // v1.188.1 (review 3) — whether a held row lies inside the span as captured, per side: the
       // verdict also counts the silent hours of a frozen span (no rows at all), and an actual
