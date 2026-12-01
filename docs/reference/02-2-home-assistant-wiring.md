@@ -814,3 +814,68 @@ rebuild can end it. The healer is retained as a bounded, harmless probe for
 other session-wedge classes (e.g. the 08-08 keepalive death), not as a fix for
 the nightly window.
 
+
+#### Planned daily rebuild (`server/src/plannedSessionRebuild.ts`)
+
+The panel's cloud feed has stalled about every 48 h, each stall about 48 h after the previous
+session rebuild: the message rate fell to zero, the shadow staleness detector latched, the
+telemetry-blind remediation rebuilt the session about 5 minutes later, and data was back about
+2 minutes after that, with no alarm. The likeliest cause is the broker ending a session about 48 h
+after it opened, the clock restarting at each rebuild. One stall fell inside a running
+force-charge. Since v1.210.3 the session is rebuilt on purpose once a day, through the same
+`rebuildMqttSession`, so that no session reaches that age and the expiry never lands in a charge
+window. It is a mitigation: its effect shows as the stalls stopping.
+
+- **When.** In the day's planned hour (`plannedHourStart`, worked out once a site day on the site
+  clock, `siteTimeZone()`): a run of 60 minutes in which no window of the tariff in effect is open
+  or opens within 30 min, and which keeps 30 min before the evening plan's fire time or starts at
+  its cut-off; of those, the one starting latest at or before 20:00, or with none the earliest
+  after it. On the APS preset with the 21:30 evening time it is 20:00–21:00 every day. An evening
+  time of 21:00 moves it to 19:30, and 20:30 to 19:00. With 20:00 or earlier no weekday evening hour
+  is clear (on-peak ends at 19:00), so it moves to the winter morning (08:30) or the summer
+  afternoon (14:30), and to the late afternoon on a weekend or holiday. A tariff with no clear hour
+  on a day (a two-tier plan charging off-peak from 20:00, with on-peak 15–20 on weekdays) skips that
+  day with one line. At most one rebuild a site day, and never on a day whose planned hour began at
+  or before start-up. Outside an eligible planned hour nothing is read, logged or rebuilt, so
+  nothing changes until the first planned time after start-up.
+- **Only when safe** (`decidePlannedRebuild`, checked again each minute inside the hour): an MQTT
+  session open and connected; the telemetry-blind remediation idle; no rate-collapse heal clock
+  running; the self-heal able to remediate (`canRemediateNow`: its rolling budget not spent and its
+  last heal at least 15 min ago); no device write in flight (a counter in `runCommand`, the one
+  write path), the actuation tick idle, no Charge Now readback pending and no write returned in the
+  last 5 min; no smart-panel slot reading force-charge ON; nothing open in the night-charge record
+  (`nightChargeHold`: a force-charge of ours ON or its OFF unverified, a leg due to write within
+  30 min or holding a write not yet restored and read back, a pending leg due within 30 min, a
+  trailing leg still confirming its OFF, a ceiling restore owed with attempts left); no tariff
+  window open now or within 30 min (`tariffWindowNear`: any period of the tariff in effect other
+  than its off-peak catch-all, or the nominal cheap window when that window is the catch-all); not
+  from 30 min before the evening plan's fire time to its cut-off; and a session at least 6 h old.
+  Readings that cannot be taken hold it too. A guard that holds to the end of the hour skips the
+  day, and the next try is the next day.
+- **An armed leg that has written nothing.** A leg armed for a window whose first write is more
+  than 30 min away, with nothing of it sent to the device (no reserve write attempted or applied, no
+  force-charge ON, no ceiling sync), holds nothing (`legDormant`): a rebuild that brings no data back
+  is remediated or alarmed long before that write. On the APS preset no weekend night is a charge
+  window, so a Saturday plan arms Monday 00:00–05:00 (and a plan before a holiday, the next charge
+  night); holding Sunday's hour for that leg let a session reach the expiry every Monday, and a
+  Saturday afternoon heal put it inside Monday's on-peak.
+- **The age bound.** The session's open time is stamped where `startMqttWithRetry` succeeds
+  (start-up, a heal and a planned rebuild all open a session there) and cleared in
+  `rebuildMqttSession`; it is kept in memory only. With the same planned hour each day and no day
+  skipped whole, every session is rebuilt before it is 24 h + 6 h = 30 h old (plus one tick, and one
+  hour across a daylight-saving change): the worst case is a session opened just after 5 h before
+  the hour, under 6 h old for the whole hour. Where the planned hour moves later from one day to the
+  next, the bound grows by as much (10 h on the APS preset with an evening time of 20:00, from a
+  winter Friday's 08:30 to Saturday's 18:30). A day skipped whole adds 24 h; a day skipped because
+  the heal budget is spent has a session under 24 h old, since a heal within the last 24 h opened
+  it.
+- **Accounting.** Nothing is booked: the rolling heal budget, the 60-min cooldown and the
+  telemetry-blind path's 15-min gap are untouched, and the lines start `mqtt: planned session
+  rebuild`, never `self-heal:`. Because it runs only while the self-heal could remediate, a planned
+  rebuild that brings no data back reaches the telemetry-blind detector with its remedy available,
+  and is remediated as any outage then is. One info line per rebuild (with the session's age) and
+  at most one per skip reason per site day; no push, announcement, alarm, device write or option.
+- **Two panels.** The session is one per account (one certificate, one client, every device's
+  topics on it), so one rebuild renews both panels.
+
+Harness: group P of `scripts/mutate-session-self-heal.mjs`.

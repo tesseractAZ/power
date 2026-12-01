@@ -121,6 +121,12 @@ export function setBlindRemediationHooks(h: BlindRemediationHooks | null): void 
   hooks = h;
 }
 
+/** v1.210.3 — the phase of the last tick, for the planned session rebuild (plannedSessionRebuild.ts), which
+ *  stands aside unless it is 'idle'. */
+export function blindRemediationPhase(): BlindRemediationPhase {
+  return lastPhase;
+}
+
 /** Test seam. */
 export function resetBlindRemediation(): void {
   state = freshBlindRemediationState();
