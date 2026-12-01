@@ -176,6 +176,7 @@ import {
   checkWriteDebugToken,
   cooldownRemainingMs,
   REFRESH_COOLDOWN_MS,
+  deviceWriteActivity,
 } from './ecoflow/commands.js';
 import { appendWriteLog, tailWriteLog } from './writeLog.js';
 // v0.11.0 — ISA-18.2 / IEC 62682 alarm-priority Alert Settings + preview.
@@ -217,7 +218,8 @@ import { createLoadShedAdvisor } from './loadShedAdvisor.js';
 import { RateFloorTracker, isElectricallyIdle, decideCollapseSurfacing, rateFloorSampleSet, DEFAULT_RATE_FLOOR_CONFIG, type RateFloorPersisted } from './messageRateFloor.js';
 import { listConfirmedRecords, clearConfirmedPack } from './defectivePackLatch.js';
 import { evaluateSelfHeal, selfHealQuorum, idleExclusionEdges, loadSelfHealState, saveSelfHealState, DEFAULT_SELF_HEAL_CONFIG, canRemediateNow, recordRemediationHeal, HEAL_BUDGET_WINDOW_MS } from './sessionSelfHeal.js';
-import { setBlindRemediationHooks } from './blindRemediation.js';
+import { setBlindRemediationHooks, blindRemediationPhase } from './blindRemediation.js';
+import { PlannedRebuildScheduler, tariffWindowNear, nightChargeHold, panelForceChargeOn, plannedHourStart, type EveningSpan } from './plannedSessionRebuild.js';
 import { assessBlind, pollState, pollHealth, healthPollErrorKind } from './telemetryBlind.js';
 import { setClockOffsetLogger } from './ecoflow/rest.js';
 // v0.93.0 (audit #1 phase-2) — publish rate-floor collapses so alertMonitor turns
@@ -2598,6 +2600,11 @@ ghiPersistTick.unref();
 // 60s → 120s → 5min cap) until MQTT connects. (mqtt.ts also retries the
 // cert fetch, so this only fires on a longer outage.)
 let stopMqtt: (() => void) | null = null;
+// v1.210.3 — when the current session was opened (start-up, a heal and a planned rebuild all open it here)
+// and its client, for the planned daily rebuild (plannedSessionRebuild.ts). In memory only: a restart
+// opens a new session. mqtt.js's own reconnects keep the stamp, so the age runs from the certificate fetch.
+let mqttSessionOpenedAtMs: number | null = null;
+let mqttSessionClient: { connected: boolean } | null = null;
 const MQTT_RETRY_MS = [10_000, 30_000, 60_000, 120_000, 300_000];
 // v0.75.0 — number of initial retry attempts during which a DNS/signature failure
 // is a benign boot-window transient (logged at warn, not error). Covers the
@@ -2609,6 +2616,8 @@ const startMqttWithRetry = async (attempt = 0): Promise<void> => {
   try {
     const mqttHandle = await startMqtt(store, (m) => app.log.info(m), (m) => app.log.warn(m));
     stopMqtt = mqttHandle.stop;
+    mqttSessionOpenedAtMs = Date.now();
+    mqttSessionClient = mqttHandle.client;
     if (attempt > 0) app.log.info(`mqtt: connected after ${attempt} retr${attempt === 1 ? 'y' : 'ies'}`);
   } catch (e: any) {
     const delay = MQTT_RETRY_MS[Math.min(attempt, MQTT_RETRY_MS.length - 1)];
@@ -3047,12 +3056,15 @@ let selfHealCapLogged = false; // v1.90.0 — one stand-down line per capped epi
  * v1.166.0 — ONE implementation of the EcoFlow MQTT session rebuild, shared by the
  * rate-floor healer below and the telemetry-blind remediation (blindRemediation.ts).
  * The caller books the heal against the shared budget and persists it FIRST.
+ * v1.210.3 — the planned daily rebuild (plannedSessionRebuild.ts) calls it too, and books nothing.
  */
 function rebuildMqttSession(): void {
   try { stopMqtt?.(); } catch (e: any) {
-    app.log.warn(`self-heal: old MQTT stop threw (continuing): ${e?.message ?? e}`);
+    app.log.warn(`mqtt: the old session's stop threw (continuing): ${e?.message ?? e}`);
   }
   stopMqtt = null;
+  mqttSessionOpenedAtMs = null; // v1.210.3 — no session is open until startMqttWithRetry opens the next
+  mqttSessionClient = null;
   void startMqttWithRetry();
 }
 
@@ -8458,6 +8470,45 @@ const forceChargeSafetyTick = setInterval(() => {
     .finally(() => { nightActuationInFlight = false; });
 }, FORCE_CHARGE_TICK_MS);
 forceChargeSafetyTick.unref();
+
+// v1.210.3 — THE PLANNED DAILY SESSION REBUILD (plannedSessionRebuild.ts). The cloud feed stalled about 48 h
+// after each session opened; the session is renewed once a day, in the day's planned hour (a clear hour of the
+// tariff and the evening plan, from 20:00 or the closest before it), through the self-heal's own rebuildMqttSession, with nothing booked
+// against the heal budget. It runs only while the self-heal could remediate, so a rebuild that brings no data back
+// meets the telemetry-blind remediation with its remedy available. Registered here, after every binding its
+// readings close over, so no tick can reach one before it exists.
+/** The evening job's fire time and cut-off for the planned rebuild; null with night charge off. Throws as nightScheduleNow does. */
+const plannedEveningSpan = (): EveningSpan | null => {
+  if (!nightChargeEnabled) return null;
+  const sched = nightScheduleNow();
+  return { fireMin: sched.notify.fireMin, cutoffMin: sched.eveningCutoffMin };
+};
+const plannedRebuild = new PlannedRebuildScheduler({
+  armedAtMs: Date.now(),
+  zone: siteTimeZone(),
+  hourOf: (ymd) => plannedHourStart(ymd, siteTimeZone(), tariffModelFromEnv(), plannedEveningSpan()),
+  read: (nowMs) => {
+    let tariffWindow: string | null;
+    try { tariffWindow = tariffWindowNear(tariffModelFromEnv(), nowMs); } catch { tariffWindow = 'the tariff could not be read'; }
+    let evening: EveningSpan | null = null;
+    try { evening = plannedEveningSpan(); } catch { tariffWindow ??= 'the night-charge schedule could not be read'; }
+    return {
+      sessionOpenedAtMs: mqttSessionClient?.connected === true ? mqttSessionOpenedAtMs : null,
+      selfHeal: { blindPhase: blindRemediationPhase(), starvedSinceMs: selfHealState.starvedSinceMs, canRemediate: canRemediateNow(selfHealState, nowMs) },
+      writes: { ...deviceWriteActivity(), actuationTick: nightActuationInFlight, chargeNowVerify: chargeNowState.pendingVerify != null },
+      forceChargeOn: panelForceChargeOn(store.get().devices),
+      nightCharge: nightChargeHold(nightCycleView(), nowMs, liveReserveSocPct()),
+      tariffWindow,
+      evening,
+    };
+  },
+  rebuild: () => rebuildMqttSession(),
+  log: (m) => app.log.info(m),
+});
+const plannedRebuildTick = setInterval(() => {
+  try { plannedRebuild.tick(Date.now()); } catch (e: any) { app.log.warn(`mqtt: planned session rebuild tick failed (${e?.message ?? e})`); }
+}, 60 * 1000);
+plannedRebuildTick.unref();
 
 // v1.91.0 — these four engines are independent of night charge and must run
 // even when NIGHT_CHARGE_ENABLED is off. They had accreted inside the block
