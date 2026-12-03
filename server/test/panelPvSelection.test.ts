@@ -23,6 +23,7 @@ import { transformSync } from 'esbuild';
 import {
   latchedPvBasis, armMayHold, planAsOfDay, selectPvBasis, planningClauses, pvBasisDecoration, withPvBasis, pvBasisReasonText, pvBasisRefusedText,
   panelPvBasisText, pvBasisPushText, bandCoverageRefusalText, uncountedCauseText,
+  nightBasisText, nightTermsOfChecks, pvNightLedgerColumns, nightTermsLogText, nightTermsLogKey,
   type PvSelectionInput, type PvBasisReason, type PvBasisLatch,
 } from '../src/panelPvSelection.js';
 import type { UcVerdict, UcChecks, UncountedCause } from '../src/panelPvBasis.js';
@@ -696,6 +697,121 @@ test('★★★ M3: the balance refusal is figures only — the ratio, the week,
   assert.doesNotMatch(planted, /so |cannot|because|drew/);
   // Four decimals: a ratio a hair above the threshold never prints equal to it.
   assert.match(pvBasisReasonText({ ...BALANCE, ratio: 1.05004 }), /read 1\.0500 on/);
+});
+
+/* ══ v1.211.0 — the night terms the balance was read on, in words ══════════════════════════════════════════════════════════ */
+
+/** A field slot's night terms as upperCheck discloses them (made-up figures). */
+const nightOf = (basis: 'panel-nights' | 'core-fit', o: Partial<NonNullable<UcChecks['nightConstants']>[number]> = {}): NonNullable<UcChecks['nightConstants']>[number] => (basis === 'panel-nights'
+  ? { basis, nights: 26, firstNight: '2026-10-19', lastNight: '2026-11-15', gFitted: false, scale: 1.0269, kappa: 1 - 1 / 1.0269, ...o }
+  : { basis, nights: 9, firstNight: '2026-11-07', lastNight: '2026-11-15', gFitted: false, why: 'too-few-nights', scale: 1.0452, kappa: 0, ...o });
+const ALL_PANEL = { 1: nightOf('panel-nights'), 2: nightOf('panel-nights', { nights: 27, firstNight: '2026-10-20', scale: 1.0452, kappa: 1 - 1 / 1.0452 }), 3: nightOf('panel-nights', { nights: 24, lastNight: '2026-11-14', scale: 0.9871, kappa: 0 }) };
+const MIXED = { 1: ALL_PANEL[1], 2: ALL_PANEL[2], 3: nightOf('core-fit') };
+const ALL_CORE = { 1: nightOf('core-fit'), 2: nightOf('core-fit', { why: 'bounds', rejected: { cn: 1.43, gn: 0.95, en: 80 }, scale: 1.01, nights: 26 }), 3: nightOf('core-fit', { why: 'singular' }) };
+/** No 16-character uppercase run (a serial's shape) in served words. */
+const noSerial = (t: string): void => assert.ok(!/[A-Z0-9]{16}/.test(t), t);
+
+test('★★★ v1.211.0 the balance refusal names the night terms it was read on — the panel\'s own nights and their span, the measured constants (as before), or each for its slots — and the scale clause where a slot\'s guard is on, in en and es', () => {
+  const refused = (c: Record<number, NonNullable<UcChecks['nightConstants']>[number]>): PvBasisReason => ({ ...BALANCE, ratioUnguarded: 1.0441, ...nightTermsOfChecks({ fieldSlots: [1, 2, 3], nightConstants: c }) });
+  const panel = refused(ALL_PANEL);
+  assert.deepEqual([panel.code === 'balance' && panel.nightBasis, panel.code === 'balance' && panel.nightFrom, panel.code === 'balance' && panel.nightTo], ['panel-nights', '2026-10-19', '2026-11-15']);
+  // Without the guard this week reads 1.0441, at or below the line: the guard alone refused it, and the words say so with that figure.
+  assert.equal(pvBasisReasonText(panel), 'the 7-day energy balance read 1.0523 on the week to 2026-11-05, above 1.05 (1.0312 on daylight hours alone; its nights closed at −1.13 kWh a night against night constants refitted on the panel\'s own nights of 2026-10-19 to 2026-11-15; the daylight battery energy read at the scale those nights show (slot 1 1.027, slot 2 1.045); 1.0441 with that energy read at the nameplate); the readings are not used again before the weeks ending on 7 later whole days have all passed');
+  assert.equal(pvBasisReasonText(panel, 'es'), 'el balance de energía de 7 días leyó 1.0523 en la semana hasta el 2026-11-05, por encima de 1.05 (1.0312 solo en horas de sol; sus noches cerraron en −1.13 kWh por noche frente a constantes nocturnas reajustadas sobre las propias noches del panel del 2026-10-19 al 2026-11-15; la energía diurna de la batería leída a la escala que muestran esas noches (ranura 1 1.027, ranura 2 1.045); 1.0441 con esa energía leída a la capacidad nominal); las lecturas no vuelven a usarse antes de que pasen todas las semanas que terminan en 7 días completos posteriores');
+  // Above the line without the guard too: no such clause (the guard did not decide it); exactly at the line it is the guard's.
+  const both = { ...panel, ratioUnguarded: 1.0501 } as PvBasisReason;
+  assert.match(pvBasisReasonText(both), /\(slot 1 1\.027, slot 2 1\.045\)\); the readings/);
+  assert.match(pvBasisReasonText(both, 'es'), /\(ranura 1 1\.027, ranura 2 1\.045\)\); las lecturas/);
+  assert.match(pvBasisReasonText({ ...panel, ratioUnguarded: 1.05 } as PvBasisReason), /; 1\.0500 with that energy read at the nameplate\); the readings/);
+  assert.match(pvBasisReasonText({ ...panel, ratioUnguarded: undefined } as PvBasisReason), /\(slot 1 1\.027, slot 2 1\.045\)\); the readings/, 'a reason built without the figure');
+  // Without the scale clause (every guard off): the span alone, and no guard clause whatever the figure says.
+  const off = refused({ 1: { ...ALL_PANEL[1], kappa: 0, scale: 0.99 }, 2: { ...ALL_PANEL[2], kappa: 0, scale: 1 }, 3: ALL_PANEL[3] });
+  assert.match(pvBasisReasonText(off), /kWh a night against night constants refitted on the panel's own nights of 2026-10-19 to 2026-11-15\); the readings/);
+  assert.match(pvBasisReasonText(off, 'es'), /kWh por noche frente a constantes nocturnas reajustadas sobre las propias noches del panel del 2026-10-19 al 2026-11-15\); las lecturas/);
+  // The Core fit's night terms on every field slot: the words of v1.204.0–v1.210.3, with or without the fields.
+  for (const r of [refused(ALL_CORE), BALANCE]) {
+    assert.match(pvBasisReasonText(r), /kWh a night against the measured constants\); the readings/);
+    assert.match(pvBasisReasonText(r, 'es'), /kWh por noche frente a las constantes medidas\); las lecturas/);
+  }
+  assert.equal(nightBasisText({ nightBasis: 'core-fit', scale: { 1: 1.05 } }), 'against the measured constants', 'no scale clause on the Core fit\'s night terms');
+  // Mixed: each for its slots, with and without the clause.
+  const mixed = refused(MIXED);
+  assert.match(pvBasisReasonText(mixed), /kWh a night against night constants refitted on the panel's own nights \(2026-10-19 to 2026-11-15\) for slots 1 and 2 and the measured constants for slot 3; the daylight battery energy read at the scale those nights show \(slot 1 1\.027, slot 2 1\.045\); 1\.0441 with that energy read at the nameplate\); the readings/);
+  assert.match(pvBasisReasonText(mixed, 'es'), /kWh por noche frente a constantes nocturnas reajustadas sobre las propias noches del panel \(del 2026-10-19 al 2026-11-15\) para las ranuras 1 y 2 y las constantes medidas para la ranura 3; la energía diurna de la batería leída a la escala que muestran esas noches \(ranura 1 1\.027, ranura 2 1\.045\); 1\.0441 con esa energía leída a la capacidad nominal\); las lecturas/);
+  const mixedOff = refused({ 1: { ...ALL_PANEL[1], kappa: 0 }, 2: nightOf('core-fit'), 3: nightOf('core-fit') });
+  assert.match(pvBasisReasonText(mixedOff), /against night constants refitted on the panel's own nights \(2026-10-19 to 2026-11-15\) for slot 1 and the measured constants for slots 2 and 3\); the readings/);
+  assert.match(pvBasisReasonText(mixedOff, 'es'), /para la ranura 1 y las constantes medidas para las ranuras 2 y 3\); las lecturas/);
+  // Figures only (M3), slot numbers and days only.
+  for (const r of [panel, both, off, mixed, mixedOff, refused(ALL_CORE)]) {
+    for (const lang of ['en', 'es'] as const) {
+      const t = pvBasisReasonText(r, lang);
+      noSerial(t);
+      assert.doesNotMatch(t, /undefined|null|NaN|so the plant|because|drew more/);
+      noSerial(pvBasisRefusedText(r, lang));
+      noSerial(pvBasisPushText({ pvBasis: null, pvBasisChecks: null, pvBasisRefusedBy: r }, lang));
+    }
+  }
+});
+
+test('★★★ v1.211.0 the pass sentence names the constants it was read on — unchanged when every slot\'s night terms are the Core fit\'s; daylight constants against each Core\'s meter and night constants on the panel\'s own nights otherwise — in en and es', () => {
+  const pass = (nc: UcChecks['nightConstants'], lang: 'en' | 'es' = 'en') => panelPvBasisText({ verdict: { ...verdict('pass'), checks: checks({ nightConstants: nc }) }, calScoredDays: 22, admittedDays: 13 }, lang);
+  const before = panelPvBasisText({ verdict: verdict('pass'), calScoredDays: 22, admittedDays: 13 });
+  assert.equal(pass(ALL_CORE), before, 'every slot on the Core fit\'s night terms: the words of v1.204.0–v1.210.3');
+  assert.equal(pass(ALL_CORE, 'es'), panelPvBasisText({ verdict: verdict('pass'), calScoredDays: 22, admittedDays: 13 }, 'es'));
+  assert.match(pass(ALL_PANEL), /over 7 whole days, on daylight constants measured against each Core's own solar meter and night constants refitted on the panel's own nights of 2026-10-19 to 2026-11-15; the daylight battery energy read at the scale those nights show \(slot 1 1\.027, slot 2 1\.045\) \(refused above 1\.05\)\./);
+  assert.match(pass(ALL_PANEL, 'es'), /en 7 días completos, con constantes diurnas medidas contra el propio medidor solar de cada Core y constantes nocturnas reajustadas sobre las propias noches del panel del 2026-10-19 al 2026-11-15; la energía diurna de la batería leída a la escala que muestran esas noches \(ranura 1 1\.027, ranura 2 1\.045\) \(se rechaza por encima de 1\.05\)\./);
+  const offAll = { 1: { ...ALL_PANEL[1], kappa: 0 }, 2: { ...ALL_PANEL[2], kappa: 0 }, 3: ALL_PANEL[3] };
+  assert.match(pass(offAll), /night constants refitted on the panel's own nights of 2026-10-19 to 2026-11-15 \(refused above 1\.05\)\./);
+  assert.match(pass(offAll, 'es'), /reajustadas sobre las propias noches del panel del 2026-10-19 al 2026-11-15 \(se rechaza por encima de 1\.05\)\./);
+  assert.match(pass(MIXED), /night constants refitted on the panel's own nights of 2026-10-19 to 2026-11-15 for slots 1 and 2 \(the measured night constants for slot 3\); the daylight battery energy read at the scale those nights show \(slot 1 1\.027, slot 2 1\.045\) \(refused above 1\.05\)\./);
+  assert.match(pass(MIXED, 'es'), /del 2026-10-19 al 2026-11-15 para las ranuras 1 y 2 \(las constantes nocturnas medidas para la ranura 3\); la energía diurna/);
+  for (const nc of [ALL_PANEL, MIXED, ALL_CORE, offAll]) for (const lang of ['en', 'es'] as const) {
+    const t = pass(nc, lang);
+    noSerial(t);
+    assert.doesNotMatch(t, /undefined|null|NaN/);
+  }
+});
+
+test('★★ v1.211.0 the ledger\'s night columns and the log line: the basis per field slot (N the panel\'s own nights, C the Cores\' fit), ŝ where the guard is on, each fallback\'s cause; the change key moves with the basis and κ', () => {
+  const c = checks({ nightConstants: MIXED, ratioUnguarded: 1.0102, guardedDaylightRatio: 0.9911, nightResidualCoreFitKwhPerNight: -1.71 });
+  assert.deepEqual(pvNightLedgerColumns(c), { pvNightBasis: '1:N,2:N,3:C', pvUpperScale: '1:1.0269,2:1.0452,3:-' });
+  assert.deepEqual(pvNightLedgerColumns(checks({ nightConstants: ALL_PANEL })), { pvNightBasis: '1:N,2:N,3:N', pvUpperScale: '1:1.0269,2:1.0452,3:-' }, 'ŝ under 1: the guard off');
+  assert.deepEqual(pvNightLedgerColumns(checks({ fieldSlots: [] })), { pvNightBasis: null, pvUpperScale: null });
+  assert.deepEqual(pvNightLedgerColumns(checks({ fieldSlots: [2], nightConstants: undefined })), { pvNightBasis: '2:C', pvUpperScale: '2:-' }, 'a verdict built before v1.211.0');
+  assert.equal(nightTermsLogText(c), "; daylight alone 0.9781 (0.9911 at the nights' scale), nights −1.13 kWh a night on the panel's own nights and the Cores' fit (slot 1 26 nights, slot 2 27, slot 3 the Cores' fit (too few nights: 9), 2026-10-19..2026-11-15; −1.71 on the Cores' fit); scale slot 1 1.027, slot 2 1.045, slot 3 1.045 (off); 1.0102 without the scale guard");
+  const core = nightTermsLogText(checks({ nightConstants: ALL_CORE, ratioUnguarded: 0.9997, guardedDaylightRatio: 0.9781, nightResidualCoreFitKwhPerNight: -1.13 }));
+  assert.match(core, /on the Cores' fit \(slot 1 the Cores' fit \(too few nights: 9\), slot 2 the Cores' fit \(bounds: c_n 1\.43\), slot 3 the Cores' fit \(a singular fit\);/);
+  assert.match(core, /scale slot 1 1\.045 \(off\), slot 2 1\.010 \(off\), slot 3 1\.045 \(off\); 0\.9997 without the scale guard$/);
+  assert.equal(nightTermsLogText(checks({ ratio: null, nightConstants: MIXED })), '', 'no window: no figures');
+  noSerial(nightTermsLogText(c));
+  // The key: the basis and κ to 0.005 per field slot.
+  assert.equal(nightTermsLogKey(c), '1N0.025,2N0.045,3C0.000');
+  assert.equal(nightTermsLogKey(checks({ nightConstants: { ...MIXED, 1: { ...MIXED[1], kappa: 0.0262 } } })), nightTermsLogKey(c), 'a κ inside the same 0.005 step logs nothing new');
+  assert.notEqual(nightTermsLogKey(checks({ nightConstants: { ...MIXED, 3: nightOf('panel-nights') } })), nightTermsLogKey(c), 'a basis change logs once');
+});
+
+test('★★★ v1.211.0 ŝ is rounded once, from the figure as computed: the words and the log line to 3 decimals, the ledger to 4 (a ŝ whose 4-decimal form ends in 5)', () => {
+  // 1.028528 is 1.0285 to 4 decimals, whose double is just below 1.0285: rounding that again would say 1.028.
+  const at = (sc: number) => ({ 1: nightOf('panel-nights', { scale: sc, kappa: 1 - 1 / sc }), 2: ALL_PANEL[2], 3: ALL_PANEL[3] });
+  const up = at(1.028528);
+  const r = { ...BALANCE, ratioUnguarded: 1.0441, ...nightTermsOfChecks({ fieldSlots: [1, 2, 3], nightConstants: up }) } as PvBasisReason;
+  assert.match(pvBasisReasonText(r), /\(slot 1 1\.029, slot 2 1\.045\)/);
+  assert.match(pvBasisReasonText(r, 'es'), /\(ranura 1 1\.029, ranura 2 1\.045\)/);
+  assert.match(panelPvBasisText({ verdict: { ...verdict('pass'), checks: checks({ nightConstants: up }) }, calScoredDays: 22, admittedDays: 13 }), /\(slot 1 1\.029, slot 2 1\.045\)/);
+  assert.match(nightTermsLogText(checks({ nightConstants: up, ratioUnguarded: 1.0102, guardedDaylightRatio: 0.9911, nightResidualCoreFitKwhPerNight: -1.71 })), /scale slot 1 1\.029, slot 2 1\.045, slot 3 0\.987 \(off\)/);
+  assert.equal(pvNightLedgerColumns(checks({ nightConstants: up })).pvUpperScale, '1:1.0285,2:1.0452,3:-');
+  // Just under the half: 1.02849 is 1.028 to 3 decimals (and 1.0285 to 4).
+  const down = at(1.02849);
+  assert.match(pvBasisReasonText({ ...BALANCE, ...nightTermsOfChecks({ fieldSlots: [1, 2, 3], nightConstants: down }) } as PvBasisReason), /\(slot 1 1\.028, slot 2 1\.045\)/);
+  assert.equal(pvNightLedgerColumns(checks({ nightConstants: down })).pvUpperScale, '1:1.0285,2:1.0452,3:-');
+});
+
+test('★★ v1.211.0 the log line names each fallback\'s cause: no capacity apart from no Core fit; on bounds a fitted c_n or e_n before g (a held g is never the cause)', () => {
+  const log = (nc: UcChecks['nightConstants']): string => nightTermsLogText(checks({ nightConstants: nc, ratioUnguarded: 0.9997, guardedDaylightRatio: 0.9781, nightResidualCoreFitKwhPerNight: -1.13 }));
+  const t = log({ 1: nightOf('core-fit', { why: 'no-capacity', nights: 0 }), 2: nightOf('core-fit', { why: 'no-core-fit', nights: 0 }), 3: nightOf('core-fit', { why: 'bounds', rejected: { cn: 1.12, gn: 1.05, en: 450 } }) });
+  assert.match(t, /\(slot 1 the Cores' fit \(no capacity\), slot 2 the Cores' fit \(none\), slot 3 the Cores' fit \(bounds: e_n 450 W\);/);
+  assert.match(log({ 1: nightOf('core-fit', { why: 'bounds', rejected: { cn: 1.12, gn: 1.03, en: 90 } }), 2: ALL_PANEL[2], 3: ALL_PANEL[3] }), /slot 1 the Cores' fit \(bounds: g 1\.030\)/);
+  assert.match(log({ 1: nightOf('core-fit', { why: 'bounds', rejected: { cn: 1.43, gn: 1.03, en: 450 } }), 2: ALL_PANEL[2], 3: ALL_PANEL[3] }), /slot 1 the Cores' fit \(bounds: c_n 1\.43\)/);
 });
 
 test('★★★ L1: every hold names the evening it is held through; G4 states the slot\'s grid input and the add-on\'s force-charge in that hour; a Core swap says the new Core needs 21 days of its own meter', () => {

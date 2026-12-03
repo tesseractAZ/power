@@ -176,7 +176,6 @@ import {
   checkWriteDebugToken,
   cooldownRemainingMs,
   REFRESH_COOLDOWN_MS,
-  deviceWriteActivity,
 } from './ecoflow/commands.js';
 import { appendWriteLog, tailWriteLog } from './writeLog.js';
 // v0.11.0 — ISA-18.2 / IEC 62682 alarm-priority Alert Settings + preview.
@@ -218,8 +217,7 @@ import { createLoadShedAdvisor } from './loadShedAdvisor.js';
 import { RateFloorTracker, isElectricallyIdle, decideCollapseSurfacing, rateFloorSampleSet, DEFAULT_RATE_FLOOR_CONFIG, type RateFloorPersisted } from './messageRateFloor.js';
 import { listConfirmedRecords, clearConfirmedPack } from './defectivePackLatch.js';
 import { evaluateSelfHeal, selfHealQuorum, idleExclusionEdges, loadSelfHealState, saveSelfHealState, DEFAULT_SELF_HEAL_CONFIG, canRemediateNow, recordRemediationHeal, HEAL_BUDGET_WINDOW_MS } from './sessionSelfHeal.js';
-import { setBlindRemediationHooks, blindRemediationPhase } from './blindRemediation.js';
-import { PlannedRebuildScheduler, tariffWindowNear, nightChargeHold, panelForceChargeOn, plannedHourStart, type EveningSpan } from './plannedSessionRebuild.js';
+import { setBlindRemediationHooks } from './blindRemediation.js';
 import { assessBlind, pollState, pollHealth, healthPollErrorKind } from './telemetryBlind.js';
 import { setClockOffsetLogger } from './ecoflow/rest.js';
 // v0.93.0 (audit #1 phase-2) — publish rate-floor collapses so alertMonitor turns
@@ -231,7 +229,7 @@ import * as haStateCache from './haStateCache.js';
 // or v1.203.0's cushion-only plan; E (the evening that owns the window) and the evening's latched basis.
 import {
   latchedPvBasis, armMayHold, planAsOfDay, selectPvBasis, pvBasisDecoration, withPvBasis, pvBasisReasonText, pvBasisReasonCode,
-  shadowPvBasis, shadowPvPlannerDeps,
+  shadowPvBasis, shadowPvPlannerDeps, pvNightLedgerColumns, nightTermsLogText, nightTermsLogKey,
   type PvBasisLatch, type PvBasisReason, type PvSelection, type ShadowPvBasis,
 } from './panelPvSelection.js';
 import type { UcVerdict } from './panelPvBasis.js';
@@ -2600,11 +2598,6 @@ ghiPersistTick.unref();
 // 60s → 120s → 5min cap) until MQTT connects. (mqtt.ts also retries the
 // cert fetch, so this only fires on a longer outage.)
 let stopMqtt: (() => void) | null = null;
-// v1.210.3 — when the current session was opened (start-up, a heal and a planned rebuild all open it here)
-// and its client, for the planned daily rebuild (plannedSessionRebuild.ts). In memory only: a restart
-// opens a new session. mqtt.js's own reconnects keep the stamp, so the age runs from the certificate fetch.
-let mqttSessionOpenedAtMs: number | null = null;
-let mqttSessionClient: { connected: boolean } | null = null;
 const MQTT_RETRY_MS = [10_000, 30_000, 60_000, 120_000, 300_000];
 // v0.75.0 — number of initial retry attempts during which a DNS/signature failure
 // is a benign boot-window transient (logged at warn, not error). Covers the
@@ -2616,8 +2609,6 @@ const startMqttWithRetry = async (attempt = 0): Promise<void> => {
   try {
     const mqttHandle = await startMqtt(store, (m) => app.log.info(m), (m) => app.log.warn(m));
     stopMqtt = mqttHandle.stop;
-    mqttSessionOpenedAtMs = Date.now();
-    mqttSessionClient = mqttHandle.client;
     if (attempt > 0) app.log.info(`mqtt: connected after ${attempt} retr${attempt === 1 ? 'y' : 'ies'}`);
   } catch (e: any) {
     const delay = MQTT_RETRY_MS[Math.min(attempt, MQTT_RETRY_MS.length - 1)];
@@ -3056,15 +3047,12 @@ let selfHealCapLogged = false; // v1.90.0 — one stand-down line per capped epi
  * v1.166.0 — ONE implementation of the EcoFlow MQTT session rebuild, shared by the
  * rate-floor healer below and the telemetry-blind remediation (blindRemediation.ts).
  * The caller books the heal against the shared budget and persists it FIRST.
- * v1.210.3 — the planned daily rebuild (plannedSessionRebuild.ts) calls it too, and books nothing.
  */
 function rebuildMqttSession(): void {
   try { stopMqtt?.(); } catch (e: any) {
-    app.log.warn(`mqtt: the old session's stop threw (continuing): ${e?.message ?? e}`);
+    app.log.warn(`self-heal: old MQTT stop threw (continuing): ${e?.message ?? e}`);
   }
   stopMqtt = null;
-  mqttSessionOpenedAtMs = null; // v1.210.3 — no session is open until startMqttWithRetry opens the next
-  mqttSessionClient = null;
   void startMqttWithRetry();
 }
 
@@ -3859,6 +3847,14 @@ interface NightPlanExtras {
     pvBasisSlots: string | null;
     pvBasisRefusedBy: string | null;
     pvUpperRatio: number | null;
+    /** ★★★ v1.211.0 — beside pvUpperRatio (each null where it is): the window's daylight-only ratio (unguarded, comparable with
+     *  earlier rows), its night residual (kWh a night), each field slot's night basis ('1:N,2:N,3:C'), the ratio without the %-scale
+     *  guard, and each field slot's ŝ ('1:1.0269,2:1.0450,3:-'). */
+    pvUpperDaylightRatio: number | null;
+    pvUpperNightKwh: number | null;
+    pvNightBasis: string | null;
+    pvUpperUnguardedRatio: number | null;
+    pvUpperScale: string | null;
   };
   /** ★★★ v1.210.0 — a mid-day shadow leg sized on the panel-measured band only: E, the evening that band is as of
    *  (panelPvSelection.shadowPvBasis). Absent on every live plan and on a shadow leg on the Cores' band. */
@@ -3919,6 +3915,8 @@ function notePanelAdmission(r: PlanningProbabilisticReport | null, asOfDay: stri
 function pvSelectionExtras(sel: PvSelection, reason: PvBasisReason | null, asOfDay: string): NonNullable<NightPlanExtras['pvSelection']> {
   const v = sel.verdict != null && sel.verdict.asOfDay === asOfDay ? sel.verdict : null;
   const planning = sel.use === 'planning' && v != null;
+  // v1.211.0 — the figures beside pv_upper_ratio are null exactly where it is.
+  const upper = v != null && !sel.published ? (v.checks.ratio ?? null) : null;
   return {
     latch: planning ? 'planning' : 'published',
     asOfDay,
@@ -3927,6 +3925,15 @@ function pvSelectionExtras(sel: PvSelection, reason: PvBasisReason | null, asOfD
       ? v.sources.map((x) => `${x.slot}:${x.source === 'core' ? 'C' : x.source === 'panel' ? 'P' : 'N'}`).join(',') : null,
     pvBasisRefusedBy: reason != null && !planning ? `${pvBasisReasonCode(reason)}: ${pvBasisReasonText(reason)}` : sel.transient ? 'transient' : null,
     pvUpperRatio: v != null && !sel.published ? (v.checks.ratio ?? null) : null,
+    ...(upper == null || v == null
+      ? { pvUpperDaylightRatio: null, pvUpperNightKwh: null, pvNightBasis: null, pvUpperUnguardedRatio: null, pvUpperScale: null }
+      : {
+        pvUpperDaylightRatio: v.checks.balanceDaylightRatio ?? null,
+        pvUpperNightKwh: v.checks.nightResidualKwhPerNight ?? null,
+        pvNightBasis: pvNightLedgerColumns(v.checks).pvNightBasis,
+        pvUpperUnguardedRatio: v.checks.ratioUnguarded ?? null,
+        pvUpperScale: pvNightLedgerColumns(v.checks).pvUpperScale,
+      }),
   };
 }
 
@@ -3936,10 +3943,13 @@ let lastLoggedPvBasisKey: string | null = null;
 function logPvBasisOnChange(sel: PvSelection, reason: PvBasisReason | null, asOfDay: string, plan: NightChargePlan): void {
   const v = sel.verdict != null && sel.verdict.asOfDay === asOfDay ? sel.verdict : null;
   const slots = v == null ? '' : ` — ${v.sources.map((x) => `slot ${x.slot} ${x.source === 'core' ? "its Core's meter" : x.source === 'panel' ? "the panel's reading" : 'unresolved'}`).join(', ')}`;
-  const figs = v?.checks.ratio != null ? `; 7-day energy balance ${v.checks.ratio.toFixed(4)} (max of the last 7 windows ${v.checks.max7?.toFixed(4) ?? '—'}, refused above ${v.checks.threshold.toFixed(2)}; ${v.checks.fieldDays} whole field days, the newest ${v.checks.newestFieldDay})` : '';
+  // v1.211.0 — and the balance's night terms (nightTermsLogText): the night basis, each slot's nights or why the Cores' fit stands,
+  // the residual on the Cores' fit, each slot's scale and R without the scale guard; the key moves with the basis and each κ.
+  const figs = v?.checks.ratio != null ? `; 7-day energy balance ${v.checks.ratio.toFixed(4)} (max of the last 7 windows ${v.checks.max7?.toFixed(4) ?? '—'}, refused above ${v.checks.threshold.toFixed(2)}; ${v.checks.fieldDays} whole field days, the newest ${v.checks.newestFieldDay})${nightTermsLogText(v.checks)}` : '';
+  const nk = v != null ? nightTermsLogKey(v.checks) : '';
   const key = sel.published ? `published:${asOfDay}`
-    : sel.use === 'planning' ? `planning:${asOfDay}:${v?.basis}:${v?.checks.ratio}`
-      : sel.transient ? `transient:${asOfDay}` : `refused:${asOfDay}:${pvBasisReasonCode(reason)}:${v?.checks.ratio ?? ''}:${reason?.armedDay ?? ''}`;
+    : sel.use === 'planning' ? `planning:${asOfDay}:${v?.basis}:${v?.checks.ratio}:${nk}`
+      : sel.transient ? `transient:${asOfDay}` : `refused:${asOfDay}:${pvBasisReasonCode(reason)}:${v?.checks.ratio ?? ''}:${reason?.armedDay ?? ''}:${nk}`;
   if (key === lastLoggedPvBasisKey) return;
   lastLoggedPvBasisKey = key;
   if (sel.published) {
@@ -4790,6 +4800,12 @@ function recordNightPlanRow(planDate: string, plan: NightChargePlan, extras: Nig
     pv_basis_slots: extras.pvSelection?.pvBasisSlots ?? null,
     pv_basis_refused_by: extras.pvSelection?.pvBasisRefusedBy ?? null,
     pv_upper_ratio: extras.pvSelection?.pvUpperRatio ?? null,
+    // ★★★ v1.211.0 — the balance's daylight ratio, night residual, night basis, unguarded ratio and scale beside it (null where it is).
+    pv_upper_daylight_ratio: extras.pvSelection?.pvUpperDaylightRatio ?? null,
+    pv_upper_night_kwh: extras.pvSelection?.pvUpperNightKwh ?? null,
+    pv_night_basis: extras.pvSelection?.pvNightBasis ?? null,
+    pv_upper_unguarded_ratio: extras.pvSelection?.pvUpperUnguardedRatio ?? null,
+    pv_upper_scale: extras.pvSelection?.pvUpperScale ?? null,
     // v1.189.0 — the cost leg's window (the charge cycle's ledger columns): every plan of record is
     // the overnight leg until the mid-day switch.
     window_kind: 'overnight',
@@ -8470,45 +8486,6 @@ const forceChargeSafetyTick = setInterval(() => {
     .finally(() => { nightActuationInFlight = false; });
 }, FORCE_CHARGE_TICK_MS);
 forceChargeSafetyTick.unref();
-
-// v1.210.3 — THE PLANNED DAILY SESSION REBUILD (plannedSessionRebuild.ts). The cloud feed stalled about 48 h
-// after each session opened; the session is renewed once a day, in the day's planned hour (a clear hour of the
-// tariff and the evening plan, from 20:00 or the closest before it), through the self-heal's own rebuildMqttSession, with nothing booked
-// against the heal budget. It runs only while the self-heal could remediate, so a rebuild that brings no data back
-// meets the telemetry-blind remediation with its remedy available. Registered here, after every binding its
-// readings close over, so no tick can reach one before it exists.
-/** The evening job's fire time and cut-off for the planned rebuild; null with night charge off. Throws as nightScheduleNow does. */
-const plannedEveningSpan = (): EveningSpan | null => {
-  if (!nightChargeEnabled) return null;
-  const sched = nightScheduleNow();
-  return { fireMin: sched.notify.fireMin, cutoffMin: sched.eveningCutoffMin };
-};
-const plannedRebuild = new PlannedRebuildScheduler({
-  armedAtMs: Date.now(),
-  zone: siteTimeZone(),
-  hourOf: (ymd) => plannedHourStart(ymd, siteTimeZone(), tariffModelFromEnv(), plannedEveningSpan()),
-  read: (nowMs) => {
-    let tariffWindow: string | null;
-    try { tariffWindow = tariffWindowNear(tariffModelFromEnv(), nowMs); } catch { tariffWindow = 'the tariff could not be read'; }
-    let evening: EveningSpan | null = null;
-    try { evening = plannedEveningSpan(); } catch { tariffWindow ??= 'the night-charge schedule could not be read'; }
-    return {
-      sessionOpenedAtMs: mqttSessionClient?.connected === true ? mqttSessionOpenedAtMs : null,
-      selfHeal: { blindPhase: blindRemediationPhase(), starvedSinceMs: selfHealState.starvedSinceMs, canRemediate: canRemediateNow(selfHealState, nowMs) },
-      writes: { ...deviceWriteActivity(), actuationTick: nightActuationInFlight, chargeNowVerify: chargeNowState.pendingVerify != null },
-      forceChargeOn: panelForceChargeOn(store.get().devices),
-      nightCharge: nightChargeHold(nightCycleView(), nowMs, liveReserveSocPct()),
-      tariffWindow,
-      evening,
-    };
-  },
-  rebuild: () => rebuildMqttSession(),
-  log: (m) => app.log.info(m),
-});
-const plannedRebuildTick = setInterval(() => {
-  try { plannedRebuild.tick(Date.now()); } catch (e: any) { app.log.warn(`mqtt: planned session rebuild tick failed (${e?.message ?? e})`); }
-}, 60 * 1000);
-plannedRebuildTick.unref();
 
 // v1.91.0 — these four engines are independent of night charge and must run
 // even when NIGHT_CHARGE_ENABLED is off. They had accreted inside the block

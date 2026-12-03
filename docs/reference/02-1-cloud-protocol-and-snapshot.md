@@ -968,9 +968,7 @@ DPU, not reflexive reboots. The add-on has two remediation levers, and neither i
 operator-triggered `refreshShp2CloudPresence` no-op write (below). The other is an automatic
 rebuild of the add-on's own MQTT session, which runs on a sustained multi-device
 message-rate collapse (§2.16) or immediately when the telemetry-blind alert goes active
-(§2.15, v1.166.0). Since v1.210.3 the same rebuild also runs once a day at a quiet hour, as upkeep
-rather than a remedy, and books nothing against the heal budget
-([planned daily rebuild](02-2-home-assistant-wiring.md#planned-daily-rebuild-serversrcplannedsessionrebuildts)).
+(§2.15, v1.166.0).
 
 ---
 

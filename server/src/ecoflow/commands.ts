@@ -57,31 +57,11 @@ export interface CommandResult {
   rateLimited?: boolean;
 }
 
-/* v1.210.3 — every device write passes runCommand, so it counts them: the planned MQTT session rebuild
- * (plannedSessionRebuild.ts) does not run while one is in flight or has just returned. */
-let writesInFlight = 0;
-let lastWriteEndedAtMs: number | null = null;
-
-/** Device writes whose call has not returned, and when the last one returned (null: none since start-up). */
-export function deviceWriteActivity(): { inFlight: number; lastEndedAtMs: number | null } {
-  return { inFlight: writesInFlight, lastEndedAtMs: lastWriteEndedAtMs };
-}
-
 /**
  * Run a raw command + audit-log it. Used by both the typed helpers
  * below AND the debug send-command endpoint.
  */
 async function runCommand(action: string, req: CommandRequest): Promise<CommandResult> {
-  writesInFlight++;
-  try {
-    return await runCommandCounted(action, req);
-  } finally {
-    writesInFlight--;
-    lastWriteEndedAtMs = Date.now();
-  }
-}
-
-async function runCommandCounted(action: string, req: CommandRequest): Promise<CommandResult> {
   const t0 = Date.now();
   try {
     const data = await ecoflow.sendCommand(req.sn, req.body);

@@ -27,6 +27,19 @@
  *     At least CONSTANTS_MIN_DAYS days and CONSTANTS_MIN_CHARGE_HOURS night hours with
  *     CONSTANTS_CHARGE_HOUR_MIN_WH of AC in, else none. No owner option is read: the constants are
  *     measured against the Core's own solar meter.
+ *     v1.211.0 — THE NIGHT TERMS REFITTED ON THE PANEL'S OWN NIGHTS (fitNightConstants, in
+ *     assembleUcTable). The Core fit cannot be refreshed while the Cores are dark, and the plant's night
+ *     draw moves with the season: on its night terms the honest dark weeks drifted to 1.0590 (the week to
+ *     2026-11-30) and refused the readings. Each evening, per slot of the map of record as of E with a Core
+ *     fit, c_n, g_n and e_n by least squares on −ΔE = c_n·O − g_n·I + e_n over every hour of the slot's
+ *     usable nights of nightFitSpan(E) = [E−42, E−15] under E's Core (the 14-day lag keeps the judged
+ *     week's nights out of their own terms); the inputs are src{n}_pct and src{n}_w only (0 solar at
+ *     night: no field value enters, so no over-read can reach the fit). g_n is held at the Core fit's g
+ *     below NIGHT_FIT_MIN_CHARGE_HOURS; fewer than NIGHT_FIT_MIN_NIGHTS usable nights, a singular system or
+ *     a fitted value outside its range leave the Core fit's night terms (never clamped; a held g is the Core fit's own and is not
+ *     judged). The overlay (withNightFit)
+ *     touches the night terms only; the day terms, counts and the no-constants clause stay the Core fit's.
+ *     Nothing is persisted.
  *  3. DAY RECORDS (buildSlotDay, buildUcDay). Per slot-day: completeness, field share of daylight,
  *     the resolved solar, the estimate est = ΔE + c·O − g·I + e (daylight and night apart), the
  *     largest night field hour, frozen hours, the overlap with the Core's own meter (G10). Per day:
@@ -35,8 +48,24 @@
  *     ≥ UC_WINDOW_DAYS field days in E−14..E−1, the newest ≥ E−2, no judged-bad day (G4 a night field
  *     hour above G4_NIGHT_FIELD_MAX_W, G6 a vendor mismatch) in E−14..E−1 and no G10 day in E−30..E−1,
  *     and every window ending on each of the last 7 field days at or below UC_THRESHOLD:
- *       R = Σ_s Σ_d truth / Σ_s [Σ_d est_day + min(0, Σ_d est_night)]
+ *       R = Σ_s Σ_d truth / Σ_s [Σ_d (est_day − κ_s·max(0, ΔE_day)) + min(0, Σ_d est_night)]
  *     (the nights, where the truth is 0 by physics, may only LOWER the estimate).
+ *     v1.211.0 — the night estimate on the refitted night terms (part 2), and THE %-SCALE GUARD: a %-to-Wh
+ *     scale on the panel's percent is absorbed by the refit at night while daylight reads ΔE at the
+ *     nameplate, which would lower R. Per slot on the refit, ŝ = Σ y·p / Σ p² (fitNightScale: the Core
+ *     fit's night prediction p against the same nights' loss y = −ΔE) and κ_s = max(0, 1 − 1/ŝ) (0 on the
+ *     Core fit's night terms) read the slot-day's daylight battery gain at 1/ŝ. The guard only raises R:
+ *     on any night terms and κ ≥ 0, R ≥ the guarded daylight-only ratio ≥ the plain one. The verdict
+ *     discloses each field slot's night basis, nights, span, ŝ and κ, R without the guard, the daylight
+ *     ratio at the nights' scale and the night residual on the Core fit's own night terms.
+ *     ★ WHAT THE GUARD GIVES UP: ŝ is fitted through the origin against the Core fit's prediction, so a rise of
+ *     the night draw (load or standby) reads as scale too and raises R by about κ × the daylight ΔE share. On
+ *     the recorder's extract to 2026-12-02 a constant draw planted on every slot from 10-01 is never refused at
+ *     +50 or +60 W a slot (worst week 1.0447, 1.0500) and is refused from +70 W (about 2.7 kWh a night over the
+ *     three slots), on the guard's share (+70 W: the week to 11-01 reads 1.0549, 1.0433 without it; +100 W, once
+ *     the refit has caught up: the weeks to 11-29..12-01 read 1.0522–1.0542, 1.0224–1.0276 without it). On the
+ *     record ŝ is flat (1.026–1.049) over the windows wholly in the dark era. A refusal the guard alone decides
+ *     says so in its words.
  *  5. ADMISSION (admittedSlotDays). A field slot-day reaches the planning fit, bias and skill only if
  *     at least one window holding it was judged, with that slot summed, and none of them failed.
  *     Today and day E never enter.
@@ -77,7 +106,14 @@ const H = 3_600_000;
  *  The outage line reads no solar (nightChargeAdvisor cushionLineKwh): a high reading never moves that line. It
  *  lowers the cost fill, with it a cost-mode reserve write above the line's ask (on a night that arms, never below
  *  that ask), and, where the walk to the window close crosses daylight (a window a day or more out), what that
- *  walk asks of the reserve. */
+ *  walk asks of the reserve.
+ *  v1.211.0 — the 1.04 → 1.05 move answered a margin of the night term (the Core era's night constants against a
+ *  dark plant whose night draw kept rising); the night refit removes that margin, and the line stays 1.05 with the
+ *  %-scale guard. On the refit the record's dark evenings 10-28..11-07 read 0.9789–1.0205 (0.9882–1.0285 before),
+ *  the blind band 3.5 % on the evening of 11-01 (2.9–7.3 % over the record's evenings; 2.6 % at 1.04), and a ×1.03
+ *  step on every slot from 10-20 is refused from the evening of 11-02 (1.0511); on the recorder's extract the
+ *  honest week to 2026-11-30 reads 1.0290 (1.0590 on the Core fit's night terms). The figures at 1.04 above are
+ *  those of the Core fit's night terms. */
 export const UC_THRESHOLD = 1.05;
 /** Field days in one balance window. */
 export const UC_WINDOW_DAYS = 7;
@@ -137,6 +173,24 @@ export const CONSTANTS_MIN_DAYS = 21;
 /** … and this many night hours with at least CONSTANTS_CHARGE_HOUR_MIN_WH of AC in (g is fitted on them). */
 export const CONSTANTS_MIN_CHARGE_HOURS = 20;
 export const CONSTANTS_CHARGE_HOUR_MIN_WH = 300;
+/** v1.211.0 — THE NIGHT REFIT. The balance's night terms (c_n, g at night, e_n) are refitted every evening on the panel's own
+ *  whole nights of [E − NIGHT_FIT_LAG_DAYS − NIGHT_FIT_WINDOW_DAYS, E − NIGHT_FIT_LAG_DAYS − 1] = [E−42, E−15] (four weeks, ending
+ *  before the lookback E−14..E−1). Out of sample on the record (2026-10-16..12-01) the night residual's rms was 0.60 kWh a night on
+ *  these terms, 1.19 on the Core fit's frozen ones. */
+export const NIGHT_FIT_WINDOW_DAYS = 28;
+export const NIGHT_FIT_LAG_DAYS = 14;
+/** Fewer usable nights in the window, and the Core fit's night terms stand, with the scale guard off. */
+export const NIGHT_FIT_MIN_NIGHTS = 14;
+/** g is fitted at night only on this many charge hours (CONSTANTS_CHARGE_HOUR_MIN_WH of AC in); else the Core fit's g is held. */
+export const NIGHT_FIT_MIN_CHARGE_HOURS = CONSTANTS_MIN_CHARGE_HOURS;
+/** Plausibility bounds (the guarded floor bounds safety): a FITTED value outside any of them falls back to the Core fit's night
+ *  terms, never clamped. A g held at the Core fit's (below NIGHT_FIT_MIN_CHARGE_HOURS) is not judged: the fallback's night terms
+ *  carry that same g. Fit values on record (10-16..12-02): c_n 1.089–1.183, g 0.919–0.968, e_n 39–122 W. */
+export const NIGHT_FIT_CN_RANGE: readonly [number, number] = [1.0, 1.4];
+export const NIGHT_FIT_G_RANGE: readonly [number, number] = [0.8, 1.0];
+export const NIGHT_FIT_EN_RANGE_W: readonly [number, number] = [0, 400];
+/** A night whose percent never moves while the slot meter's net draw is at least this share of C is a frozen feed: skipped. */
+export const NIGHT_FIT_FROZEN_NET_FRAC = 0.03;
 
 export interface Pt { ts: number; value: number }
 
@@ -361,6 +415,8 @@ export interface PlantConstants {
   cn: number;
   /** AC-in (grid charge) efficiency. */
   g: number;
+  /** v1.211.0 — the night AC-in efficiency of the night refit (absent: `g` serves both, as on every Core fit and kept file). */
+  gn?: number;
   /** Standing terms, W, in daylight / at night. */
   ed: number;
   en: number;
@@ -461,11 +517,128 @@ export function fitPlantConstants(
   };
 }
 
-/** The balance estimate of one slot-hour, Wh: ΔE + c·O − g·I + e. Null without the slot data. */
+/** The balance estimate of one slot-hour, Wh: ΔE + c·O − g·I + e. Null without the slot data. A daylight hour reads only c_d, g and
+ *  e_d; a night hour c_n, the night g (gn, else g) and e_n. */
 export function hourEstimateWh(h: SlotHour, k: PlantConstants, capacityWh: number): number | null {
   if (h.pct0 == null || h.pct1 == null || h.outWh == null || h.inWh == null) return null;
   const dE = ((h.pct1 - h.pct0) * capacityWh) / 100;
-  return dE + (h.sun ? k.cd : k.cn) * h.outWh - k.g * h.inWh + (h.sun ? k.ed : k.en);
+  return dE + (h.sun ? k.cd : k.cn) * h.outWh - (h.sun ? k.g : (k.gn ?? k.g)) * h.inWh + (h.sun ? k.ed : k.en);
+}
+
+/* ─── the night refit and the %-scale guard (v1.211.0) ─────────────────────────────────────── */
+
+/**
+ * A night usable by the night refit and the scale (the caller checks the window and the map): the site day's night hours (sun
+ * false; the early morning and the evening of that day) number at least one and each has the slot percent at both ends and the
+ * slot meter both ways (a night with one hour missing is skipped whole), and the night is not FROZEN: the percent unchanged in every
+ * night hour while the net draw |Σ(O − I)| is at least NIGHT_FIT_FROZEN_NET_FRAC × C (impossible at 1 % resolution; a stalled
+ * feed restating one value). No field value is read. Pure.
+ */
+export function nightFitUsable(hours: readonly SlotHour[], capacityWh: number): boolean {
+  const night = hours.filter((h) => !h.sun);
+  if (night.length === 0) return false;
+  if (!night.every((h) => h.pct0 != null && h.pct1 != null && h.outWh != null && h.inWh != null)) return false;
+  let netWh = 0;
+  for (const h of night) netWh += (h.outWh as number) - (h.inWh as number);
+  const frozen = night.every((h) => h.pct1 === h.pct0) && Math.abs(netWh) >= NIGHT_FIT_FROZEN_NET_FRAC * capacityWh;
+  return !frozen;
+}
+
+/** One site day's slot-hours offered to the night refit (the caller's window and map). */
+export interface NightDay { day: string; hours: readonly SlotHour[] }
+
+/** The usable nights of `nights`, by day ascending, as their night hours. */
+function usableNights(nights: readonly NightDay[], capacityWh: number): Array<{ day: string; hours: SlotHour[] }> {
+  return nights.filter((n) => nightFitUsable(n.hours, capacityWh))
+    .map((n) => ({ day: n.day, hours: n.hours.filter((h) => !h.sun) }))
+    .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+}
+
+/** The %-energy LOSS of a night hour, Wh: −ΔE = (pct0 − pct1) × C / 100 (the night model's target). */
+const nightDrawWh = (h: SlotHour, capacityWh: number): number => (((h.pct0 as number) - (h.pct1 as number)) * capacityWh) / 100;
+
+/**
+ * THE NIGHTS' SCALE ŝ of a slot: the one factor that best scales the Core fit's night prediction p = c_n·O − g·I + e_n onto the
+ * nights' own %-energy loss y = −ΔE, over every hour of the usable nights: ŝ = Σ y·p / Σ p². A %-to-Wh scale σ on every ΔE (an
+ * effective capacity off the nameplate) reads ŝ = σ; a rise of the night draw reads as one too. Null when Σ p² = 0. Pure.
+ */
+export function fitNightScale(nights: readonly NightDay[], core: PlantConstants, capacityWh: number): number | null {
+  let num = 0;
+  let den = 0;
+  for (const n of usableNights(nights, capacityWh)) {
+    for (const h of n.hours) {
+      const y = nightDrawWh(h, capacityWh);
+      const p = core.cn * (h.outWh as number) - (core.gn ?? core.g) * (h.inWh as number) + core.en;
+      num += y * p;
+      den += p * p;
+    }
+  }
+  return den > 0 ? num / den : null;
+}
+
+/** What the night refit found for a slot as of an evening: the panel's own night terms, or the Core fit's (and why). `scale` (ŝ)
+ *  is disclosed on both; `kappa` = max(0, 1 − 1/ŝ) guards the daylight battery energy only where the night terms are the refit's. */
+export type NightFit =
+  | {
+    basis: 'panel-nights'; cn: number; gn: number; en: number; gFitted: boolean;
+    scale: number | null; kappa: number;
+    nights: number; chargeHours: number; firstNight: string; lastNight: string;
+  }
+  | {
+    basis: 'core-fit'; why: 'too-few-nights' | 'singular' | 'bounds' | 'no-core-fit' | 'no-capacity';
+    scale: number | null; kappa: 0;
+    nights: number; chargeHours: number; firstNight: string | null; lastNight: string | null;
+    rejected?: { cn: number; gn: number; en: number };
+  };
+
+const inRange = (v: number, r: readonly [number, number]): boolean => v >= r[0] && v <= r[1];
+
+/**
+ * THE NIGHT REFIT of one (slot, Core): −ΔE = c_n·O − g_n·I + e_n by least squares over every hour of the usable nights (the target
+ * is 0 solar at night by physics: no field value enters; the inputs are src{n}_pct and src{n}_w only). c_n and e_n are always free;
+ * g_n is free on ≥ NIGHT_FIT_MIN_CHARGE_HOURS charge hours, else held at the Core fit's g (its term moves to the target). Below
+ * NIGHT_FIT_MIN_NIGHTS usable nights, on a singular system, or with any fitted value outside its range (a held g is the Core fit's
+ * own: not judged): the Core fit's night terms (the values in `rejected`, for the log), with the guard off. Pure and deterministic.
+ */
+export function fitNightConstants(nights: readonly NightDay[], core: PlantConstants, capacityWh: number): NightFit {
+  const used = usableNights(nights, capacityWh);
+  let chargeHours = 0;
+  for (const n of used) for (const h of n.hours) if ((h.inWh as number) >= CONSTANTS_CHARGE_HOUR_MIN_WH) chargeHours++;
+  const scale = fitNightScale(nights, core, capacityWh);
+  const span = { nights: used.length, chargeHours, firstNight: used[0]?.day ?? null, lastNight: used[used.length - 1]?.day ?? null };
+  const coreFit = (why: 'too-few-nights' | 'singular' | 'bounds', rejected?: { cn: number; gn: number; en: number }): NightFit =>
+    ({ basis: 'core-fit', why, scale, kappa: 0, ...span, ...(rejected ? { rejected } : {}) });
+  if (used.length < NIGHT_FIT_MIN_NIGHTS) return coreFit('too-few-nights');
+  const gFree = chargeHours >= NIGHT_FIT_MIN_CHARGE_HOURS;
+  const X: number[][] = [];
+  const y: number[] = [];
+  for (const n of used) {
+    for (const h of n.hours) {
+      const o = h.outWh as number;
+      const i = h.inWh as number;
+      X.push(gFree ? [o, -i, 1] : [o, 1]);
+      y.push(nightDrawWh(h, capacityWh) + (gFree ? 0 : core.g * i));
+    }
+  }
+  const c = leastSquares(X, y);
+  if (c == null) return coreFit('singular');
+  const cn = c[0];
+  const gn = gFree ? c[1] : core.g;
+  const en = gFree ? c[2] : c[1];
+  if (!inRange(cn, NIGHT_FIT_CN_RANGE) || (gFree && !inRange(gn, NIGHT_FIT_G_RANGE)) || !inRange(en, NIGHT_FIT_EN_RANGE_W)) return coreFit('bounds', { cn, gn, en });
+  // κ = max(0, 1 − 1/ŝ): 0 with no scale or ŝ ≤ 1 (a daylight estimate is never raised).
+  const kappa = scale != null && scale > 1 ? 1 - 1 / scale : 0;
+  return {
+    basis: 'panel-nights', cn, gn, en, gFitted: gFree, scale, kappa,
+    nights: used.length, chargeHours, firstNight: span.firstNight as string, lastNight: span.lastNight as string,
+  };
+}
+
+/** The Core fit with the night refit's terms overlaid (c_n, g_n, e_n); its day terms, days, charge hours and day list are the Core
+ *  fit's, so the no-constants clause and its counts are untouched. On a Core-fit night fit (or none): the fit itself. Pure. */
+export function withNightFit(fit: ConstantsFit, nf: NightFit | undefined): ConstantsFit {
+  if (nf == null || nf.basis !== 'panel-nights' || fit.constants == null) return fit;
+  return { ...fit, constants: { ...fit.constants, cn: nf.cn, gn: nf.gn, en: nf.en } };
 }
 
 /* ─── day records ──────────────────────────────────────────────────────────────────────────── */
@@ -497,6 +670,11 @@ export interface SlotDay {
   /** The balance estimate, daylight and night apart, Wh (null without constants or a complete day). */
   estDayWh: number | null;
   estNightWh: number | null;
+  /** v1.211.0 — ΔE over the daylight hours, Wh (the %-scale guard's daylight battery energy; null exactly when estDayWh is), and the
+   *  night estimate under the Core fit's own night terms (disclosure only; null exactly when estNightWh is). Absent on a fixture
+   *  built before them: read as no guard and as the night estimate itself. */
+  dEDayWh?: number | null;
+  estNightCoreWh?: number | null;
   /** The largest night hour the field resolved, with the slot's AC in that hour (G4). */
   nightMax: { w: number; startMs: number; acInWh: number } | null;
   frozenHours: number;
@@ -544,12 +722,13 @@ export function siteHourStarts(day: string): number[] {
   return out;
 }
 
-/** One slot-day from its slot-hours. `constants` is that day's Core's (null: none). Pure. */
+/** One slot-day from its slot-hours. `constants` is that day's Core's (null: none), with the night refit overlaid where it stands;
+ *  `coreConstants` the Core fit's own (the disclosed night estimate; absent: `constants`). Pure. */
 export function buildSlotDay(
   slot: number,
   day: string,
   hours: readonly SlotHour[],
-  ctx: { core: string | null; g3: boolean; provedUnderCharge: boolean; constants: PlantConstants | null; capacityWh: number | null },
+  ctx: { core: string | null; g3: boolean; provedUnderCharge: boolean; constants: PlantConstants | null; capacityWh: number | null; coreConstants?: PlantConstants | null },
 ): SlotDay {
   let daylightHours = 0;
   let fieldDaylightHours = 0;
@@ -558,7 +737,10 @@ export function buildSlotDay(
   let truthDaylightWh = 0;
   let estDay = 0;
   let estNight = 0;
+  let estNightCore = 0;
+  let dEDay = 0;
   let estOk = ctx.constants != null && ctx.capacityWh != null;
+  const coreK = ctx.coreConstants ?? ctx.constants;
   let incomplete: SlotDay['incomplete'] = hours.length === 0 ? { startMs: siteDayStartMs(day), cause: 'no-hours' } : null;
   let nightMax: SlotDay['nightMax'] = null;
   let frozenHours = 0;
@@ -599,8 +781,13 @@ export function buildSlotDay(
     if (estOk) {
       const e = hourEstimateWh(h, ctx.constants as PlantConstants, ctx.capacityWh as number);
       if (e == null) estOk = false;
-      else if (h.sun) estDay += e;
-      else estNight += e;
+      else if (h.sun) {
+        estDay += e;
+        dEDay += (((h.pct1 as number) - (h.pct0 as number)) * (ctx.capacityWh as number)) / 100;
+      } else {
+        estNight += e;
+        estNightCore += hourEstimateWh(h, coreK as PlantConstants, ctx.capacityWh as number) as number;
+      }
     }
   }
   const complete = incomplete == null;
@@ -611,6 +798,8 @@ export function buildSlotDay(
     truthWh, truthDaylightWh,
     estDayWh: estOk && complete ? estDay : null,
     estNightWh: estOk && complete ? estNight : null,
+    dEDayWh: estOk && complete ? dEDay : null,
+    estNightCoreWh: estOk && complete ? estNightCore : null,
     nightMax, frozenHours, acChargeHours, unprovedAcChargeHours,
     fieldAllWh: fieldAll,
     overlap,
@@ -720,6 +909,10 @@ export interface UcTable {
   capacityKnown: (slot: number) => boolean;
   /** The threshold (UC_THRESHOLD; a test may pass another). */
   threshold?: number;
+  /** v1.211.0 — the night refit of each slot of the map of record as of E (assembleUcTable), and the %-scale guard's κ per slot
+   *  (0 where the night terms are the Core fit's). A table built without them (a fixture) reads the Core fit and κ = 0. */
+  nightFits?: ReadonlyMap<number, NightFit>;
+  scaleKappa?: (slot: number) => number;
 }
 
 /** Why a day did not count, for the count reason. */
@@ -745,7 +938,38 @@ export type UcReason =
   | { code: 'restart'; slot: number | null; day: string; kind: 'core-changed' | 'slot-set-changed' }
   | { code: 'too-few-field-days'; n: number; need: number; firstFieldDay: string | null; uncounted: Array<{ day: string } & UncountedCause> }
   | { code: 'stale'; newest: string; minNewest: string }
-  | { code: 'balance'; windowEnd: string; ratio: number; daylightRatio: number | null; nightResidualKwhPerNight: number; threshold: number };
+  | {
+    code: 'balance'; windowEnd: string; ratio: number; daylightRatio: number | null; nightResidualKwhPerNight: number; threshold: number;
+    /** v1.211.0 — the window without the %-scale guard; the field slots' night basis (the panel's own nights, the Core fit's, or
+     *  mixed), the slots on each, the span of the refit's nights over the slots on the panel's nights, and ŝ of each slot whose guard
+     *  is on (κ > 0), as computed (the words round it). Absent on a reason built before them (read as the Core fit's). */
+    ratioUnguarded?: number;
+    nightBasis?: NightBasis;
+    nightPanelSlots?: number[];
+    nightCoreSlots?: number[];
+    nightFrom?: string | null;
+    nightTo?: string | null;
+    scale?: Record<number, number | null>;
+  };
+
+/** The field slots' night terms: every one the panel's own nights, every one the Core fit's, or some of each. */
+export type NightBasis = 'panel-nights' | 'core-fit' | 'mixed';
+
+/** One field slot's night terms as disclosed (checks.nightConstants). */
+export interface NightConstantsDisclosure {
+  basis: NightFit['basis'];
+  nights: number;
+  firstNight: string | null;
+  lastNight: string | null;
+  gFitted: boolean;
+  why?: Extract<NightFit, { basis: 'core-fit' }>['why'];
+  /** The out-of-bounds fit (why 'bounds'), for the log. */
+  rejected?: { cn: number; gn: number; en: number };
+  /** ŝ and κ as computed, unrounded: every surface rounds once (the words and the log line to 3 decimals, the ledger to 4), so a
+   *  figure is never rounded from an already rounded one. */
+  scale: number | null;
+  kappa: number;
+}
 
 /** The check's figures, on every verdict. */
 export interface UcChecks {
@@ -756,6 +980,15 @@ export interface UcChecks {
   ratio: number | null;
   balanceDaylightRatio: number | null;
   nightResidualKwhPerNight: number | null;
+  /** v1.211.0 — the newest window without the %-scale guard, its daylight-only form with the guard (no night constant can lower
+   *  R below it), and its night residual under the Core fit's own night terms (disclosure; never a decision). The figures above
+   *  (ratio, max7, blindBandPct) are the guarded R; balanceDaylightRatio is unguarded (comparable with earlier rows). Absent on a
+   *  verdict built before them. */
+  ratioUnguarded?: number | null;
+  guardedDaylightRatio?: number | null;
+  nightResidualCoreFitKwhPerNight?: number | null;
+  /** v1.211.0 — each field slot's night terms: the basis, the refit's nights and span, ŝ and κ. */
+  nightConstants?: Record<number, NightConstantsDisclosure>;
   /** The largest of the last 7 windows. */
   max7: number | null;
   /** The disclosed blind band: a sustained over-read below this percent is not caught. */
@@ -839,31 +1072,56 @@ function windowEnding(table: UcTable, end: string, F: readonly number[], M: Read
   return w.length === UC_WINDOW_DAYS ? w.reverse() : null;
 }
 
-/** A window's balance on the slots `F`: R, its daylight-only form, and the night residual per night. */
-export function windowBalance(table: UcTable, days: readonly string[], F: readonly number[]): { ratio: number; daylightRatio: number | null; nightResidualKwhPerNight: number } {
+/** A window's balance on the slots `F`.
+ *
+ *    R = Σ_s Σ_d truth / Σ_s [ Σ_d (est_day − κ_s · max(0, ΔE_day)) + min(0, Σ_d est_night) ]
+ *
+ *  The nights (truth 0 by physics) may only LOWER the estimate; v1.211.0's %-SCALE GUARD reads each slot-day's daylight battery
+ *  energy at 1/ŝ (κ_s = max(0, 1 − 1/ŝ), table.scaleKappa; 0 where the night terms are the Core fit's) and can only raise R: each
+ *  guarded daylight estimate is at most the plain one, and a slot-day whose battery fell in daylight is not corrected. Returns R
+ *  (guarded), R without the guard, the daylight-only form plain and guarded (R ≥ the guarded ≥ the plain), and the night residual
+ *  per night on the window's night terms and on the Core fit's own. */
+export function windowBalance(table: UcTable, days: readonly string[], F: readonly number[]): {
+  ratio: number; ratioUnguarded: number; daylightRatio: number | null; guardedDaylightRatio: number | null;
+  nightResidualKwhPerNight: number; nightResidualCoreFitKwhPerNight: number;
+} {
   let truth = 0;
   let truthDay = 0;
   let estDay = 0;
+  let estDayGuarded = 0;
   let est = 0;
+  let estUnguarded = 0;
   let nightAll = 0;
+  let nightCore = 0;
   for (const s of F) {
+    const kappa = table.scaleKappa?.(s) ?? 0;
     let eDay = 0;
+    let eDayG = 0;
     let eNight = 0;
+    let eNightCore = 0;
     for (const d of days) {
       const x = table.days.get(d)?.slots.get(s) as SlotDay;
       truth += x.truthWh;
       truthDay += x.truthDaylightWh;
       eDay += x.estDayWh as number;
+      eDayG += (x.estDayWh as number) - kappa * Math.max(0, x.dEDayWh ?? 0);
       eNight += x.estNightWh as number;
+      eNightCore += x.estNightCoreWh ?? (x.estNightWh as number);
     }
     estDay += eDay;
+    estDayGuarded += eDayG;
     nightAll += eNight;
-    est += eDay + Math.min(0, eNight);
+    nightCore += eNightCore;
+    est += eDayG + Math.min(0, eNight);
+    estUnguarded += eDay + Math.min(0, eNight);
   }
   return {
     ratio: est > 0 ? truth / est : Infinity,
+    ratioUnguarded: estUnguarded > 0 ? truth / estUnguarded : Infinity,
     daylightRatio: estDay > 0 ? truthDay / estDay : null,
+    guardedDaylightRatio: estDayGuarded > 0 ? truthDay / estDayGuarded : null,
     nightResidualKwhPerNight: nightAll / days.length / 1000,
+    nightResidualCoreFitKwhPerNight: nightCore / days.length / 1000,
   };
 }
 
@@ -919,10 +1177,66 @@ export interface UcSources {
   threshold?: number;
 }
 
-/** The upper check's table from its sources, with each slot-day's G3. Pure (given pure callbacks). */
+/** The site days of the night refit as of E: [E − NIGHT_FIT_LAG_DAYS − NIGHT_FIT_WINDOW_DAYS, E − NIGHT_FIT_LAG_DAYS − 1]. */
+export function nightFitSpan(asOfDay: string): { from: string; to: string } {
+  return {
+    from: addDaysYmd(asOfDay, -(NIGHT_FIT_LAG_DAYS + NIGHT_FIT_WINDOW_DAYS)),
+    to: addDaysYmd(asOfDay, -(NIGHT_FIT_LAG_DAYS + 1)),
+  };
+}
+
+/**
+ * The upper check's table from its sources, with each slot-day's G3. Pure (given pure callbacks).
+ *
+ * v1.211.0 — first, per slot of the map of record as of E with a Core fit, THE NIGHT REFIT on the slot's usable nights of that Core
+ * in nightFitSpan(E) (only nights whose day map names E's Core), with the nights' scale; the table's constants are the Core fit with
+ * those night terms overlaid (withNightFit), for every slot-day and for the verdict and admission alike, and its scaleKappa is κ per
+ * slot. A slot-day's hours are read once (the refit's nights are reused by the day records). No new recorder read: the refit reads
+ * the table's own days.
+ */
 export function assembleUcTable(src: UcSources, asOfDay: string): { table: UcTable; g3: Map<string, boolean> } {
   const mapE = src.mapAsOf(asOfDay);
-  const fitOf = (slot: number, core: string): ConstantsFit | null => (mapE?.[slot] === core ? src.fitOf(slot, core) : null);
+  const hoursMemo = new Map<string, readonly SlotHour[]>();
+  const hoursOf = (slot: number, day: string, core: string | null): readonly SlotHour[] => {
+    const k = `${slot}|${day}|${core ?? '-'}`;
+    let h = hoursMemo.get(k);
+    if (h == null) hoursMemo.set(k, (h = src.hoursOf(slot, day, core)));
+    return h;
+  };
+  const coreFitOf = (slot: number, core: string): ConstantsFit | null => (mapE?.[slot] === core ? src.fitOf(slot, core) : null);
+  const nightFits = new Map<number, NightFit>();
+  if (mapE != null) {
+    const span = nightFitSpan(asOfDay);
+    for (const s of src.slots) {
+      const c = mapE[s];
+      if (c == null) continue;
+      const F = coreFitOf(s, c);
+      const cap = src.capacityOf(s);
+      if (F?.constants == null || cap == null) {
+        // No Core fit, or a Core fit on a slot whose capacity is unknown (the balance refuses that slot as 'no-capacity' first).
+        const why = F?.constants == null ? 'no-core-fit' : 'no-capacity';
+        nightFits.set(s, { basis: 'core-fit', why, scale: null, kappa: 0, nights: 0, chargeHours: 0, firstNight: null, lastNight: null });
+        continue;
+      }
+      const nights: NightDay[] = [];
+      for (const d of src.days) {
+        if (d < span.from || d > span.to) continue;
+        if (src.mapOfDay(d)?.[s] !== c) continue;
+        nights.push({ day: d, hours: hoursOf(s, d, c) });
+      }
+      nightFits.set(s, fitNightConstants(nights, F.constants, cap));
+    }
+  }
+  const overlaid = new Map<string, ConstantsFit | null>();
+  const fitOf = (slot: number, core: string): ConstantsFit | null => {
+    if (mapE?.[slot] !== core) return null;
+    const k = `${slot}|${core}`;
+    if (overlaid.has(k)) return overlaid.get(k) as ConstantsFit | null;
+    const f = coreFitOf(slot, core);
+    const o = f == null ? null : withNightFit(f, nightFits.get(slot));
+    overlaid.set(k, o);
+    return o;
+  };
   const days = new Map<string, UcDay>();
   const g3 = new Map<string, boolean>();
   for (const day of src.days) {
@@ -934,14 +1248,19 @@ export function assembleUcTable(src: UcSources, asOfDay: string): { table: UcTab
       const v = bridgeVerified(rows, src.panelSn, s, core, src.trusted(s)).g3;
       g3.set(`${s}|${day}`, v);
       const fit = core != null ? fitOf(s, core) : null;
-      slotDays.set(s, buildSlotDay(s, day, src.hoursOf(s, day, core), {
+      const coreFit = core != null ? coreFitOf(s, core) : null;
+      slotDays.set(s, buildSlotDay(s, day, hoursOf(s, day, core), {
         core, g3: v, provedUnderCharge: src.provedUnderCharge(s), constants: fit?.constants ?? null, capacityWh: src.capacityOf(s),
+        coreConstants: coreFit?.constants ?? null,
       }));
     }
     days.set(day, buildUcDay(day, map, slotDays, src.vendorOf(day)));
   }
   return {
-    table: { days, mapAsOf: src.mapAsOf, constantsOf: fitOf, capacityKnown: (s) => src.capacityOf(s) != null, threshold: src.threshold },
+    table: {
+      days, mapAsOf: src.mapAsOf, constantsOf: fitOf, capacityKnown: (s) => src.capacityOf(s) != null, threshold: src.threshold,
+      nightFits, scaleKappa: (s) => nightFits.get(s)?.kappa ?? 0,
+    },
     g3,
   };
 }
@@ -964,7 +1283,8 @@ export function upperCheck(table: UcTable, asOfDay: string): UcVerdict {
   const last = addDaysYmd(E, -1);
   const lo = addDaysYmd(E, -UC_LOOKBACK_DAYS);
   const checks: UcChecks = {
-    asOfDay: E, threshold: T, ratio: null, balanceDaylightRatio: null, nightResidualKwhPerNight: null, max7: null,
+    asOfDay: E, threshold: T, ratio: null, balanceDaylightRatio: null, nightResidualKwhPerNight: null,
+    ratioUnguarded: null, guardedDaylightRatio: null, nightResidualCoreFitKwhPerNight: null, nightConstants: {}, max7: null,
     blindBandPct: null, fieldDays: 0, newestFieldDay: null, fieldSlots: [], constants: {}, vendorDaysPresent: 0,
     vendorMaxDiffKwh: null, nightMaxW: null, frozenHours: 0,
   };
@@ -980,6 +1300,19 @@ export function upperCheck(table: UcTable, asOfDay: string): UcVerdict {
   const F = sources.filter((s) => s.source !== 'core').map((s) => s.slot);
   checks.fieldSlots = F;
   if (F.length === 0) return verdict('not-needed', null, sources);
+  // v1.211.0 — each field slot's night terms (disclosure; the decision reads them through the table's constants and κ).
+  const nightConstants: Record<number, NightConstantsDisclosure> = {};
+  for (const s of F) {
+    const nf = table.nightFits?.get(s);
+    if (nf == null) continue;
+    nightConstants[s] = {
+      basis: nf.basis, nights: nf.nights, firstNight: nf.firstNight, lastNight: nf.lastNight,
+      gFitted: nf.basis === 'panel-nights' ? nf.gFitted : false,
+      ...(nf.basis === 'core-fit' ? { why: nf.why, ...(nf.rejected ? { rejected: nf.rejected } : {}) } : {}),
+      scale: nf.scale, kappa: nf.kappa,
+    };
+  }
+  checks.nightConstants = nightConstants;
   // Figures over the lookback (disclosure; they decide nothing).
   for (let day = lo; day <= last; day = addDaysYmd(day, 1)) {
     const d = table.days.get(day);
@@ -1077,6 +1410,9 @@ export function upperCheck(table: UcTable, asOfDay: string): UcVerdict {
       checks.ratio = r4(b.ratio);
       checks.balanceDaylightRatio = b.daylightRatio == null ? null : r4(b.daylightRatio);
       checks.nightResidualKwhPerNight = Math.round(b.nightResidualKwhPerNight * 100) / 100;
+      checks.ratioUnguarded = r4(b.ratioUnguarded);
+      checks.guardedDaylightRatio = b.guardedDaylightRatio == null ? null : r4(b.guardedDaylightRatio);
+      checks.nightResidualCoreFitKwhPerNight = Math.round(b.nightResidualCoreFitKwhPerNight * 100) / 100;
       checks.blindBandPct = Math.round((T / b.ratio - 1) * 1000) / 10;
     }
     if (worst == null || b.ratio > worst.b.ratio) worst = { end, b };
@@ -1084,10 +1420,21 @@ export function upperCheck(table: UcTable, asOfDay: string): UcVerdict {
   if (worst == null) return verdict('refused', { code: 'too-few-field-days', n: fd.length, need: UC_WINDOW_DAYS, firstFieldDay: fd[0], uncounted: [] }, sources);
   checks.max7 = r4(worst.b.ratio);
   if (worst.b.ratio > T) {
+    const panelSlots = F.filter((s) => nightConstants[s]?.basis === 'panel-nights');
+    const coreSlots = F.filter((s) => nightConstants[s]?.basis !== 'panel-nights');
+    const firsts = panelSlots.map((s) => nightConstants[s].firstNight as string).sort();
+    const lasts = panelSlots.map((s) => nightConstants[s].lastNight as string).sort();
+    const scale: Record<number, number | null> = {};
+    for (const s of F) if ((nightConstants[s]?.kappa ?? 0) > 0) scale[s] = nightConstants[s].scale;
     return verdict('refused', {
       code: 'balance', windowEnd: worst.end, ratio: r4(worst.b.ratio),
       daylightRatio: worst.b.daylightRatio == null ? null : r4(worst.b.daylightRatio),
       nightResidualKwhPerNight: Math.round(worst.b.nightResidualKwhPerNight * 100) / 100, threshold: T,
+      ratioUnguarded: r4(worst.b.ratioUnguarded),
+      nightBasis: panelSlots.length === 0 ? 'core-fit' : coreSlots.length === 0 ? 'panel-nights' : 'mixed',
+      nightPanelSlots: panelSlots, nightCoreSlots: coreSlots,
+      nightFrom: firsts[0] ?? null, nightTo: lasts[lasts.length - 1] ?? null,
+      scale,
     }, sources);
   }
   return verdict('pass', null, sources);

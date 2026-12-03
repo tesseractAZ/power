@@ -54,6 +54,7 @@ split into parts, and their section numbers run on across the parts, except that
 - [15. Night-Charge TOU Arbitrage Advisor, part 2 — sections 8–8b: the write-readiness gate, supervised writes](15-2-night-charge-writes.md)
 - [15. Night-Charge TOU Arbitrage Advisor, part 3 — sections 6–7: the learning ledger, outcome scoring](15-3-night-charge-ledger-and-scoring.md)
 - [15. Night-Charge TOU Arbitrage Advisor, part 4 — sections 9–13: delivery surfaces, configuration, failure modes, the de-bias factors](15-4-night-charge-surfaces-and-de-bias.md)
+- [15. Night-Charge TOU Arbitrage Advisor, part 5 — section 5, continued: the panel-measured solar basis](15-5-night-charge-panel-solar-basis.md)
 - [Appendix A — Feature Inventory (evidence linkage)](A-feature-inventory.md)
 <!-- chapters:end -->
 
