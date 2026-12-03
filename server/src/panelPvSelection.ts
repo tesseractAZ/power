@@ -41,6 +41,7 @@
  * Slot keys ('<panelSn>#<n>') and serials are never printed: the words carry slot numbers and days only. PURE throughout.
  */
 import type { UcChecks, UcReason, UcVerdict, SlotSource, UncountedCause } from './panelPvBasis.js';
+import { NIGHT_FIT_CN_RANGE, NIGHT_FIT_EN_RANGE_W } from './panelPvBasis.js';
 import { addDaysYmd } from './siteTime.js';
 import type { NightActuationState } from './nightChargeActuator.js';
 
@@ -416,6 +417,79 @@ const kwh2 = (n: number): string => (Math.round(n * 100) / 100).toFixed(2);
 const r4s = (n: number): string => n.toFixed(4);
 /** A signed kWh figure with a true minus sign. */
 const signedKwh = (n: number): string => `${n < 0 ? '−' : n > 0 ? '+' : ''}${kwh2(Math.abs(n))}`;
+/** A nights' scale ŝ: three decimals, rounded once from the figure as computed (the verdict carries ŝ unrounded). */
+const s3 = (n: number): string => n.toFixed(3);
+
+/** v1.211.0 — the balance's night terms over the field slots, as a balance refusal carries them (UcReason 'balance') or as the
+ *  checks of a passing verdict give them (nightTermsOfChecks). */
+export interface NightTerms {
+  nightBasis?: 'panel-nights' | 'core-fit' | 'mixed';
+  nightPanelSlots?: number[];
+  nightCoreSlots?: number[];
+  nightFrom?: string | null;
+  nightTo?: string | null;
+  /** ŝ of each field slot whose scale guard is on (κ > 0). */
+  scale?: Record<number, number | null>;
+}
+
+/** The night terms of a verdict's field slots, from its checks (nightConstants). PURE. */
+export function nightTermsOfChecks(c: Pick<UcChecks, 'fieldSlots' | 'nightConstants'>): NightTerms {
+  const nc = c.nightConstants ?? {};
+  const F = c.fieldSlots ?? [];
+  const panel = F.filter((s) => nc[s]?.basis === 'panel-nights');
+  const core = F.filter((s) => nc[s]?.basis !== 'panel-nights');
+  const firsts = panel.map((s) => nc[s].firstNight as string).sort();
+  const lasts = panel.map((s) => nc[s].lastNight as string).sort();
+  const scale: Record<number, number | null> = {};
+  for (const s of F) if ((nc[s]?.kappa ?? 0) > 0) scale[s] = nc[s].scale;
+  return {
+    nightBasis: panel.length === 0 ? 'core-fit' : core.length === 0 ? 'panel-nights' : 'mixed',
+    nightPanelSlots: panel, nightCoreSlots: core, nightFrom: firsts[0] ?? null, nightTo: lasts[lasts.length - 1] ?? null, scale,
+  };
+}
+
+const slotsNamed = (slots: readonly number[], lang: Lang): string => (lang === 'es'
+  ? `${slots.length === 1 ? 'la ranura' : 'las ranuras'} ${slotList(slots, 'es')}`
+  : `slot${slots.length === 1 ? '' : 's'} ${slotList(slots)}`);
+
+/** "; the daylight battery energy read at the scale those nights show (slot 1 1.027, slot 2 1.045)", or '' with no guard on. */
+function scaleClauseText(t: NightTerms, lang: Lang): string {
+  const sc = t.scale ?? {};
+  const slots = Object.keys(sc).map(Number).filter((s) => typeof sc[s] === 'number').sort((a, b) => a - b);
+  if (slots.length === 0) return '';
+  const es = lang === 'es';
+  const parts = slots.map((s) => (es ? `ranura ${s} ${s3(sc[s] as number)}` : `slot ${s} ${s3(sc[s] as number)}`)).join(', ');
+  return es
+    ? `; la energía diurna de la batería leída a la escala que muestran esas noches (${parts})`
+    : `; the daylight battery energy read at the scale those nights show (${parts})`;
+}
+
+/** v1.211.0 — whether a refusal's words carry the scale clause: night terms refitted on the panel's own nights with a span, and a
+ *  slot whose guard is on. PURE. */
+function scaleClauseOn(t: NightTerms): boolean {
+  const sc = t.scale ?? {};
+  return (t.nightBasis ?? 'core-fit') !== 'core-fit' && t.nightFrom != null && t.nightTo != null && Object.values(sc).some((x) => typeof x === 'number');
+}
+
+/** v1.211.0 — what a balance refusal's night residual was measured against: the Core fit's ("the measured constants", as before),
+ *  the night constants refitted on the panel's own nights of a span, or each for its slots; with the scale guard's clause where a
+ *  slot's is on. A reason without the night basis (built before v1.211.0) reads the Core fit's. Slot numbers and days only. PURE. */
+export function nightBasisText(t: NightTerms, lang: Lang = 'en'): string {
+  const es = lang === 'es';
+  const basis = t.nightBasis ?? 'core-fit';
+  if (basis === 'core-fit' || t.nightFrom == null || t.nightTo == null) return es ? 'frente a las constantes medidas' : 'against the measured constants';
+  const clause = scaleClauseText(t, lang);
+  if (basis === 'panel-nights') {
+    return es
+      ? `frente a constantes nocturnas reajustadas sobre las propias noches del panel del ${t.nightFrom} al ${t.nightTo}${clause}`
+      : `against night constants refitted on the panel's own nights of ${t.nightFrom} to ${t.nightTo}${clause}`;
+  }
+  const panel = t.nightPanelSlots ?? [];
+  const core = t.nightCoreSlots ?? [];
+  return es
+    ? `frente a constantes nocturnas reajustadas sobre las propias noches del panel (del ${t.nightFrom} al ${t.nightTo}) para ${slotsNamed(panel, 'es')} y las constantes medidas para ${slotsNamed(core, 'es')}${clause}`
+    : `against night constants refitted on the panel's own nights (${t.nightFrom} to ${t.nightTo}) for ${slotsNamed(panel, 'en')} and the measured constants for ${slotsNamed(core, 'en')}${clause}`;
+}
 
 /** Why a day did not count, in words. PURE. */
 export function uncountedCauseText(c: { day: string } & UncountedCause, lang: Lang = 'en'): string {
@@ -519,9 +593,13 @@ export function pvBasisReasonText(r: PvBasisReason, lang: Lang = 'en'): string {
     case 'balance': {
       const day = r.daylightRatio != null
         ? (es ? `${r4s(r.daylightRatio)} solo en horas de sol; ` : `${r4s(r.daylightRatio)} on daylight hours alone; `) : '';
+      // v1.211.0 — a refusal the %-scale guard alone decides (the week at or below the line without it) says so, with that figure,
+      // after the scale clause it follows from.
+      const guardOnly = scaleClauseOn(r) && r.ratioUnguarded != null && r.ratioUnguarded <= r.threshold
+        ? (es ? `; ${r4s(r.ratioUnguarded)} con esa energía leída a la capacidad nominal` : `; ${r4s(r.ratioUnguarded)} with that energy read at the nameplate`) : '';
       return es
-        ? `el balance de energía de 7 días leyó ${r4s(r.ratio)} en la semana hasta el ${r.windowEnd}, por encima de ${f2(r.threshold)} (${day}sus noches cerraron en ${signedKwh(r.nightResidualKwhPerNight)} kWh por noche frente a las constantes medidas); las lecturas no vuelven a usarse antes de que pasen todas las semanas que terminan en 7 días completos posteriores`
-        : `the 7-day energy balance read ${r4s(r.ratio)} on the week to ${r.windowEnd}, above ${f2(r.threshold)} (${day}its nights closed at ${signedKwh(r.nightResidualKwhPerNight)} kWh a night against the measured constants); the readings are not used again before the weeks ending on 7 later whole days have all passed`;
+        ? `el balance de energía de 7 días leyó ${r4s(r.ratio)} en la semana hasta el ${r.windowEnd}, por encima de ${f2(r.threshold)} (${day}sus noches cerraron en ${signedKwh(r.nightResidualKwhPerNight)} kWh por noche ${nightBasisText(r, 'es')}${guardOnly}); las lecturas no vuelven a usarse antes de que pasen todas las semanas que terminan en 7 días completos posteriores`
+        : `the 7-day energy balance read ${r4s(r.ratio)} on the week to ${r.windowEnd}, above ${f2(r.threshold)} (${day}its nights closed at ${signedKwh(r.nightResidualKwhPerNight)} kWh a night ${nightBasisText(r, 'en')}${guardOnly}); the readings are not used again before the weeks ending on 7 later whole days have all passed`;
     }
     case 'not-needed': return es
       ? `el Core de cada ranura conectada informó su propia solar el ${r.day}, así que ninguna ranura toma las lecturas del panel`
@@ -604,12 +682,92 @@ export function panelPvBasisText(o: {
     : '';
   const bal = ratio != null
     ? (es
-      ? `, y el balance de energía de 7 días lee ${ratio} en la semana hasta el ${v.checks.newestFieldDay}: la solar del panel frente a lo que explican los flujos medidos de la propia planta en 7 días completos, con constantes medidas contra el propio medidor solar de cada Core (se rechaza por encima de ${T})`
-      : `, and the 7-day energy balance reads ${ratio} on the week to ${v.checks.newestFieldDay}: the panel's solar against what the plant's own metered flows account for over 7 whole days, on constants measured against each Core's own solar meter (refused above ${T})`)
+      ? `, y el balance de energía de 7 días lee ${ratio} en la semana hasta el ${v.checks.newestFieldDay}: la solar del panel frente a lo que explican los flujos medidos de la propia planta en 7 días completos, ${constantsPhrase(v.checks, 'es')} (se rechaza por encima de ${T})`
+      : `, and the 7-day energy balance reads ${ratio} on the week to ${v.checks.newestFieldDay}: the panel's solar against what the plant's own metered flows account for over 7 whole days, ${constantsPhrase(v.checks, 'en')} (refused above ${T})`)
     : '';
   return es
     ? ` SOLAR DE LAS LECTURAS DEL PANEL: ${slotsText}; la banda está calibrada en ${o.calScoredDays} días puntuados${mix}${bal}. La alarma de autonomía no lee estas lecturas: solo cuenta la solar de los Cores que informan la suya.`
     : ` SOLAR FROM THE PANEL'S READINGS: ${slotsText}; the band is calibrated on ${o.calScoredDays} scored days${mix}${bal}. The runway alarm does not read these readings: it counts only the solar of Cores that report their own.`;
+}
+
+/** v1.211.0 — the constants a passing balance was read on: the Core fit's ("on constants measured against each Core's own solar
+ *  meter", as before) when every field slot's night terms are the Core fit's; else daylight constants measured against each Core's
+ *  own solar meter and night constants refitted on the panel's own nights of a span (for the slots on them, when mixed), with the
+ *  scale guard's clause where a slot's is on. PURE. */
+function constantsPhrase(c: Pick<UcChecks, 'fieldSlots' | 'nightConstants'>, lang: Lang): string {
+  const es = lang === 'es';
+  const t = nightTermsOfChecks(c);
+  if (t.nightBasis === 'core-fit' || t.nightFrom == null || t.nightTo == null) {
+    return es ? 'con constantes medidas contra el propio medidor solar de cada Core' : "on constants measured against each Core's own solar meter";
+  }
+  const clause = scaleClauseText(t, lang);
+  const mixed = t.nightBasis === 'mixed'
+    ? (es
+      ? ` para ${slotsNamed(t.nightPanelSlots ?? [], 'es')} (las constantes nocturnas medidas para ${slotsNamed(t.nightCoreSlots ?? [], 'es')})`
+      : ` for ${slotsNamed(t.nightPanelSlots ?? [], 'en')} (the measured night constants for ${slotsNamed(t.nightCoreSlots ?? [], 'en')})`)
+    : '';
+  return es
+    ? `con constantes diurnas medidas contra el propio medidor solar de cada Core y constantes nocturnas reajustadas sobre las propias noches del panel del ${t.nightFrom} al ${t.nightTo}${mixed}${clause}`
+    : `on daylight constants measured against each Core's own solar meter and night constants refitted on the panel's own nights of ${t.nightFrom} to ${t.nightTo}${mixed}${clause}`;
+}
+
+/** v1.211.0 — the night ledger's columns of the balance's night terms over the field slots, in the form of pv_basis_slots:
+ *  pv_night_basis ('1:N,2:N,3:C': N the panel's own nights, C the Cores' fit) and pv_upper_scale ('1:1.0269,2:1.0450,3:-': ŝ to
+ *  4 decimals where the scale guard is on, '-' where it is off). Null with no field slot. PURE. */
+export function pvNightLedgerColumns(c: Pick<UcChecks, 'fieldSlots' | 'nightConstants'>): { pvNightBasis: string | null; pvUpperScale: string | null } {
+  const F = c.fieldSlots ?? [];
+  if (F.length === 0) return { pvNightBasis: null, pvUpperScale: null };
+  const nc = c.nightConstants ?? {};
+  return {
+    pvNightBasis: F.map((s) => `${s}:${nc[s]?.basis === 'panel-nights' ? 'N' : 'C'}`).join(','),
+    pvUpperScale: F.map((s) => `${s}:${(nc[s]?.kappa ?? 0) > 0 && nc[s].scale != null ? (nc[s].scale as number).toFixed(4) : '-'}`).join(','),
+  };
+}
+
+/** v1.211.0 — the log line's account of the balance's night terms (index.ts logPvBasisOnChange): the daylight-only ratio plain and at
+ *  the nights' scale, the night residual on the night basis with each slot's nights (a Core-fit slot names why: too few nights, a
+ *  singular fit, a fitted value out of bounds, no Core fit, or no capacity), the span, the residual on the Cores' fit, each slot's ŝ
+ *  to 3 decimals ("(off)" where the guard is off), and R without the guard. A Core-fit fallback raises R by the stale bias, so its cause is logged. Slot numbers only. PURE. */
+export function nightTermsLogText(c: UcChecks): string {
+  if (c.ratio == null || c.nightConstants == null) return '';
+  const F = c.fieldSlots ?? [];
+  const nc = c.nightConstants;
+  const t = nightTermsOfChecks(c);
+  const four = (n: number | null | undefined): string => (n == null ? '—' : n.toFixed(4));
+  const kwh = (n: number | null | undefined): string => (n == null ? '—' : signedKwh(n));
+  const why = (s: number): string => {
+    const x = nc[s];
+    if (x == null) return "the Cores' fit";
+    if (x.why === 'too-few-nights') return `the Cores' fit (too few nights: ${x.nights})`;
+    if (x.why === 'singular') return "the Cores' fit (a singular fit)";
+    if (x.why === 'no-core-fit') return "the Cores' fit (none)";
+    if (x.why === 'no-capacity') return "the Cores' fit (no capacity)";
+    const r = x.rejected;
+    if (x.why === 'bounds' && r != null) {
+      // c_n and e_n are always fitted; g only on enough charge hours (a held g is never what refused the fit), so it is named last.
+      const out = r.cn < NIGHT_FIT_CN_RANGE[0] || r.cn > NIGHT_FIT_CN_RANGE[1] ? `c_n ${r.cn.toFixed(2)}`
+        : r.en < NIGHT_FIT_EN_RANGE_W[0] || r.en > NIGHT_FIT_EN_RANGE_W[1] ? `e_n ${Math.round(r.en)} W` : `g ${r.gn.toFixed(3)}`;
+      return `the Cores' fit (bounds: ${out})`;
+    }
+    return `the Cores' fit (${x.why ?? 'fallback'})`;
+  };
+  const firstPanel = F.find((s) => nc[s]?.basis === 'panel-nights');
+  const per = F.map((s) => `slot ${s} ${nc[s]?.basis === 'panel-nights' ? `${nc[s].nights}${s === firstPanel ? ' nights' : ''}` : why(s)}`).join(', ');
+  const basisWords = t.nightBasis === 'panel-nights' ? "the panel's own nights" : t.nightBasis === 'mixed' ? "the panel's own nights and the Cores' fit" : "the Cores' fit";
+  const span = t.nightFrom != null && t.nightTo != null ? `, ${t.nightFrom}..${t.nightTo}` : '';
+  const scale = F.map((s) => {
+    const x = nc[s];
+    if (x?.scale == null) return `slot ${s} —`;
+    return `slot ${s} ${x.scale.toFixed(3)}${x.kappa > 0 ? '' : ' (off)'}`;
+  }).join(', ');
+  return `; daylight alone ${four(c.balanceDaylightRatio)} (${four(c.guardedDaylightRatio)} at the nights' scale), nights ${kwh(c.nightResidualKwhPerNight)} kWh a night on ${basisWords} (${per}${span}; ${kwh(c.nightResidualCoreFitKwhPerNight)} on the Cores' fit); scale ${scale}; ${four(c.ratioUnguarded)} without the scale guard`;
+}
+
+/** The change key's part for the night terms: the night basis and each field slot's κ rounded to 0.005 (a basis or guard change logs
+ *  once). PURE. */
+export function nightTermsLogKey(c: Pick<UcChecks, 'fieldSlots' | 'nightConstants'>): string {
+  const nc = c.nightConstants ?? {};
+  return (c.fieldSlots ?? []).map((s) => `${s}${nc[s]?.basis === 'panel-nights' ? 'N' : 'C'}${(Math.round((nc[s]?.kappa ?? 0) / 0.005) * 0.005).toFixed(3)}`).join(',');
 }
 
 /** The evening push's short basis sentence. PURE. */

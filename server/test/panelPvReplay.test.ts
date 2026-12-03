@@ -24,6 +24,12 @@
  * line accepts an over-read for as many nights or more, and on every accepted night only the cost fill is lower than the honest
  * night's. W1 also measures the line change itself: a night 1.04 refused (decided at 22:30) and the line accepts (decided at
  * 21:30) arms the same resilience write at either line but 11-02, which loses its 30.
+ *
+ * v1.211.0 — the balance's night terms are refitted on the panel's own nights of [E−42, E−15] with the %-scale guard (panelPvBasis.ts).
+ * On this record the honest windows read about 0.01 lower (the nights close nearer 0 than on the Core fit's own night terms), so the
+ * honest replay does not move (every night it accepted it still accepts) and a planted over-read is accepted for as many nights or
+ * more: V2's ×1.03 and ×1.05 from 10-20 one and two nights longer, W1's line change 13 nights where it was 24. Every night that moved
+ * is named in V2 and W1; no night changed its night basis (every evening refits on the panel's own nights).
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -48,10 +54,11 @@ import { priorArmSuperseded } from '../src/chargeCycle.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const INDEX = readFileSync(resolve(HERE, '../src/index.ts'), 'utf8');
-const DOC15_1 = readFileSync(resolve(HERE, '../../docs/reference/15-1-night-charge-planning.md'), 'utf8');
+// v1.211.0 — the panel-measured solar basis moved from chapter 15 part 1 to part 5 of its own (the part's size limit).
+const DOC15_5 = readFileSync(resolve(HERE, '../../docs/reference/15-5-night-charge-panel-solar-basis.md'), 'utf8');
 const DOC_PERF = readFileSync(resolve(HERE, '../../docs/PERFORMANCE.md'), 'utf8');
 /** What the balance does with a fault planted on the record from 10-20, as the chapter and the performance record state it (V2 measures it). */
-const V2_SENTENCE = 'the balance refuses ×1.10 and ×1.25 from the first evening, ×1.05 after 2 accepted nights (1 at the 1.04 line of v1.204.0 to v1.207.0) and ×1.03 after 4';
+const V2_SENTENCE = 'the balance refuses ×1.10 and ×1.25 from the first evening, ×1.05 after 4 accepted nights (2 at the 1.04 line of v1.204.0 to v1.207.0) and ×1.03 after 5 (4 at the 1.04 line)';
 interface ReplayNight {
   plan_date: string; nowMs: number; socAt21: number | null; socAt2130: number | null; l50: number; l90: number; islandedKw: number;
   hours: Array<[number, number | null, number | null]>;
@@ -392,7 +399,7 @@ test('★★★ F1 (e), the evening job on the record: Sunday 11-01 with Saturda
   }
 });
 
-test('★★★ V2: a fault the balance sees (planted on the record from 10-20, the panel\'s daily total scaled alike) — ×1.10 and ×1.25 are refused from the first evening, ×1.05 after 2 accepted nights (10-28, 10-29; 1 at the 1.04 line of v1.204.0–v1.207.0) and ×1.03 after 4 (10-28..10-31, at either line) — and every night it refuses is v1.203.0\'s own plan: the reserve write falls from 50 to 29–30% or none on every night but Friday 10-30, whose fill rises from 79.1 to the long-gap fill to 90; resilience 11-02 arms 30 where the panel plan armed nothing; the outage line never moves — and the reference chapter says so', () => {
+test('★★★ V2: a fault the balance sees (planted on the record from 10-20, the panel\'s daily total scaled alike) — ×1.10 and ×1.25 are refused from the first evening, ×1.05 after 4 accepted nights (10-28..10-31; 2 at the 1.04 line of v1.204.0–v1.207.0) and ×1.03 after 5 (10-28..11-01; 4 at the 1.04 line) — and every night it refuses is v1.203.0\'s own plan: the reserve write falls from 50 to 29–30% or none on every night but Friday 10-30, whose fill rises from 79.1 to the long-gap fill to 90; resilience 11-02 arms 30 where the panel plan armed nothing; the outage line never moves — and the reference chapter says so', () => {
   const fmt = (x: { write: number | null; fc: number | null }): string => `${x.write ?? '—'}/${x.fc == null ? '—' : r2(x.fc)}`;
   const REFUSED = {
     '10-29': '10-29 50/90->29/—', '10-30': '10-30 50/79.1->50/90', '10-31': '10-31 50/90->29/—', '11-01': '11-01 50/71.7->30/—',
@@ -403,23 +410,26 @@ test('★★★ V2: a fault the balance sees (planted on the record from 10-20, 
   // [the nights that differ, the nights that arm what v1.203.0 arms, the accepted nights] at the line (1.05) and at 1.04.
   type Want = { diff: string[]; asV1203: number; accepted: number };
   const want: Record<string, Want> = {
-    // ×1.03: accepted 10-28..10-31 (the fills of 10-28 and 10-30 a point lower; 10-29 and 10-31 stay on the 90 ceiling), refused from
-    // 11-01, where the week to 10-31 reads 1.0555.
-    'cost 1.03': { diff: costDiff(['10-28 50/80.4->50/79.4', '10-30 50/79.1->50/78.2'], '11-01'), asV1203: 17, accepted: 4 },
-    // ×1.05: 10-29 is accepted too (its week reads 1.0497: over 1.04, under 1.05) and arms the honest 50/90, so it leaves the diff.
-    'cost 1.05': { diff: costDiff(['10-28 50/80.4->50/78.7'], '10-30'), asV1203: 19, accepted: 2 },
+    // ×1.03: accepted 10-28..11-01 (the fills of 10-28, 10-30 and 11-01 a point or so lower; 10-29 and 10-31 stay on the 90 ceiling),
+    // refused from 11-02, where the week to 11-01 reads 1.0511 (v1.211.0; refused from 11-01 at 1.0555 before).
+    'cost 1.03': { diff: costDiff(['10-28 50/80.4->50/79.4', '10-30 50/79.1->50/78.2', '11-01 50/71.7->50/70.3'], '11-02'), asV1203: 16, accepted: 5 },
+    // ×1.05: accepted 10-28..10-31 (the week to 10-31 reads 1.0448: under 1.05; v1.211.0, 2 nights before), refused from 11-01.
+    'cost 1.05': { diff: costDiff(['10-28 50/80.4->50/78.7', '10-30 50/79.1->50/77.6'], '11-01'), asV1203: 17, accepted: 4 },
     'cost 1.1': { diff: costDiff(['10-28 50/80.4->30/—'], '10-29'), asV1203: 21, accepted: 0 },
     'cost 1.25': { diff: costDiff(['10-28 50/80.4->30/—'], '10-29'), asV1203: 21, accepted: 0 },
-    'resilience 1.03': { diff: ['11-02 —/—->30/—'], asV1203: 21, accepted: 4 },
-    'resilience 1.05': { diff: ['11-02 —/—->30/—'], asV1203: 21, accepted: 2 },
+    'resilience 1.03': { diff: ['11-02 —/—->30/—'], asV1203: 21, accepted: 5 },
+    'resilience 1.05': { diff: ['11-02 —/—->30/—'], asV1203: 21, accepted: 4 },
     'resilience 1.1': { diff: ['11-02 —/—->30/—'], asV1203: 21, accepted: 0 },
     'resilience 1.25': { diff: ['11-02 —/—->30/—'], asV1203: 21, accepted: 0 },
   };
-  /** The same at the 1.04 line (v1.204.0–v1.207.0), where it differs: ×1.05 was refused one night sooner. */
+  /** The same at the 1.04 line (v1.204.0–v1.207.0), where it differs: ×1.03 is refused one night sooner (the week to 10-31 reads
+   *  1.0445) and ×1.05 two (the week to 10-29 reads 1.0439). */
   const was: Record<string, Want> = {
     ...want,
-    'cost 1.05': { diff: costDiff(['10-28 50/80.4->50/78.7'], '10-29'), asV1203: 20, accepted: 1 },
-    'resilience 1.05': { diff: ['11-02 —/—->30/—'], asV1203: 21, accepted: 1 },
+    'cost 1.03': { diff: costDiff(['10-28 50/80.4->50/79.4', '10-30 50/79.1->50/78.2'], '11-01'), asV1203: 17, accepted: 4 },
+    'cost 1.05': { diff: costDiff(['10-28 50/80.4->50/78.7'], '10-30'), asV1203: 19, accepted: 2 },
+    'resilience 1.03': { diff: ['11-02 —/—->30/—'], asV1203: 21, accepted: 4 },
+    'resilience 1.05': { diff: ['11-02 —/—->30/—'], asV1203: 21, accepted: 2 },
   };
   for (const obj of ['cost', 'resilience'] as const) {
     const honest = obj === 'cost' ? COST : NIGHTS.map((n) => replay(n, obj, 1));
@@ -444,11 +454,12 @@ test('★★★ V2: a fault the balance sees (planted on the record from 10-20, 
   // The honest record reads the same at either line: no window of it is above 1.04.
   assert.deepEqual(NIGHTS.map((n) => replay(n, 'cost', 1, { ro: { threshold: 1.04 } })).map((o) => [o.sel.use, fmt(o.b.arm)]), COST.map((o) => [o.sel.use, fmt(o.b.arm)]));
   // The reference chapter states it so (the band alone, and the balance seeing it).
-  assert.ok(DOC15_1.includes("On the planning band alone (the balance's verdict held), a reading ×1.05, ×1.10 or ×1.25 leaves every reserve write and every line as it is and only lowers the cost fill."));
-  assert.ok(DOC15_1.includes(`Planted on the record itself from 10-20 (the panel's daily total scaled alike), ${V2_SENTENCE}, and each night it refuses is v1.203.0's plan`));
-  assert.ok(DOC15_1.includes('the reserve write falls from 50 to 29–30% or none on every night but Friday 10-30, whose fill rises from 79.1 to the long-gap fill to 90'));
-  assert.ok(!DOC15_1.includes('leaves every reserve write and every line as it is and only lowers the cost fill. On the resilience'));
-  for (const d of [DOC15_1, DOC_PERF]) assert.ok(!d.includes('the balance refuses it after 0–1 accepted nights'), 'the 1.04 figure is not stated as current');
+  assert.ok(DOC15_5.includes("On the planning band alone (the balance's verdict held), a reading ×1.05, ×1.10 or ×1.25 leaves every reserve write and every line as it is and only lowers the cost fill."));
+  assert.ok(DOC15_5.includes(`Planted on the record itself from 10-20 (the panel's daily total scaled alike), ${V2_SENTENCE}, and each night it refuses is v1.203.0's plan`));
+  assert.ok(DOC15_5.includes('the reserve write falls from 50 to 29–30% or none on every night but Friday 10-30, whose fill rises from 79.1 to the long-gap fill to 90'));
+  assert.ok(!DOC15_5.includes('leaves every reserve write and every line as it is and only lowers the cost fill. On the resilience'));
+  for (const d of [DOC15_5, DOC_PERF]) assert.ok(!d.includes('the balance refuses it after 0–1 accepted nights'), 'the 1.04 figure is not stated as current');
+  for (const d of [DOC15_5, DOC_PERF]) assert.ok(!d.includes('×1.05 after 2 accepted nights (1 at the 1.04 line'), 'the v1.207.1–v1.210.3 figure is not stated as current');
 });
 
 test('★★★ W2: the band\'s provenance, on the record (cost) — a ±5% band moves each panel night\'s fill by up to about 2 points but the two on the 90 ceiling (10-29, and the superseded 10-31), which do not move; the reserve writes and the line do not move from ×0.95 through ×1.4; at ×1.5 three writes fall (11-01 and 11-02 to 49, 11-04 to none) and the line still does not move — and the chapter and the performance record say so', () => {
@@ -471,13 +482,13 @@ test('★★★ W2: the band\'s provenance, on the record (cost) — a ±5% band
   assert.deepEqual(writesMoved(o15), ['11-01 50->49', '11-02 50->49', '11-04 50->—'], '×1.5: three writes fall');
   assert.deepEqual(linesMoved(o15), [], '×1.5: the line does not move');
   const clause = 'a ±5% band moves each fill by up to about 2 points, except the fills on the 90 ceiling (10-29, and the superseded 10-31), which do not move, and the panel-night sums about 9–11 kWh; the reserve writes (50) and the line do not move with the band from ×0.95 through ×1.4';
-  assert.ok(DOC15_1.includes(`${clause} on the record, and at ×1.5 three writes fall (11-01 and 11-02 to 49, 11-04 to none) while the line still does not move.`));
+  assert.ok(DOC15_5.includes(`${clause} on the record, and at ×1.5 three writes fall (11-01 and 11-02 to 49, 11-04 to none) while the line still does not move.`));
   assert.ok(DOC_PERF.includes(clause));
   assert.ok(DOC_PERF.includes('and at ×1.5 three writes fall (11-01 and 11-02 to 49, 11-04 to none) while the line still does not move.'));
-  for (const d of [DOC15_1, DOC_PERF]) assert.ok(!d.includes('a ±5% band moves each fill about 2 points'), 'the unscoped clause is gone');
+  for (const d of [DOC15_5, DOC_PERF]) assert.ok(!d.includes('a ±5% band moves each fill about 2 points'), 'the unscoped clause is gone');
 });
 
-test('★★★ W1: a fault planted from another recorded evening, every start 10-27..11-03 measured here at the line and at 1.04 — ×1.03 is refused from none of them before the replay ends (11-05): accepted on up to 9 nights, each fill 0.8–1.4 points under the honest night\'s; ×1.05, ×1.10 and ×1.25 on up to 7, 4 and 2 nights before the balance refuses them or the replay ends (6, 3 and 2 at the 1.04 line; ×1.03 then up to 7, refused after 4 from the first two starts); every accepted write 50 and the line unmoved — and the chapter and the performance record say so', () => {
+test('★★★ W1: a fault planted from another recorded evening, every start 10-27..11-03 measured here at the line and at 1.04 — ×1.03 is refused from none of them before the replay ends (11-05): accepted on up to 9 nights, each fill 0.8–1.4 points under the honest night\'s; ×1.05, ×1.10 and ×1.25 on up to 7, 4 and 2 nights before the balance refuses them or the replay ends (6, 4 and 2 at the 1.04 line; ×1.03 there up to 8, refused after 6 from 10-27); every accepted write 50 and the line unmoved — and the chapter and the performance record say so', () => {
   const fmt = (x: { write: number | null; fc: number | null }): string => `${x.write ?? '—'}/${x.fc == null ? '—' : Math.round(x.fc * 10) / 10}`;
   const starts = ['2026-10-27', '2026-10-28', '2026-10-29', '2026-10-30', '2026-10-31', '2026-11-01', '2026-11-02', '2026-11-03'];
   /** Per start: the accepted nights after it (with their arm), and whether a refusal followed inside the replay. */
@@ -498,13 +509,16 @@ test('★★★ W1: a fault planted from another recorded evening, every start 1
   });
   // [scale, accepted nights per start at the line (1.05), the same at 1.04, the start that runs longest and its nights, and the
   //  least and most points an accepted fill falls under the honest night's (the fills held at the 90 ceiling apart)]
+  // v1.211.0 (the night terms on the panel's own nights): before, at the line ×1.03 [9, 8, 7, 6, 5, 4, 3, 2], ×1.05 [4, 4, 7, 6, 5, 4,
+  // 3, 2] (longest from 10-29), ×1.10 [4, 3, 3, 4, 3, 3, 2, 2], ×1.25 [1, 1, 2, 1, 0, 2, 1, 1] (largest drop 11.2); at 1.04 ×1.03
+  // [4, 4, 7, …], ×1.05 [4, 3, 3, 6, …], ×1.10 [2, 3, 2, 2, 1, 2, 2, 2], ×1.25 the same as now.
   const want: Array<[number, number[], number[], string, string[], [number, number]]> = [
-    [1.03, [9, 8, 7, 6, 5, 4, 3, 2], [4, 4, 7, 6, 5, 4, 3, 2], '2026-10-27',
+    [1.03, [9, 8, 7, 6, 5, 4, 3, 2], [6, 8, 7, 6, 5, 4, 3, 2], '2026-10-27',
       ['10-28 50/79.4', '10-29 50/90', '10-30 50/78.2', '10-31 50/90', '11-01 50/70.3', '11-02 50/70.3', '11-03 50/74.5', '11-04 50/66.4', '11-05 50/80.7'], [0.8, 1.4]],
-    [1.05, [4, 4, 7, 6, 5, 4, 3, 2], [4, 3, 3, 6, 5, 4, 3, 2], '2026-10-29',
-      ['10-30 50/77.6', '10-31 50/90', '11-01 50/69.4', '11-02 50/69.4', '11-03 50/73.7', '11-04 50/65.5', '11-05 50/80.1'], [1.4, 2.3]],
-    [1.10, [4, 3, 3, 4, 3, 3, 2, 2], [2, 3, 2, 2, 1, 2, 2, 2], '2026-10-27', ['10-28 50/77', '10-29 50/90', '10-30 50/76.2', '10-31 50/90'], [2.9, 4.6]],
-    [1.25, [1, 1, 2, 1, 0, 2, 1, 1], [1, 1, 2, 1, 0, 1, 1, 0], '2026-10-29', ['10-30 50/71.8', '10-31 50/90'], [1.9, 11.2]],
+    [1.05, [5, 7, 7, 6, 5, 4, 3, 2], [4, 4, 6, 6, 5, 4, 3, 2], '2026-10-28',
+      ['10-29 50/90', '10-30 50/77.6', '10-31 50/90', '11-01 50/69.4', '11-02 50/69.4', '11-03 50/73.7', '11-04 50/65.5'], [1.4, 2.3]],
+    [1.10, [4, 3, 4, 4, 3, 3, 2, 2], [4, 3, 3, 4, 3, 3, 2, 2], '2026-10-27', ['10-28 50/77', '10-29 50/90', '10-30 50/76.2', '10-31 50/90'], [2.9, 4.6]],
+    [1.25, [1, 1, 2, 2, 1, 2, 1, 1], [1, 1, 2, 1, 0, 1, 1, 0], '2026-10-29', ['10-30 50/71.8', '10-31 50/90'], [1.9, 11.5]],
   ];
   /** v1.207.0 pinned these two starts night by night (its longest at 1.04); each reads the same at either line. */
   const pinned: Record<number, [string, string[]]> = {
@@ -546,15 +560,15 @@ test('★★★ W1: a fault planted from another recorded evening, every start 1
     if (scale === 1.03) assert.deepEqual(got.map((g) => g.refused), starts.map(() => false));
   }
   assert.deepEqual(longest, [9, 7, 4, 2]);
-  // Over the 32 cases the line newly accepts 24 nights. In cost mode each arms 50 with a cost fill; 1.04 armed 29–30 or nothing
-  // on 23 of them and, on one Friday, the long-gap fill to 90 (a higher fill than the accepted night's).
-  assert.equal(newly.length, 24);
-  assert.deepEqual(newly.filter((x) => !/ (29|30|—)\/—->50\/[\d.]+$/.test(x)), ['×1.1 from 10-27: 10-30 50/90->50/76.2']);
-  // On the resilience objective five of the 24 lose the reserve write, all of them 11-02; the other 19 arm the same write.
-  assert.deepEqual(lostWrite, ['×1.03 from 10-27: 11-02 30->—', '×1.03 from 10-28: 11-02 30->—', '×1.05 from 10-29: 11-02 30->—', '×1.1 from 10-30: 11-02 30->—', '×1.1 from 10-31: 11-02 30->—']);
+  // Over the 32 cases the line newly accepts 13 nights (24 before v1.211.0). In cost mode each arms 50 with a cost fill; 1.04 armed
+  // 29–30 or nothing on every one of them.
+  assert.equal(newly.length, 13);
+  assert.deepEqual(newly.filter((x) => !/ (29|30|—)\/—->50\/[\d.]+$/.test(x)), []);
+  // On the resilience objective two of the 13 lose the reserve write, both 11-02; the other 11 arm the same write.
+  assert.deepEqual(lostWrite, ['×1.05 from 10-28: 11-02 30->—', '×1.1 from 10-29: 11-02 30->—']);
   const sentence = 'it was accepted on up to 7, 4 and 2 nights (×1.05, ×1.10, ×1.25) before the balance refused it or the replay ended (11-05), and ×1.03 on every night to the replay\'s end from every start (up to 9); every accepted write was 50 and the line never moved.';
-  assert.ok(DOC15_1.includes(`Planted from another recorded evening (each of 10-27..11-03), ${sentence}`));
+  assert.ok(DOC15_5.includes(`Planted from another recorded evening (each of 10-27..11-03), ${sentence}`));
   assert.ok(DOC_PERF.includes(`Planted from another recorded evening (each of 10-27 → 11-03), ${sentence}`));
   assert.ok(DOC_PERF.includes(`planted on the record itself from 10-20 (the panel's daily total scaled alike), ${V2_SENTENCE}`));
-  for (const d of [DOC15_1, DOC_PERF]) assert.ok(!d.includes('accepted on up to 6, 3 and 2 nights'), 'the 1.04 figure is not stated as current');
+  for (const d of [DOC15_5, DOC_PERF]) assert.ok(!d.includes('accepted on up to 6, 3 and 2 nights'), 'the 1.04 figure is not stated as current');
 });
