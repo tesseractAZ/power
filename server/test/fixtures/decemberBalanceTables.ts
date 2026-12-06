@@ -1,8 +1,10 @@
 /**
  * v1.212.0 — THE DECEMBER BALANCE TABLES (decemberBalanceTables.json): the upper check's table (panelPvBasis.UcTable) of the
- * reference plant for the evenings 2026-12-03 and 2026-12-04, as the add-on's own code assembled it from the recorder
- * (analytics/panelBasisInputs.ts → assembleUcTable), kept at DAY level: the table as its type requires. It holds what
- * windowBalance, upperCheck and admittedSlotDays read:
+ * reference plant as of 2026-12-03, 2026-12-04 and 2026-12-05, as the add-on's own code assembled it from the recorder
+ * (analytics/panelBasisInputs.ts → assembleUcTable), kept at DAY level: the table as its type requires. The first two are of a
+ * record that ends at 21:16 on 12-03: as of 12-04 its newest whole day is still 12-02 (the week of 12-03 again, on the later
+ * evening's night terms). The third (DECEMBER_REFUSED_EVENING) is of a later record, its newest whole day 12-04: the evening on
+ * which v1.211.0 refused the readings at 1.0515. It holds what windowBalance, upperCheck and admittedSlotDays read:
  *
  *  - per evening, the site days E−44..E−1 with, per slot-day, the sums the balance reads (the resolved solar and its daylight part,
  *    the daylight and night estimates, the daylight battery energy of the %-scale guard, the night estimate on the Core fit's own
@@ -20,7 +22,7 @@
  * address, coordinate, network address or network name in it. The loader rebuilds a UcTable from it; the fields of a slot-day the
  * three functions never read (hours, g3, the AC-charge hour counts, the slot's own field sum) are filled with neutral values.
  *
- * The record's hourly fixture (panelPvRecord.json) ends on 2026-11-06 and is not extended: these two tables are the December
+ * The record's hourly fixture (panelPvRecord.json) ends on 2026-11-06 and is not extended: these three tables are the December
  * evidence, exported from the same recorder by a script kept outside the repository, which checked that upperCheck and
  * admittedSlotDays return on the reloaded tables exactly what they returned on the tables they were exported from.
  */
@@ -55,7 +57,9 @@ export const DECEMBER_TEXT = readFileSync(FILE, 'utf8');
 const DATA = JSON.parse(DECEMBER_TEXT) as DecemberFile;
 
 export const DECEMBER_EVENINGS = ['2026-12-03', '2026-12-04'] as const;
-export type DecemberEvening = typeof DECEMBER_EVENINGS[number];
+/** The evening v1.211.0 refused (the week to 2026-12-04 read 1.0515): a table of its own, from a later record than the two above. */
+export const DECEMBER_REFUSED_EVENING = '2026-12-05' as const;
+export type DecemberEvening = typeof DECEMBER_EVENINGS[number] | typeof DECEMBER_REFUSED_EVENING;
 
 /** The table of one evening, rebuilt (fresh maps on every call: a test may edit its copy). */
 export function decemberTable(E: DecemberEvening): UcTable {

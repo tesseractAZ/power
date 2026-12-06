@@ -13,8 +13,8 @@
  *   3. upperCheck and admittedSlotDays judge by the same rule, and the verdict is refused exactly when a judged week is;
  *      the DECISIVE week (the one a refusal names) is the one furthest over its own line;
  *   4. the recorded plant to 2026-11-07 with the allowance at 0 reads the figures pinned for v1.211.0;
- *   5–11. the December evenings (fixtures/decemberBalanceTables.ts: the reference plant's balance tables for the evenings 2026-12-03
- *      and 2026-12-04, at day level, Cores as aliases): the pins, the honest weeks that must pass, and — named LIMIT in their
+ *   5–11. the December evenings (fixtures/decemberBalanceTables.ts: the reference plant's balance tables as of 2026-12-03 and
+ *      2026-12-04, and of 2026-12-05, the evening v1.211.0 refused; at day level, Cores as aliases): the pins, the honest weeks that must pass, and — named LIMIT in their
  *      titles — what the allowance lets through: tests 7, 8 and 9 pin what the balance does NOT see, so that a change to it is seen;
  *   12. the words (the refusal, the plan's sentence, the push, the card's label), English and Spanish, and that each reads exactly
  *      as before while the week is not a low-solar one;
@@ -41,7 +41,7 @@ import {
 } from '../src/panelPvSelection.js';
 import { addDaysYmd } from '../src/siteTime.js';
 import * as web from '../../web/src/cards/nightChargeText.js';
-import { DECEMBER_EVENINGS, DECEMBER_TEXT, decemberTable } from './fixtures/decemberBalanceTables.js';
+import { DECEMBER_EVENINGS, DECEMBER_REFUSED_EVENING, DECEMBER_TEXT, decemberTable } from './fixtures/decemberBalanceTables.js';
 import { EVENINGS, recordSources, type RecordOptions } from './fixtures/panelPvRecordFixtures.js';
 
 const D = (md: string): string => `2026-${md}`;
@@ -466,7 +466,7 @@ test('★★★ v1.212.0 the record with the allowance at 0 reads the figures of
 test('the December fixture carries slot numbers and aliases only, and its loader hands out a fresh table on every call', () => {
   assert.ok(!/[A-Z0-9]{16}/.test(DECEMBER_TEXT), 'no serial-length token');
   const file = JSON.parse(DECEMBER_TEXT) as { _about: string; evenings: Record<string, { maps: Array<[string, string, Record<string, string>]>; constants: Record<string, { core: string }>; days: Array<[string, Record<string, string> | null, ...unknown[]]> }> };
-  assert.deepEqual(Object.keys(file.evenings), [...DECEMBER_EVENINGS]);
+  assert.deepEqual(Object.keys(file.evenings), [...DECEMBER_EVENINGS, DECEMBER_REFUSED_EVENING]);
   assert.match(file._about, /Cores are aliases \(C1\.\.C3\); the panel is not named\./);
   const cores = new Set<string>();
   for (const f of Object.values(file.evenings)) {
@@ -479,7 +479,7 @@ test('the December fixture carries slot numbers and aliases only, and its loader
   }
   assert.deepEqual([...cores].sort(), ['C1', 'C2', 'C3']);
   // 44 site days an evening (E−44..E−1), every one with the three slots.
-  for (const E of DECEMBER_EVENINGS) {
+  for (const E of [...DECEMBER_EVENINGS, DECEMBER_REFUSED_EVENING]) {
     const t = decemberTable(E);
     assert.deepEqual([t.days.size, [...t.days.keys()].sort()[0], [...t.days.keys()].sort().at(-1)], [44, addDaysYmd(E, -44), addDaysYmd(E, -1)]);
     for (const d of t.days.values()) assert.deepEqual([...d.slots.keys()].sort(), [1, 2, 3]);
@@ -512,6 +512,29 @@ test('★★★ v1.212.0 a low-solar pin: the evening 2026-12-03 reads R 1.0413 
     // On the honest record the admission is the same under both rules.
     assert.deepEqual([admCounts(admittedSlotDays(T, E)), admCounts(admittedSlotDays(off(T), E))], [[admitted, admitted, admitted], [admitted, admitted, admitted]]);
   }
+});
+
+test('★★★ v1.212.0 the evening v1.211.0 refused: on 2026-12-05 the week to 12-04 reads 1.0515 — refused on the 1.05 line (the allowance at 0), as the plant refused it, with 66 slot-days left admitted — and passes on its own line of 1.0809: 8.423 kWh over an estimate of 163.607 kWh, 13.23 allowed, 87 admitted', () => {
+  const E = DECEMBER_REFUSED_EVENING;
+  const T = decemberTable(E);
+  const v = upperCheck(T, E);
+  const c = v.checks;
+  assert.deepEqual([v.state, c.ratio, c.line, c.lowSolar, c.allowedKwh, c.excessKwh, c.estimateKwh, c.max7, c.max7OverLine, c.blindBandPct, c.threshold, c.newestFieldDay],
+    ['pass', 1.0515, 1.0809, true, 13.23, 8.423, 163.607, 1.0515, 0.9728, 2.8, 1.05, '2026-12-04']);
+  // The seven weeks judged that evening, oldest first, each on its own line.
+  assert.deepEqual(judged(T, E).map((j) => `${j.end.slice(5)} ${j.b.ratio.toFixed(4)} ${j.b.line.toFixed(4)} ${(j.b.estWh / 1000).toFixed(1)}`), [
+    '11-28 1.0077 1.0606 218.2', '11-29 1.0220 1.0624 212.1', '11-30 1.0250 1.0636 208.0', '12-01 1.0266 1.0660 200.5',
+    '12-02 1.0382 1.0734 180.3', '12-03 1.0374 1.0754 175.5', '12-04 1.0515 1.0809 163.6',
+  ]);
+  // The rule of v1.211.0 (the allowance at 0): the same week is refused, with the figures the plant served that evening.
+  const v0 = upperCheck(off(T), E);
+  const r = v0.reason as unknown as Record<string, unknown>;
+  assert.deepEqual([v0.state, r.code, r.windowEnd, r.ratio, r.threshold, r.line, r.lowSolar, r.daylightRatio, r.nightResidualKwhPerNight, r.ratioUnguarded, r.excessKwh, r.allowedKwh, r.estimateKwh],
+    ['refused', 'balance', '2026-12-04', 1.0515, 1.05, 1.05, false, 1.0358, -0.08, 1.044, 8.423, 8.18, 163.607]);
+  // The least kWh to spare over the judged weeks: 4.81 under the allowance; with it at 0 the newest week is 0.24 kWh over its line.
+  assert.deepEqual([headroom(T, E), headroom(off(T), E)], [4.81, -0.24]);
+  // The admission: every slot-day stays admitted under the allowance; the refusal took the newest week's days out.
+  assert.deepEqual([admCounts(admittedSlotDays(T, E)), admCounts(admittedSlotDays(off(T), E))], [[29, 29, 29], [22, 22, 22]]);
 });
 
 test('★★★ v1.212.0 honest low-solar weeks pass: the week judged on 12-03 with 2 more days like 12-02 or like 11-13 in it (every choice of days: 1.52 and 2.62 kWh to spare; the 1.05 line refused all 30), and without its grid-charge nights (3.51 kWh; with 2 more days like 12-02, 1.32)', () => {
