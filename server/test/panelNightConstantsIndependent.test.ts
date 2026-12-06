@@ -942,8 +942,11 @@ test('★★★ R5 the planned session rebuild is gone: no module, scheduler, wr
     const t = src(rel);
     assert.ok(!/planned (daily )?(session )?rebuild|PlannedRebuild|plannedSessionRebuild|renewed once a day/i.test(t), `${rel} still claims the planned rebuild`);
   }
-  const top = src('ecoflow_panel/CHANGELOG.md').split('\n## ')[0];
-  assert.ok(top.startsWith('## 1.211.0'));
-  assert.ok(top.includes('The planned daily rebuild is removed'));
-  assert.ok(src('ecoflow_panel/config.yaml').includes('version: "1.211.0"'));
+  // v1.212.0 — the 1.211.0 entry is no longer the newest one: it is found by its heading (in the changelog, or in the archive once
+  // it is rolled there), and the add-on's version is 1.211.0 or later.
+  const entry = `\n${src('ecoflow_panel/CHANGELOG.md')}\n${src('ecoflow_panel/CHANGELOG-ARCHIVE.md')}`.split('\n## ').find((e) => e.startsWith('1.211.0\n'));
+  assert.ok(entry != null, 'the 1.211.0 entry');
+  assert.ok(entry.includes('The planned daily rebuild is removed'));
+  const version = /^version: "(\d+)\.(\d+)\.(\d+)"$/m.exec(src('ecoflow_panel/config.yaml'));
+  assert.ok(version != null && (Number(version[1]) > 1 || (Number(version[1]) === 1 && Number(version[2]) >= 211)), 'the release that removed it, or a later one');
 });

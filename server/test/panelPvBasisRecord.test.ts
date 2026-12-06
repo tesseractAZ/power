@@ -291,9 +291,14 @@ test('★★★ the hysteresis: a ×1.10 week (10-27..10-29) is refused from 11-
   }
   const { adm } = run('2026-11-07', o);
   for (const days of adm.values()) for (const d of ['2026-10-23', '2026-10-25', '2026-10-26', '2026-10-27', '2026-10-28', '2026-10-29', '2026-10-31', '2026-11-01']) assert.ok(!days.has(d), d);
-  // 5 a slot (10-20..10-22, 11-04, 11-05); 4 at 1.04, where the window ending 10-29, re-judged as of 11-07 (1.0439), fails and keeps
-  // 10-22 out with it.
-  assert.deepEqual(admCounts(adm), [5, 5, 5]);
+  // v1.212.0: 7 a slot (10-20..10-22, 11-02..11-05); 5 before. The window ending 11-03 (10-27..11-03), re-judged as of 11-07, reads
+  // 1.0517 on 254.34 kWh of estimate: a low-solar week, whose line is 1.0520, so it passes and no longer keeps 11-02 and 11-03 out
+  // (the 1.05 line alone refused it). The faulted days stay out with the windows ending 10-31 and 11-01 (1.0647, 1.0744).
+  // 4 at 1.04, where the window ending 10-29, re-judged as of 11-07 (1.0439), fails and keeps 10-22 out with it, and the windows
+  // ending 11-02 and 11-03 fail as before (a test threshold reads the percent line alone).
+  assert.deepEqual(admCounts(adm), [7, 7, 7]);
+  for (const days of adm.values()) assert.deepEqual([...days].sort(), ['2026-10-20', '2026-10-21', '2026-10-22', '2026-11-02', '2026-11-03', '2026-11-04', '2026-11-05']);
+  assert.deepEqual(admCounts(run('2026-11-07', { ...o, floorWhPerSlotDay: 0 }).adm), [5, 5, 5], 'with the allowance at 0: the admission of v1.211.0');
   assert.deepEqual(admCounts(run('2026-11-07', { ...o, threshold: 1.04 }).adm), [4, 4, 4]);
 });
 
@@ -318,14 +323,19 @@ test('★★★ planted step faults on the field (the vendor scaled with them, s
   // on the panel's own nights the honest windows read about 0.01 lower on this record (the Core fit's night terms closed the nights
   // at −1.65 kWh a night on 11-01, the refit −0.95), so each step is refused the same evening or later than before; the figures before
   // are in the v1.210.3 tree.
+  // v1.212.0: the weeks judged on the evenings 11-02..11-07 hold 251.7 to 259.2 kWh of estimate, under the 264.6 kWh at which 5 %
+  // equals the allowance, so their lines are 1.0510 to 1.0526 and a window that reads between 1.05 and its own line passes: eight
+  // starts are refused one evening later and one (×1.25 on slot 2 from 11-03) not by 11-07. Before, at the 1.05 line alone:
+  // ×1.05 all 11-02, 11-05, 11-06, 11-06, 11-06, —, —, —; ×1.10 all 11-01, 11-01, 11-03, 11-04, 11-04, 11-05, 11-05, 11-06;
+  // ×1.25 slots 1 and 3 from 11-01 on 11-05; ×1.25 slot 2 from 11-03 on 11-07. The 1.04 column reads the percent line alone.
   const table: Array<[string, number, number[] | undefined, Array<string | null>, Array<string | null>]> = [
     ['×1.03 all', 1.03, undefined, [null, null, null, null, null, null, null, null], ['11-03', null, null, null, null, null, null, null]],
-    ['×1.05 all', 1.05, undefined, ['11-02', '11-05', '11-06', '11-06', '11-06', null, null, null], ['11-01', '11-02', '11-05', '11-06', '11-06', '11-06', '11-06', null]],
-    ['×1.10 all', 1.10, undefined, ['11-01', '11-01', '11-03', '11-04', '11-04', '11-05', '11-05', '11-06'], ['11-01', '11-01', '11-02', '11-04', '11-04', '11-05', '11-05', '11-06']],
+    ['×1.05 all', 1.05, undefined, ['11-02', '11-06', '11-06', '11-07', '11-07', null, null, null], ['11-01', '11-02', '11-05', '11-06', '11-06', '11-06', '11-06', null]],
+    ['×1.10 all', 1.10, undefined, ['11-01', '11-01', '11-04', '11-05', '11-05', '11-05', '11-05', '11-06'], ['11-01', '11-01', '11-02', '11-04', '11-04', '11-05', '11-05', '11-06']],
     ['×1.25 all', 1.25, undefined, ['10-29', '10-30', '11-01', '11-02', '11-02', '11-04', '11-04', '11-05'], ['10-29', '10-30', '11-01', '11-01', '11-01', '11-03', '11-04', '11-04']],
-    ['×1.25 slot 1', 1.25, [1], ['11-01', '11-02', '11-04', '11-05', '11-05', '11-05', '11-06', '11-06'], ['11-01', '11-01', '11-02', '11-04', '11-04', '11-05', '11-05', '11-06']],
-    ['×1.25 slot 2', 1.25, [2], ['11-01', '11-02', '11-05', '11-05', '11-05', '11-06', '11-06', '11-07'], ['11-01', '11-01', '11-02', '11-05', '11-05', '11-05', '11-05', '11-06']],
-    ['×1.25 slot 3', 1.25, [3], ['11-01', '11-02', '11-04', '11-05', '11-05', '11-05', '11-06', '11-06'], ['11-01', '11-01', '11-02', '11-04', '11-04', '11-05', '11-05', '11-06']],
+    ['×1.25 slot 1', 1.25, [1], ['11-01', '11-02', '11-04', '11-05', '11-05', '11-06', '11-06', '11-06'], ['11-01', '11-01', '11-02', '11-04', '11-04', '11-05', '11-05', '11-06']],
+    ['×1.25 slot 2', 1.25, [2], ['11-01', '11-02', '11-05', '11-05', '11-05', '11-06', '11-06', null], ['11-01', '11-01', '11-02', '11-05', '11-05', '11-05', '11-05', '11-06']],
+    ['×1.25 slot 3', 1.25, [3], ['11-01', '11-02', '11-04', '11-05', '11-05', '11-06', '11-06', '11-06'], ['11-01', '11-01', '11-02', '11-04', '11-04', '11-05', '11-05', '11-06']],
     ['×1.10 slot 1', 1.10, [1], [null, null, null, null, null, null, null, null], ['11-02', '11-05', '11-06', null, null, null, null, null]],
     ['×1.10 slot 2', 1.10, [2], [null, null, null, null, null, null, null, null], ['11-02', '11-07', '11-07', null, null, null, null, null]],
     ['×1.10 slot 3', 1.10, [3], [null, null, null, null, null, null, null, null], ['11-02', '11-06', '11-06', null, null, null, null, null]],
@@ -349,18 +359,23 @@ test('★★★ planted step faults on the field (the vendor scaled with them, s
     return [Math.min(...n), Math.max(...n)];
   };
   // v1.211.0: [4, 7], [2, 4], [0, 2] at the line and [4, 4], [3, 6], [1, 3], [0, 2] at 1.04 before.
-  assert.deepEqual([range('×1.05 all'), range('×1.10 all'), range('×1.25 all')], [[5, 7], [2, 4], [1, 2]]);
+  // v1.212.0: [5, 7], [2, 4], [1, 2] at the line before (×1.05 and ×1.10 each pass one evening longer in the low-solar weeks).
+  assert.deepEqual([range('×1.05 all'), range('×1.10 all'), range('×1.25 all')], [[5, 8], [2, 5], [1, 2]]);
   assert.deepEqual([range('×1.03 all', got104), range('×1.05 all', got104), range('×1.10 all', got104), range('×1.25 all', got104)], [[6, 6], [3, 6], [2, 4], [0, 2]]);
   assert.deepEqual([1, 2, 3].map((s) => range(`×1.25 slot ${s}`)), [[2, 5], [3, 6], [2, 5]], '×1.25 on one slot ([2, 5] on each before)');
   assert.deepEqual([1, 2, 3].map((s) => range(`×1.25 slot ${s}`, got104)), [[2, 4], [2, 5], [2, 4]]);
   // ★ ×1.03 from these starts is under the line on every evening to 11-07; the record ends there, so "never" is not measured.
   assert.deepEqual(got.get('×1.03 all')!.accepted, [11, 10, 9, 8, 7, 6, 5, 4]);
-  // Sustained from the first field day (10-20) the same ×1.03 IS refused, from 11-02 (11-01 at 1.04): the two weeks to 10-31 and
+  // Sustained from the first field day (10-20) the same ×1.03 IS refused, from 11-03 (11-01 at 1.04): the two weeks to 10-31 and
   // 11-01 read 1.0445 and 1.0511 with every day faulted (1.0141 and 1.0205 honest). ×1.05 from 10-20 is refused from 11-01 (10-30).
   // v1.211.0: ×1.03 refused from 11-01 at either line (1.0555, 1.0593), ×1.05 from 10-30 (10-29) before.
+  // v1.212.0: ×1.03 from 11-02 before. The week judged on 11-02 reads 1.0511 on a low-solar week whose line is 1.0520, so that
+  // evening passes; on 11-03 the same week, re-judged, reads 1.0526 against 1.0521 and is refused (the newest week reads 1.0206).
   const sustained = (scale: number, threshold?: number) => EVENINGS.filter((e) => e >= '2026-10-28')
     .map((E) => run(E, { fault: { scale, fromDay: '2026-10-20' }, threshold }).v).map((v) => `${v.asOfDay.slice(5)} ${v.ok ? 'P' : 'R'} ${v.checks.ratio}`);
-  assert.deepEqual(sustained(1.03).slice(0, 6), ['10-28 P 1.0083', '10-29 P 1.019', '10-30 P 1.024', '10-31 P 1.0249', '11-01 P 1.0445', '11-02 R 1.0511'], '×1.03 from 10-20 at the line');
+  assert.deepEqual(sustained(1.03).slice(0, 7), ['10-28 P 1.0083', '10-29 P 1.019', '10-30 P 1.024', '10-31 P 1.0249', '11-01 P 1.0445', '11-02 P 1.0511', '11-03 R 1.0206'], '×1.03 from 10-20 at the line');
+  assert.equal(run('2026-11-02', { fault: { scale: 1.03, fromDay: '2026-10-20' } }).v.checks.line, 1.052, 'the line of the week judged on 11-02');
+  assert.equal(run('2026-11-02', { fault: { scale: 1.03, fromDay: '2026-10-20' }, floorWhPerSlotDay: 0 }).v.ok, false, 'with the allowance at 0 that evening is refused, as in v1.211.0');
   assert.deepEqual(sustained(1.03, 1.04).slice(0, 6), ['10-28 P 1.0083', '10-29 P 1.019', '10-30 P 1.024', '10-31 P 1.0249', '11-01 R 1.0445', '11-02 R 1.0511'], '×1.03 from 10-20 at 1.04');
   assert.deepEqual(sustained(1.05).slice(0, 4), ['10-28 P 1.0278', '10-29 P 1.0388', '10-30 P 1.0439', '10-31 P 1.0448']);
   assert.deepEqual(sustained(1.05).slice(4, 5), ['11-01 R 1.0648']);
@@ -379,6 +394,8 @@ test('★★ M3: a planted ×1.10 refusal carries figures only — the balance, 
     code: 'balance', windowEnd: '2026-10-31', ratio: 1.0503, daylightRatio: 1.0207, nightResidualKwhPerNight: -0.95, threshold: 1.05,
     ratioUnguarded: 1.0436, nightBasis: 'panel-nights', nightPanelSlots: [1, 2, 3], nightCoreSlots: [], nightFrom: '2026-09-20', nightTo: '2026-10-17',
     scale: {},
+    // v1.212.0 — the week's line and its energy figures. 293.858 kWh of estimate is above 264.6, so the line is 1.05 as before.
+    line: 1.05, lowSolar: false, excessKwh: 14.786, allowedKwh: 14.693, estimateKwh: 293.858, lineUnguarded: 1.05,
   });
   // v1.211.0 — without the guard this week reads 1.0436, under the line: the words say the guard alone put it above.
   assert.match(pvBasisReasonText(v.reason as PvBasisReason), /\(slot 1 1\.010, slot 2 1\.012, slot 3 1\.009\); 1\.0436 with that energy read at the nameplate\); the readings/);
@@ -389,12 +406,17 @@ test('★★ M3: a planted ×1.10 refusal carries figures only — the balance, 
   assert.equal(honest.nightResidualKwhPerNight, -0.95, 'on the panel\'s own nights (−1.65 before v1.211.0)');
   assert.equal(honest.nightResidualCoreFitKwhPerNight, -1.65, 'on the Core fit\'s own night terms, disclosed');
   assert.equal(honest.ratioUnguarded, 1.0076);
-  assert.equal(honest.blindBandPct, 3.5, 'a sustained over-read below 1.05/R − 1 is not caught: disclosed (2.5 before v1.211.0)');
-  // ★ The blind band moves with the line: about one point wider on every evening of the record (1.9–6.2% at 1.04, 2.9–7.3% at 1.05;
-  // 1.1–5.2% and 2.1–6.3% before v1.211.0).
+  assert.equal(honest.blindBandPct, 3.5, 'a sustained over-read below line/R − 1 is not caught: disclosed (2.5 before v1.211.0)');
+  // ★ The blind band moves with the line: about one point wider on every evening of the record (1.9–6.2% at 1.04, 3.1–7.3% at the
+  // line; 1.1–5.2% and 2.1–6.3% before v1.211.0).
+  // v1.212.0: the band is line ÷ R − 1. On the six evenings 11-02..11-07 the week is a low-solar one (251.7 to 259.2 kWh of
+  // estimate, lines 1.0510 to 1.0526), so the band is 0.1 to 0.3 points wider there: 2.9, 6, 5.1, 4.8, 4.2, 4.1 before (2.9–7.3%
+  // over the record). The five evenings to 11-01 and every figure at 1.04 are the same.
   assert.equal(run('2026-11-01', { threshold: 1.04 }).v.checks.blindBandPct, 2.6, 'at 1.04');
   const bands = (threshold?: number): number[] => EVENINGS.filter((e) => e >= '2026-10-28').map((E) => run(E, { threshold }).v.checks.blindBandPct as number);
-  assert.deepEqual(bands(), [7.3, 6.1, 5.6, 5.5, 3.5, 2.9, 6, 5.1, 4.8, 4.2, 4.1]);
+  assert.deepEqual(bands(), [7.3, 6.1, 5.6, 5.5, 3.5, 3.1, 6.1, 5.2, 5.1, 4.5, 4.3]);
+  assert.deepEqual(EVENINGS.filter((e) => e >= '2026-10-28' && run(e).v.checks.lowSolar === true).map((E) => E.slice(5)), ['11-02', '11-03', '11-04', '11-05', '11-06', '11-07'], 'the low-solar evenings of the record');
+  assert.deepEqual(EVENINGS.filter((e) => e >= '2026-10-28').map((E) => run(E, { floorWhPerSlotDay: 0 }).v.checks.blindBandPct), [7.3, 6.1, 5.6, 5.5, 3.5, 2.9, 6, 5.1, 4.8, 4.2, 4.1], 'with the allowance at 0: the bands of v1.211.0');
   assert.deepEqual(bands(1.04), [6.2, 5.1, 4.6, 4.5, 2.6, 1.9, 5, 4.1, 3.8, 3.2, 3.1]);
 });
 

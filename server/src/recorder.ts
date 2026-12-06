@@ -803,6 +803,11 @@ export interface NightLedgerRow {
    *  - pv_night_basis: each field slot's night terms ('1:N,2:N,3:C': N refitted on the panel's own nights, C the Cores' fit);
    *  - pv_upper_unguarded_ratio: the window's ratio without the %-scale guard;
    *  - pv_upper_scale: each field slot's nights' scale ŝ ('1:1.0269,2:1.0450,3:-': '-' where the guard is off).
+   *  ★★★ v1.212.0 — beside pv_upper_ratio, NULL where it is (and on every row written before v1.212.0):
+   *  - pv_upper_line: the line the newest week's balance was refused above (max(1.05, 1 + allowance ÷ estimate); above 1.05 in a
+   *    low-solar week);
+   *  - pv_upper_estimate_kwh: that week's estimate, kWh. With pv_upper_ratio R: the week's excess is (R − 1) × estimate and what
+   *    the line allowed is (line − 1) × estimate.
    *  READINESS: a row on 'panel' or 'mixed' (or captured on a panel actual, actual_pv_basis) is kept apart from the actuated pool,
    *  the under-buy rate, the sizing bias and the PV statistics (nightChargeGate panelApart); its strikes still count. */
   pv_basis: string | null;
@@ -814,6 +819,8 @@ export interface NightLedgerRow {
   pv_night_basis: string | null;
   pv_upper_unguarded_ratio: number | null;
   pv_upper_scale: string | null;
+  pv_upper_line: number | null;
+  pv_upper_estimate_kwh: number | null;
   /** ★★★ v1.204.0 — the per-slot sources actual_pv_kwh was integrated from on a 'panel' / 'mixed' row ('1:P,2:P,3:C': P the panel's
    *  own reading src{n}_pv_w, C the slot's Core's pv_total), written at capture; NULL on every other row (the Cores' sum). */
   actual_pv_basis: string | null;
@@ -1244,6 +1251,8 @@ const NIGHT_LEDGER_COLUMNS: readonly (keyof NightLedgerRow)[] = [
   'pv_basis', 'pv_basis_slots', 'pv_basis_refused_by', 'pv_upper_ratio', 'actual_pv_basis',
   // v1.211.0 — the balance's figures beside pv_upper_ratio.
   'pv_upper_daylight_ratio', 'pv_upper_night_kwh', 'pv_night_basis', 'pv_upper_unguarded_ratio', 'pv_upper_scale',
+  // v1.212.0 — the line of the week's balance and the week's estimate.
+  'pv_upper_line', 'pv_upper_estimate_kwh',
   // v1.200.0 — the outage line above the reserve envelope: carried (its ask) or disclosed.
   'cushion_line_force_charge_pct', 'cushion_envelope_shortfall',
   // v1.189.0 — the charge cycle (NightLedgerRow.window_kind).
@@ -1536,6 +1545,8 @@ export function createRecorder(
     'pv_basis TEXT', 'pv_basis_slots TEXT', 'pv_basis_refused_by TEXT', 'pv_upper_ratio REAL', 'actual_pv_basis TEXT',
     // v1.211.0 — see NightLedgerRow.pv_upper_ratio.
     'pv_upper_daylight_ratio REAL', 'pv_upper_night_kwh REAL', 'pv_night_basis TEXT', 'pv_upper_unguarded_ratio REAL', 'pv_upper_scale TEXT',
+    // v1.212.0 — see NightLedgerRow.pv_upper_line.
+    'pv_upper_line REAL', 'pv_upper_estimate_kwh REAL',
     // v1.200.0 — see NightLedgerRow.cushion_line_force_charge_pct.
     'cushion_line_force_charge_pct REAL', 'cushion_envelope_shortfall INTEGER',
     // v1.189.0 — the charge cycle, from the list the allowlist reads (CHARGE_CYCLE_LEDGER_SCHEMA).

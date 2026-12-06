@@ -115,6 +115,23 @@ const H = 3_600_000;
  *  honest week to 2026-11-30 reads 1.0290 (1.0590 on the Core fit's night terms). The figures at 1.04 above are
  *  those of the Core fit's night terms. */
 export const UC_THRESHOLD = 1.05;
+/** v1.212.0 — THE LOW-SOLAR ALLOWANCE. A window is refused when its solar runs above its estimate by more than
+ *  max((UC_THRESHOLD − 1) × estimate, UC_FLOOR_WH_PER_SLOT_DAY × field slot-days of the window): the percent line, floored in Wh.
+ *  630 Wh a field slot-day = 13.23 kWh over 3 slots × 7 days: 5 % of the lowest weekly estimate of the Core-era record (265.476 kWh
+ *  over 21 slot-days, the week to 2026-09-30; 632 Wh a slot-day, rounded down), i.e. the narrowest the 5 % line ever was, in kWh,
+ *  over the weeks it was measured on. At or above 12.6 kWh of estimate a slot-day the line is UC_THRESHOLD exactly, as before.
+ *  ★ WHAT IT MOVES ON THE KEPT RECORD (panelPvBasisRecord.test.ts; the figures of the v1.211.0 paragraph above are the percent
+ *  line's): the weeks judged on the evenings 11-02..11-07 hold 251.7–259.2 kWh of estimate, so their lines are 1.0510–1.0526; the
+ *  blind band (line ÷ R − 1) reads 3.1–7.3 % over the record's evenings, and a ×1.03 step on every slot from 10-20 is refused from
+ *  the evening of 11-03 (the week read 1.0511 on 11-02, under its line of 1.0520). What it gives up at low solar: chapter 15 part 5
+ *  of the reference and panelPvLowSolarAllowance.test.ts (the tests titled LIMIT). */
+export const UC_FLOOR_WH_PER_SLOT_DAY = 630;
+/** The allowance a table is judged with: the constant, unless a test passes a SMALLER one. The seam can only narrow the allowance:
+ *  a value above the constant reads as the constant; one that is not finite or is below 0 reads as 0 (the percent line alone). */
+function ucFloorWhPerSlotDay(v: number | undefined | null): number {
+  if (v == null) return UC_FLOOR_WH_PER_SLOT_DAY;
+  return Number.isFinite(v) && v > 0 ? Math.min(v, UC_FLOOR_WH_PER_SLOT_DAY) : 0;
+}
 /** Field days in one balance window. */
 export const UC_WINDOW_DAYS = 7;
 /** A window's days lie within this many site days of its end (inclusive span e−13..e). */
@@ -909,6 +926,8 @@ export interface UcTable {
   capacityKnown: (slot: number) => boolean;
   /** The threshold (UC_THRESHOLD; a test may pass another). */
   threshold?: number;
+  /** v1.212.0 — the low-solar allowance, Wh a field slot-day (UC_FLOOR_WH_PER_SLOT_DAY; a test may pass a smaller one, 0 = the percent line alone). */
+  floorWhPerSlotDay?: number;
   /** v1.211.0 — the night refit of each slot of the map of record as of E (assembleUcTable), and the %-scale guard's κ per slot
    *  (0 where the night terms are the Core fit's). A table built without them (a fixture) reads the Core fit and κ = 0. */
   nightFits?: ReadonlyMap<number, NightFit>;
@@ -940,6 +959,16 @@ export type UcReason =
   | { code: 'stale'; newest: string; minNewest: string }
   | {
     code: 'balance'; windowEnd: string; ratio: number; daylightRatio: number | null; nightResidualKwhPerNight: number; threshold: number;
+    /** v1.212.0 — the refused window's line, whether the low-solar allowance sets it, and its excess, allowance and estimate (kWh).
+     *  Absent on a reason built before them (read as the threshold). */
+    line?: number;
+    lowSolar?: boolean;
+    excessKwh?: number;
+    allowedKwh?: number;
+    estimateKwh?: number;
+    /** The line of the refused window without the %-scale guard (the refusal text: "the guard alone decides" reads the unguarded
+     *  ratio against it). Absent on a reason built before it (read as the threshold). */
+    lineUnguarded?: number;
     /** v1.211.0 — the window without the %-scale guard; the field slots' night basis (the panel's own nights, the Core fit's, or
      *  mixed), the slots on each, the span of the refit's nights over the slots on the panel's nights, and ŝ of each slot whose guard
      *  is on (κ > 0), as computed (the words round it). Absent on a reason built before them (read as the Core fit's). */
@@ -991,6 +1020,15 @@ export interface UcChecks {
   nightConstants?: Record<number, NightConstantsDisclosure>;
   /** The largest of the last 7 windows. */
   max7: number | null;
+  /** v1.212.0 — the newest window's line (max(threshold, 1 + allowance floor ÷ estimate); the ratio is refused above it), whether the
+   *  floor sets it (a low-solar week), the window's solar minus its estimate and what the line allows (kWh), its estimate (kWh), and
+   *  the largest ratio ÷ line of the last 7 windows (refused above 1). Absent on a verdict built before them. */
+  line?: number | null;
+  lowSolar?: boolean | null;
+  excessKwh?: number | null;
+  allowedKwh?: number | null;
+  estimateKwh?: number | null;
+  max7OverLine?: number | null;
   /** The disclosed blind band: a sustained over-read below this percent is not caught. */
   blindBandPct: number | null;
   fieldDays: number;
@@ -1084,6 +1122,12 @@ function windowEnding(table: UcTable, end: string, F: readonly number[], M: Read
 export function windowBalance(table: UcTable, days: readonly string[], F: readonly number[]): {
   ratio: number; ratioUnguarded: number; daylightRatio: number | null; guardedDaylightRatio: number | null;
   nightResidualKwhPerNight: number; nightResidualCoreFitKwhPerNight: number;
+  /** v1.212.0 — the window's solar and estimate (Wh), its allowance floor (Wh), its line max(T, 1 + floor ÷ estimate) and the
+   *  refusal: the estimate at or below 0, or R above the line (a ratio that is not a number reads as ∞: refused; where the line
+   *  reads ∞, solar − estimate above max((T − 1) × estimate, floor), the same rule in energy). */
+  truthWh: number; estWh: number; floorWh: number; line: number; refused: boolean;
+  /** The line of the same window without the %-scale guard (its estimate is the unguarded one). */
+  lineUnguarded: number;
 } {
   let truth = 0;
   let truthDay = 0;
@@ -1115,8 +1159,24 @@ export function windowBalance(table: UcTable, days: readonly string[], F: readon
     est += eDayG + Math.min(0, eNight);
     estUnguarded += eDay + Math.min(0, eNight);
   }
+  const T = table.threshold ?? UC_THRESHOLD;
+  const floorWh = ucFloorWhPerSlotDay(table.floorWhPerSlotDay) * F.length * days.length;
+  const line = est > 0 && floorWh > 0 ? Math.max(T, 1 + floorWh / est) : T;
+  // A ratio that is not a number (a window whose solar is not one) reads as ∞, as an estimate at or below 0 does: it can never pass.
+  const q = est > 0 ? truth / est : Infinity;
+  const ratio = Number.isNaN(q) ? Infinity : q;
+  // The refusal is "the estimate at or below 0, or R above the line", written so that nothing that is not a number can pass
+  // (!(R <= line), not R > line: the two differ on a line that is not a number, which only a test threshold gives).
+  // Where the line reads ∞ both sides of that comparison can (an estimate so close above 0 that 1 + floor ÷ estimate overflows:
+  // under 7.4e-305 Wh for a 3-slot week), and R <= line would pass any solar: there the same rule is read in energy, solar −
+  // estimate against max((T − 1) × estimate, floor). No sum of recorded Wh lands on such an estimate. On a finite line the ratio's
+  // reading stands alone (the two readings part only within rounding of the line), and the first clause decides nothing the
+  // second does not: an estimate at or below 0 reads R = ∞. The first clause decides under a test threshold of ∞.
+  const overInEnergy = line === Infinity && !(truth - est <= Math.max((T - 1) * est, floorWh));
   return {
-    ratio: est > 0 ? truth / est : Infinity,
+    truthWh: truth, estWh: est, floorWh, line, refused: !(est > 0) || !(ratio <= line) || overInEnergy,
+    lineUnguarded: estUnguarded > 0 && floorWh > 0 ? Math.max(T, 1 + floorWh / estUnguarded) : T,
+    ratio,
     ratioUnguarded: estUnguarded > 0 ? truth / estUnguarded : Infinity,
     daylightRatio: estDay > 0 ? truthDay / estDay : null,
     guardedDaylightRatio: estDayGuarded > 0 ? truthDay / estDayGuarded : null,
@@ -1175,6 +1235,8 @@ export interface UcSources {
   fitOf: (slot: number, core: string) => ConstantsFit | null;
   vendorOf: (day: string) => number | null;
   threshold?: number;
+  /** v1.212.0 — the low-solar allowance of the table (a test may pass a smaller one; 0 = the percent line alone). */
+  floorWhPerSlotDay?: number;
 }
 
 /** The site days of the night refit as of E: [E − NIGHT_FIT_LAG_DAYS − NIGHT_FIT_WINDOW_DAYS, E − NIGHT_FIT_LAG_DAYS − 1]. */
@@ -1259,6 +1321,7 @@ export function assembleUcTable(src: UcSources, asOfDay: string): { table: UcTab
   return {
     table: {
       days, mapAsOf: src.mapAsOf, constantsOf: fitOf, capacityKnown: (s) => src.capacityOf(s) != null, threshold: src.threshold,
+      floorWhPerSlotDay: src.floorWhPerSlotDay,
       nightFits, scaleKappa: (s) => nightFits.get(s)?.kappa ?? 0,
     },
     g3,
@@ -1285,6 +1348,7 @@ export function upperCheck(table: UcTable, asOfDay: string): UcVerdict {
   const checks: UcChecks = {
     asOfDay: E, threshold: T, ratio: null, balanceDaylightRatio: null, nightResidualKwhPerNight: null,
     ratioUnguarded: null, guardedDaylightRatio: null, nightResidualCoreFitKwhPerNight: null, nightConstants: {}, max7: null,
+    line: null, lowSolar: null, excessKwh: null, allowedKwh: null, estimateKwh: null, max7OverLine: null,
     blindBandPct: null, fieldDays: 0, newestFieldDay: null, fieldSlots: [], constants: {}, vendorDaysPresent: 0,
     vendorMaxDiffKwh: null, nightMaxW: null, frozenHours: 0,
   };
@@ -1402,6 +1466,17 @@ export function upperCheck(table: UcTable, asOfDay: string): UcVerdict {
   if (newest < minNewest) return verdict('refused', { code: 'stale', newest, minNewest }, sources);
   const ends = fd.slice(-UC_HYSTERESIS_WINDOWS);
   let worst: { end: string; b: ReturnType<typeof windowBalance> } | null = null;
+  let largest: number | null = null;
+  // v1.212.0 — the decisive window: a refused window before any that is not (so the verdict is refused exactly when any judged
+  // window is), and among windows alike the one furthest over its own line (ratio ÷ line; an estimate at or below 0 is over any
+  // line). Two windows on one line compare by their ratios alone, exactly as before.
+  // On finite lines a refused window is always further over its line than one that passes, so "a refused window first" and the
+  // estimate test of `over` decide nothing there. They decide where ratio ÷ line is not a number (∞ ÷ ∞: a window on an estimate so
+  // close above 0 that its line overflows, or an estimate at or below 0 under a test threshold of ∞): no comparison with it holds.
+  const over = (b: ReturnType<typeof windowBalance>): number => (b.estWh > 0 ? b.ratio / b.line : Infinity);
+  const further = (a: ReturnType<typeof windowBalance>, b: ReturnType<typeof windowBalance>): boolean =>
+    (a.refused !== b.refused ? a.refused : a.line === b.line ? a.ratio > b.ratio : over(a) > over(b));
+  const k3 = (wh: number): number => Math.round(wh) / 1000;
   for (const end of ends) {
     const w = windowEnding(table, end, F, M);
     if (w == null) continue;
@@ -1413,13 +1488,20 @@ export function upperCheck(table: UcTable, asOfDay: string): UcVerdict {
       checks.ratioUnguarded = r4(b.ratioUnguarded);
       checks.guardedDaylightRatio = b.guardedDaylightRatio == null ? null : r4(b.guardedDaylightRatio);
       checks.nightResidualCoreFitKwhPerNight = Math.round(b.nightResidualCoreFitKwhPerNight * 100) / 100;
-      checks.blindBandPct = Math.round((T / b.ratio - 1) * 1000) / 10;
+      checks.blindBandPct = Math.round((b.line / b.ratio - 1) * 1000) / 10;
+      checks.line = r4(b.line);
+      checks.lowSolar = b.line > T;
+      checks.excessKwh = k3(b.truthWh - b.estWh);
+      checks.allowedKwh = b.estWh > 0 ? k3((b.line - 1) * b.estWh) : 0;
+      checks.estimateKwh = k3(b.estWh);
     }
-    if (worst == null || b.ratio > worst.b.ratio) worst = { end, b };
+    if (largest == null || b.ratio > largest) largest = b.ratio;
+    if (worst == null || further(b, worst.b)) worst = { end, b };
   }
   if (worst == null) return verdict('refused', { code: 'too-few-field-days', n: fd.length, need: UC_WINDOW_DAYS, firstFieldDay: fd[0], uncounted: [] }, sources);
-  checks.max7 = r4(worst.b.ratio);
-  if (worst.b.ratio > T) {
+  checks.max7 = r4(largest as number);
+  checks.max7OverLine = r4(over(worst.b));
+  if (worst.b.refused) {
     const panelSlots = F.filter((s) => nightConstants[s]?.basis === 'panel-nights');
     const coreSlots = F.filter((s) => nightConstants[s]?.basis !== 'panel-nights');
     const firsts = panelSlots.map((s) => nightConstants[s].firstNight as string).sort();
@@ -1430,6 +1512,9 @@ export function upperCheck(table: UcTable, asOfDay: string): UcVerdict {
       code: 'balance', windowEnd: worst.end, ratio: r4(worst.b.ratio),
       daylightRatio: worst.b.daylightRatio == null ? null : r4(worst.b.daylightRatio),
       nightResidualKwhPerNight: Math.round(worst.b.nightResidualKwhPerNight * 100) / 100, threshold: T,
+      line: r4(worst.b.line), lowSolar: worst.b.line > T, excessKwh: k3(worst.b.truthWh - worst.b.estWh),
+      allowedKwh: worst.b.estWh > 0 ? k3((worst.b.line - 1) * worst.b.estWh) : 0, estimateKwh: k3(worst.b.estWh),
+      lineUnguarded: r4(worst.b.lineUnguarded),
       ratioUnguarded: r4(worst.b.ratioUnguarded),
       nightBasis: panelSlots.length === 0 ? 'core-fit' : coreSlots.length === 0 ? 'panel-nights' : 'mixed',
       nightPanelSlots: panelSlots, nightCoreSlots: coreSlots,
@@ -1455,7 +1540,6 @@ export function upperCheck(table: UcTable, asOfDay: string): UcVerdict {
  * windows: the planning fit, bias and skill and the ledger (the cost fill), never the outage line.
  */
 export function admittedSlotDays(table: UcTable, asOfDay: string): Map<number, Set<string>> {
-  const T = table.threshold ?? UC_THRESHOLD;
   const E = asOfDay;
   const judged = new Set<string>();
   const failed = new Set<string>();
@@ -1470,7 +1554,7 @@ export function admittedSlotDays(table: UcTable, asOfDay: string): Map<number, S
     if (!isFieldDay(table.days.get(end), Fe, Me)) continue;
     const w = windowEnding(table, end, Fe, Me);
     if (w == null) continue;
-    const bad = windowBalance(table, w, Fe).ratio > T;
+    const bad = windowBalance(table, w, Fe).refused;
     for (const s of Fe) for (const d of w) (bad ? failed : judged).add(key(s, d));
   }
   const M = table.mapAsOf(E);

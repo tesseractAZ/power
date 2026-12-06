@@ -264,9 +264,12 @@ test('★★★ (owner) the line is strict AT 1.05 ITSELF (the constant, no test
   const over = upperCheck(table(10), E);
   assert.equal(over.state, 'refused');
   // v1.211.0: the reason also names the night basis (a table with no night fit reads the Core fit's, guard off).
+  // v1.212.0: and the week's line with its energy figures. One slot for 7 days is 4.41 kWh of allowance, under 5 % of
+  // this week's 100 kWh, so the line here is still 1.05 and the verdict is the one above.
   assert.deepEqual(over.reason, {
     code: 'balance', windowEnd: days[6], ratio: 1.0501, daylightRatio: 1.0501, nightResidualKwhPerNight: 0, threshold: 1.05,
     ratioUnguarded: 1.0501, nightBasis: 'core-fit', nightPanelSlots: [], nightCoreSlots: [1], nightFrom: null, nightTo: null, scale: {},
+    line: 1.05, lowSolar: false, excessKwh: 5.01, allowedKwh: 5, estimateKwh: 100, lineUnguarded: 1.05,
   });
   assert.equal(admittedSlotDays(table(10), E).get(1)!.size, 0, 'a window above the line admits none of its days');
   // One watt-hour under: passes (the line is an upper bound only).

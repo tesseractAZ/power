@@ -105,7 +105,7 @@ interface NightChargePlan {
   /** ★★★ v1.204.0 — the selected solar basis (the server's NightChargePlan.pvBasis*): the Basis stat (panelBasisStat) and the
    *  closing sentence (pvBasisText, shown word for word). Absent on a plan of the Cores' band. */
   pvBasis?: 'panel' | 'mixed' | null;
-  pvBasisChecks?: { ratio: number | null; threshold: number } | null;
+  pvBasisChecks?: { ratio: number | null; threshold: number; line?: number | null; lowSolar?: boolean | null } | null;
   pvBasisRefusedBy?: { code: string } | null;
   pvBasisText?: string | null;
   longGapAhead?: boolean | null;
