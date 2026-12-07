@@ -26,7 +26,7 @@ type Shape = 'all' | 'one' | 'two';
 const live = (d: any) => ({ ...d, forceChargeEligible: d.objectiveMode === 'cost' && (d.costMaxSocPct ?? 90) > 50 });
 const planOf = (d: any, b: string, h: number): any => computeNightChargePlan(buildNightChargeInputs({
   ...live(d), outageCushionHours: h, ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: true,
-} as never)!);
+} as never)!, undefined, 'legacy');
 
 function loadKwAt(d: any, t: number): number {
   const he = Math.floor(t / H) * H;

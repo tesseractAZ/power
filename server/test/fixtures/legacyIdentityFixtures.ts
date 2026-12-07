@@ -319,6 +319,6 @@ export function planDigest(plan: NightChargePlan): string {
 /** The digest of every case's plan, by label. */
 export function legacyIdentityDigests(depsOf: (c: IdentityCase) => NightChargeInputDeps = (c) => c.deps): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const c of legacyIdentityCases()) out[c.label] = planDigest(computeNightChargePlan(buildNightChargeInputs(depsOf(c))));
+  for (const c of legacyIdentityCases()) out[c.label] = planDigest(computeNightChargePlan(buildNightChargeInputs(depsOf(c)), undefined, 'legacy'));
   return out;
 }

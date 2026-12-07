@@ -48,7 +48,7 @@ export function figuresOf(p: NightChargePlan): Figures {
 export function measuredFigures(scale: CushionPoolScale = MEASURED_SCALE): Record<string, Figures> {
   const out: Record<string, Figures> = {};
   for (const c of legacyIdentityCases()) {
-    out[c.label] = figuresOf(computeNightChargePlan(buildNightChargeInputs({ ...c.deps, cushionPoolScale: scale })));
+    out[c.label] = figuresOf(computeNightChargePlan(buildNightChargeInputs({ ...c.deps, cushionPoolScale: scale }), undefined, 'legacy'));
   }
   return out;
 }

@@ -76,7 +76,7 @@ const planAt = (floor: number, o: { eligible?: boolean; cost?: boolean; hours?: 
   return computeNightChargePlan({
     ...inputs, ...(o.noP50 === true ? { horizon: inputs!.horizon.map((h) => ({ ...h, loadP50W: null })) } : {}), ...(o.closed !== undefined ? { armedLineStartClosed: o.closed } : {}), ...(o.noReOn !== undefined ? { armedLineNoReOn: o.noReOn } : {}),
     ...(o.runOn !== undefined ? { armedLineRunOnStartMs: o.runOn } : {}),
-  } as never) as P;
+  } as never, undefined, 'legacy') as P;
 };
 const SIZING = ['chargeTonight', 'buyKwh', 'buyKwhDebiased', 'requiredExtraKwh', 'targetSocPct', 'setpointSocPct', 'costCeilingSocPct', 'cushionTroughSocPct', 'cushionLineSocPct', 'bindingCap', 'minProjSocPct'] as const;
 const sizing = (p: NightChargePlan) => Object.fromEntries(SIZING.map((k) => [k, (p as never)[k] ?? null]));
@@ -463,10 +463,10 @@ test('★★★ U1c the ledger keeps its ask: the plan of record carries it, so 
   assert.equal(lineForceChargeLedgerColumns(served as never).cushion_line_force_charge_pct, null, 'why the ledger never reads it');
   // Two computes on one set of inputs, as the recompute makes them: the first is the plan of record, whatever follows it.
   const inputs = buildNightChargeInputs({ ...caseOf(LABEL).deps, reserveFloorPct: 45, cushionPoolScale: MEASURED_SCALE, forceChargeEligible: false, lineForceChargeEligible: true } as never);
-  const first = JSON.stringify(computeNightChargePlan(inputs));
+  const first = JSON.stringify(computeNightChargePlan(inputs, undefined, 'legacy'));
   assert.equal(first, JSON.stringify(raw));
-  computeNightChargePlan({ ...inputs, armedLineStartClosed: { windowStartMs: raw.window!.startMs, why: 'cancelled' } } as never);
-  assert.equal(JSON.stringify(computeNightChargePlan(inputs)), first, 'the served compute leaves the inputs as it found them');
+  computeNightChargePlan({ ...inputs, armedLineStartClosed: { windowStartMs: raw.window!.startMs, why: 'cancelled' } } as never, undefined, 'legacy');
+  assert.equal(JSON.stringify(computeNightChargePlan(inputs, undefined, 'legacy')), first, 'the served compute leaves the inputs as it found them');
   const NOW = Date.UTC(2026, 9, 31, 4, 30);
   const row = (columns: Record<string, unknown>) => ({
     plan_date: phoenixYmd(NOW - 3 * 86_400_000), algo_version: String(CURRENT_ALGO_VERSION), confidence_tier: 'forecast',
@@ -1648,11 +1648,11 @@ test('★★★ U8 what stays: another window, an empty input and a closure leav
   // A pure compute: the inputs and the first plan are as they were.
   const deps = { ...caseOf(LABEL).deps, reserveFloorPct: 45, cushionPoolScale: MEASURED_SCALE, forceChargeEligible: false, lineForceChargeEligible: true, nowMs: t, socNowPct: 72 } as never;
   const inputs = buildNightChargeInputs(deps);
-  const first = computeNightChargePlan(inputs);
+  const first = computeNightChargePlan(inputs, undefined, 'legacy');
   const before = JSON.stringify([inputs, first]);
-  computeNightChargePlan({ ...inputs, armedLineRunOnStartMs: WIN_OPEN } as never);
+  computeNightChargePlan({ ...inputs, armedLineRunOnStartMs: WIN_OPEN } as never, undefined, 'legacy');
   assert.equal(JSON.stringify([inputs, first]), before);
-  assert.deepEqual(first, computeNightChargePlan(inputs), 'the plan of record');
+  assert.deepEqual(first, computeNightChargePlan(inputs, undefined, 'legacy'), 'the plan of record');
 });
 
 test('★★★ U8 past the cutoff the ceiling\'s words are reached: a pool the rest of the run takes to the panel\'s stop, with no re-ON left, says so, and walks none', () => {

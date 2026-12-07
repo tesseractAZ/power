@@ -50,7 +50,7 @@ export function darkDeps(d: NightChargeInputDeps, basis: DarkBasis, o: { pv?: nu
   } as NightChargeInputDeps;
 }
 export const darkPlan = (d: NightChargeInputDeps, basis: DarkBasis, o: Parameters<typeof darkDeps>[2] = {}): NightChargePlan =>
-  computeNightChargePlan(buildNightChargeInputs(darkDeps(d, basis, o)));
+  computeNightChargePlan(buildNightChargeInputs(darkDeps(d, basis, o)), undefined, 'legacy');
 /** A plan's token (see the header). */
 export function darkToken(p: NightChargePlan, deps: NightChargeInputDeps): string {
   if (!p.basisComplete) return 'x';
@@ -68,7 +68,7 @@ export function darkFigures(): Record<DarkBasis, string> {
   const cases = legacyIdentityCases();
   const out = {} as Record<DarkBasis, string>;
   for (const b of Object.keys(DARK_BASES) as DarkBasis[]) {
-    out[b] = cases.map((c) => { const deps = darkDeps(c.deps, b); return darkToken(computeNightChargePlan(buildNightChargeInputs(deps)), deps); }).join(',');
+    out[b] = cases.map((c) => { const deps = darkDeps(c.deps, b); return darkToken(computeNightChargePlan(buildNightChargeInputs(deps), undefined, 'legacy'), deps); }).join(',');
   }
   return out;
 }

@@ -30,7 +30,7 @@ after(() => rmSync(tmp, { recursive: true, force: true }));
 const { createRecorder } = await import('../src/recorder.js');
 const { SnapshotStore } = await import('../src/snapshot.js');
 const { computeNightChargePlan, buildNightChargeInputs, islandedLeadHours, leadStandInLedgerColumns } = await import('../src/nightChargeAdvisor.js');
-const { legacyIdentityCases } = await import('./fixtures/legacyIdentityFixtures.js');
+const { legacyIdentityCases, planDigest } = await import('./fixtures/legacyIdentityFixtures.js');
 const { darkDeps } = await import('./fixtures/cushionOnlyFigures.js');
 
 const H = 3_600_000;
@@ -278,6 +278,25 @@ test("★★★ Y3 THE YEAR at the builder, from the band itself: the house load
 });
 /** As measured over the 734 stood-in cases. */
 const PIN_Y3 = { blockFromFirstHour: 39, blockLater: 129, sessionInTheHour: 152, noBlock: 414 };
+
+test('★★★ Y4 THE YEAR on the walk as it runs now: every plan digests to its own golden, which leaves v1.212.0\'s on the stood-in plans and nowhere else', () => {
+  const FIX = resolve(dirname(fileURLToPath(import.meta.url)), 'fixtures');
+  const now = (JSON.parse(readFileSync(join(FIX, 'legacyIdentity.v12121.golden.json'), 'utf8')) as { digests: Record<string, string> }).digests;
+  const was = (JSON.parse(readFileSync(join(FIX, 'legacyIdentity.golden.json'), 'utf8')) as { digests: Record<string, string> }).digests;
+  const cases = legacyIdentityCases();
+  assert.deepEqual(Object.keys(now), cases.map((c) => c.label), 'the same cases, in the fixtures\' order');
+  const moved: string[] = [];
+  let stoodIn = 0;
+  for (const c of cases) {
+    const p = computeNightChargePlan(buildNightChargeInputs(c.deps as NightChargeInputDeps)!);
+    if (planDigest(p) !== now[c.label]) moved.push(c.label);
+    // The marker is a key of the plan, so a stood-in plan can never digest to v1.212.0's; a plan with none always does.
+    assert.equal(now[c.label] !== was[c.label], p.islandedLead != null, c.label);
+    if (p.islandedLead != null) stoodIn += 1;
+  }
+  assert.deepEqual(moved.slice(0, 5), [], `${moved.length} plan(s) moved`);
+  assert.equal(stoodIn, PIN_Y1.lit.stoodIn);
+});
 
 /* ══ A — never below the same clock hour tomorrow ═════════════════════════ */
 

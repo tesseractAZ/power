@@ -67,7 +67,7 @@ const inputs = (o: Partial<NightChargeInputs> = {}): NightChargeInputs => ({
  *  reserveHoldPoint.test.ts (THE GUARANTEE there is this file's, at the pool the panel holds), and the figures below are the
  *  planner's own (measuredCushionLine.figures.json, regenerated for it). */
 const HOLD0 = 0;
-const plan = (o: Partial<NightChargeInputs> = {}): NightChargePlan => computeNightChargePlan(inputs(o), HOLD0);
+const plan = (o: Partial<NightChargeInputs> = {}): NightChargePlan => computeNightChargePlan(inputs(o), HOLD0, 'legacy');
 const S944: CushionPoolScale = { scale: 0.944, basis: 'measured' };
 const MEASURED_KWH = 92.16 * 0.944; // 86.99904
 const COST55 = { objectiveMode: 'cost', costMaxSocPct: 90, morningPvSurplusP50Kwh: 55, morningPvSurplusP90Kwh: 70, forceChargeEligible: true } as const;
@@ -78,10 +78,10 @@ const digestWithoutScale = (p: NightChargePlan): string => {
   return planDigest(rest as NightChargePlan);
 };
 const yearPlan = (deps: Parameters<typeof buildNightChargeInputs>[0], scale?: CushionPoolScale | null): NightChargePlan =>
-  computeNightChargePlan(buildNightChargeInputs(scale === undefined ? deps : { ...deps, cushionPoolScale: scale }), HOLD0);
+  computeNightChargePlan(buildNightChargeInputs(scale === undefined ? deps : { ...deps, cushionPoolScale: scale }), HOLD0, 'legacy');
 /** v1.203.0 — the planner's own plan (its hold point), for the regenerated figures. */
 const yearPlanNow = (deps: Parameters<typeof buildNightChargeInputs>[0], scale?: CushionPoolScale | null): NightChargePlan =>
-  computeNightChargePlan(buildNightChargeInputs(scale === undefined ? deps : { ...deps, cushionPoolScale: scale }));
+  computeNightChargePlan(buildNightChargeInputs(scale === undefined ? deps : { ...deps, cushionPoolScale: scale }), undefined, 'legacy');
 
 /* ══ the defect, fixed ════════════════════════════════════════════════════════ */
 
