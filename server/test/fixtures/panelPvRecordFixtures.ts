@@ -91,6 +91,9 @@ export interface RecordOptions {
   nightReading?: { slot: number; day: string; w: number };
   /** A different threshold (tests of the constant). */
   threshold?: number;
+  /** v1.212.0 — the low-solar allowance, Wh a field slot-day. Default: the constant; with `threshold` set, 0 (the percent line
+   *  alone, so a test of an earlier release's line reads that release's rule). */
+  floorWhPerSlotDay?: number;
   /** Cut what is "known": rows after this instant are absent (a day not yet over, its vendor row not yet
    *  fetched: the vendor row for day d arrives 06:35-09:00 on d+1, taken here as 09:00). */
   knownAtMs?: number;
@@ -207,6 +210,7 @@ export function recordSources(asOfDay: string, o: RecordOptions = {}): UcSources
     },
     vendorOf: (day) => vendorOf(o, day),
     threshold: o.threshold,
+    floorWhPerSlotDay: o.floorWhPerSlotDay ?? (o.threshold != null ? 0 : undefined),
   };
 }
 

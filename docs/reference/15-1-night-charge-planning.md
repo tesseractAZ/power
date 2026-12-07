@@ -266,7 +266,7 @@ With the Cores dark on the vendor cloud the forecast PV is 0 and no calibration 
 
 #### The panel-measured solar basis, in part 5
 
-While the house Cores are dark on the vendor cloud, the night plan may take its solar from the house panel's own per-slot reading of each Core's chargers (`src{n}_pv_w`), on a planning band beside the published one, when a 7-day full-day energy balance passes; otherwise the plan is v1.203.0's. The resolver, the constants and the night terms refitted on the panel's own nights, the balance and its %-scale guard, admission, the planning layer, the selection and its latch, the replay on the reference plant, availability, what the check can and cannot see, and the words are in [part 5 of this chapter](15-5-night-charge-panel-solar-basis.md#the-panel-measured-solar-basis-v12040).
+While the house Cores are dark on the vendor cloud, the night plan may take its solar from the house panel's own per-slot reading of each Core's chargers (`src{n}_pv_w`), on a planning band beside the published one, when a 7-day full-day energy balance passes; otherwise the plan is v1.203.0's. The resolver, the constants and the night terms refitted on the panel's own nights, the balance, its %-scale guard and its low-solar allowance, admission, the planning layer, the selection and its latch, the replay on the reference plant, availability, what the check can and cannot see, and the words are in [part 5 of this chapter](15-5-night-charge-panel-solar-basis.md#the-panel-measured-solar-basis-v12040).
 
 #### ★★ The sizing authority — bisection against the re-simulated with-buy trough
 

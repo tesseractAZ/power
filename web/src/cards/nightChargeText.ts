@@ -875,13 +875,14 @@ export function middayShadowView(
 
 /**
  * ★★★ v1.204.0 — the card's Basis stat on the selected solar basis: on a plan sized on the panel-measured band 'panel solar' (every
- * connected slot on the panel's readings) or 'Cores + panel solar' (mixed), its sub the 7-day energy balance against its threshold;
+ * connected slot on the panel's readings) or 'Cores + panel solar' (mixed), its sub the 7-day energy balance against its threshold
+ * (v1.212.0 — against the week's own line, marked "(low-solar week)", where the low-solar allowance sets it);
  * on a cushion-only plan whose panel basis was refused, the cushion-only value with "panel solar refused" in the sub. Null where the
  * plan carries neither (the card shows what it showed in v1.203.0). PURE.
  */
 export function panelBasisStat(plan: {
   pvBasis?: 'panel' | 'mixed' | null;
-  pvBasisChecks?: { ratio: number | null; threshold: number } | null;
+  pvBasisChecks?: { ratio: number | null; threshold: number; line?: number | null; lowSolar?: boolean | null } | null;
   pvBasisRefusedBy?: { code: string } | null;
   cushionOnly?: unknown;
 }): { value: string | null; sub: string } | null {
@@ -889,7 +890,9 @@ export function panelBasisStat(plan: {
     const c = plan.pvBasisChecks;
     return {
       value: plan.pvBasis === 'panel' ? 'panel solar' : 'Cores + panel solar',
-      sub: c?.ratio != null ? `balance ${c.ratio.toFixed(4)} ≤ ${c.threshold.toFixed(2)}` : 'panel solar',
+      sub: c?.ratio == null ? 'panel solar'
+        : c.lowSolar === true && c.line != null ? `balance ${c.ratio.toFixed(4)} ≤ ${c.line.toFixed(4)} (low-solar week)`
+          : `balance ${c.ratio.toFixed(4)} ≤ ${c.threshold.toFixed(2)}`,
     };
   }
   if (plan.cushionOnly != null && plan.pvBasisRefusedBy != null) return { value: null, sub: 'no solar basis · panel solar refused' };

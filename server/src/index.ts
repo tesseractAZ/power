@@ -3855,6 +3855,10 @@ interface NightPlanExtras {
     pvNightBasis: string | null;
     pvUpperUnguardedRatio: number | null;
     pvUpperScale: string | null;
+    /** ★★★ v1.212.0 — beside pvUpperRatio (each null where it is): the line that week's balance was refused above
+     *  (max(1.05, 1 + allowance ÷ estimate); above 1.05 in a low-solar week) and the week's estimate, kWh. */
+    pvUpperLine: number | null;
+    pvUpperEstimateKwh: number | null;
   };
   /** ★★★ v1.210.0 — a mid-day shadow leg sized on the panel-measured band only: E, the evening that band is as of
    *  (panelPvSelection.shadowPvBasis). Absent on every live plan and on a shadow leg on the Cores' band. */
@@ -3934,6 +3938,9 @@ function pvSelectionExtras(sel: PvSelection, reason: PvBasisReason | null, asOfD
         pvUpperUnguardedRatio: v.checks.ratioUnguarded ?? null,
         pvUpperScale: pvNightLedgerColumns(v.checks).pvUpperScale,
       }),
+    // v1.212.0 — the week's line and estimate, null exactly where pv_upper_ratio is.
+    pvUpperLine: upper == null || v == null ? null : (v.checks.line ?? null),
+    pvUpperEstimateKwh: upper == null || v == null ? null : (v.checks.estimateKwh ?? null),
   };
 }
 
@@ -3945,7 +3952,23 @@ function logPvBasisOnChange(sel: PvSelection, reason: PvBasisReason | null, asOf
   const slots = v == null ? '' : ` — ${v.sources.map((x) => `slot ${x.slot} ${x.source === 'core' ? "its Core's meter" : x.source === 'panel' ? "the panel's reading" : 'unresolved'}`).join(', ')}`;
   // v1.211.0 — and the balance's night terms (nightTermsLogText): the night basis, each slot's nights or why the Cores' fit stands,
   // the residual on the Cores' fit, each slot's scale and R without the scale guard; the key moves with the basis and each κ.
-  const figs = v?.checks.ratio != null ? `; 7-day energy balance ${v.checks.ratio.toFixed(4)} (max of the last 7 windows ${v.checks.max7?.toFixed(4) ?? '—'}, refused above ${v.checks.threshold.toFixed(2)}; ${v.checks.fieldDays} whole field days, the newest ${v.checks.newestFieldDay})${nightTermsLogText(v.checks)}` : '';
+  // v1.212.0 — in a low-solar week the line is the week's own (4 decimals), with the kWh it allows and the estimate it stands on.
+  const refusedAbove = v == null ? '' : v.checks.lowSolar === true && v.checks.line != null
+    ? `refused above ${v.checks.line.toFixed(4)} (low-solar week: ${v.checks.allowedKwh?.toFixed(2)} kWh allowed on an estimate of ${v.checks.estimateKwh?.toFixed(1)} kWh; ${v.checks.threshold.toFixed(2)} otherwise)`
+    : `refused above ${v.checks.threshold.toFixed(2)}`;
+  // v1.212.0 — each judged week is held to its OWN line, so the largest ratio of the 7 is not always comparable with the line printed
+  // (the newest week's: checks.line, which is the threshold itself outside a low-solar week). Where it is not — read against that
+  // line it lands on the other side than the week furthest over its own line does (max7OverLine above 1 or not), or the two shares
+  // differ by more than their rounding — the line says so and gives that week's share of its own line (refused above 1). Otherwise,
+  // and on a verdict that carries no line, no such share or one that is not finite, the line reads as before.
+  const newestLine = v?.checks.line;
+  const ownShare = v?.checks.max7OverLine;
+  const pairedShare = v?.checks.max7 != null && newestLine != null ? v.checks.max7 / newestLine : null;
+  const ownLine = ownShare != null && pairedShare != null && Number.isFinite(ownShare)
+    && ((pairedShare > 1) !== (ownShare > 1) || Math.abs(pairedShare - ownShare) > 0.0005 * Math.max(1, ownShare))
+    ? `each week held to its own line: the one furthest over its own reads ${ownShare.toFixed(4)} of it, refused above 1; this week `
+    : '';
+  const figs = v?.checks.ratio != null ? `; 7-day energy balance ${v.checks.ratio.toFixed(4)} (max of the last 7 windows ${v.checks.max7?.toFixed(4) ?? '—'}, ${ownLine}${refusedAbove}; ${v.checks.fieldDays} whole field days, the newest ${v.checks.newestFieldDay})${nightTermsLogText(v.checks)}` : '';
   const nk = v != null ? nightTermsLogKey(v.checks) : '';
   const key = sel.published ? `published:${asOfDay}`
     : sel.use === 'planning' ? `planning:${asOfDay}:${v?.basis}:${v?.checks.ratio}:${nk}`
@@ -4806,6 +4829,9 @@ function recordNightPlanRow(planDate: string, plan: NightChargePlan, extras: Nig
     pv_night_basis: extras.pvSelection?.pvNightBasis ?? null,
     pv_upper_unguarded_ratio: extras.pvSelection?.pvUpperUnguardedRatio ?? null,
     pv_upper_scale: extras.pvSelection?.pvUpperScale ?? null,
+    // ★★★ v1.212.0 — the line that week's balance was refused above and the week's estimate, kWh (null where pv_upper_ratio is).
+    pv_upper_line: extras.pvSelection?.pvUpperLine ?? null,
+    pv_upper_estimate_kwh: extras.pvSelection?.pvUpperEstimateKwh ?? null,
     // v1.189.0 — the cost leg's window (the charge cycle's ledger columns): every plan of record is
     // the overnight leg until the mid-day switch.
     window_kind: 'overnight',

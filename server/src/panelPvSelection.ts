@@ -419,6 +419,9 @@ const r4s = (n: number): string => n.toFixed(4);
 const signedKwh = (n: number): string => `${n < 0 ? '−' : n > 0 ? '+' : ''}${kwh2(Math.abs(n))}`;
 /** A nights' scale ŝ: three decimals, rounded once from the figure as computed (the verdict carries ŝ unrounded). */
 const s3 = (n: number): string => n.toFixed(3);
+/** v1.212.0 — a kWh figure of the low-solar allowance: one decimal in the plan's sentence, two in a refusal. */
+const k1 = (n: number): string => n.toFixed(1);
+const k2 = (n: number): string => n.toFixed(2);
 
 /** v1.211.0 — the balance's night terms over the field slots, as a balance refusal carries them (UcReason 'balance') or as the
  *  checks of a passing verdict give them (nightTermsOfChecks). */
@@ -591,15 +594,32 @@ export function pvBasisReasonText(r: PvBasisReason, lang: Lang = 'en'): string {
       ? `el día completo más reciente de lecturas del panel que la comprobación pudo contar es el ${r.newest}; necesita uno no anterior al ${r.minNewest}`
       : `the newest whole day of panel readings the check could count is ${r.newest}; it needs one no older than ${r.minNewest}`;
     case 'balance': {
+      // v1.212.0 — a week with no finite ratio (its estimate at or below 0; from v1.212.0 also a week whose solar or estimate is not
+      // a number, which is refused where it passed before): the refusal says so and prints none of the week's figures, which would
+      // read "Infinity" and "NaN".
+      if (!Number.isFinite(r.ratio)) {
+        return es
+          ? `el balance de energía de 7 días no pudo leerse en la semana hasta el ${r.windowEnd} (se rechaza una semana cuya estimación es 0 o menos, o cuya solar o estimación no es un número); las lecturas no vuelven a usarse antes de que pasen todas las semanas que terminan en 7 días completos posteriores`
+          : `the 7-day energy balance could not be read on the week to ${r.windowEnd} (a week whose estimate is at or below 0, or whose solar or estimate is not a number, is refused); the readings are not used again before the weeks ending on 7 later whole days have all passed`;
+      }
       const day = r.daylightRatio != null
         ? (es ? `${r4s(r.daylightRatio)} solo en horas de sol; ` : `${r4s(r.daylightRatio)} on daylight hours alone; `) : '';
       // v1.211.0 — a refusal the %-scale guard alone decides (the week at or below the line without it) says so, with that figure,
-      // after the scale clause it follows from.
-      const guardOnly = scaleClauseOn(r) && r.ratioUnguarded != null && r.ratioUnguarded <= r.threshold
+      // after the scale clause it follows from. v1.212.0 — the week without the guard is read against its own line (the unguarded
+      // estimate's; the threshold on a reason built before it, and whenever the low-solar allowance does not set the line).
+      const guardOnly = scaleClauseOn(r) && r.ratioUnguarded != null && r.ratioUnguarded <= (r.lineUnguarded ?? r.threshold)
         ? (es ? `; ${r4s(r.ratioUnguarded)} con esa energía leída a la capacidad nominal` : `; ${r4s(r.ratioUnguarded)} with that energy read at the nameplate`) : '';
+      // v1.212.0 — a week refused above the line of a low-solar week names that line (4 decimals) and the kWh behind it: the week's
+      // solar over its estimate, and what the line allowed. Every other refusal (lowSolar not true: a reason built before these
+      // fields included) reads exactly as before.
+      const low = r.lowSolar === true && r.line != null && r.excessKwh != null && r.allowedKwh != null;
+      const lineText = low ? r4s(r.line!) : f2(r.threshold);
+      const lowClause = !low ? '' : es
+        ? `la línea de una semana de poca solar: ${k2(r.excessKwh!)} kWh sobre la estimación, ${k2(r.allowedKwh!)} admitidos; `
+        : `the line of a low-solar week: ${k2(r.excessKwh!)} kWh over the estimate, ${k2(r.allowedKwh!)} allowed; `;
       return es
-        ? `el balance de energía de 7 días leyó ${r4s(r.ratio)} en la semana hasta el ${r.windowEnd}, por encima de ${f2(r.threshold)} (${day}sus noches cerraron en ${signedKwh(r.nightResidualKwhPerNight)} kWh por noche ${nightBasisText(r, 'es')}${guardOnly}); las lecturas no vuelven a usarse antes de que pasen todas las semanas que terminan en 7 días completos posteriores`
-        : `the 7-day energy balance read ${r4s(r.ratio)} on the week to ${r.windowEnd}, above ${f2(r.threshold)} (${day}its nights closed at ${signedKwh(r.nightResidualKwhPerNight)} kWh a night ${nightBasisText(r, 'en')}${guardOnly}); the readings are not used again before the weeks ending on 7 later whole days have all passed`;
+        ? `el balance de energía de 7 días leyó ${r4s(r.ratio)} en la semana hasta el ${r.windowEnd}, por encima de ${lineText} (${lowClause}${day}sus noches cerraron en ${signedKwh(r.nightResidualKwhPerNight)} kWh por noche ${nightBasisText(r, 'es')}${guardOnly}); las lecturas no vuelven a usarse antes de que pasen todas las semanas que terminan en 7 días completos posteriores`
+        : `the 7-day energy balance read ${r4s(r.ratio)} on the week to ${r.windowEnd}, above ${lineText} (${lowClause}${day}its nights closed at ${signedKwh(r.nightResidualKwhPerNight)} kWh a night ${nightBasisText(r, 'en')}${guardOnly}); the readings are not used again before the weeks ending on 7 later whole days have all passed`;
     }
     case 'not-needed': return es
       ? `el Core de cada ranura conectada informó su propia solar el ${r.day}, así que ninguna ranura toma las lecturas del panel`
@@ -680,10 +700,19 @@ export function panelPvBasisText(o: {
   const mix = o.admittedDays != null
     ? (es ? ` (las lecturas del panel cubren ${o.admittedDays} de los últimos 30 días)` : ` (the panel's readings stand in on ${o.admittedDays} of the last 30 days)`)
     : '';
+  // v1.212.0 — in a low-solar week the sentence names the week's own line and what it allows in kWh; otherwise it reads as before.
+  const c = v.checks;
+  const low = c.lowSolar === true && c.line != null && c.allowedKwh != null;
+  const pct = Math.round((c.threshold - 1) * 1000) / 10;
+  const refusedAbove = !low
+    ? (es ? `se rechaza por encima de ${T}` : `refused above ${T}`)
+    : (es
+      ? `se rechaza por encima de ${r4s(c.line!)} esta semana: con poca solar la línea admite ${k1(c.allowedKwh!)} kWh sobre la estimación en lugar del ${pct} %`
+      : `refused above ${r4s(c.line!)} this week: with little solar the line allows ${k1(c.allowedKwh!)} kWh over the estimate instead of ${pct}%`);
   const bal = ratio != null
     ? (es
-      ? `, y el balance de energía de 7 días lee ${ratio} en la semana hasta el ${v.checks.newestFieldDay}: la solar del panel frente a lo que explican los flujos medidos de la propia planta en 7 días completos, ${constantsPhrase(v.checks, 'es')} (se rechaza por encima de ${T})`
-      : `, and the 7-day energy balance reads ${ratio} on the week to ${v.checks.newestFieldDay}: the panel's solar against what the plant's own metered flows account for over 7 whole days, ${constantsPhrase(v.checks, 'en')} (refused above ${T})`)
+      ? `, y el balance de energía de 7 días lee ${ratio} en la semana hasta el ${v.checks.newestFieldDay}: la solar del panel frente a lo que explican los flujos medidos de la propia planta en 7 días completos, ${constantsPhrase(v.checks, 'es')} (${refusedAbove})`
+      : `, and the 7-day energy balance reads ${ratio} on the week to ${v.checks.newestFieldDay}: the panel's solar against what the plant's own metered flows account for over 7 whole days, ${constantsPhrase(v.checks, 'en')} (${refusedAbove})`)
     : '';
   return es
     ? ` SOLAR DE LAS LECTURAS DEL PANEL: ${slotsText}; la banda está calibrada en ${o.calScoredDays} días puntuados${mix}${bal}. La alarma de autonomía no lee estas lecturas: solo cuenta la solar de los Cores que informan la suya.`
@@ -775,7 +804,12 @@ export function pvBasisPushText(d: Pick<PvBasisDecoration, 'pvBasis' | 'pvBasisC
   const es = lang === 'es';
   if (d.pvBasis != null) {
     const c = d.pvBasisChecks;
-    const fig = c?.ratio != null ? (es ? ` (balance de energía de 7 días ${r4s(c.ratio)}, se rechaza por encima de ${f2(c.threshold)})` : ` (7-day energy balance ${r4s(c.ratio)}, refused above ${f2(c.threshold)})`) : '';
+    // v1.212.0 — in a low-solar week the push names the week's own line (4 decimals); otherwise it reads as before.
+    const low = c?.lowSolar === true && c.line != null;
+    const fig = c?.ratio == null ? ''
+      : low
+        ? (es ? ` (balance de energía de 7 días ${r4s(c.ratio)}, se rechaza por encima de ${r4s(c.line as number)} en esta semana de poca solar)` : ` (7-day energy balance ${r4s(c.ratio)}, refused above ${r4s(c.line as number)} in this low-solar week)`)
+        : (es ? ` (balance de energía de 7 días ${r4s(c.ratio)}, se rechaza por encima de ${f2(c.threshold)})` : ` (7-day energy balance ${r4s(c.ratio)}, refused above ${f2(c.threshold)})`);
     return es ? ` Solar de las lecturas del panel${fig}.` : ` Solar from the panel's readings${fig}.`;
   }
   if (d.pvBasisRefusedBy != null) {
