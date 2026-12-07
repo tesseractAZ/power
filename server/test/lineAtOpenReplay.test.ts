@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeNightChargePlan, buildNightChargeInputs } from '../src/nightChargeAdvisor.js';
+import { planWalk } from './fixtures/planWalk.js';
 import { armFromPlan, emptyActuationState, decideActuation } from '../src/nightChargeActuator.js';
 import * as nfc from '../src/nightForceCharge.js';
 import { decideForceCharge, forceChargeRateKw, evDisplacedPackKwh } from '../src/nightForceCharge.js';
@@ -26,7 +27,7 @@ type Shape = 'all' | 'one' | 'two';
 const live = (d: any) => ({ ...d, forceChargeEligible: d.objectiveMode === 'cost' && (d.costMaxSocPct ?? 90) > 50 });
 const planOf = (d: any, b: string, h: number): any => computeNightChargePlan(buildNightChargeInputs({
   ...live(d), outageCushionHours: h, ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: true,
-} as never)!, undefined, 'legacy');
+} as never)!, undefined, planWalk());
 
 function loadKwAt(d: any, t: number): number {
   const he = Math.floor(t / H) * H;
@@ -90,8 +91,10 @@ function night(p: any, d: any, rec0: any, p0: number, reserveOpen: number, shape
   return { close: (pack / CAP) * 100, onAtMin: firstOnEff == null ? null : (firstOnEff - W0) / MIN };
 }
 
-/** Measured on the landed change: the claimed one-hour line nights (every shape and grid runs the same nights). */
-const PIN_CLAIMED = 115;
+/** Measured on the landed change: the claimed one-hour line nights (every shape and grid runs the same nights).
+ *  v1.212.1 — 130 on the walk as it runs, the hour in progress stood in (the reference walk: 115). None closes under its
+ *  line, as before. */
+const PIN_CLAIMED = 130;
 
 test('★★★ AO-R the year at 4-20 h, both pools, through the real apply / readback / ceiling / ON decisions: no claimed one-hour line night closes under its line on the observed start shapes (every Core; one, and two, Cores 17 min late), at the fixture grid and at 19.1 kW', () => {
   const out: Record<string, { claimed: number; under: number; worst: number; ex: string[] }> = {};

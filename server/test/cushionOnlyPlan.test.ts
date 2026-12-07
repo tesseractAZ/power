@@ -18,6 +18,7 @@ import { PoolEnergyBasisTracker, CAPACITY_SCALE_MIN, HELD_RATIO_MAX_AGE_MS } fro
 import * as web from '../../web/src/cards/nightChargeText.js';
 import { legacyIdentityCases, planDigest, MODEL } from './fixtures/legacyIdentityFixtures.js';
 import { darkDeps, darkPlan, darkToken, darkFigures, costGate, DARK_BASES, type DarkBasis } from './fixtures/cushionOnlyFigures.js';
+import { planWalk } from './fixtures/planWalk.js';
 
 /**
  * ★★★ v1.203.0 — THE CUSHION-ONLY PLAN: the fallback while the solar basis is refused.
@@ -41,7 +42,7 @@ const caseOf = (label: string) => {
   return c;
 };
 const H = 3_600_000;
-const plan = (d: NightChargeInputDeps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, 'legacy');
+const plan = (d: NightChargeInputDeps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, planWalk());
 const written = (p: NightChargePlan): number | null => (p.chargeTonight && p.setpointSocPct != null ? clampReserveTarget(p.setpointSocPct) : null);
 const FIG = JSON.parse(readFileSync(resolve(HERE, 'fixtures/cushionOnlyFigures.json'), 'utf8')) as { generatedAt: string; cases: number; bases: Record<DarkBasis, string> };
 /** The live-shaped resilience night with the Cores dark, on the seeded held ratio. */
@@ -80,7 +81,8 @@ test('★★★ T1 THE DARK YEAR: v1.202.0 writes nothing on any case; with the 
     const p = plan(deps);
     if (armFromPlan(emptyActuationState(), c.label, p, deps.nowMs, deps.reserveFloorPct, costGate(c.deps), onPeak(p), true)) armed += 1;
   }
-  assert.deepEqual({ armedBefore, armed }, { armedBefore: 0, armed: 504 });
+  // v1.212.1 — 512 on the walk as it runs, the hour in progress stood in (the reference walk: 504).
+  assert.deepEqual({ armedBefore, armed }, { armedBefore: 0, armed: 512 });
 });
 
 /* ══ T2 — the qualification matrix ═══════════════════════════════════════════════════════════════════════ */
@@ -226,8 +228,9 @@ test('★★★ T5 THE WRITE: the pack-at-close leg\'s ⌈line⌉ + 1 (the panel
   }
   assert.deepEqual({ reserve, line, stood }, PIN_T5);
 });
-/** Measured on the dark year at ×0.944 held. */
-const PIN_T5 = { reserve: 487, line: 56, stood: 56 };
+/** Measured on the dark year at ×0.944 held. v1.212.1 — on the walk as it runs, the hour in progress stood in (the reference
+ *  walk: 487, 56, 56). */
+const PIN_T5 = { reserve: 500, line: 57, stood: 57 };
 
 /* ══ T6 — the actuator, end to end ══════════════════════════════════════════════════════════════════ */
 
@@ -491,7 +494,7 @@ test('★★★ T12 THE EVENING: a cushion-only plan made on a transient refusal
 
 test('★★★ T14 THE DARK YEAR, case by case: every basis\'s token as measured (cushionOnlyFigures.json)', () => {
   assert.equal(FIG.cases, CASES.length);
-  assert.ok(FIG.generatedAt.startsWith('v1.203.0'));
+  assert.ok(FIG.generatedAt.startsWith('v1.212.1'));
   const now = darkFigures();
   for (const b of Object.keys(DARK_BASES) as DarkBasis[]) {
     const a = FIG.bases[b].split(','), z = now[b].split(',');

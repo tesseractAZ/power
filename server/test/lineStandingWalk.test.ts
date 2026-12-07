@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { walkYear, closeUnder, panelGridAt, WALK_HOURS_ALL, WALK_HOURS_SAMPLE, type Basis, type WalkCase, type WalkRow } from './fixtures/lineStandingWalk.js';
+import { onReferenceWalk } from './fixtures/planWalk.js';
 
 /**
  * v1.200.1 — THE YEAR ON A STANDING 50, walked through the real decisions (fixtures/lineStandingWalk.ts). Case A: 50 at the plan and the open. B: 50 at the plan, the
@@ -26,6 +27,9 @@ const FIXTURE = resolve(HERE, 'fixtures/lineStanding.walkIdentity.json');
 const FULL = process.env.A5_IDENTITY_FULL === '1' || process.env.STANDING_WALK_WRITE === '1';
 const HOURS = FULL ? WALK_HOURS_ALL : WALK_HOURS_SAMPLE;
 const ROWS = walkYear(HOURS, new Set<WalkCase>(['A', 'B', 'C', 'O', 'W']));
+/** v1.212.1 — the no-move walks (O, W) again on the reference walk, the one the identity fixture was written on
+ *  (fixtures/planWalk.ts): W1 holds them to it. Every other test walks the year as production plans it. */
+const REF_ROWS = onReferenceWalk(() => walkYear(HOURS, new Set<WalkCase>(['O', 'W'])));
 
 /** No-move walks, one digest per group: what writes went and what the night did, the rationale with them on the own floor. */
 const FIELDS = ['label', 'L', 'reason', 'armedAsk', 'shortfall', 'rationale', 'close', 'onMin', 'reOns', 'onAt', 'onMode', 'bought', 'writes', 'push', 'onPool', 'applied', 'verified', 'ask', 'offReason', 'ceilRestored', 'closed', 'account', 'wMin'] as const;
@@ -37,7 +41,7 @@ type Fixture = { generatedOn: string; walks: number; excluded?: Record<string, s
 const EXCLUDED: Record<string, string[]> = (() => {
   try { return (JSON.parse(readFileSync(FIXTURE, 'utf8')) as Fixture).excluded ?? {}; } catch { return {}; }
 })();
-const groupRows = (cs: 'O' | 'W', b: Basis, h: number) => ROWS.filter((r) => r.cs === cs && r.b === b && r.h === h);
+const groupRows = (cs: 'O' | 'W', b: Basis, h: number) => REF_ROWS.filter((r) => r.cs === cs && r.b === b && r.h === h);
 const group = (cs: 'O' | 'W', b: Basis, h: number) => {
   const out = new Set(EXCLUDED[`${cs}|${b}|${h}`] ?? []);
   return digest(groupRows(cs, b, h).filter((r) => !out.has(r.label)));
@@ -51,7 +55,7 @@ if (process.env.STANDING_WALK_WRITE === '1') {
 } else {
   const FX = JSON.parse(readFileSync(FIXTURE, 'utf8')) as Fixture;
 
-  test(`★★★ W1 the identity: every walk with no move of the reserve writes and does what ${FX.generatedOn} did, to the rationale (${FULL ? 'every hour' : `sample: ${WALK_HOURS_SAMPLE.join(', ')} h`})`, () => {
+  test(`★★★ W1 the identity: every walk with no move of the reserve writes and does what ${FX.generatedOn} did, to the rationale (${FULL ? 'every hour' : `sample: ${WALK_HOURS_SAMPLE.join(', ')} h`}), on the reference walk`, () => {
     let walks = 0;
     for (const cs of ['O', 'W'] as const) for (const b of ['np', 'm'] as const) for (const h of HOURS) {
       const g = group(cs, b, h);
@@ -66,7 +70,8 @@ if (process.env.STANDING_WALK_WRITE === '1') {
       }
     }
     if (FULL) assert.equal(walks, FX.walks);
-    assert.equal(ROWS.filter((r) => (r.cs === 'O' || r.cs === 'W') && r.standing).length, 0, 'no stamp on a no-move walk');
+    assert.equal(REF_ROWS.filter((r) => r.standing).length, 0, 'no stamp on a no-move walk');
+    assert.equal(ROWS.filter((r) => (r.cs === 'O' || r.cs === 'W') && r.standing).length, 0, 'no stamp on a no-move walk, as production plans it');
   });
 
   const cell = (cs: WalkCase, b: Basis, h: number) => ROWS.filter((r) => r.cs === cs && r.b === b && r.h === h && (cs === 'C' || r.stands === true));
@@ -76,11 +81,16 @@ if (process.env.STANDING_WALK_WRITE === '1') {
     close: mean(rs.map((r) => r.close!)), onMin: Math.round(mean(rs.filter((r) => r.onMin > 0).map((r) => r.onMin))),
   });
   const PIN_A: Record<string, ReturnType<typeof stat>> = {
-    'np|4': { nights: 233, on: 233, cost: 79, under: 18, close: 73, onMin: 116 }, 'np|8': { nights: 247, on: 247, cost: 52, under: 48, close: 78.5, onMin: 134 },
-    'np|12': { nights: 256, on: 256, cost: 23, under: 82, close: 84.5, onMin: 156 }, 'np|20': { nights: 257, on: 257, cost: 3, under: 161, close: 89.3, onMin: 175 },
+    'np|4': { nights: 237, on: 237, cost: 81, under: 18, close: 73.1, onMin: 115 },
+    'np|8': { nights: 254, on: 254, cost: 53, under: 48, close: 78.6, onMin: 131 },
+    'np|12': { nights: 257, on: 257, cost: 23, under: 82, close: 84.5, onMin: 155 }, 'np|20': { nights: 257, on: 257, cost: 3, under: 161, close: 89.3, onMin: 175 },
+    // v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: np|4 233 nights / 79 cost /
+    // 73 / 116 min, np|8 247 / 52 / 78.5 / 134, np|12 256 / 156 min, m|4 235 / 78 / 73.2 / 117, m|8 250 / 137 min): more nights ride,
+    // and the ON runs a minute or so shorter on the mean.
     // v1.202.0 — re-measured with the walks on the measured pool (v1.201.0: m|4 234 / 21, m|8 248 / 79.3, m|12 256 / 95,
     // m|20 170 / 176 min).
-    'm|4': { nights: 235, on: 235, cost: 78, under: 22, close: 73.2, onMin: 117 }, 'm|8': { nights: 250, on: 250, cost: 44, under: 52, close: 79.4, onMin: 137 },
+    'm|4': { nights: 239, on: 239, cost: 80, under: 22, close: 73.3, onMin: 115 },
+    'm|8': { nights: 255, on: 255, cost: 44, under: 52, close: 79.4, onMin: 135 },
     'm|12': { nights: 257, on: 257, cost: 20, under: 93, close: 85.3, onMin: 159 }, 'm|20': { nights: 257, on: 257, cost: 3, under: 169, close: 89.6, onMin: 177 },
   };
 
@@ -102,15 +112,25 @@ if (process.env.STANDING_WALK_WRITE === '1') {
     }
   });
 
-  test('★★★ W3 case B, 50 at the plan and lowered by the open: the record has its ask, the write goes, the ON rides it, the restore comes; no stamp', () => {
+  test('★★★ W3 case B, 50 at the plan and lowered by the open: the record has its ask, the write goes, the ON rides it (or the pool never comes down to the ask), the restore comes; no stamp', () => {
+    const noOn: string[] = [];
     for (const b of ['np', 'm'] as const) for (const h of HOURS) {
       const rs = cell('B', b, h);
       assert.ok(rs.length > 0);
       for (const r of rs) {
-        assert.deepEqual([r.writes.reserve, r.writes.restore, r.standing, r.onMin > 0, r.account], [1, 1, false, true, null], `${r.label} ${b} ${h}`);
+        assert.deepEqual([r.writes.reserve, r.writes.restore, r.standing, r.account], [1, 1, false, null], `${r.label} ${b} ${h}`);
+        if (r.onMin > 0) continue;
+        // A night with no ON bought nothing and still closed at or above its line: the pool never came down to the ask.
+        noOn.push(`${r.label} ${b} ${h}`);
+        assert.equal(r.bought, 0, `${r.label} ${b} ${h}`);
+        assert.ok(r.close != null && r.L != null && r.close >= r.L, `${r.label} ${b} ${h}: no ON, and the close ${r.close}% is under the ${r.L}% line`);
       }
     }
-    assert.deepEqual(stat(cell('B', 'np', 8)), { nights: 247, on: 247, cost: 52, under: 61, close: 76.2, onMin: 155 });
+    // v1.212.1 — on the walk as it runs one night of the year carries an ask its pool never needs: 2026-10-22 at ×0.944, 6 h (a 63%
+    // ask on a 62.66% line; the pool opens near 88% and closes at 74%). The reference walk put no ask on that plan, and every
+    // case-B night it walked had its ON. None in the sample hours.
+    assert.deepEqual(noOn, FULL ? ['2026-10-22 21:30 m 6'] : []);
+    assert.deepEqual(stat(cell('B', 'np', 8)), { nights: 254, on: 254, cost: 53, under: 61, close: 76.3, onMin: 151 });
   });
 
   test('★★★ W4 case C, the own floor at the plan and 50 at the open: the night rides what it reads, with no write; it never ended "noWrite"', () => {
@@ -130,7 +150,9 @@ if (process.env.STANDING_WALK_WRITE === '1') {
   // v1.205.0 — the at-open allowance: the nights whose walk holds the line on the median but not with nothing charging before the
   // allowance's end are no longer claimed ('lateStart'; full A 3904 / 189 → 3864 / 169, W 4025 / 183 → 3985 / 168; sample A 1009 / 40,
   // W 1028 / 37): 40 claimed nights fewer on each side, and 20 / 15 fewer claimed nights closing under (6 / 3 in the sample).
-  const PIN_STANDING_CLAIMED = FULL ? { A: { claimed: 3864, under: 169 }, W: { claimed: 3985, under: 168 } } : { A: { claimed: 992, under: 34 }, W: { claimed: 1012, under: 34 } };
+  // v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in: full A 3826 / 160, W 3944 / 157; sample A 990 / 34,
+  // W 1009 / 34 (the reference walk: full A 3864 / 169, W 3985 / 168; sample A 992 / 34, W 1012 / 34).
+  const PIN_STANDING_CLAIMED = FULL ? { A: { claimed: 3826, under: 160 }, W: { claimed: 3944, under: 157 } } : { A: { claimed: 990, under: 34 }, W: { claimed: 1009, under: 34 } };
 
   test('★★★ W5 PIN_STANDING_CLAIMED: the nights a standing 50 claims and closes under, beside the written control: the same order, and each short by what its line is higher', () => {
     assert.deepEqual({ A: claimed('A'), W: claimed('W') }, PIN_STANDING_CLAIMED);

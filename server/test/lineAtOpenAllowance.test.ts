@@ -16,6 +16,7 @@ import { buildMiddayPlanMessage } from '../src/chargeText.js';
 import * as cardText from '../../web/src/cards/nightChargeText.js';
 import { legacyIdentityCases } from './fixtures/legacyIdentityFixtures.js';
 import { MEASURED_SCALE } from './fixtures/measuredCushionLineFigures.js';
+import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 
 /**
  * v1.205.0 — A LINE NIGHT'S CLAIM.
@@ -51,7 +52,12 @@ const planAt = (label: string, b: 'np' | 'm', h: number, extra: Record<string, u
     ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: true, ...extra,
   } as never)!,
   ...served,
-} as never, undefined, 'legacy') as P;
+} as never, undefined, planWalk()) as P;
+/** v1.212.1 — a named night planned on the walk it was chosen on: the reference walk, the walk as v1.212.0 made it. The named
+ *  nights of AO-3 to AO-6, AO-11, AO-15, AO-15b and AO-15c are 'lateStart' or 'armedNoLine' nights there. On the walk as it runs,
+ *  the hour in progress stood in, most of them are carried, or fall short in their sizing as well (AO-14 counts 22 'lateStart'
+ *  nights in the year, 57 before). The year's rules (AO-14, AO-15's sweep, AO-15e) run on the walk as it runs. */
+const refAt = (...a: Parameters<typeof planAt>): P => onReferenceWalk(() => planAt(...a));
 const card = cardText as unknown as { outageLineRow: (p: unknown) => string | null; lineNotHeldOfCard: (p: unknown) => string | null };
 const SUP = { targetPct: 50, cancelDeadlineText: 'Until 11:00 PM', forceChargeTargetPct: null };
 const pushOf = (p: P): string => buildNightChargeMessage(p, 'charge', SUP as never).body;
@@ -120,7 +126,7 @@ test('★★★ AO-2 the walk: nothing charges before onNotBeforeMs, the start i
   assert.deepEqual(expectedLineForceChargeWalk({ ...o, onNotBeforeMs: D0 - M }), free);
 });
 
-test('★★★ AO-3 path (b), not window-bound: Friday 2027-04-09 21:30 at ×0.944, 7 h (open ~51.8%, line 59.43%) — the median close 59.5% holds, the at-open allowance does not: disclosed \'lateStart\', still armed', () => {
+test('★★★ AO-3 path (b), not window-bound: Friday 2027-04-09 21:30 at ×0.944, 7 h (open ~51.8%, line 59.43%) — the median close 59.5% holds, the at-open allowance does not: disclosed \'lateStart\', still armed', () => onReferenceWalk(() => {
   const p = planAt('2027-04-09 21:30', 'm', 7);
   assert.equal(p.expectedDeliverableBound, false);
   assert.equal(p.expectedForceChargeMode, 'line');
@@ -131,9 +137,9 @@ test('★★★ AO-3 path (b), not window-bound: Friday 2027-04-09 21:30 at ×0.
   assert.ok(p.rationale.includes(RATIONALE('59.5', 59.43)), p.rationale);
   assert.deepEqual(PUSH_LINE.exec(pushOf(p))?.slice(1), ['59.5', OPEN], pushOf(p));
   assert.equal(CARD_LINE.exec(card.outageLineRow(p) ?? '')?.[1], OPEN);
-});
+}));
 
-test('★★★ AO-4 path (a), window-bound: 2027-02-15 21:30 on nameplate at 18 h (open ~33.5%, the walk capped at its ~69.7% reach, line 69.24%) — the reach counted from the allowance\'s end does not hold it: disclosed', () => {
+test('★★★ AO-4 path (a), window-bound: 2027-02-15 21:30 on nameplate at 18 h (open ~33.5%, the walk capped at its ~69.7% reach, line 69.24%) — the reach counted from the allowance\'s end does not hold it: disclosed', () => onReferenceWalk(() => {
   const p = planAt('2027-02-15 21:30', 'np', 18);
   assert.equal(p.expectedDeliverableBound, true);
   assert.deepEqual([p.cushionLineSocPct, p.expectedStartSocPct, p.expectedWriteLevelPct], [69.24, 33.5, 69.7]);
@@ -147,9 +153,9 @@ test('★★★ AO-4 path (a), window-bound: 2027-02-15 21:30 on nameplate at 18
   assert.deepEqual(PUSH_LINE.exec(pushOf(p))?.slice(1), ['69.7', CHARGE], pushOf(p));
   assert.equal(CARD_LINE.exec(card.outageLineRow(p) ?? '')?.[1], CHARGE);
   assert.doesNotMatch(p.rationale + pushOf(p) + (card.outageLineRow(p) ?? ''), /switch-on at the window open/);
-});
+}));
 
-test('★★★ AO-5 a cost-carried line night, window-bound (2027-02-05 21:30 at ×0.944, 20 h): its close past the stop capped at ~59.9% holds the 58.91% line, the allowance does not — disclosed; the rationale, the 21:30 push and the ARMED line name ~59.9%, none the stop', () => {
+test('★★★ AO-5 a cost-carried line night, window-bound (2027-02-05 21:30 at ×0.944, 20 h): its close past the stop capped at ~59.9% holds the 58.91% line, the allowance does not — disclosed; the rationale, the 21:30 push and the ARMED line name ~59.9%, none the stop', () => onReferenceWalk(() => {
   const p = planAt('2027-02-05 21:30', 'm', 20);
   assert.equal(p.expectedForceChargeMode, undefined, 'the cost force-charge carries it');
   assert.equal(p.expectedDeliverableBound, true);
@@ -169,9 +175,9 @@ test('★★★ AO-5 a cost-carried line night, window-bound (2027-02-05 21:30 a
   const bare = { ...p, expectedCloseAfterStopPct: undefined } as P;
   assert.equal(PUSH_COST.exec(pushOf(bare))?.[1], OPEN, pushOf(bare));
   assert.doesNotMatch(pushOf(bare), /close at ~/);
-});
+}));
 
-test('★★★ AO-5a (H1) a cost-carried line night\'s close past its stop is capped at the window\'s reach: 2027-02-05 21:30 at ×0.944, 20 h — ~59.9%, not the walk\'s ~65.8%; the stop, the start and the write unchanged', () => {
+test('★★★ AO-5a (H1) a cost-carried line night\'s close past its stop is capped at the window\'s reach: 2027-02-05 21:30 at ×0.944, 20 h — ~59.9%, not the walk\'s ~65.8%; the stop, the start and the write unchanged', () => onReferenceWalk(() => {
   const k = ARGS['2027-02-05 21:30|m|20'];
   const p = planAt(k.label, k.basis, k.hours);
   assert.equal(p.cushionLineSocPct, k.linePct, 'the captured arguments are this plan\'s');
@@ -197,9 +203,9 @@ test('★★★ AO-5a (H1) a cost-carried line night\'s close past its stop is c
   const lowReach = Math.round((k.args.startKwh! / k.args.fullKwh) * 1000) / 10;
   assert.equal(low.rawClosePct, lowReach);
   assert.ok(lowReach < 50 && low.closePct === 50, `${low.closePct} / ${low.rawClosePct}`);
-});
+}));
 
-test('★★★ AO-6 a line in (49, 50] (2026-11-27 21:30 at ×0.944, 16 h): the claim reads the assured close unfloored — the median walk reaches ~50.0% (it holds the 49.99% line), the assured walk ~47.5% at the allowance\'s end, which the 50% floor would read as 50%', () => {
+test('★★★ AO-6 a line in (49, 50] (2026-11-27 21:30 at ×0.944, 16 h): the claim reads the assured close unfloored — the median walk reaches ~50.0% (it holds the 49.99% line), the assured walk ~47.5% at the allowance\'s end, which the 50% floor would read as 50%', () => onReferenceWalk(() => {
   const p = planAt('2026-11-27 21:30', 'm', 16);
   assert.equal(p.cushionLineSocPct, 49.99);
   assert.equal(p.expectedWriteLevelPct, 50, 'stated at the floor, as before');
@@ -220,7 +226,7 @@ test('★★★ AO-6 a line in (49, 50] (2026-11-27 21:30 at ×0.944, 16 h): the
   assert.deepEqual([1, 2, 20].map((min) => at(min).levelPct), [50, 50, 50], 'floored, every minute reads as held');
   const r = expectedBuyFromPlan({ ...k.args, assureUntilMs: W0 + FORCE_CHARGE_OPEN_ALLOWANCE_MS });
   assert.deepEqual([r.assuredClosePct, (r.assuredAtMs! - W0) / M], [47.5, 20]);
-});
+}));
 
 test('★★★ AO-7 a timed start inside the window, and a pool opening above its line at the open, stay carried', () => {
   const t = planAt('2027-01-04 21:30', 'm', 13);
@@ -267,7 +273,7 @@ test('★★ AO-9 a night whose median walk closes under its line keeps \'closeU
   assert.doesNotMatch(p.rationale + pushOf(p), LATE_WORDS);
 });
 
-test('★★ AO-11 the mid-day shadow record keeps \'lateStart\' across a restore, and the mid-day push words it', async () => {
+test('★★ AO-11 the mid-day shadow record keeps \'lateStart\' across a restore, and the mid-day push words it', () => onReferenceWalk(async () => {
   const ms = await import('../src/middayShadow.js');
   const phx = (mo: number, d: number, h: number, mi = 0): number => Date.UTC(2026, mo - 1, d, h + 7, mi);
   const p = planAt('2027-04-09 21:30', 'm', 7);
@@ -297,7 +303,7 @@ test('★★ AO-11 the mid-day shadow record keeps \'lateStart\' across a restor
   // Kept only beside 'lateStart'.
   const odd = ms.coerceMiddayShadowRecord(JSON.parse(JSON.stringify({ ...rec, cost: { ...sum, lineNotHeld: 'closeUnder' } })))!;
   assert.equal((odd.cost as unknown as Record<string, unknown>).lateStartAtOpen, undefined);
-});
+}));
 
 test('★★ AO-12 the ARMED line: "Line NOT assured" for both kinds, never "NOT held"; index.ts passes the verified ON only through armedLineRunOnSinceMs, beside armedNoLineStartMs', () => {
   const line = forceChargeLineArmNote({ linePct: 59.43, startTargetPct: 65, panelCeilingPct: 70, expectedStartText: '11:00 PM', timedByText: '11:40 PM', notHeld: { kind: 'lateStart', closePct: 59.5 } });
@@ -454,12 +460,15 @@ test('★ G5 (a residual, stated in docs 15-1) a pool the walk draws down to the
 /** AO-14 — measured on the landed change: the 21:30 plans of the year at 4-20 h on both pools (the live cost gate, eligibility
  *  true) disclosed 'lateStart', by walk mode: 57 (45 line-mode, 12 cost-carried), every one carried on v1.204.0. (review) 4 of them,
  *  line-mode, start past the allowance (2027-02-15 and 2027-07-12, nameplate 18 h and ×0.944 17 h: ~00:58 and ~01:15 on 5- and 6-h
- *  windows): their words name a late start of the window's charge; the other 53 a late switch-on at the window open. */
-const PIN_AO14 = { np: { line: 21, cost: 7 }, m: { line: 24, cost: 5 } };
-const PIN_AO14_PAST_OPEN = { np: 2, m: 2 };
+ *  windows): their words name a late start of the window's charge; the other 53 a late switch-on at the window open.
+ *  v1.212.1 — the pins are re-measured on the walk as it runs, the hour in progress stood in: 22 'lateStart' nights (17 line-mode,
+ *  5 cost-carried), none starting past the allowance. The paragraph above is the reference walk's count (21 / 7 and 24 / 5; 2 / 2
+ *  past the open; 7 / 5 named past the stop). */
+const PIN_AO14 = { np: { line: 8, cost: 3 }, m: { line: 9, cost: 2 } };
+const PIN_AO14_PAST_OPEN = { np: 0, m: 0 };
 /** (review) The cost-carried 'lateStart' nights whose 21:30 push and ARMED line name the close past the stop, as the rationale does
  *  (each of the 12 above; before, they named only the ~87% stop): measured on the landed change. */
-const PIN_AO14_COST_CLOSE_NAMED = { np: 7, m: 5 };
+const PIN_AO14_COST_CLOSE_NAMED = { np: 3, m: 2 };
 
 test('★★★ AO-14 the year at 21:30, 4-20 h, both pools: every \'lateStart\' night is armed with its median close at or above the line less 0.05, said by the server and the card alike, never "under"; counted', () => {
   const count = { np: { line: 0, cost: 0 }, m: { line: 0, cost: 0 } };
@@ -518,9 +527,11 @@ const isFarPlan = (p: { window: { startMs: number } | null; generatedAt: number 
 /** v1.206.0 — the same note on a plan whose window opens a day or more out (farWindowText.test.ts): "that window's". */
 const REFUSED_NOTE_FAR = /NOTE: that window's (?:[\d.]+% )?outage line is above the (?:50% the panel accepts as a reserve|49% the panel holds the pool at under the 50% it accepts as a reserve), and nothing is armed to carry it — residual risk remains\./g;
 const REFUSED_NOTE = /NOTE: tonight's (?:[\d.]+% )?outage line is above the (?:50% the panel accepts as a reserve|49% the panel holds the pool at under the 50% it accepts as a reserve), and nothing is armed to carry it — residual risk remains\./g;
-const PIN_AO15 = { none: 3075, closeUnder: 716, nearFull: 142, aboveFull: 104, lateStart: 57 };
+// v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in: 4,163 plans (the reference walk: 4,094, none 3,075,
+// 'lateStart' 57; 1,067 of them short in their sizing).
+const PIN_AO15 = { none: 3179, closeUnder: 716, nearFull: 142, aboveFull: 104, lateStart: 22 };
 /** (review) Of them, the nights whose SIZING fell short too (the caps note, before the refused note). */
-const PIN_AO15_CAPS = 1067;
+const PIN_AO15_CAPS = 1183;
 /** What only an armed night's line note says: a close, a margin, a force-charge that runs. */
 const ARMED_WORDS = /expected to close|too close to|within 10 points of a full pool|above a full pool|its force-charge runs|cannot hold it with/;
 /** The refused 21:30 push (buildNightChargeMessage given armCycle's refusal) in a write mode, its lead and its line note. */
@@ -570,8 +581,9 @@ function middayRefusedWrong(m: { title: string; body: string }, mode: WriteMode,
 }
 
 test('★★★ AO-15 a refused arm arms nothing: the 21:30 and mid-day pushes say once that nothing is armed to carry the line, never an armed night\'s note (the ~59.5% close of a 7.2 kWh charge the refusal does not arm), on every kind and in both write modes; the year counted, overnight and mid-day', async () => {
+  // (v1.212.1 — the named nights of this test are planned on the reference walk, refAt; its year on the walk as it runs.)
   // The finding: 2027-04-09 21:30 at ×0.944, 7 h — open ~51.8%; the ~59.5% median close is the 7.2 kWh charge's.
-  const late = planAt('2027-04-09 21:30', 'm', 7);
+  const late = refAt('2027-04-09 21:30', 'm', 7);
   assert.deepEqual([lineNotHeldOf(late), late.expectedStartSocPct, late.expectedWriteLevelPct, late.expectedBuyKwh], ['lateStart', 51.8, 59.5, 7.2]);
   assert.equal(refusedOf(late).title, 'Night-charge: planned charge NOT armed tonight');
   assert.equal(refusedOf(late).body, refusedLead + refusedNote('59.4'));
@@ -582,10 +594,10 @@ test('★★★ AO-15 a refused arm arms nothing: the 21:30 and mid-day pushes s
   // 13 h), a 'nearFull' and an 'aboveFull' (2026-10-26 21:30 on nameplate, 17 and 20 h), a carried line (2027-08-09 21:30 at ×0.944,
   // 12 h) and a line in (49, 50] (2026-11-27 21:30 at ×0.944, 16 h): the one note, beside the 49% the panel holds for the last.
   for (const [p, kind, l, over] of [
-    [planAt('2027-02-05 21:30', 'm', 20), 'lateStart', '58.9'], [planAt('2027-08-09 21:30', 'm', 13), 'closeUnder', '68.9'],
-    [planAt('2026-10-26 21:30', 'np', 17), 'nearFull', null], [planAt('2026-10-26 21:30', 'np', 20), 'aboveFull', null],
-    [planAt('2027-08-09 21:30', 'm', 12), null, null],
-    [planAt('2026-11-27 21:30', 'm', 16), 'lateStart', '49.99', OVER_HELD],
+    [refAt('2027-02-05 21:30', 'm', 20), 'lateStart', '58.9'], [refAt('2027-08-09 21:30', 'm', 13), 'closeUnder', '68.9'],
+    [refAt('2026-10-26 21:30', 'np', 17), 'nearFull', null], [refAt('2026-10-26 21:30', 'np', 20), 'aboveFull', null],
+    [refAt('2027-08-09 21:30', 'm', 12), null, null],
+    [refAt('2026-11-27 21:30', 'm', 16), 'lateStart', '49.99', OVER_HELD],
   ] as Array<[P, string | null, string | null, string?]>) {
     const where = `${p.window?.startMs} ${kind}`;
     assert.equal(lineNotHeldOf(p), kind, where);
@@ -635,8 +647,8 @@ test('★★★ AO-15 a refused arm arms nothing: the 21:30 and mid-day pushes s
   // "the write" in auto mode, and the same refused ending.
   const MIDDAY = ` NOTE: this leg's outage line is above ${OVER_RESERVE}, and nothing is armed to carry it — residual risk remains.`;
   for (const [p, kind] of [
-    [late, 'lateStart'], [planAt('2027-02-15 21:30', 'np', 18), 'lateStart'], [planAt('2027-08-09 21:30', 'm', 13), 'closeUnder'],
-    [planAt('2026-10-26 21:30', 'np', 17), 'nearFull'], [planAt('2026-10-26 21:30', 'np', 20), 'aboveFull'], [planAt('2027-08-09 21:30', 'm', 12), undefined],
+    [late, 'lateStart'], [refAt('2027-02-15 21:30', 'np', 18), 'lateStart'], [refAt('2027-08-09 21:30', 'm', 13), 'closeUnder'],
+    [refAt('2026-10-26 21:30', 'np', 17), 'nearFull'], [refAt('2026-10-26 21:30', 'np', 20), 'aboveFull'], [refAt('2027-08-09 21:30', 'm', 12), undefined],
   ] as Array<[P, string | undefined]>) {
     for (const mode of ['supervised', 'auto'] as const) {
       const i = inputOf(p, mode, true);
@@ -652,7 +664,7 @@ test('★★★ AO-15 a refused arm arms nothing: the 21:30 and mid-day pushes s
   }
   // A line in (49, 50] (2026-11-27 21:30 at ×0.944, 16 h): beside the 49% the panel holds, as the overnight note names it.
   for (const mode of ['supervised', 'auto'] as const) {
-    assert.ok(buildMiddayPlanMessage(inputOf(planAt('2026-11-27 21:30', 'm', 16), mode, true)).body.endsWith(` NOTE: this leg's outage line is above ${OVER_HELD}, and nothing is armed to carry it — residual risk remains.`), mode);
+    assert.ok(buildMiddayPlanMessage(inputOf(refAt('2026-11-27 21:30', 'm', 16), mode, true)).body.endsWith(` NOTE: this leg's outage line is above ${OVER_HELD}, and nothing is armed to carry it — residual risk remains.`), mode);
   }
   // …and beside it a backup leg that discloses its own line: its sentence kept, after the leg's.
   const withBackup = buildMiddayPlanMessage({ ...inputOf(late, 'supervised', true), backup: { windowStartMs: phx(10, 14, 23), windowEndMs: phx(10, 15, 5),
@@ -660,7 +672,7 @@ test('★★★ AO-15 a refused arm arms nothing: the 21:30 and mid-day pushes s
   assert.ok(withBackup.body.endsWith(`${MIDDAY} NOTE: the outage line is above the 50% the panel accepts as a reserve and no force-charge carries it on the backup leg — residual risk remains.`), withBackup.body);
 });
 
-test('★★★ AO-15b a refused plan with NO line force-charge keeps its envelope note (refusedEnvelopeNote → envelopeShortfallNote): a recompute of a window armed with no line ask (\'armedNoLine\', 2027-04-09 21:30 at ×0.944, 7 h) and a reserve read above the write (\'reserveAtTarget\', 2027-01-04 21:30 at ×0.944, 8 h, 51%) say why nothing carries the line, as their armed push does', () => {
+test('★★★ AO-15b a refused plan with NO line force-charge keeps its envelope note (refusedEnvelopeNote → envelopeShortfallNote): a recompute of a window armed with no line ask (\'armedNoLine\', 2027-04-09 21:30 at ×0.944, 7 h) and a reserve read above the write (\'reserveAtTarget\', 2027-01-04 21:30 at ×0.944, 8 h, 51%) say why nothing carries the line, as their armed push does', () => onReferenceWalk(() => {
   const late = planAt('2027-04-09 21:30', 'm', 7);
   for (const [p, reason, l, why] of [
     [planAt('2027-04-09 21:30', 'm', 7, { armedNoLineStartMs: late.window!.startMs }), 'armedNoLine', '59.4', 'no force-charge carries it to the window close'],
@@ -680,9 +692,9 @@ test('★★★ AO-15b a refused plan with NO line force-charge keeps its envelo
       assert.ok(charge.endsWith(`The add-on will not charge tonight.${end}`), `${reason} ${mode}: ${charge}`);
     }
   }
-});
+}));
 
-test('★★ AO-15c a refused plan served with no line figure (cushionLineSocPct null, undefined or not finite) names its force-charge\'s line (forceChargeLine.linePct): 2027-04-09 21:30 at ×0.944, 7 h — "tonight\'s 59.4% outage line is above the 50% the panel accepts as a reserve", never an unnumbered line above the 49% the panel holds', () => {
+test('★★ AO-15c a refused plan served with no line figure (cushionLineSocPct null, undefined or not finite) names its force-charge\'s line (forceChargeLine.linePct): 2027-04-09 21:30 at ×0.944, 7 h — "tonight\'s 59.4% outage line is above the 50% the panel accepts as a reserve", never an unnumbered line above the 49% the panel holds', () => onReferenceWalk(() => {
   const late = planAt('2027-04-09 21:30', 'm', 7);
   assert.deepEqual([late.cushionLineSocPct, late.forceChargeLine], [59.43, { askPct: 60, linePct: 59.43 }]);
   for (const missing of [null, undefined, Number.NaN]) {
@@ -694,7 +706,7 @@ test('★★ AO-15c a refused plan served with no line figure (cushionLineSocPct
   const edge = planAt('2026-11-27 21:30', 'm', 16);
   assert.equal(edge.forceChargeLine?.linePct, 49.99);
   assert.equal(refusedOf({ ...edge, cushionLineSocPct: null } as P).body, refusedLead + refusedNote('49.99', OVER_HELD));
-});
+}));
 
 test('★★★ AO-15d a refused night whose sizing fell short says the caps note, then the refused line note — word for word: 2026-10-13 21:30 on nameplate, 13 h (a carried 65.7% line), in both write modes and both shapes', () => {
   const p = planAt('2026-10-13 21:30', 'np', 13);

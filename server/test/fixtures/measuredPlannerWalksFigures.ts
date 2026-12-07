@@ -21,6 +21,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildNightChargeInputs, computeNightChargePlan, type NightChargeInputDeps, type NightChargePlan } from '../../src/nightChargeAdvisor.js';
+import { planWalk } from './planWalk.js';
 import { clampReserveTarget, armedForceChargeCeilingPct } from '../../src/nightChargeActuator.js';
 import { forceChargeModeOf, forceChargeStopPct } from '../../src/nightForceCharge.js';
 import { legacyIdentityCases } from './legacyIdentityFixtures.js';
@@ -61,7 +62,7 @@ export function figPlan(d: NightChargeInputDeps, st: FigState, b: FigBasis, h: n
   const sc = FIG_SCALES[b];
   return computeNightChargePlan(buildNightChargeInputs({
     ...stateDeps(d, st), outageCushionHours: h, cushionStandbyW: w, ...(sc != null ? { cushionPoolScale: sc } : {}),
-  } as NightChargeInputDeps), hold, 'legacy');
+  } as NightChargeInputDeps), hold, planWalk());
 }
 /** The token of a plan: "" a hold; the written reserve; and "/stop" where the cost force-charge rides the night. */
 export function figToken(p: NightChargePlan, deps: NightChargeInputDeps): string {

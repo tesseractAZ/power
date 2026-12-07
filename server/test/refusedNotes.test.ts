@@ -13,6 +13,7 @@ import { buildApsREvModel } from '../src/tariff.js';
 import { legacyIdentityCases } from './fixtures/legacyIdentityFixtures.js';
 import { MEASURED_SCALE } from './fixtures/measuredCushionLineFigures.js';
 import { darkDeps } from './fixtures/cushionOnlyFigures.js';
+import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 
 /**
  * ★★★ v1.205.1 — A REFUSED NIGHT WITH NO LINE FORCE-CHARGE.
@@ -38,7 +39,7 @@ const planAt = (label: string, b: 'np' | 'm', h: number, extra: Record<string, u
     ...live(CASES.find((c) => c.label === label)!.deps as unknown as Record<string, unknown>), outageCushionHours: h,
     ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: true, ...extra,
   } as never)!,
-} as never, undefined, 'legacy') as P;
+} as never, undefined, planWalk()) as P;
 /** Every 21:30 plan of the fixture year at 4-20 h on both pools (AO-14, AO-15's sweep). */
 function* year(): Generator<{ where: string; p: P }> {
   for (const c of CASES.filter((x) => / 21:30$/.test(x.label))) for (const b of ['np', 'm'] as const) for (let h = 4; h <= 20; h++) {
@@ -84,10 +85,11 @@ const inputOf = (p: P, mode: 'supervised' | 'auto' | 'advisory' = 'supervised', 
 /** The 2026-10-13 21:30 night on nameplate, 4 h: the finding. */
 const FINDING = () => planAt('2026-10-13 21:30', 'np', 4);
 
-test('★★★ RN-1 the finding, word for word: 2026-10-13 21:30 on nameplate, 4 h (15.19 kWh asked, a 31.3% line, no line force-charge) — the refused 21:30 push says once that nothing is armed to hold tonight\'s 31.3% floor+cushion line, as its armed push names the line; both write modes, both shapes', () => {
+test('★★★ RN-1 the finding, word for word: 2026-10-13 21:30 on nameplate, 4 h (15.95 kWh asked, a 31.3% line, no line force-charge) — the refused 21:30 push says once that nothing is armed to hold tonight\'s 31.3% floor+cushion line, as its armed push names the line; both write modes, both shapes', () => {
   const p = FINDING();
   assert.deepEqual([p.requiredExtraKwh, p.cushionLineSocPct, floorCushionLinePct(p), p.reserveFloorPct, p.forceChargeLine ?? null, p.cushionShortfall, p.cushionShortfallCause ?? null, noChargeExpected(p)],
-    [15.19, 31.3, 31.3, 16, null, false, null, false]);
+    // v1.212.1 — 15.95 kWh on the walk as it runs: the half hour to 22:00 is drained (the reference walk: 15.19).
+    [15.95, 31.3, 31.3, 16, null, false, null, false]);
   // The armed push names the line so: "the floor+cushion line is 31.3%".
   assert.match(buildNightChargeMessage(p, 'charge', SUP as never).body, /; the floor\+cushion line is 31\.3%\. /);
   const m = refusedOf(p);
@@ -117,12 +119,14 @@ test('★★★ RN-1 the finding, word for word: 2026-10-13 21:30 on nameplate, 
 
 /** RN-2 — the year, counted on the landed change: the refused non-line plans whose cushion asked for energy, by shape and write mode
  *  (each count the same overnight and mid-day), and of them the ones whose sizing fell short (the caps note first). */
+// v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: charge 3,711, hold 1,128,
+// chargeCaps 999; a line force-charge 4,094, a cushion that asked for nothing 727).
 const PIN_RN2 = {
-  supervised: { charge: 3711, hold: 1128, chargeCaps: 999, holdCaps: 136 },
-  auto: { charge: 3711, hold: 1128, chargeCaps: 999, holdCaps: 136 },
+  supervised: { charge: 3777, hold: 1232, chargeCaps: 1063, holdCaps: 136 },
+  auto: { charge: 3777, hold: 1232, chargeCaps: 1063, holdCaps: 136 },
 };
-/** …the refused plans with no new note: a line force-charge (AO-15's 4,094, per mode), and a cushion that asked for nothing. */
-const PIN_RN2_UNCHANGED = { line: 4094, notAsked: 727 };
+/** …the refused plans with no new note: a line force-charge (AO-15's 4,163, per mode), and a cushion that asked for nothing. */
+const PIN_RN2_UNCHANGED = { line: 4163, notAsked: 641 };
 /** Every armed render of every swept plan — the 21:30 push supervised and advisory, the mid-day push and spoken notice in each write
  *  mode, armed — hashed. Through v1.205.1 one pin held them all (62,050 renders, sha256 6c55e88e…17cf, captured at 8e8c13f4, v1.205.0).
  *  v1.206.0 — PARTITIONED, tests first: the overnight push of a plan whose window opens a day or more out (2 a plan on 1,768 far plans)
@@ -133,8 +137,16 @@ const PIN_RN2_UNCHANGED = { line: 4094, notAsked: 727 };
  *     e11f0e84…71d4). What they must say is held by farWindowText.test.ts (FW-3 word for word, FW-4 and FW-5 by rule), not by this hash. */
 const PIN_ARMED_NEAR = { renders: 58514, sha256: 'e47892357cb49f476b30a83594b1e1769dc3778ab6b5d6957ac91e3368461e3e' };
 const PIN_ARMED_FAR = { renders: 3536, sha256: 'f77775352cd9103f71f2dae743747b40e988c6223c744be2e3a24d106be394d8' };
+/** v1.212.1 — both parts are held on the reference walk (the walk as v1.212.0 made it), where the plans are v1.205.1's. The same renders on
+ *  the walk as it runs, the hour in progress stood in: REGRESSION PINS of this release's output. */
+const PIN_ARMED_NOW = {
+  near: { renders: 58514, sha256: '0c76a6f32f720ec2c5619f3835430b77870f3636b23661cc8ca7cbb5484109e3' },
+  far: { renders: 3536, sha256: '5268b9bd0e552378a3d43cf1f61192addff9646d88b9864732574d41942c79be' },
+};
 
-test('★★★ RN-2 the year at 21:30, 4-20 h, both pools: every refused plan with no line force-charge whose cushion asked for energy says once that nothing is armed to hold its floor+cushion line — overnight and mid-day, both write modes, charge and hold shapes, the caps note first — named as its armed push names the line; every armed render inside 24 h byte-identical; counted', (t) => {
+/** RN-2's sweep on the walk in force. v1.212.1 — the test runs it twice: on the walk as it runs for the census and the rules, and on
+ *  the reference walk (the walk as v1.212.0 made it) for the renders held byte for byte to v1.205.1. */
+const rn2Sweep = () => {
   const count = { supervised: { charge: 0, hold: 0, chargeCaps: 0, holdCaps: 0 }, auto: { charge: 0, hold: 0, chargeCaps: 0, holdCaps: 0 } };
   const unchanged = { line: 0, notAsked: 0 };
   const armedNear = createHash('sha256');
@@ -181,16 +193,21 @@ test('★★★ RN-2 the year at 21:30, 4-20 h, both pools: every refused plan w
       if (mid.match(ANY_UNHELD)?.length !== 1) errs.push(`${where} ${mode} mid-day: not one note: ${mid}`);
     }
   }
-  assert.deepEqual(errs.slice(0, 5), [], `${errs.length} errors`);
-  assert.deepEqual(count, PIN_RN2);
-  assert.deepEqual(unchanged, PIN_RN2_UNCHANGED);
-  const nearPart = { renders: rendersNear, sha256: armedNear.digest('hex') };
-  const farPart = { renders: rendersFar, sha256: armedFar.digest('hex') };
+  return { errs, count, unchanged, near: { renders: rendersNear, sha256: armedNear.digest('hex') }, far: { renders: rendersFar, sha256: armedFar.digest('hex') } };
+};
+
+test('★★★ RN-2 the year at 21:30, 4-20 h, both pools: every refused plan with no line force-charge whose cushion asked for energy says once that nothing is armed to hold its floor+cushion line — overnight and mid-day, both write modes, charge and hold shapes, the caps note first — named as its armed push names the line; every armed render inside 24 h byte-identical; counted', (t) => {
+  const now = rn2Sweep();
+  const ref = onReferenceWalk(rn2Sweep);
+  for (const [walk, r] of [['the walk as it runs', now], ['the reference walk', ref]] as const) assert.deepEqual(r.errs.slice(0, 5), [], `${walk}: ${r.errs.length} errors`);
+  assert.deepEqual(now.count, PIN_RN2);
+  assert.deepEqual(now.unchanged, PIN_RN2_UNCHANGED);
   // What this run measured, printed on every run (the evidence beside a commit hash), then held to the pins.
-  t.diagnostic(`measured RN-2 ${JSON.stringify({ near: nearPart, far: farPart })}`);
-  assert.deepEqual(nearPart, PIN_ARMED_NEAR, 'every armed render inside 24 h, and every mid-day render, byte-identical to v1.205.1');
-  assert.deepEqual(farPart, PIN_ARMED_FAR, 'the armed overnight renders of a window a day or more out (a regression pin)');
-  assert.equal(rendersNear + rendersFar, 62050, 'the two parts are the whole sweep');
+  t.diagnostic(`measured RN-2 ${JSON.stringify({ near: ref.near, far: ref.far, now: { near: now.near, far: now.far } })}`);
+  assert.deepEqual(ref.near, PIN_ARMED_NEAR, 'on the reference walk: every armed render inside 24 h, and every mid-day render, byte-identical to v1.205.1');
+  assert.deepEqual(ref.far, PIN_ARMED_FAR, 'on the reference walk: the armed overnight renders of a window a day or more out (a regression pin)');
+  assert.deepEqual({ near: now.near, far: now.far }, PIN_ARMED_NOW, 'the same renders on the walk as it runs (a regression pin)');
+  assert.equal(now.near.renders + now.far.renders, 62050, 'the two parts are the whole sweep');
 });
 
 test('★★★ RN-3 only where the cushion asked for energy and no other line note fires: a plan whose cushion asked for nothing is unchanged, a plan with an envelope note keeps that note only (AO-15b), a line force-charge keeps its refused note (AO-15)', () => {
@@ -203,8 +220,10 @@ test('★★★ RN-3 only where the cushion asked for energy and no other line n
     assert.equal('cushionAskedLinePct' in recordOf(q, 'supervised', true).cost!, false, `${req}: no line asked for on the record`);
   }
   // An envelope note (a recompute of a window armed with no line ask, 2027-04-09 21:30 at ×0.944, 7 h): that note only.
-  const late = planAt('2027-04-09 21:30', 'm', 7);
-  const noLine = planAt('2027-04-09 21:30', 'm', 7, { armedNoLineStartMs: late.window!.startMs });
+  // v1.212.1 — a night chosen on the reference walk (the walk as v1.212.0 made it): on the walk as it runs its sizing falls short as well
+  // ('envelope+caps'), and the caps note comes first.
+  const late = onReferenceWalk(() => planAt('2027-04-09 21:30', 'm', 7));
+  const noLine = onReferenceWalk(() => planAt('2027-04-09 21:30', 'm', 7, { armedNoLineStartMs: late.window!.startMs }));
   assert.deepEqual([noLine.forceChargeLine ?? null, noLine.cushionShortfallCause, noLine.cushionEnvelopeReason, asked(noLine)], [null, 'envelope', 'armedNoLine', true]);
   for (const mode of ['supervised', 'auto'] as const) {
     const b = refusedOf({ ...noLine, expectedBuyKwh: 7.2 } as P, mode).body;
@@ -292,7 +311,7 @@ const V1205_EDGE_BACKUP_BODY = 'Tomorrow (Thu) 10am–3pm, APS super off-peak: c
   + 'force-charge carries it on the backup leg — residual risk remains. Sizing basis (the islanded worst case the plan is sized on, not the '
   + 'expected charge): ~7 kWh for the daytime charge, ~20.1 kWh for the outage backup.';
 
-test('★★★ RN-6 the backup leg\'s note is worded by its own line, as the overnight envelope note is: a line at or below 50 is above the 49% the panel holds the pool at (49.00%, 49.99%, 50.00%), never the 50% it accepts; above 50 (50.01%, 59.4%) and with no figure (a record from before it), v1.205.0\'s words byte for byte — beside a cost leg that carries a line of its own too', () => {
+test('★★★ RN-6 the backup leg\'s note is worded by its own line, as the overnight envelope note is: a line at or below 50 is above the 49% the panel holds the pool at (49.00%, 49.99%, 50.00%), never the 50% it accepts; above 50 (50.01%, 59.4%) and with no figure (a record from before it), v1.205.0\'s words byte for byte — beside a cost leg that carries a line of its own too', () => onReferenceWalk(() => {
   for (const mode of ['supervised', 'auto', 'advisory'] as const) {
     const old = withBackup(undefined, mode);
     assert.ok(old.includes(notCarried('the backup leg', OVER_RESERVE)), `${mode}: ${old}`);
@@ -328,9 +347,10 @@ test('★★★ RN-6 the backup leg\'s note is worded by its own line, as the ov
     // …and with the backup leg's own figure, its own words: a 59.43% line beside the cost leg's 49.99%.
     assert.ok(buildMiddayPlanMessage({ ...e, backup: { ...backup, linePct: 59.43 } }).body.includes(notCarried('the backup leg', OVER_RESERVE)), mode);
   }
-});
+}));
 
-test('★★★ RN-7 through the record: a backup leg sized on a 49.99% line (2026-11-27 21:30 at ×0.944, 16 h) carries it to the evening\'s words, and the shadow\'s log names it beside the 49% too; a cost leg with no line ask is worded by its own line', async () => {
+// v1.212.1 — both nights were chosen on the reference walk (the walk as v1.212.0 made it), where neither line is carried ('envelope').
+test('★★★ RN-7 through the record: a backup leg sized on a 49.99% line (2026-11-27 21:30 at ×0.944, 16 h) carries it to the evening\'s words, and the shadow\'s log names it beside the 49% too; a cost leg with no line ask is worded by its own line', () => onReferenceWalk(async () => {
   const { middayShadowLogLines } = await import('../src/middayShadow.js');
   const edge = planAt('2026-11-27 21:30', 'm', 16);
   const high = planAt('2027-04-09 21:30', 'm', 7);
@@ -385,7 +405,7 @@ test('★★★ RN-7 through the record: a backup leg sized on a 49.99% line (20
     const edgeCost = cross(noAsk('2026-11-27 21:30', 16), noAsk('2027-04-09 21:30', 7), mode);
     assert.ok(edgeCost.includes(notCarried('this leg', OVER_HELD)), `${mode}: ${edgeCost}`);
   }
-});
+}));
 
 /* ── v1.205.1 (round 3, F5) — the refused CUSHION-ONLY night: the note's name and its place ─────────────────────────────────────── */
 

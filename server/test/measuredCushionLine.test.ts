@@ -15,6 +15,7 @@ import type { DeviceSnapshot } from '../src/snapshot.js';
 import type { Shp2Projection } from '../src/ecoflow/project.js';
 import { legacyIdentityCases, planDigest } from './fixtures/legacyIdentityFixtures.js';
 import { FIGURE_FIELDS, figuresOf, measuredFigures, MEASURED_SCALE, type Figures } from './fixtures/measuredCushionLineFigures.js';
+import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 
 /**
  * v1.199.0 — THE OUTAGE CUSHION'S LINE HOLDS THE WHOLE CUSHION ON THE PACKS' MEASURED CAPACITY.
@@ -67,7 +68,7 @@ const inputs = (o: Partial<NightChargeInputs> = {}): NightChargeInputs => ({
  *  reserveHoldPoint.test.ts (THE GUARANTEE there is this file's, at the pool the panel holds), and the figures below are the
  *  planner's own (measuredCushionLine.figures.json, regenerated for it). */
 const HOLD0 = 0;
-const plan = (o: Partial<NightChargeInputs> = {}): NightChargePlan => computeNightChargePlan(inputs(o), HOLD0, 'legacy');
+const plan = (o: Partial<NightChargeInputs> = {}): NightChargePlan => computeNightChargePlan(inputs(o), HOLD0, planWalk());
 const S944: CushionPoolScale = { scale: 0.944, basis: 'measured' };
 const MEASURED_KWH = 92.16 * 0.944; // 86.99904
 const COST55 = { objectiveMode: 'cost', costMaxSocPct: 90, morningPvSurplusP50Kwh: 55, morningPvSurplusP90Kwh: 70, forceChargeEligible: true } as const;
@@ -78,10 +79,10 @@ const digestWithoutScale = (p: NightChargePlan): string => {
   return planDigest(rest as NightChargePlan);
 };
 const yearPlan = (deps: Parameters<typeof buildNightChargeInputs>[0], scale?: CushionPoolScale | null): NightChargePlan =>
-  computeNightChargePlan(buildNightChargeInputs(scale === undefined ? deps : { ...deps, cushionPoolScale: scale }), HOLD0, 'legacy');
+  computeNightChargePlan(buildNightChargeInputs(scale === undefined ? deps : { ...deps, cushionPoolScale: scale }), HOLD0, planWalk());
 /** v1.203.0 — the planner's own plan (its hold point), for the regenerated figures. */
 const yearPlanNow = (deps: Parameters<typeof buildNightChargeInputs>[0], scale?: CushionPoolScale | null): NightChargePlan =>
-  computeNightChargePlan(buildNightChargeInputs(scale === undefined ? deps : { ...deps, cushionPoolScale: scale }), undefined, 'legacy');
+  computeNightChargePlan(buildNightChargeInputs(scale === undefined ? deps : { ...deps, cushionPoolScale: scale }), undefined, planWalk());
 
 /* ══ the defect, fixed ════════════════════════════════════════════════════════ */
 
@@ -187,7 +188,8 @@ test('★★★ THE GUARANTEE on the year: every islanded charge night written u
   }
   // v1.202.0 — 181 charge nights on the measured pool (175 with the walks on nameplate): the deeper drain in points charges
   // 6 nights that held. Every one holds its cushion.
-  assert.deepEqual({ n, held, heldBefore }, { n: 181, held: 181, heldBefore: 64 });
+  // v1.212.1 — 192 of 192 on the walk as it runs, the hour in progress stood in, 69 held before (the reference walk: 181 of 181, 64).
+  assert.deepEqual({ n, held, heldBefore }, { n: 192, held: 192, heldBefore: 69 });
 });
 
 test('★★ THE GUARANTEE\'S LIMIT — it holds on the capacity the scale states: a held ratio after an unseen drop, or packs under CAPACITY_SCALE_MIN, hold less than the cushion', () => {
@@ -308,8 +310,10 @@ test('★★★ FAIL-SAFE — on the year, at every scale down to 0.5 no write, 
       prev = p;
     }
   }
+  // v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: 2789 / 2833 / 3599 / 1499 /
+  // 906 falls, 93 shortfalls gone, 273 holds that charge).
   assert.deepEqual({ fell, sfVanish, holdToCharge }, {
-    fell: { buyKwh: 2789, requiredExtraKwh: 2833, expectedBuyKwh: 3599, targetSocPct: 1499, setpointSocPct: 906 }, sfVanish: 93, holdToCharge: 273,
+    fell: { buyKwh: 2862, requiredExtraKwh: 2874, expectedBuyKwh: 3598, targetSocPct: 1419, setpointSocPct: 808 }, sfVanish: 79, holdToCharge: 299,
   });
 });
 
@@ -497,7 +501,7 @@ const FIGURES = JSON.parse(readFileSync(resolve(HERE, 'fixtures/measuredCushionL
   generatedAt: string; scale: CushionPoolScale; fields: string[]; figures: Record<string, Figures>;
 };
 
-test('★★★ the year with an explicit nameplate scale ({ 1, \'nameplate\' }) digests to the golden, less the scale key', () => {
+test('★★★ the year with an explicit nameplate scale ({ 1, \'nameplate\' }) digests to the golden, less the scale key', () => onReferenceWalk(() => {
   const labels = Object.keys(GOLDEN.digests);
   let n = 0;
   for (const c of legacyIdentityCases()) {
@@ -507,9 +511,9 @@ test('★★★ the year with an explicit nameplate scale ({ 1, \'nameplate\' })
     n += 1;
   }
   assert.equal(n, labels.length);
-});
+}));
 
-test('★★★ the year at 0.944 against the golden\'s planner: no line, write, write level or cost ceiling falls, no charge night holds, and the counts as measured', () => {
+test('★★★ the year at 0.944 against the golden\'s planner: no line, write, write level or cost ceiling falls, no charge night holds, and the counts as measured', () => onReferenceWalk(() => {
   // v1.202.0 — the walks count the pool on the scale (plannerPoolKwh), so the kWh figures on the smaller pool (the
   // requirement, the buys) and a hold's no-buy setpoint may fall: counted, never asserted up. A disclosed shortfall may
   // vanish where the window's kWh are more points of the measured pool (counted). Every figure a write follows does not.
@@ -615,7 +619,7 @@ test('★★★ the year at 0.944 against the golden\'s planner: no line, write,
   assert.deepEqual(evening, { charges: 212, base: 4, fix: 6 });
   // A write moves only where the line crosses a whole percent: the shift is (line − floor) × (1/s − 1).
   assert.deepEqual(lineSet, { writes: 154, unchanged: 38 });
-});
+}));
 
 test('★★★ the year at 0.944, case by case: the figures as measured (measuredCushionLine.figures.json)', () => {
   assert.deepEqual(FIGURES.fields, [...FIGURE_FIELDS]);

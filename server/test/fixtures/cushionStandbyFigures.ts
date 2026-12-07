@@ -18,6 +18,7 @@ import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildNightChargeInputs, computeNightChargePlan, type CushionPoolScale } from '../../src/nightChargeAdvisor.js';
+import { planWalk } from './planWalk.js';
 import { legacyIdentityCases } from './legacyIdentityFixtures.js';
 import { FIGURE_FIELDS, figuresOf, MEASURED_SCALE, type Figures } from './measuredCushionLineFigures.js';
 
@@ -33,10 +34,10 @@ export function standbyFigures(set: { scale: CushionPoolScale | null; w: number 
   const out: Record<string, Figures> = {};
   for (const c of legacyIdentityCases()) {
     const deps = { ...c.deps, ...(set.scale != null ? { cushionPoolScale: set.scale } : {}), cushionStandbyW: set.w };
-    // v1.212.1 — 'legacy': these are the figures as v1.200.1 to v1.212.0 measured them, with no stand-in for the hour in
-    // progress. The file pins that the 'legacy' walk is that planner unchanged; the planner as it now runs is held against
-    // it case by case in islandedLeadHours.test.ts (every islanded figure down or equal, every need up or equal).
-    out[c.label] = figuresOf(computeNightChargePlan(buildNightChargeInputs(deps), undefined, 'legacy'));
+    // v1.212.1 — on the walk in force (fixtures/planWalk.ts). The figures file is regenerated on the walk as it runs, the
+    // hour in progress stood in; against the walk as v1.212.0 made it the planner is held in islandedLeadHours.test.ts (Y1)
+    // and islandedLeadVariants.test.ts (Y5).
+    out[c.label] = figuresOf(computeNightChargePlan(buildNightChargeInputs(deps), undefined, planWalk()));
   }
   return out;
 }

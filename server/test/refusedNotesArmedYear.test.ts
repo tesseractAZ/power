@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { computeNightChargePlan, buildNightChargeInputs, type NightChargePlan } from '../src/nightChargeAdvisor.js';
+import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 import { buildNightChargeMessage } from '../src/notify.js';
 import { buildMiddayPlanMessage } from '../src/chargeText.js';
 import { lineOverReserveText } from '../src/nightForceCharge.js';
@@ -40,7 +41,7 @@ const planAt = (label: string, b: 'np' | 'm', h: number, lineGate: boolean): Nig
     ...live(CASES.find((c) => c.label === label)!.deps as unknown as Record<string, unknown>), outageCushionHours: h,
     ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: lineGate,
   } as never)!,
-} as never, undefined, 'legacy');
+} as never, undefined, planWalk());
 
 const MODEL = buildApsREvModel();
 const phx = (mo: number, d: number, h: number, mi = 0): number => Date.UTC(2026, mo - 1, d, h + 7, mi);
@@ -79,7 +80,7 @@ const PIN_MOVED = {
   lines: { min: 49, max: 50 },
 };
 
-test('★★★ RN-8 the armed mid-day renders, the year over (line gate on and off, with the night\'s backup leg and without, three modes): byte-identical to v1.205.0 but for the one correction — each "no force-charge carries it" note and the backup leg\'s log line worded by its own leg\'s line — which moves only renders naming a line in [49.00, 50.00]; counted', (t) => {
+test('★★★ RN-8 the armed mid-day renders, the year over (line gate on and off, with the night\'s backup leg and without, three modes): byte-identical to v1.205.0 but for the one correction — each "no force-charge carries it" note and the backup leg\'s log line worded by its own leg\'s line — which moves only renders naming a line in [49.00, 50.00]; counted', (t) => onReferenceWalk(() => {
   const moved = { renders: 0, records: 0, nights: new Set<string>(), byNote: { 'this leg': 0, 'the backup leg': 0, 'backup log': 0 } as Record<string, number>, lines: [] as number[] };
   const named = new Set<string>();
   const errs: string[] = [];
@@ -151,4 +152,4 @@ test('★★★ RN-8 the armed mid-day renders, the year over (line gate on and 
     lines: { min: Math.min(...moved.lines), max: Math.max(...moved.lines) },
   }, PIN_MOVED);
   assert.deepEqual([...named].sort(), ['2026-11-25 np 11 h backup 50.00', '2027-08-31 m 7 h this leg 49.00']);
-});
+}));
