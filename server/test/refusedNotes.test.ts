@@ -406,8 +406,11 @@ const leadOf = (p: P, mode: WriteMode): string => {
 };
 /** RN-9 — the dark year (every case of the fixture year with the Cores dark, on the held ratio, at its own 4 h): the cushion-only
  *  charge plans, refused, by the NOTEs their push carries — U the unheld floor+cushion line, C the caps note, L a line force-charge's
- *  refused note — each count the same in both write modes. */
-const PIN_RN9 = { plans: 614, U: 467, CU: 65, L: 40, CL: 21, none: 21 };
+ *  refused note — each count the same in both write modes.
+ *  v1.212.1 — as measured with the hour in progress drained (614 plans before it: 467 U, 65 CU, 40 L, 21 CL, 21 none). The
+ *  stand-in can only raise a night's need, so the year gains charge plans (14) and loses none; every note rule above holds on
+ *  each of the 628. */
+const PIN_RN9 = { plans: 628, U: 483, CU: 64, L: 41, CL: 21, none: 19 };
 /** …of them, the plans whose basis sentence carries a long gap's words after the refusal (each still before every note). */
 const PIN_RN9_GAP = 71;
 

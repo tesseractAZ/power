@@ -33,7 +33,10 @@ export function standbyFigures(set: { scale: CushionPoolScale | null; w: number 
   const out: Record<string, Figures> = {};
   for (const c of legacyIdentityCases()) {
     const deps = { ...c.deps, ...(set.scale != null ? { cushionPoolScale: set.scale } : {}), cushionStandbyW: set.w };
-    out[c.label] = figuresOf(computeNightChargePlan(buildNightChargeInputs(deps)));
+    // v1.212.1 — 'legacy': these are the figures as v1.200.1 to v1.212.0 measured them, with no stand-in for the hour in
+    // progress. The file pins that the 'legacy' walk is that planner unchanged; the planner as it now runs is held against
+    // it case by case in islandedLeadHours.test.ts (every islanded figure down or equal, every need up or equal).
+    out[c.label] = figuresOf(computeNightChargePlan(buildNightChargeInputs(deps), undefined, 'legacy'));
   }
   return out;
 }

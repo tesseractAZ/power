@@ -821,6 +821,13 @@ export interface NightLedgerRow {
   pv_upper_scale: string | null;
   pv_upper_line: number | null;
   pv_upper_estimate_kwh: number | null;
+  /** v1.212.1 — the hours the plan's islanded walks stood in for, because its horizon began after the hour in progress
+   *  (nightChargeAdvisor.ts islandedLeadHours, leadStandInLedgerColumns): lead_stand_in_h their weights summed (0.5 for a plan
+   *  made at half past), lead_stand_in_kwh the pack-side energy the no-buy walks drained for them. 0 and 0 on a sized plan whose
+   *  horizon held the hour; NULL on a plan that sized nothing, on a plan recovered from a snapshot an earlier version wrote, and
+   *  on every row before v1.212.1 (those were sized with no drain for that part-hour). */
+  lead_stand_in_h: number | null;
+  lead_stand_in_kwh: number | null;
   /** ★★★ v1.204.0 — the per-slot sources actual_pv_kwh was integrated from on a 'panel' / 'mixed' row ('1:P,2:P,3:C': P the panel's
    *  own reading src{n}_pv_w, C the slot's Core's pv_total), written at capture; NULL on every other row (the Cores' sum). */
   actual_pv_basis: string | null;
@@ -1253,6 +1260,8 @@ const NIGHT_LEDGER_COLUMNS: readonly (keyof NightLedgerRow)[] = [
   'pv_upper_daylight_ratio', 'pv_upper_night_kwh', 'pv_night_basis', 'pv_upper_unguarded_ratio', 'pv_upper_scale',
   // v1.212.0 — the line of the week's balance and the week's estimate.
   'pv_upper_line', 'pv_upper_estimate_kwh',
+  // v1.212.1 — the hours the islanded walks stood in for, and what they drained for them.
+  'lead_stand_in_h', 'lead_stand_in_kwh',
   // v1.200.0 — the outage line above the reserve envelope: carried (its ask) or disclosed.
   'cushion_line_force_charge_pct', 'cushion_envelope_shortfall',
   // v1.189.0 — the charge cycle (NightLedgerRow.window_kind).
@@ -1547,6 +1556,8 @@ export function createRecorder(
     'pv_upper_daylight_ratio REAL', 'pv_upper_night_kwh REAL', 'pv_night_basis TEXT', 'pv_upper_unguarded_ratio REAL', 'pv_upper_scale TEXT',
     // v1.212.0 — see NightLedgerRow.pv_upper_line.
     'pv_upper_line REAL', 'pv_upper_estimate_kwh REAL',
+    // v1.212.1 — see NightLedgerRow.lead_stand_in_h.
+    'lead_stand_in_h REAL', 'lead_stand_in_kwh REAL',
     // v1.200.0 — see NightLedgerRow.cushion_line_force_charge_pct.
     'cushion_line_force_charge_pct REAL', 'cushion_envelope_shortfall INTEGER',
     // v1.189.0 — the charge cycle, from the list the allowlist reads (CHARGE_CYCLE_LEDGER_SCHEMA).
