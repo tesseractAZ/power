@@ -153,7 +153,7 @@ const round1 = (n) => Math.round(n * 10) / 10;
 const round2 = (n) => Math.round(n * 100) / 100;
 const none = () => ({});
 const costSurplusLedgerColumns = none, cushionPoolScaleLedgerColumns = none, cushionStandbyLedgerColumns = none;
-const planPoolLedgerColumns = none, lineForceChargeLedgerColumns = none, expectedBuyLedgerColumns = none;
+const planPoolLedgerColumns = none, lineForceChargeLedgerColumns = none, expectedBuyLedgerColumns = none, leadStandInLedgerColumns = none;
 ${fnText('function pvSelectionExtras(')}
 ${fnText('function recordNightPlanRow(')}
 return { pvSelectionExtras, recordNightPlanRow };

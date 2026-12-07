@@ -329,10 +329,26 @@ export interface NightChargeInputs {
   // ── The cheap charge window tonight (resolved upstream via tariff.rateAt) ──
   window: { startMs: number; endMs: number } | null;
 
-  /** Hourly conservative forecast covering [nowMs, nextRecharge). MUST include
-   *  the pre-window carry (now→windowStart), the window hours, and the
-   *  post-window horizon (windowEnd→nextRecharge). Hour-aligned, ascending. */
+  /** Hourly conservative forecast from its first forecast hour to nextRecharge: the
+   *  pre-window carry, the window hours, and the post-window horizon
+   *  (windowEnd→nextRecharge). Hour-aligned, ascending.
+   *  v1.212.1 — its first hour may be AFTER nowMs: the day-ahead forecast starts at the next
+   *  hour whenever it was built inside the hour in progress, so the hour in progress is usually
+   *  absent. The sizer stands in for every hour between nowMs and the first hour held
+   *  (islandedLeadHours); the horizon itself is not given those hours. */
   horizon: NightChargeHour[];
+  /** v1.212.1 — the content of the hours the islanded walks stand in for, set by buildNightChargeInputs
+   *  ONLY when the horizon lacks leading hours (absent otherwise, so inputs whose horizon holds the hour
+   *  in progress carry exactly what they did). One entry per missing hour, from the hour in progress:
+   *   - `loadP90W`: the stand-in HOUSE P90 load, W, free of any committed-EV block: the first horizon
+   *     hour's load read before the block is placed (less that hour's embedded EV where the block then
+   *     replaced it), and never below the house part of the same clock hour tomorrow;
+   *   - `evP90W`: the committed-EV watts predicted for that stood-in hour (0 where none).
+   *  `evBlockEndMs`: the end of the last horizon hour the committed block was placed on (null with no
+   *  block): the stood-in EV is drained only where the block reaches past the walk's mark.
+   *  Hand-built inputs without it: the sizer finds the same gap and uses the first horizon hour's
+   *  loadP90W as it is, with no EV rule. */
+  horizonLead?: { hours: Array<{ ts: number; loadP90W: number; evP90W: number }>; evBlockEndMs: number | null };
 
   /** P90 (high) next-morning PV surplus, kWh — the over-buy ceiling headroom so
    *  a too-full pack doesn't clip morning PV. null ⇒ ceiling not applied. */
@@ -848,6 +864,14 @@ export interface NightChargePlan {
    *  sized plan (a charge or a hold) wherever the pool is not the panel's figure or the standby is above 0 W; absent
    *  otherwise, so a plan with no scale and no standby keeps its JSON (its walks are on fullKwh, with no standby). */
   planPool?: { kwh: number; standbyW: number };
+  /** v1.212.1 — the hours the islanded walks stood in for (islandedLeadHours): the horizon began after the hour in
+   *  progress, and the walks drained the missing hours at a stand-in load. `hours`: the weights summed (the part of the
+   *  hour in progress still ahead, 1 for each later missing hour; 3 dp). `drainKwh`: the pack-side energy the no-buy walks
+   *  drained for them, before the pool's clamps (2 dp). `loadKw`: the house load of the first stood-in hour (2 dp).
+   *  `evKw`: the largest committed-EV draw drained in a stood-in hour, only where one was. Present ONLY on a sized plan
+   *  (a charge or a hold) whose walks stood in; absent otherwise, so a plan whose horizon held the hour in progress keeps
+   *  its JSON. */
+  islandedLead?: { hours: number; drainKwh: number; loadKw: number; evKw?: number };
   /** v1.201.0 — the Cores' standby the islanded-outage cushion counts (cushionStandbyKwh): the figure (W), its
    *  energy over the cushion's hours (kWh, inside cushionKwh) and its basis — 'implausible' (0 W, 0 kWh) where
    *  the figure passed was no reading. Present only where a figure was passed and the cushion is an
@@ -986,6 +1010,79 @@ function simulate(
   };
 }
 
+/** v1.212.1 — one hour the islanded walks stand in for (islandedLeadHours). */
+export interface IslandedLeadHour {
+  /** The start of the stood-in clock hour. */
+  ts: number;
+  /** Its weight, hours: the part of the hour in progress still ahead of now (1 exactly on the hour), 1 for a later one. */
+  spanH: number;
+  /** The load drained, W (panel side): the stand-in house load, and the committed EV where it is drained (`evW`). */
+  loadW: number;
+  /** The load a charge rate is read on, W: the house load and the committed EV predicted for the hour, drained or not. */
+  rateLoadW: number;
+  /** The committed-EV watts inside `loadW` (0 where none is drained). */
+  evW: number;
+  /** The pack-side drain of a whole such hour, kW: loadW ÷ the discharge efficiency, and the standby. */
+  drainKw: number;
+  /** The hour ENCODED for the walks' whole-hour step, whose step over it is exactly −spanH × drainKw. */
+  walk: NightChargeHour;
+}
+
+/**
+ * v1.212.1 — PURE. THE HOURS THE ISLANDED WALKS STAND IN FOR. The day-ahead forecast starts at the NEXT hour whenever it is
+ * built inside the hour in progress, so the horizon usually lacks the hour in progress, and the islanded walks, which step
+ * whole horizon hours, drained none of it: a plan made at half past stated a pool half an hour of P90 load above the one an
+ * outage would leave. Every hour from the hour in progress to the first hour the horizon holds is stood in here.
+ *  - Presence is by epoch hour (as hoursByEpoch keys the band): a first hour anywhere inside the hour in progress holds it,
+ *    nothing is stood in, and that plan is the one made before this change.
+ *  - Weight (`spanH`): the part of the hour in progress still ahead of `nowMs`; 1 for each later missing hour.
+ *  - Content: the house load `lead` carries for the hour (buildNightChargeInputs: free of the committed-EV block, never below
+ *    the same clock hour tomorrow), or with no `lead` the first horizon hour's P90 load as it is. No sun. Drain only.
+ *  - The committed EV predicted for a stood-in hour (`lead` evP90W) is drained only where the placed block reaches past
+ *    `evMarkMs`, the walk's mark (the window open before the window, its close inside it): a block that ends by the mark is
+ *    already drained whole by the horizon's own hours. `rateLoadW` counts it either way: a charge rate read with the car
+ *    charging is the lower one.
+ * `walk` is the hour as the walks' unchanged step takes it, so no walk is edited: a whole hour whose net is
+ * −spanH × (loadW ÷ dischargeEff + standbyW). Where that drain is at least the standby it is a load with no PV; under it (a
+ * short remainder of a small load beside a large standby) it is a PV figure offsetting part of the standby, with no load.
+ * No hour at or after the hour in progress, or a horizon that holds it: [].
+ */
+export function islandedLeadHours(o: {
+  horizon: NightChargeHour[];
+  nowMs: number;
+  lead: NightChargeInputs['horizonLead'];
+  /** The mark of the walk the stood-in hours precede: the window open before the window, its close inside it. */
+  evMarkMs: number;
+  dischargeEff: number;
+  /** The Cores' standby the walks drain, W (pack side); 0 with none. */
+  standbyW: number;
+}): IslandedLeadHour[] {
+  const nowKey = Math.floor(o.nowMs / HOUR_MS);
+  const first = o.horizon.find((h) => h.ts >= nowKey * HOUR_MS);
+  if (first == null) return [];
+  const missing = Math.floor(first.ts / HOUR_MS) - nowKey;
+  const out: IslandedLeadHour[] = [];
+  for (let i = 0; i < missing; i++) {
+    const ts = (nowKey + i) * HOUR_MS;
+    const spanH = windowHourAvailH(ts, o.nowMs, ts + HOUR_MS);
+    const entry = o.lead?.hours.find((e) => e.ts === ts);
+    const houseW = Math.max(0, entry != null ? entry.loadP90W : first.loadP90W);
+    const evPredictedW = Math.max(0, entry?.evP90W ?? 0);
+    const evDrained = evPredictedW > 0 && o.lead?.evBlockEndMs != null && o.lead.evBlockEndMs > o.evMarkMs;
+    const evW = evDrained ? evPredictedW : 0;
+    const loadW = houseW + evW;
+    const packDrainW = loadW / o.dischargeEff + o.standbyW;
+    const drainW = spanH * packDrainW;
+    out.push({
+      ts, spanH, loadW, rateLoadW: houseW + evPredictedW, evW, drainKw: packDrainW / 1000,
+      walk: drainW >= o.standbyW
+        ? { ts, pvP10W: 0, loadP90W: o.dischargeEff * (drainW - o.standbyW) }
+        : { ts, pvP10W: o.standbyW - drainW, loadP90W: 0 },
+    });
+  }
+  return out;
+}
+
 /** A null / hold plan — every numeric field null, chargeTonight strictly false. */
 function nullPlan(
   inputs: NightChargeInputs,
@@ -1104,7 +1201,8 @@ function hoursByEpoch(hours: ReadonlyArray<NightChargeHour>): Map<number, NightC
  * p50HourAt) — clamped to [floor, full]. The floor is the reserve the SHP2 holds while the grid
  * is present (or the start, when the pool already sits under it: the carry neither drains it
  * further nor lifts it). The sizing carry (simulate) is the opposite on purpose: islanded,
- * P10 PV / P90 load with the committed P90 EV block, from the top of the hour, no floor.
+ * P10 PV / P90 load with the committed P90 EV block, from the top of the hour where the horizon
+ * holds it (v1.212.1: else its own stand-in for the part still ahead, islandedLeadHours), no floor.
  * null when an hour of the span is missing or carries no finite loadP50W (no P50 basis — no
  * expected figure).
  */
@@ -1925,8 +2023,12 @@ export function computeNightChargePlan(
   /** v1.203.0 — the panel's hold under a reserve it charged up to (PANEL_RESERVE_HOLD_UNDERSHOOT_PCT, the default every
    *  caller takes). 0 reproduces v1.202.0's line nights: the identity tests account for the +1 against it. */
   holdUndershootPct: number = PANEL_RESERVE_HOLD_UNDERSHOOT_PCT,
+  /** v1.212.1 — the islanded walks' stand-in for the hours a horizon lacks before its first hour (islandedLeadHours):
+   *  'count', the default every caller takes. 'legacy' reproduces v1.212.0's islanded walks, which started at the horizon's
+   *  first hour: the identity tests account for the stand-in against it. */
+  leadStandIn: 'count' | 'legacy' = 'count',
 ): NightChargePlan {
-  const plan = sizeNightChargePlan(inputs, holdUndershootPct);
+  const plan = sizeNightChargePlan(inputs, holdUndershootPct, leadStandIn);
   // ★★★ v1.203.0 — a CUSHION-ONLY plan says so, as a provisional one does: the field (absent on every other plan, so no other
   // plan's JSON moves) and the rationale's closing disclosure (cushionOnlyText). Only a plan that was sized.
   const co = inputs.cushionOnly;
@@ -2003,7 +2105,7 @@ export function cushionOnlyText(
 function capitalize(t: string): string { return t.charAt(0).toUpperCase() + t.slice(1); }
 
 /** The sizing itself (computeNightChargePlan's body before v1.198.0, unchanged). */
-function sizeNightChargePlan(inputs: NightChargeInputs, holdUndershootPct: number): NightChargePlan {
+function sizeNightChargePlan(inputs: NightChargeInputs, holdUndershootPct: number, leadStandIn: 'count' | 'legacy'): NightChargePlan {
   const {
     nowMs, fullKwh: panelFullKwh, socNowPct, reserveFloorPct, cushionPct, socCoherent,
     legEff, dischargeEff, chargeCapKw, gridInputCapKw, window, horizon,
@@ -2150,21 +2252,46 @@ function sizeNightChargePlan(inputs: NightChargeInputs, holdUndershootPct: numbe
   // already-elapsed window hours (mid-window honesty does not depend on the
   // upstream trim).
   const windowSimFloorMs = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
+  // ★★★ v1.212.1 — THE HOURS THE HORIZON LACKS BEFORE ITS FIRST HOUR (islandedLeadHours). The forecast starts at the next hour
+  // whenever it was built inside the hour in progress, and the islanded walks below step whole horizon hours: until this
+  // release they drained nothing between now and the horizon's first hour (a 21:30 plan carried 60 minutes of P90 load to a
+  // 23:00 window where 90 pass; a 22:30 plan carried none). Each missing hour is stood in for, the hour in progress by the part
+  // of it still ahead: drained ahead of the horizon's hours in the no-buy walks (the pack at the window open, at its close, the
+  // pre-window dip), walked as a window slot by the with-buy walk where it lies inside the window, and by the post-close walks
+  // where it lies at or after the close. Empty where the horizon holds the hour in progress, and under 'legacy': every figure
+  // below is then v1.212.0's. windowHrs, the EV contention disclosure and the expected (median) walks do not read it.
+  const lead = leadStandIn === 'legacy' ? [] : islandedLeadHours({ horizon, nowMs, lead: inputs.horizonLead, evMarkMs: nowMs >= windowStart ? windowEnd : windowStart, dischargeEff, standbyW: walkStandbyW });
+  const leadWalk = lead.map((l) => l.walk);
+  // The plan's record of the stand-in (NightChargePlan.islandedLead), on both sized returns: only where hours were stood in.
+  const islandedLeadField: { islandedLead?: NonNullable<NightChargePlan['islandedLead']> } = lead.length > 0
+    ? {
+      islandedLead: {
+        hours: round3(lead.reduce((acc, l) => acc + l.spanH, 0)),
+        drainKwh: round2(lead.reduce((acc, l) => acc + l.spanH * l.drainKw, 0)),
+        loadKw: round2((lead[0].loadW - lead[0].evW) / 1000),
+        ...(lead.some((l) => l.evW > 0) ? { evKw: round2(lead.reduce((m, l) => Math.max(m, l.evW), 0) / 1000) } : {}),
+      },
+    }
+    : {};
   const windowHrs = horizon.filter((h) => h.ts >= windowStart && h.ts >= windowSimFloorMs && h.ts < windowEnd);
   // The scored trajectory runs from window-end forward (the buy tops the pack at
   // 05:00; the pre-window trough is a TONIGHT concern the alarm owns, not
   // something a 23:00 buy can fix).
-  const postHours = horizon.filter((h) => h.ts >= windowEnd);
+  // v1.212.1 — a missing leading hour at or after the close is walked here (the stand-in, ahead of the horizon's hours).
+  const postHours = [...leadWalk.filter((h) => h.ts >= windowEnd), ...horizon.filter((h) => h.ts >= windowEnd)];
 
   // ── §2.2 step 1: pack level ENTERING window-close, no buy (carry SoC_now
   // through the pre-window + window house load). ──
   // v1.39.0 2nd-pass: simulate from the FLOOR of the current hour, not nowMs —
   // filtering h.ts >= nowMs dropped the in-progress hour entirely, so every
   // 21:30 plan under-simulated ~30 min of drain (under-buy direction).
-  // Including the full current hour over-counts by ≤ the elapsed fraction —
-  // the conservative (over-buy) direction, consistent with buildInputs' trim.
+  // v1.212.1 — that holds only where the horizon HOLDS the hour in progress (a forecast built before
+  // the top of the hour and still cached): the hour is then walked whole, at its own figures, which
+  // over-counts a deficit hour by at most the elapsed fraction. Where the horizon begins at the next
+  // hour, as it does whenever the forecast was built inside this one, the floor filter keeps nothing
+  // of the hour in progress; the stand-in above (leadWalk) is walked ahead of the horizon's hours.
   const simFromMs = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
-  const preHorizon = horizon.filter((h) => h.ts >= simFromMs);
+  const preHorizon = [...leadWalk, ...horizon.filter((h) => h.ts >= simFromMs)];
   const baseline = simulate(socNowKwh, fullKwh, preHorizon, dischargeEff, legEff, walkStandbyW, windowEnd, windowEnd, holdLift);
   const packAtWindowEnd_noBuy = baseline.packAtMarkKwh;
   // v1.49.0 — pack level ENTERING the window (carry to window OPEN), the anchor
@@ -2189,7 +2316,7 @@ function sizeNightChargePlan(inputs: NightChargeInputs, holdUndershootPct: numbe
   if (!midWindow) {
     const preWindow = simulate(
       socNowKwh, fullKwh,
-      horizon.filter((h) => h.ts >= simFromMs && h.ts < windowStart),
+      preHorizon.filter((h) => h.ts < windowStart),
       dischargeEff, legEff, walkStandbyW, 0, windowStart, holdLift,
     );
     projSocAtWindowStartPct = round1((preWindow.packAtMarkKwh / fullKwh) * 100);
@@ -2297,15 +2424,29 @@ function sizeNightChargePlan(inputs: NightChargeInputs, holdUndershootPct: numbe
     const rateKw = chargeRateKwAt(h);
     windowRates.push({ hour: h, rateKw, availH: windowHourAvailH(h.ts, effChargeStartMs, windowEnd), gainKw: gridGainKw(rateKw * legEff, h.pvP10W, acceptKw) });
   }
+  // ★★ v1.212.1 — A STOOD-IN HOUR INSIDE THE WINDOW IS A WINDOW SLOT, ahead of the horizon's window hours: the with-buy walk
+  // charges in it for up to the time it has left (`availH`) and drains it for the rest of its span, and the deliverable
+  // ceiling gains what it can charge. Draining it whole would state a need the window can in fact meet (in a window's last
+  // part-hour: a pool-sized one). Its charge rate is read on the stood-in house load AND the committed EV predicted for the
+  // hour, drained or not (the car charging is the lower rate); the first horizon hour's P10 PV is borrowed only to bound what
+  // the packs accept beside it (gridGainKw: PV can only lower the gain), never credited to the pool. None before the window
+  // and none where the horizon holds the hour in progress: the walk and the ceiling are then as they were.
+  const leadPvW = Math.max(0, horizon.find((h) => h.ts >= windowSimFloorMs)?.pvP10W ?? 0);
+  const leadSlots = lead.filter((l) => l.ts >= windowStart && l.ts < windowEnd).map((l) => {
+    const slotRateKw = chargeRateKwAt({ ts: l.ts, pvP10W: 0, loadP90W: l.rateLoadW });
+    return { spanH: l.spanH, drainKw: l.drainKw, availH: windowHourAvailH(l.ts, effChargeStartMs, windowEnd), gainKw: gridGainKw(slotRateKw * legEff, leadPvW, acceptKw) };
+  });
 
   // The deliverable-lift ceiling is now the SUM of the per-hour contended rates,
   // not a flat rate × hours — an hour the EV is sharing contributes only its
   // remainder. Credit is still bounded by BOTH the wall-clock remaining window
   // and the simulable window buckets (availH), so a horizon gap inside the
   // window can never bill grid energy the trajectory model cannot absorb.
+  // v1.212.1 — and what a stood-in window slot can charge in the time it has left.
   const chargePowerLiftKwh = Math.max(
     0,
-    windowRates.reduce((acc, w) => acc + w.gainKw * w.availH, 0),
+    windowRates.reduce((acc, w) => acc + w.gainKw * w.availH, 0)
+      + leadSlots.reduce((acc, s) => acc + s.gainKw * s.availH, 0),
   );
   // The same ceiling WITHOUT contention (the pre-v1.60.0 figure). Used ONLY to
   // quantify the derate for the disclosure — never to size a buy.
@@ -2362,6 +2503,15 @@ function sizeNightChargePlan(inputs: NightChargeInputs, holdUndershootPct: numbe
     if (lift <= 0 || chargeCapKw <= 0) return packAtWindowEnd_noBuy;
     let pack = packAtWindowStartKwh;
     let remainingLift = lift;
+    // v1.212.1 — the stood-in window slots first (leadSlots): each charges for up to the time it has left, at its own gain,
+    // and drains for the rest of its span, with no sun. As the lift goes to 0 this is the no-buy walk's drain of the same
+    // hours (spanH × drainKw each), so the walk stays continuous at 0 and monotone in the lift.
+    for (const s of leadSlots) {
+      const leadFrac = s.gainKw > 0 ? Math.max(0, Math.min(s.availH, remainingLift / s.gainKw)) : 0;
+      const leadGainKwh = s.gainKw * leadFrac;
+      remainingLift = Math.max(0, remainingLift - leadGainKwh);
+      pack = Math.max(0, Math.min(fullKwh, pack + leadGainKwh - s.drainKw * Math.max(0, s.spanH - leadFrac)));
+    }
     for (const { hour: h, availH, gainKw } of windowRates) {
       // Pack-kWh a FULL hour of charging would add here (0 when the house has
       // taken the whole envelope — that hour simply cannot charge). R2 — and no more than the
@@ -2469,6 +2619,8 @@ function sizeNightChargePlan(inputs: NightChargeInputs, holdUndershootPct: numbe
       // v1.201.0 — the Cores' standby the cushion counted, only where a figure was passed (islanded-outage).
       ...(standby != null ? { cushionStandby: standby } : {}),
       cushionOutageHours: inputs.outageCushionHours ?? DEFAULT_OUTAGE_CUSHION_HOURS,
+      // v1.212.1 — the hours the islanded walks stood in for, only where they did.
+      ...islandedLeadField,
       buyKwh: 0,
       buyKwhDebiased: 0,
       buyDebiasFactor: inputs.buyDebiasFactor ?? 1,
@@ -3279,6 +3431,8 @@ function sizeNightChargePlan(inputs: NightChargeInputs, holdUndershootPct: numbe
     // v1.201.0 — the Cores' standby the cushion counted, only where a figure was passed (islanded-outage).
     ...(standby != null ? { cushionStandby: standby } : {}),
     cushionOutageHours: inputs.outageCushionHours ?? DEFAULT_OUTAGE_CUSHION_HOURS,
+    // v1.212.1 — the hours the islanded walks stood in for, only where they did.
+    ...islandedLeadField,
     // R2 — a mid-day leg only: which term set its reserve write (middayReserveTargetPct).
     ...(middayReserve != null ? { reserveTargetBasis: middayReserve.basis } : {}),
     rationale,
@@ -3351,6 +3505,7 @@ export function middayReserveTargetPct(o: {
 
 function round1(n: number): number { return Math.round(n * 10) / 10; }
 function round2(n: number): number { return Math.round(n * 100) / 100; }
+function round3(n: number): number { return Math.round(n * 1000) / 1000; }
 function finiteOrNull(n: number | null | undefined): number | null {
   return typeof n === 'number' && Number.isFinite(n) ? Math.max(0, n) : null;
 }
@@ -4145,6 +4300,31 @@ export function buildNightChargeInputs(deps: NightChargeInputDeps): NightChargeI
 
   const horizon = Array.from(byTs.values()).sort((a, b) => a.ts - b.ts);
 
+  // ★★★ v1.212.1 — THE STAND-IN'S CONTENT, READ HERE: BEFORE THE COMMITTED-EV BLOCK IS PLACED AND BEFORE THE TRIM
+  // (NightChargeInputs.horizonLead, assembled below). The forecast starts at the next hour whenever it was built inside the
+  // hour in progress, so the horizon usually begins after now, and the sizer stands in for each hour it lacks before its
+  // first one (islandedLeadHours). Two loads are read for those hours, both as the forecast gave them:
+  //  - the first hour the horizon holds at or after the hour in progress (`leadSrc`): the next hour's P90 load;
+  //  - for each missing hour, the same clock hour TOMORROW (the hour 24 h later, by epoch hour; with a day-ahead band it
+  //    is normally the band's last hour, else a rollup hour), its house part: the load less its embedded expected-value EV
+  //    (a rollup hour carries no embedded figure and is taken as it is). No such hour: 0. The stand-in is never below it:
+  //    an evening load that steps DOWN at the next hour would otherwise understate the hour in progress.
+  // Read after placement, the first would carry the committed block: a whole EV hour drained for a part-hour the session
+  // may not even reach.
+  const leadFromHour = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
+  const leadSrc = horizon.find((h) => h.ts >= leadFromHour);
+  const leadSrcLoadW = leadSrc?.loadP90W ?? 0;
+  const leadMissingHours = leadSrc != null ? Math.floor(leadSrc.ts / HOUR_MS) - Math.floor(nowMs / HOUR_MS) : 0;
+  const leadSameHourHouseW: number[] = [];
+  for (let i = 0; i < leadMissingHours; i++) {
+    const sameHourKey = Math.floor(nowMs / HOUR_MS) + i + 24;
+    const sameHour = horizon.find((h) => Math.floor(h.ts / HOUR_MS) === sameHourKey);
+    leadSameHourHouseW.push(sameHour != null ? Math.max(0, sameHour.loadP90W - (embByTs.get(sameHour.ts) ?? 0)) : 0);
+  }
+  // The committed block's first and last placed hours (set in the placement loop below), for the stand-in's EV rule.
+  let evBlockFirstTs: number | null = null;
+  let evBlockLastTs: number | null = null;
+
   // Place the committed-EV worst-case block on the EV-CLEAN base (§2.3). The
   // p90 session energy is laid down from the predicted charge hour forward, the
   // EV component capped at evMaxLoadW/hour, spilling to later hours if a single
@@ -4161,6 +4341,7 @@ export function buildNightChargeInputs(deps: NightChargeInputDeps): NightChargeI
     for (const h of horizon) {
       if (remainingKwh <= 1e-9 || h.ts >= blockEndMs) break;
       if (h.ts < startHour) continue;
+      evBlockFirstTs ??= h.ts;
       // De-dup exactly THIS hour's embedded EV and replace it with the
       // committed-block watts (atomic per-hour strip+re-add). Hours before the
       // block, after it exhausts, or beyond the band region keep their embedded
@@ -4174,14 +4355,44 @@ export function buildNightChargeInputs(deps: NightChargeInputDeps): NightChargeI
       // this field only tells the plan how much of it is the car.
       h.evP90W = addW;
       remainingKwh -= addW / 1000;
+      evBlockLastTs = h.ts;
     }
   }
 
-  // Trim to [nowHour, nextRecharge). The sizing brain also filters ≥ nowMs, but
-  // clamping here keeps the horizon we hand it honest.
+  // Trim to [nowHour, nextRecharge): hours that began before the hour in progress, and hours from the
+  // next recharge on, are dropped. v1.212.1 — the trim does not make the horizon reach the present: its
+  // first hour is the forecast's first, usually the NEXT hour (see horizonLead below).
   const nowHour = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
   const end = nextRechargeMs ?? (horizon.length ? horizon[horizon.length - 1].ts + HOUR_MS : nowHour + HOUR_MS);
   const trimmed = horizon.filter((h) => h.ts >= nowHour && h.ts < end);
+
+  // ★★★ v1.212.1 — THE HOURS THE HORIZON LACKS BEFORE ITS FIRST HOUR (NightChargeInputs.horizonLead): what the sizer's
+  // islanded walks drain for them. Set only where the horizon begins after the hour in progress and its first hour survives
+  // the trim; the horizon itself, the trim and the committed block are as they were.
+  //  - The house load: the first horizon hour's load as read before placement. Where the block was then laid from that very
+  //    hour, its embedded expected-value EV is taken out (the block replaced it there; left in, the stand-in would carry an
+  //    EV figure the horizon no longer has). Where the block starts later, or there is none, the load stands as read: the
+  //    embedded EV is never stripped without the block replacing it. And never below the same clock hour tomorrow's house
+  //    part (read above).
+  //  - The committed EV (`evP90W`): a session predicted to start at or before a stood-in hour is charging in it, at up to
+  //    evMaxLoadW, the session's P90 energy capping it across the stood-in hours. The placed block already lays the WHOLE
+  //    session on the horizon from its first hour on, so the sizer drains this figure only where that block reaches past
+  //    its walk's mark (`evBlockEndMs`), and always reads a charge rate on it. A session due at the horizon's first hour or
+  //    later: 0 (no part of the block is moved into the stood-in hour).
+  let horizonLead: NightChargeInputs['horizonLead'];
+  if (leadSrc != null && leadMissingHours > 0 && leadSrc.ts < end) {
+    const leadHouseW = evBlockFirstTs === leadSrc.ts ? Math.max(0, leadSrcLoadW - (embByTs.get(leadSrc.ts) ?? 0)) : leadSrcLoadW;
+    const leadEvStartHour = evBlockWillPlace ? Math.floor(ev!.chargeStartMs! / HOUR_MS) * HOUR_MS : null;
+    let leadEvLeftKwh = evBlockWillPlace ? ev!.p90SessionKwh! : 0;
+    const hours: NonNullable<NightChargeInputs['horizonLead']>['hours'] = [];
+    for (let i = 0; i < leadMissingHours; i++) {
+      const ts = leadFromHour + i * HOUR_MS;
+      const evP90W = leadEvStartHour != null && leadEvStartHour <= ts ? Math.min(Math.max(0, evMaxLoadW), Math.max(0, leadEvLeftKwh) * 1000) : 0;
+      leadEvLeftKwh -= evP90W / 1000;
+      hours.push({ ts, loadP90W: Math.max(leadHouseW, leadSameHourHouseW[i]), evP90W });
+    }
+    horizonLead = { hours, evBlockEndMs: evBlockLastTs != null ? evBlockLastTs + HOUR_MS : null };
+  }
 
   // v1.198.0 — the long-gap headroom on a provisional basis: the same pre-peak hours, span and
   // on-peak test index.ts summed the published surplus over (prePeakSurplusBasis), on the widened
@@ -4241,6 +4452,8 @@ export function buildNightChargeInputs(deps: NightChargeInputDeps): NightChargeI
     gridInputCapKw,
     window,
     horizon: trimmed,
+    // v1.212.1 — only where the horizon lacks leading hours: inputs whose horizon holds the hour in progress carry exactly what they did.
+    ...(horizonLead != null ? { horizonLead } : {}),
     // v1.203.0 — a cushion-only plan counts no solar surplus: every one null (no over-buy flag, no solar headroom), and its long
     // gap is the one after its own window (cushionOnly.longGapAfter: Friday's, not Thursday's).
     morningPvSurplusP90Kwh: cushionOnly != null ? null : morningPvSurplusP90Kwh,
@@ -5391,6 +5604,25 @@ export function planPoolLedgerColumns(
   return {
     plan_pool_kwh: plan.planPool?.kwh ?? Math.round(panelFullKwh * 1000) / 1000,
     plan_walk_standby_w: plan.planPool?.standbyW ?? 0,
+  };
+}
+
+/**
+ * v1.212.1 — the night ledger's record of the hours the plan's islanded walks stood in for (NightChargePlan.islandedLead):
+ * lead_stand_in_h, the weights summed (hours), and lead_stand_in_kwh, the pack-side energy the no-buy walks drained for them.
+ * On a SIZED plan (a charge or a hold: requiredExtraKwh set) recorded by a version that counts the stand-in (`recorded`): the
+ * plan's figures, 0 and 0 where it carries no islandedLead (its horizon held the hour in progress). NULL, both, on a plan
+ * nothing was sized on (a refused plan, a night with no window) and where `recorded` is false: a plan restored from a
+ * snapshot an earlier version wrote was sized without the stand-in, and 0 would say it had none to make. PURE.
+ */
+export function leadStandInLedgerColumns(
+  plan: Pick<NightChargePlan, 'islandedLead' | 'requiredExtraKwh'>,
+  recorded: boolean,
+): { lead_stand_in_h: number | null; lead_stand_in_kwh: number | null } {
+  if (plan.requiredExtraKwh == null || !recorded) return { lead_stand_in_h: null, lead_stand_in_kwh: null };
+  return {
+    lead_stand_in_h: plan.islandedLead?.hours ?? 0,
+    lead_stand_in_kwh: plan.islandedLead?.drainKwh ?? 0,
   };
 }
 

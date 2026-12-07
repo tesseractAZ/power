@@ -81,7 +81,7 @@ const planOf = (d: Deps, b: Basis, h: number, floor: number | null): NightCharge
   try {
     const p = computeNightChargePlan(buildNightChargeInputs({
       ...live(d), outageCushionHours: h, ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: true, ...(floor != null ? { reserveFloorPct: floor } : {}),
-    } as never)!) as NightChargePlan & Record<string, any>;
+    } as never)!, undefined, 'legacy') as NightChargePlan & Record<string, any>;
     if (seen.e?.closeReachCapped === true) reachCapped.add(p);
     return p;
   } finally { setExpectedBuyObserverForTesting(null); }

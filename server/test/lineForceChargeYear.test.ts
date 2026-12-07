@@ -84,7 +84,7 @@ const cost100 = (d: Deps): Deps => (d.objectiveMode === 'cost' && (d.costMaxSocP
 const planAt = (deps: Deps, basis: Basis, h: number, elig: boolean | undefined): Plan => computeNightChargePlan(buildNightChargeInputs({
   ...deps, outageCushionHours: h, ...(SCALES[basis] != null ? { cushionPoolScale: SCALES[basis] } : {}),
   ...(elig !== undefined ? { lineForceChargeEligible: elig } : {}),
-} as never)) as Plan;
+} as never), undefined, 'legacy') as Plan;
 
 /** At or above the line less the tolerance, the edge included (nightChargeAdvisor LINE_CLOSE_EDGE_EPS: float). */
 const holds = (e: number | null | undefined, l: number): boolean => e == null || e >= l - TOL - EPS;

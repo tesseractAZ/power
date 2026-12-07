@@ -38,7 +38,7 @@ const planAt = (label: string, b: 'np' | 'm', h: number, extra: Record<string, u
     ...live(CASES.find((c) => c.label === label)!.deps as unknown as Record<string, unknown>), outageCushionHours: h,
     ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: true, ...extra,
   } as never)!,
-} as never) as P;
+} as never, undefined, 'legacy') as P;
 /** Every 21:30 plan of the fixture year at 4-20 h on both pools (AO-14, AO-15's sweep). */
 function* year(): Generator<{ where: string; p: P }> {
   for (const c of CASES.filter((x) => / 21:30$/.test(x.label))) for (const b of ['np', 'm'] as const) for (let h = 4; h <= 20; h++) {
@@ -406,8 +406,11 @@ const leadOf = (p: P, mode: WriteMode): string => {
 };
 /** RN-9 — the dark year (every case of the fixture year with the Cores dark, on the held ratio, at its own 4 h): the cushion-only
  *  charge plans, refused, by the NOTEs their push carries — U the unheld floor+cushion line, C the caps note, L a line force-charge's
- *  refused note — each count the same in both write modes. */
-const PIN_RN9 = { plans: 614, U: 467, CU: 65, L: 40, CL: 21, none: 21 };
+ *  refused note — each count the same in both write modes.
+ *  v1.212.1 — as measured with the hour in progress drained (614 plans before it: 467 U, 65 CU, 40 L, 21 CL, 21 none). The
+ *  stand-in can only raise a night's need, so the year gains charge plans (14) and loses none; every note rule above holds on
+ *  each of the 628. */
+const PIN_RN9 = { plans: 628, U: 483, CU: 64, L: 41, CL: 21, none: 19 };
 /** …of them, the plans whose basis sentence carries a long gap's words after the refusal (each still before every note). */
 const PIN_RN9_GAP = 71;
 

@@ -261,6 +261,7 @@ import {
   cushionStandbyLedgerColumns, cushionStandbyLogText,
   // v1.202.0 — the pool and the standby the plan's walks counted: its ledger columns.
   planPoolLedgerColumns,
+  leadStandInLedgerColumns,
   lineForceChargeLedgerColumns,
   // v1.187.22 — the expected buy: its ledger columns, and what a spoken line states (the level
   // the write drives to and the expected draw — never the worst case, which only logs name).
@@ -3863,7 +3864,13 @@ interface NightPlanExtras {
   /** ★★★ v1.210.0 — a mid-day shadow leg sized on the panel-measured band only: E, the evening that band is as of
    *  (panelPvSelection.shadowPvBasis). Absent on every live plan and on a shadow leg on the Cores' band. */
   shadowPanelPvAsOfDay?: string;
+  /** v1.212.1 — set on every extras this version builds: the plan beside it was sized by a planner that stands in for the
+   *  hour in progress, so its lead_stand_in_* columns are recorded (0 where nothing was stood in). Absent on extras recovered
+   *  from a snapshot an earlier version wrote: those columns are then NULL, as on every earlier row. */
+  leadStandInRecorded?: true;
 }
+/** v1.212.1 — the epoch hour the forecast-gap warning below was last logged in (once an hour). */
+let leadGapWarnedHour: number | null = null;
 
 /** ★★★ v1.204.0 (L2) — after a restart inside a window latched on the planning basis, while the planning report is not yet
  *  available: the plan snapshot persisted before this window opened, when it is this window's, is served (it was the plan the
@@ -4550,6 +4557,12 @@ async function recomputeNightChargePlan(
 
   const inputs = buildNightChargeInputs(deps);
   const plan = computeNightChargePlan(inputs);
+  // v1.212.1 — a horizon that lacks MORE than the hour in progress is a forecast with a gap, not the usual next-hour start.
+  // The walks stand in for every missing hour (islandedLeadHours); this says so, once an hour.
+  if ((plan.islandedLead?.hours ?? 0) > 1 && leadGapWarnedHour !== Math.floor(inputs.nowMs / 3_600_000)) {
+    leadGapWarnedHour = Math.floor(inputs.nowMs / 3_600_000);
+    app.log.warn(`night-charge: the forecast begins ${plan.islandedLead!.hours} h after the hour in progress — the islanded walks drained ${plan.islandedLead!.drainKwh} kWh for the missing hours at the first forecast hour's load, with no sun.`);
+  }
   // v1.174.0 — the evening job's last resort: sized on a stale reading, and it says so.
   if (!panel.fresh) {
     // v1.203.0 — a refused plan was sized on nothing: it names the reading's age, and that no cushion-only plan is made on it.
@@ -4632,6 +4645,7 @@ async function recomputeNightChargePlan(
   });
 
   const extras: NightPlanExtras = {
+    leadStandInRecorded: true,
     socNowPct,
     fullKwh,
     cushionPct,
@@ -4808,6 +4822,8 @@ function recordNightPlanRow(planDate: string, plan: NightChargePlan, extras: Nig
     // v1.202.0 — the pool and the standby the plan's walks counted (NULL where nothing was sized). Written unconditionally,
     // for the same reason.
     ...planPoolLedgerColumns(plan, extras.fullKwh),
+    // v1.212.1 — the hours the islanded walks stood in for (NULL where nothing was sized, or the plan predates the stand-in).
+    ...leadStandInLedgerColumns(plan, extras.leadStandInRecorded === true),
     // v1.200.0 — the outage line above the reserve envelope: the ask carried by the night force-charge,
     // or the envelope disclosed. Written unconditionally (null with none), for the same reason.
     ...lineForceChargeLedgerColumns(plan),

@@ -51,7 +51,7 @@ const planAt = (label: string, b: 'np' | 'm', h: number, extra: Record<string, u
     ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: true, ...extra,
   } as never)!,
   ...served,
-} as never) as P;
+} as never, undefined, 'legacy') as P;
 const card = cardText as unknown as { outageLineRow: (p: unknown) => string | null; lineNotHeldOfCard: (p: unknown) => string | null };
 const SUP = { targetPct: 50, cancelDeadlineText: 'Until 11:00 PM', forceChargeTargetPct: null };
 const pushOf = (p: P): string => buildNightChargeMessage(p, 'charge', SUP as never).body;

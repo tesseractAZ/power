@@ -205,7 +205,7 @@ function* farYear(): Generator<{ where: string; p: NightChargePlan; gate: boolea
   const CASES = legacyIdentityCases();
   type Deps = (typeof CASES)[number]['deps'];
   const live = (d: Deps): Deps => ({ ...d, forceChargeEligible: d.objectiveMode === 'cost' && (d.costMaxSocPct ?? 90) > 50 } as Deps);
-  const planOf = (d: Deps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d));
+  const planOf = (d: Deps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, 'legacy');
   for (const c of CASES.filter((x) => / 21:30$/.test(x.label))) {
     for (const b of ['np', 'm'] as const) for (let h = 4; h <= 20; h++) for (const gate of [true, false]) {
       const p = planOf({ ...live(c.deps), outageCushionHours: h, ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: gate } as Deps);
@@ -563,11 +563,11 @@ test('★★★ FW-7 a refusal reason and a basis sentence pass through a far pu
   assert.equal(farHold(provUnder), `${UNDER} PROVISIONAL SOLAR BAND: 9 of 14 calibration days scored, so the P10 PV this plan is sized on is widened ×1.05 (the next 24 h: ~26.2 → ~24.8 kWh) and the multi-day carry by ±52% per √day; the full band returns at 14 scored days.`);
   // The hold whose cushion holds (2026-10-24, a full pool): on the provisional band, and with the panel-measured basis on the plan.
   const full = { ...legacyIdentityCases().find((x) => x.label === '2026-10-24 21:30')!.deps, socNowPct: 100, objectiveMode: 'resilience' as const, forceChargeEligible: false };
-  const provHolds = computeNightChargePlan(buildNightChargeInputs({ ...full, ...PROVISIONAL }));
+  const provHolds = computeNightChargePlan(buildNightChargeInputs({ ...full, ...PROVISIONAL }), undefined, 'legacy');
   assert.deepEqual([isFar(provHolds), provHolds.chargeTonight, provHolds.requiredExtraKwh, provHolds.pvBandWiden != null], [true, false, 0, true]);
   assert.equal(farHold(provHolds), 'No charge is needed in the Monday 12am–5am window — even if the grid were lost from now on, the pack would close the charge window at ~50.5%, at or above the 23.4% floor+cushion line. Nothing is armed for it.'
     + ' PROVISIONAL SOLAR BAND: 9 of 14 calibration days scored, so the P10 PV this plan is sized on is widened ×1.05 (the next 24 h: ~37.7 → ~36.5 kWh) and the multi-day carry by ±39% per √day; the full band returns at 14 scored days.');
-  assert.equal(farHold(onPanelBasis(computeNightChargePlan(buildNightChargeInputs(full)))), 'No charge is needed in the Monday 12am–5am window — even if the grid were lost from now on, the pack would close the charge window at ~55.5%, at or above the 23.4% floor+cushion line. Nothing is armed for it.'
+  assert.equal(farHold(onPanelBasis(computeNightChargePlan(buildNightChargeInputs(full), undefined, 'legacy'))), 'No charge is needed in the Monday 12am–5am window — even if the grid were lost from now on, the pack would close the charge window at ~55.5%, at or above the 23.4% floor+cushion line. Nothing is armed for it.'
     + " Solar from the panel's readings (7-day energy balance 0.9997, refused above 1.05).");
 });
 

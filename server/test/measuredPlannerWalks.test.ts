@@ -61,7 +61,7 @@ const yearPlan = (deps: NightChargeInputDeps, o: { scale?: unknown; w?: unknown;
     ...(o.h != null ? { outageCushionHours: o.h } : {}),
     ...(o.scale !== undefined ? { cushionPoolScale: o.scale } : {}),
     ...(o.w !== undefined ? { cushionStandbyW: o.w } : {}),
-  } as NightChargeInputDeps), HOLD0);
+  } as NightChargeInputDeps), HOLD0, 'legacy');
 const HOURS = Array.from({ length: 17 }, (_, i) => 4 + i);
 const clock = (ms: number | null | undefined): string | null => (ms == null ? null : new Date(ms - 7 * 3_600_000).toISOString().slice(11, 16));
 
@@ -230,7 +230,7 @@ test('★★★ T5 THE RESILIENCE FLOOR OF EVERY WRITE at s ∈ {1, 0.97, 0.944,
   let n = 0, starved = 0, minBuyHolds = 0, maxGapPts = 0;
   for (const s of [1, 0.97, 0.944, 0.9, 0.8]) for (const h of [4, 8, 12, 16, 20]) for (const c of CASES) {
     const deps = { ...stateDeps(c.deps, 'write'), outageCushionHours: h, cushionStandbyW: 270, cushionPoolScale: { scale: s, basis: 'measured' } } as NightChargeInputDeps;
-    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0);
+    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, 'legacy');
     if (p.cushionLineSocPct == null || (p.cushionBasis !== 'islanded-outage' && p.cushionBasis !== 'disabled')) continue;
     if (p.chargeTonight) {
       n += 1;
@@ -430,7 +430,7 @@ test('★★★ T6b THE DE-BIAS\'S GATE AT 0, 90 AND 336 W: against v1.201.0 at 
   // Every pinned fall, between the hours and on the substitute scales: the gate, a write at ⌈line⌉, a stop at or above it.
   for (const f of PIN_T6B_FALLS) {
     const deps = { ...stateDeps(caseOf(f.label).deps, 'write'), outageCushionHours: f.h, cushionStandbyW: f.w, cushionPoolScale: { scale: f.scale, basis: f.basis } } as NightChargeInputDeps;
-    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0);
+    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, 'legacy');
     const at = `${f.label} ${f.h} h ${f.basis} ${f.w} W`;
     const ceilL = Math.ceil(p.cushionLineSocPct! - 1e-9);
     assert.equal(p.objective, 'cost_arbitrage', at);
@@ -702,7 +702,7 @@ test('★★★ T13 NO LINE NIGHT UNDER ITS LINE UNDISCLOSED, in a write mode, a
   let lineNights = 0;
   for (const st of ['write', 'advisory', 'stand'] as const) for (const sc of [S944, undefined]) for (const h of HOURS) for (const c of CASES) {
     const deps = { ...stateDeps(c.deps, st), outageCushionHours: h, cushionStandbyW: 270, ...(sc ? { cushionPoolScale: sc } : {}) } as NightChargeInputDeps;
-    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0);
+    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, 'legacy');
     if (p.forceChargeLine == null && p.cushionEnvelopeReason == null) continue;
     lineNights += 1;
     if (p.cushionShortfall) continue;
@@ -783,7 +783,7 @@ test('★★★ T14 A LINE NIGHT THE COST FORCE-CHARGE CARRIES walks its drawbac
   const late = { m: 0, np: 0 };
   for (const [b, sc] of [['m', S944], ['np', undefined]] as const) for (const h of HOURS) for (const c of CASES) {
     const deps = { ...stateDeps(c.deps, 'write'), outageCushionHours: h, cushionStandbyW: 270, ...(sc ? { cushionPoolScale: sc } : {}) } as NightChargeInputDeps;
-    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0);
+    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, 'legacy');
     const at = `${c.label} ${h} h ${b}`;
     if (p.forceChargeLine != null && p.expectedForceChargeMode !== 'line' && p.chargeTonight && p.cushionShortfall && p.expectedCloseAfterStopPct == null) {
       const close = drawbackClose(p, deps);
@@ -825,7 +825,7 @@ test('★★★ T15 THE LEDGER: plan_pool_kwh and plan_walk_standby_w on every s
   assert.deepEqual(cols(yearPlan(caseOf('2026-10-12 resilience').deps), N), { plan_pool_kwh: N, plan_walk_standby_w: 0 });
   const hold = CASES.map((c) => yearPlan(c.deps, { scale: S944, w: 270 })).find((p) => !p.chargeTonight && p.requiredExtraKwh != null)!;
   assert.deepEqual(cols(hold, N), { plan_pool_kwh: POOL, plan_walk_standby_w: 270 }, 'a hold carries its pool too');
-  const refused = computeNightChargePlan({ ...buildNightChargeInputs({ ...caseOf('2026-10-12 resilience').deps, cushionPoolScale: S944, cushionStandbyW: 270 } as never), basisComplete: false });
+  const refused = computeNightChargePlan({ ...buildNightChargeInputs({ ...caseOf('2026-10-12 resilience').deps, cushionPoolScale: S944, cushionStandbyW: 270 } as never), basisComplete: false }, undefined, 'legacy');
   assert.equal(refused.basisComplete, false);
   assert.deepEqual(cols(refused, N), { plan_pool_kwh: null, plan_walk_standby_w: null }, 'a refused plan counted no pool');
   const tmp = mkdtempSync(join(tmpdir(), 'ef-nc-plan-pool-'));

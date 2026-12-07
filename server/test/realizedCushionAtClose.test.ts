@@ -165,7 +165,12 @@ test('★★ a line above the panel\'s 50% maximum with no force-charge riding: 
   // charges with no disclosed shortfall.
   const c = legacyIdentityCases().find((x) => x.label === '2026-10-29 21:30')!;
   const inp = buildNightChargeInputs(c.deps);
-  const p = computeNightChargePlan(inp);
+  // v1.212.1 — the night as v1.212.0 planned and recorded it ('legacy': no stand-in for the half hour
+  // before the 22:00 horizon). With the stand-in the same night needs more than its window delivers and
+  // discloses the shortfall (pinned below), so it is no longer an undisclosed claim; the scorer still
+  // judges rows that earlier releases recorded, and this is one.
+  const p = computeNightChargePlan(inp, undefined, 'legacy');
+  assert.equal(computeNightChargePlan(inp).cushionShortfall, true, 'with the stand-in: disclosed');
   assert.equal(p.chargeTonight, true);
   assert.equal(p.cushionShortfall, false);
   assert.equal(p.cushionBasis, 'islanded-outage');

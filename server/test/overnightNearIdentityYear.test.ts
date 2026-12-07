@@ -27,7 +27,7 @@ const H24 = 86_400_000;
 const CASES = legacyIdentityCases();
 type Deps = (typeof CASES)[number]['deps'];
 const live = (d: Deps): Deps => ({ ...d, forceChargeEligible: d.objectiveMode === 'cost' && (d.costMaxSocPct ?? 90) > 50 } as Deps);
-const planOf = (d: Deps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d));
+const planOf = (d: Deps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, 'legacy');
 const WHY = "a prior night's reserve write is unresolved";
 
 /** The pins: captured at 8f4b6748 (v1.205.1). `far` plans are counted, never hashed here. */

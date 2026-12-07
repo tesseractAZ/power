@@ -83,9 +83,9 @@ const GOLDEN_V1202 = JSON.parse(readFileSync(resolve(HERE, 'fixtures/legacyIdent
   digests: Record<string, string>;
 };
 const H = 3_600_000;
-const plan = (deps: Parameters<typeof buildNightChargeInputs>[0]): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(deps));
+const plan = (deps: Parameters<typeof buildNightChargeInputs>[0]): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(deps), undefined, 'legacy');
 /** v1.203.0 — the planner with no hold point (computeNightChargePlan's holdUndershootPct 0): v1.202.0's plans. */
-const plan0 = (deps: Parameters<typeof buildNightChargeInputs>[0]): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(deps), 0);
+const plan0 = (deps: Parameters<typeof buildNightChargeInputs>[0]): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(deps), 0, 'legacy');
 
 test('★★★ v1.203.0 — THE +1, night by night: with no hold point every digest is v1.202.0\'s; with it 166 move, each a line the reserve write held, written ⌈line⌉ + 1, and nothing else', () => {
   assert.equal(GOLDEN_V1202.generatedAt, 'v1.196.0 (v1.195.0 + the islanded-outage write setpoint, basisBlockedBy, the PV factor)');
@@ -93,8 +93,8 @@ test('★★★ v1.203.0 — THE +1, night by night: with no hold point every di
   const keys = new Map<string, number>();
   for (const c of legacyIdentityCases()) {
     const inputs = buildNightChargeInputs(c.deps);
-    const p0 = computeNightChargePlan(inputs, 0);
-    const p1 = computeNightChargePlan(inputs);
+    const p0 = computeNightChargePlan(inputs, 0, 'legacy');
+    const p1 = computeNightChargePlan(inputs, undefined, 'legacy');
     assert.equal(planDigest(p0), GOLDEN_V1202.digests[c.label], `${c.label}: the planner with no hold point is v1.202.0's`);
     if (planDigest(p1) === planDigest(p0)) continue;
     moved.push(c.label);

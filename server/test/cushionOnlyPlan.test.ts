@@ -41,7 +41,7 @@ const caseOf = (label: string) => {
   return c;
 };
 const H = 3_600_000;
-const plan = (d: NightChargeInputDeps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d));
+const plan = (d: NightChargeInputDeps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, 'legacy');
 const written = (p: NightChargePlan): number | null => (p.chargeTonight && p.setpointSocPct != null ? clampReserveTarget(p.setpointSocPct) : null);
 const FIG = JSON.parse(readFileSync(resolve(HERE, 'fixtures/cushionOnlyFigures.json'), 'utf8')) as { generatedAt: string; cases: number; bases: Record<DarkBasis, string> };
 /** The live-shaped resilience night with the Cores dark, on the seeded held ratio. */

@@ -141,6 +141,10 @@ function maxYmd(a: string, b: string): string { return a >= b ? a : b; }
  *  bypasses to grid during charge hours) — every v1 row's plan, trajectory, and
  *  strike verdict was produced by the superseded physics.
  *
+ *  So does v1.212.1, the islanded walks draining the rest of the hour in progress where the
+ *  horizon begins at the next hour (nightChargeAdvisor.ts islandedLeadHours): no scored
+ *  column's formula or sign changes, the plans it moves are those whose margin was under one
+ *  part-hour of P90 drain, and lead_stand_in_h tells such a row from an earlier one.
  *  v3 (v1.105.0): `buy_err_kwh` REDEFINED onto the planner-sizing basis. Every
  *  v2 row's value was `planBuy − (delivered + troughDeficit)` — a hybrid that
  *  answered neither "did the planner size right?" nor "did delivery meet the

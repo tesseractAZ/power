@@ -78,7 +78,7 @@ const isOnPeakAt = (t: number): boolean => rateAt(MODEL, t).isOnPeak;
 const NOTIFY_MIN = 21 * 60 + 30;
 const minuteOf = (n: ReplayNight, ms: number): number => NOTIFY_MIN + Math.round((ms - n.nowMs) / 60_000);
 
-const plan = (d: NightChargeInputDeps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d));
+const plan = (d: NightChargeInputDeps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, 'legacy');
 /** The window, the next recharge and the Thursday rule for a recompute at `nowMs` (as index.ts resolves them). */
 function withWindow(base: NightChargeInputDeps, nowMs: number, soc: number): NightChargeInputDeps {
   const d0 = { ...base, nowMs, socNowPct: Math.round(soc) } as NightChargeInputDeps;

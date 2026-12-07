@@ -107,7 +107,7 @@ const caseOf = (label: string) => CASES.find((c) => c.label === label)!;
 const yearPlan = (label: string, line: boolean | undefined, scale: CushionPoolScale | null = S944): NightChargePlan => {
   const c = caseOf(label);
   const deps = { ...c.deps, ...(scale != null ? { cushionPoolScale: scale } : {}), ...(line !== undefined ? { lineForceChargeEligible: line } : {}) };
-  return computeNightChargePlan(buildNightChargeInputs(deps as never));
+  return computeNightChargePlan(buildNightChargeInputs(deps as never), undefined, 'legacy');
 };
 type LinePlan = NightChargePlan & {
   forceChargeLine?: { askPct: number; linePct: number };
@@ -172,7 +172,7 @@ test('★★★ T1 not eligible (advisory) ⇒ DISCLOSED: cushionShortfall with 
 
 test('★★★ T1 absent ⇒ v1.199.1 byte for byte (the nameplate golden digest; the measured figures unchanged)', () => {
   const c = caseOf('2027-01-04 21:30');
-  assert.equal(planDigest(computeNightChargePlan(buildNightChargeInputs(c.deps))), GOLDEN.digests[c.label]);
+  assert.equal(planDigest(computeNightChargePlan(buildNightChargeInputs(c.deps), undefined, 'legacy')), GOLDEN.digests[c.label]);
   const p = yearPlan('2027-01-04 21:30', undefined);
   assert.equal('forceChargeLine' in p || 'cushionShortfallCause' in p || 'expectedForceChargeMode' in p, false);
 });
@@ -353,9 +353,9 @@ test('★★★ T4 the year: no sizing figure moves, every over-envelope charge 
   for (const c of CASES) {
     for (const [scaleName, scale] of [['np', null], ['m', S944]] as const) {
       const deps = scale != null ? { ...c.deps, cushionPoolScale: scale } : c.deps;
-      const base = computeNightChargePlan(buildNightChargeInputs(deps));
-      const on = L(computeNightChargePlan(buildNightChargeInputs({ ...deps, lineForceChargeEligible: true } as never)));
-      const off = L(computeNightChargePlan(buildNightChargeInputs({ ...deps, lineForceChargeEligible: false } as never)));
+      const base = computeNightChargePlan(buildNightChargeInputs(deps), undefined, 'legacy');
+      const on = L(computeNightChargePlan(buildNightChargeInputs({ ...deps, lineForceChargeEligible: true } as never), undefined, 'legacy'));
+      const off = L(computeNightChargePlan(buildNightChargeInputs({ ...deps, lineForceChargeEligible: false } as never), undefined, 'legacy'));
       for (const [k, p] of [['on', on], ['off', off]] as const) {
         assert.deepEqual(sizing(p), sizing(base), `${c.label} ${scaleName} ${k}: I-A1`);
         assert.equal(p.cushionTroughSocPct ?? null, base.cushionTroughSocPct ?? null, `${c.label}: I-A5 trough`);
@@ -1551,7 +1551,7 @@ const yearPlanAt = (label: string, h: number, basis: 'np' | 'm', o: { gate?: 'li
   const deps: Record<string, unknown> = { ...c.deps, outageCushionHours: h, ...(basis === 'm' ? { cushionPoolScale: S944 } : {}) };
   if ((o.line ?? true) !== undefined) deps.lineForceChargeEligible = o.line ?? true;
   if ((o.gate ?? 'live') === 'live') deps.forceChargeEligible = deps.objectiveMode === 'cost' && ((deps.costMaxSocPct as number | undefined) ?? 90) > 50;
-  return L(computeNightChargePlan(buildNightChargeInputs(deps as never)));
+  return L(computeNightChargePlan(buildNightChargeInputs(deps as never), undefined, 'legacy'));
 };
 /** The supervised context the evening job passes: the armed record (armFromPlan) through armedForceChargeAnnouncement.
  *  A plan issued inside its window (a mid-window re-plan, which arms nothing) gets the record armFromPlan would write. */

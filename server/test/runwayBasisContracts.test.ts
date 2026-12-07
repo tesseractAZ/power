@@ -275,6 +275,23 @@ function topLevelFunctions(text: string): Map<string, string> {
   return out;
 }
 
+test('★★★ v1.212.1 — the forecast the planner is given begins at the NEXT hour, and the plan made from it drains the rest of the hour in progress', async (t) => {
+  // The production chain at half past: the real day forecast, the band and the rollups, assembled as index.ts does (planFrom).
+  t.mock.timers.enable({ apis: ['Date'], now: SCOPE_NOW_MS });
+  const r = await reports('legacy');
+  const nowMs = Date.now();
+  assert.equal(nowMs % HOUR, HOUR / 2, 'half past');
+  assert.equal(r.fc.hours[0].ts, Math.ceil(nowMs / HOUR) * HOUR, 'the day forecast starts at the next hour: the hour in progress is not in it');
+  const plan = planFrom(r, nowMs, { calScoredDays: 30, bandCoverageFrac: 0.9 });
+  assert.equal(plan.basisComplete, true, plan.rationale);
+  assert.equal(plan.islandedLead?.hours, 0.5, 'the half hour before the first forecast hour is stood in');
+  // At least half an hour of the first forecast hour's P90 load (× 1.15, as planFrom builds the band) at the discharge
+  // efficiency; the same clock hour tomorrow can only raise it.
+  const leastKwh = (0.5 * r.fc.hours[0].forecastLoadW * 1.15) / RUNWAY_DISCHARGE_EFFICIENCY / 1000;
+  assert.ok(leastKwh > 0.1, `${leastKwh}`);
+  assert.ok(plan.islandedLead!.drainKwh >= leastKwh - 0.0051, `${plan.islandedLead!.drainKwh} vs ${leastKwh}`);
+});
+
 test('★★★ SCOPE — source pins: the planner, JIT force-charge and MPC never read the measured basis — except the cushion line and its standby, through TWO doors', () => {
   const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '../src');
   const src = (p: string) => readFileSync(resolve(SRC, p), 'utf8');
@@ -550,6 +567,8 @@ test('★★★ SCOPE — source pins: the planner, JIT force-charge and MPC nev
     'const walkStandbyW = standbyW?.w ?? 0;',
     'const planPoolField: { planPool?: { kwh: number; standbyW: number } } = fullKwh !== panelFullKwh || walkStandbyW > 0',
     '? { planPool: { kwh: Math.round(fullKwh * 1000) / 1000, standbyW: walkStandbyW } } : {};',
+    // v1.212.1 — the stand-in for the hour in progress drains the walk's standby too (the helper is given the walk's figure)
+    "const lead = leadStandIn === 'legacy' ? [] : islandedLeadHours({ horizon, nowMs, lead: inputs.horizonLead, evMarkMs: nowMs >= windowStart ? windowEnd : windowStart, dischargeEff, standbyW: walkStandbyW });",
     'standbyW: walkStandbyW,', // the expected carry
     "const standbyNote = standby != null && standby.basis === 'runway-overhead' && standby.w > 0",
     "? `, ${round1(standby.kwh)} kWh of it the runway's ${Math.round(standby.w)} W standby figure`",

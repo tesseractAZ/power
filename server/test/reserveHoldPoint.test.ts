@@ -114,8 +114,8 @@ function sweep() {
         lineForceChargeEligible: mode === 'write', forceChargeEligible: mode === 'write' && costGate(c.deps),
       } as NightChargeInputDeps;
       const inputs = buildNightChargeInputs(deps);
-      const p1 = computeNightChargePlan(inputs) as Plan;
-      const p0 = computeNightChargePlan(inputs, 0) as Plan;
+      const p1 = computeNightChargePlan(inputs, undefined, 'legacy') as Plan;
+      const p0 = computeNightChargePlan(inputs, 0, 'legacy') as Plan;
       out.plans += 1;
       const at_ = `${c.label} ${sn} ${w} W ${h} h ${mode}`;
       for (const k of SIZED) assert.deepEqual(p1[k] ?? null, p0[k] ?? null, `${at_}: ${k} is sized, and the point sizes nothing`);
@@ -189,7 +189,7 @@ const PIN_YEAR = { plans: 70656, moved: 7840, plus1: 7044, cost: 394, askNamed: 
 
 test('★★ the armed record carries the point: the reserve armFromPlan writes is ⌈line⌉ + 1 (the live-shaped resilience night: 33 for the 31.13% line)', () => {
   const c = legacyIdentityCases().find((x) => x.label === '2026-10-12 resilience')!;
-  const p = computeNightChargePlan(buildNightChargeInputs({ ...c.deps, lineForceChargeEligible: true } as NightChargeInputDeps));
+  const p = computeNightChargePlan(buildNightChargeInputs({ ...c.deps, lineForceChargeEligible: true } as NightChargeInputDeps), undefined, 'legacy');
   assert.equal(p.cushionLineSocPct, 31.13);
   const a = armFromPlan(emptyActuationState(), '2026-10-12', p, c.deps.nowMs, c.deps.reserveFloorPct, false, null, true);
   assert.equal(a?.targetPct, 33);
