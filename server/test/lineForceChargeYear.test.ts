@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as nca from '../src/nightChargeAdvisor.js';
+import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 import { computeNightChargePlan, buildNightChargeInputs, type NightChargePlan, type CushionPoolScale } from '../src/nightChargeAdvisor.js';
 import * as cardText from '../../web/src/cards/nightChargeText.js';
 import * as nfc from '../src/nightForceCharge.js';
@@ -84,7 +85,7 @@ const cost100 = (d: Deps): Deps => (d.objectiveMode === 'cost' && (d.costMaxSocP
 const planAt = (deps: Deps, basis: Basis, h: number, elig: boolean | undefined): Plan => computeNightChargePlan(buildNightChargeInputs({
   ...deps, outageCushionHours: h, ...(SCALES[basis] != null ? { cushionPoolScale: SCALES[basis] } : {}),
   ...(elig !== undefined ? { lineForceChargeEligible: elig } : {}),
-} as never), undefined, 'legacy') as Plan;
+} as never), undefined, planWalk()) as Plan;
 
 /** At or above the line less the tolerance, the edge included (nightChargeAdvisor LINE_CLOSE_EDGE_EPS: float). */
 const holds = (e: number | null | undefined, l: number): boolean => e == null || e >= l - TOL - EPS;
@@ -277,19 +278,23 @@ const ALL_ZERO = { m1: 0, m2: 0, m3: 0, m4: 0, undisclosedUnder: 0, carrierRest:
  *  v1.205.0 — a cost-carried night's close past its stop capped at the window's reach (H1, the line walk's own reach): 103 / 104
  *  nights already disclosed for their sizing now name a close under their line (kinds.closeUnder 859 → 962 / 931 → 1035); no carried
  *  night flips. And the at-open allowance: 28 / 29 carried nights are disclosed 'lateStart' (carried 5020 → 4992 / 5252 → 5223; the
- *  walk-side kind and lineNotHeldOf read it on the plan's reason, the median walk holding: kinds.lateStart). */
+ *  walk-side kind and lineNotHeldOf read it on the plan's reason, the median walk holding: kinds.lateStart).
+ *  v1.212.1 — re-pinned on the walk as it runs (the hour in progress stood in): a 21:30 plan drains the half hour to 22:00.
+ *  More nights carry a line (armed 5480 → 5536 / 5916 → 5972, carried 4992 → 5067 / 5223 → 5301) and fewer are disclosed
+ *  'lateStart' (kinds.lateStart 28 → 11 / 29 → 11; closeUnder 42 → 40 / 62 → 58). meanBuyQual moves with the set it averages.
+ *  Every zero above stays zero. T17 holds the planner to e2474798's record on the reference walk (fixtures/planWalk.ts). */
 const PIN_A5: Record<Basis, ReturnType<typeof PINNED>> = {
   np: {
-    armed: 5480, carried: 4992, nearFull: 418, closeUnder: 42, kinds: { closeUnder: 962, aboveFull: 95, nearFull: 175, lateStart: 28 },
-    eFalls: 389, eFallsNonBoundGt5: 29, eFallMaxNonBound: 18.9, buyFalls: 137, closeUnderVanish: 11,
+    armed: 5536, carried: 5067, nearFull: 418, closeUnder: 40, kinds: { closeUnder: 962, aboveFull: 95, nearFull: 175, lateStart: 11 },
+    eFalls: 390, eFallsNonBoundGt5: 29, eFallMaxNonBound: 18.9, buyFalls: 139, closeUnderVanish: 10,
     eFallMax: { d: 40, at: '2026-11-13 13:00 np 15 → 16 h' }, buyFallMax: { d: 9.25, at: '2026-10-13 13:00 np 10 → 11 h' },
-    meanBuyQual: { 4: null, 5: 31.52, 6: 28.12, 7: 31.2, 8: 28.97, 9: 31.28, 10: 32.19, 11: 32.04, 12: 31.92, 13: 32.69, 14: 32.96, 15: 34.19, 16: 35.27, 17: 35.36, 18: 36.24, 19: 37.05, 20: 37.63 },
+    meanBuyQual: { 4: null, 5: 31.52, 6: 28.12, 7: 30.43, 8: 28.97, 9: 30.86, 10: 31.84, 11: 31.77, 12: 31.56, 13: 32.28, 14: 32.73, 15: 33.96, 16: 34.87, 17: 35.25, 18: 36.19, 19: 36.99, 20: 37.48 },
   },
   m: {
-    armed: 5916, carried: 5223, nearFull: 602, closeUnder: 62, kinds: { closeUnder: 1035, aboveFull: 194, nearFull: 210, lateStart: 29 },
-    eFalls: 487, eFallsNonBoundGt5: 29, eFallMaxNonBound: 19.6, buyFalls: 164, closeUnderVanish: 15,
+    armed: 5972, carried: 5301, nearFull: 602, closeUnder: 58, kinds: { closeUnder: 1035, aboveFull: 194, nearFull: 210, lateStart: 11 },
+    eFalls: 488, eFallsNonBoundGt5: 29, eFallMaxNonBound: 19.6, buyFalls: 166, closeUnderVanish: 15,
     eFallMax: { d: 43.8, at: '2027-05-28 21:30 m 19 → 20 h' }, buyFallMax: { d: 8.26, at: '2027-01-27 21:30 m 16 → 17 h' },
-    meanBuyQual: { 4: null, 5: 29.06, 6: 29.34, 7: 28.87, 8: 29.78, 9: 30.91, 10: 30.8, 11: 31.12, 12: 31.82, 13: 32.12, 14: 32.77, 15: 34.14, 16: 34.49, 17: 35.35, 18: 36.14, 19: 36.59, 20: 37.1 },
+    meanBuyQual: { 4: null, 5: 29.06, 6: 29.34, 7: 28.6, 8: 29.43, 9: 30.64, 10: 30.5, 11: 30.94, 12: 31.47, 13: 31.84, 14: 32.68, 15: 33.81, 16: 34.38, 17: 35.2, 18: 35.99, 19: 36.28, 20: 36.98 },
   },
 };
 /** (T22) Measured on the landed change: window-bound line-mode plans of the year at 4-20 h (the live cost gate), and those
@@ -392,7 +397,7 @@ if (process.env.A5_IDENTITY_WRITE === '1') {
 } else {
   const FX = JSON.parse(readFileSync(FIXTURE, 'utf8')) as Fixture;
   const full = process.env.A5_IDENTITY_FULL === '1';
-  test(`★★★ T17 the identity: every plan A5 must not move is byte-identical to ${FX.generatedOn}; 4 h (the live shape) whole (${full ? 'every hour' : `sample: ${SAMPLE_HOURS.join(', ')} h`})`, () => {
+  test(`★★★ T17 the identity: every plan A5 must not move is byte-identical to ${FX.generatedOn}; 4 h (the live shape) whole (${full ? 'every hour' : `sample: ${SAMPLE_HOURS.join(', ')} h`})`, () => onReferenceWalk(() => {
     assert.equal(FX.cases, CASES.length);
     assert.equal(Object.keys(FX.groups).length, ALL_HOURS.length * 12);
     let plans = 0;
@@ -408,5 +413,5 @@ if (process.env.A5_IDENTITY_WRITE === '1') {
       plans += g.n;
     }
     if (full) assert.equal(plans, FX.plans, 'every guarded plan of every group');
-  });
+  }));
 }

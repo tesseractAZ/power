@@ -11,6 +11,7 @@ import { clampReserveTarget, armFromPlan, emptyActuationState, RESERVE_WRITE_MAX
 import { realizedCushionBreach } from '../src/nightChargeGate.js';
 import { lineOverReserveText } from '../src/nightForceCharge.js';
 import { legacyIdentityCases } from './fixtures/legacyIdentityFixtures.js';
+import { planWalk } from './fixtures/planWalk.js';
 
 /**
  * ★★★ v1.203.0 — THE POINT THE PANEL HOLDS UNDER A RESERVE IT CHARGED UP TO (owner decision, 2026-11-08).
@@ -114,8 +115,8 @@ function sweep() {
         lineForceChargeEligible: mode === 'write', forceChargeEligible: mode === 'write' && costGate(c.deps),
       } as NightChargeInputDeps;
       const inputs = buildNightChargeInputs(deps);
-      const p1 = computeNightChargePlan(inputs, undefined, 'legacy') as Plan;
-      const p0 = computeNightChargePlan(inputs, 0, 'legacy') as Plan;
+      const p1 = computeNightChargePlan(inputs, undefined, planWalk()) as Plan;
+      const p0 = computeNightChargePlan(inputs, 0, planWalk()) as Plan;
       out.plans += 1;
       const at_ = `${c.label} ${sn} ${w} W ${h} h ${mode}`;
       for (const k of SIZED) assert.deepEqual(p1[k] ?? null, p0[k] ?? null, `${at_}: ${k} is sized, and the point sizes nothing`);
@@ -184,12 +185,15 @@ test('★★★ THE YEAR on four scales, 0 and 270 W, 4-16 h, write and advisory
 /** Measured on the change: 70,656 plans; 7,840 move — 7,044 by the point (394 of them cost nights whose cost target sat within a
  *  point of the line), 12 that keep their write and name it the resilience requirement's (a cost target equal to ⌈line⌉ + 1), and
  *  784 lines in (49, 50] (392 carried by the line force-charge in a write mode, 392 disclosed in advisory mode). 6,141 charge nights
- *  held by the reserve hold their whole cushion at the pool the panel holds (the worst by −0.0006 kWh, the cushion's rounding). */
-const PIN_YEAR = { plans: 70656, moved: 7840, plus1: 7044, cost: 394, askNamed: 12, band: 784, bandCarried: 392, bandDisclosed: 392, held: 6141 };
+ *  held by the reserve hold their whole cushion at the pool the panel holds (the worst by −0.0006 kWh, the cushion's rounding).
+ *  v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in: 8,002 move — 7,190 by the point (428 of them
+ *  cost nights), the same 12, and 800 lines in (49, 50] (400 carried, 400 disclosed); 6,347 held nights, each holding its whole
+ *  cushion. The figures above are the reference walk's (fixtures/planWalk.ts). */
+const PIN_YEAR = { plans: 70656, moved: 8002, plus1: 7190, cost: 428, askNamed: 12, band: 800, bandCarried: 400, bandDisclosed: 400, held: 6347 };
 
 test('★★ the armed record carries the point: the reserve armFromPlan writes is ⌈line⌉ + 1 (the live-shaped resilience night: 33 for the 31.13% line)', () => {
   const c = legacyIdentityCases().find((x) => x.label === '2026-10-12 resilience')!;
-  const p = computeNightChargePlan(buildNightChargeInputs({ ...c.deps, lineForceChargeEligible: true } as NightChargeInputDeps), undefined, 'legacy');
+  const p = computeNightChargePlan(buildNightChargeInputs({ ...c.deps, lineForceChargeEligible: true } as NightChargeInputDeps), undefined, planWalk());
   assert.equal(p.cushionLineSocPct, 31.13);
   const a = armFromPlan(emptyActuationState(), '2026-10-12', p, c.deps.nowMs, c.deps.reserveFloorPct, false, null, true);
   assert.equal(a?.targetPct, 33);

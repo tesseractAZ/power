@@ -25,6 +25,7 @@ import type { UcVerdict } from '../../src/panelPvBasis.js';
 import type { NightChargeMode } from '../../src/nightChargeActuator.js';
 import { legacyIdentityCases } from './legacyIdentityFixtures.js';
 import { darkDeps } from './cushionOnlyFigures.js';
+import { planWalk } from './planWalk.js';
 
 export interface FarTextCase {
   name: string;
@@ -47,7 +48,7 @@ const depsOf = (label: string): NightChargeInputDeps => {
   return c.deps;
 };
 type Inputs = NightChargeInputs;
-const planOf = (d: NightChargeInputDeps, inputs: (i: Inputs) => Inputs = (i) => i): NightChargePlan => computeNightChargePlan(inputs(buildNightChargeInputs(d)), undefined, 'legacy');
+const planOf = (d: NightChargeInputDeps, inputs: (i: Inputs) => Inputs = (i) => i): NightChargePlan => computeNightChargePlan(inputs(buildNightChargeInputs(d)), undefined, planWalk());
 /** The planner's inputs with no median load: the plan then carries no expected figure (expectedBuyKwh null). */
 const noMedianLoad = (i: Inputs): Inputs => ({ ...i, horizon: i.horizon.map((h) => ({ ...h, loadP50W: null })) });
 const shapeOf = (p: NightChargePlan): FarTextCase['shape'] => (!p.basisComplete ? 'insufficient_basis' : p.chargeTonight ? 'charge' : 'hold');

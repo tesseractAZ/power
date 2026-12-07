@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { computeNightChargePlan, buildNightChargeInputs, lineForceChargeLedgerColumns, type NightChargePlan } from '../src/nightChargeAdvisor.js';
+import { planWalk } from './fixtures/planWalk.js';
 import * as cardWalk from '../src/nightChargeAdvisor.js';
 import * as nfc from '../src/nightForceCharge.js';
 import { decideForceCharge, lineDeclinedPushTick, EMPTY_LINE_DECLINED_PUSH, type ForceChargeOpts } from '../src/nightForceCharge.js';
@@ -76,7 +77,7 @@ const planAt = (floor: number, o: { eligible?: boolean; cost?: boolean; hours?: 
   return computeNightChargePlan({
     ...inputs, ...(o.noP50 === true ? { horizon: inputs!.horizon.map((h) => ({ ...h, loadP50W: null })) } : {}), ...(o.closed !== undefined ? { armedLineStartClosed: o.closed } : {}), ...(o.noReOn !== undefined ? { armedLineNoReOn: o.noReOn } : {}),
     ...(o.runOn !== undefined ? { armedLineRunOnStartMs: o.runOn } : {}),
-  } as never, undefined, 'legacy') as P;
+  } as never, undefined, planWalk()) as P;
 };
 const SIZING = ['chargeTonight', 'buyKwh', 'buyKwhDebiased', 'requiredExtraKwh', 'targetSocPct', 'setpointSocPct', 'costCeilingSocPct', 'cushionTroughSocPct', 'cushionLineSocPct', 'bindingCap', 'minProjSocPct'] as const;
 const sizing = (p: NightChargePlan) => Object.fromEntries(SIZING.map((k) => [k, (p as never)[k] ?? null]));
@@ -168,7 +169,8 @@ test('★★ U1 the spoken notice of such a plan says the cushion is not met, an
 
 /** The year at a reading above the write and 4 h of cushion, every case: measured with the fix. v1.200.1 — a reading OF the write now arms (lineStandingReserve). */
 // v1.202.0 — re-measured with the walks on the measured pool (v1.201.0: 816 charge nights, 656 disclosed).
-const PIN_U1_YEAR = { charge: 817, armed: 0, disclosed: 658 };
+// v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: 817 charge nights, 658 disclosed).
+const PIN_U1_YEAR = { charge: 824, armed: 0, disclosed: 668 };
 
 test('★★★ U1 the year at a reading above the write: every line that could never start is disclosed, and none arms; at 49 they arm as before', () => {
   let charge = 0;
@@ -275,7 +277,8 @@ test('★★★ U1b the wiring: every live recompute reads the armed record; the
 /** The year's plans that arm at 45 with no armed record, each recomputed against a record with no ask: measured with the fix. */
 // v1.202.0 — re-measured with the walks on the measured pool (v1.201.0: 628).
 // v1.203.0 — 637: five lines in (49, 50], which the 50% reserve holds at 49, now carry an ask too.
-const PIN_U1B_YEAR = { armed: 0, disclosed: 637 };
+// v1.212.1 — 649 on the walk as it runs, the hour in progress stood in (the reference walk: 637).
+const PIN_U1B_YEAR = { armed: 0, disclosed: 649 };
 
 test('★★★ U1b the year: no plan of the window of a record with no ask arms or states a start, and none moves a sizing figure', () => {
   let isArmed = 0;
@@ -463,10 +466,10 @@ test('★★★ U1c the ledger keeps its ask: the plan of record carries it, so 
   assert.equal(lineForceChargeLedgerColumns(served as never).cushion_line_force_charge_pct, null, 'why the ledger never reads it');
   // Two computes on one set of inputs, as the recompute makes them: the first is the plan of record, whatever follows it.
   const inputs = buildNightChargeInputs({ ...caseOf(LABEL).deps, reserveFloorPct: 45, cushionPoolScale: MEASURED_SCALE, forceChargeEligible: false, lineForceChargeEligible: true } as never);
-  const first = JSON.stringify(computeNightChargePlan(inputs, undefined, 'legacy'));
+  const first = JSON.stringify(computeNightChargePlan(inputs, undefined, planWalk()));
   assert.equal(first, JSON.stringify(raw));
-  computeNightChargePlan({ ...inputs, armedLineStartClosed: { windowStartMs: raw.window!.startMs, why: 'cancelled' } } as never, undefined, 'legacy');
-  assert.equal(JSON.stringify(computeNightChargePlan(inputs, undefined, 'legacy')), first, 'the served compute leaves the inputs as it found them');
+  computeNightChargePlan({ ...inputs, armedLineStartClosed: { windowStartMs: raw.window!.startMs, why: 'cancelled' } } as never, undefined, planWalk());
+  assert.equal(JSON.stringify(computeNightChargePlan(inputs, undefined, planWalk())), first, 'the served compute leaves the inputs as it found them');
   const NOW = Date.UTC(2026, 9, 31, 4, 30);
   const row = (columns: Record<string, unknown>) => ({
     plan_date: phoenixYmd(NOW - 3 * 86_400_000), algo_version: String(CURRENT_ALGO_VERSION), confidence_tier: 'forecast',
@@ -484,7 +487,8 @@ test('★★★ U1c the ledger keeps its ask: the plan of record carries it, so 
 /** The year's plans that arm at 45 with no armed record, each served against a record with its ask whose apply window passed: measured with the fix. */
 // v1.202.0 — re-measured with the walks on the measured pool (v1.201.0: 628).
 // v1.203.0 — 637: five lines in (49, 50], which the 50% reserve holds at 49, now carry an ask too.
-const PIN_U1C_YEAR = { armed: 0, disclosed: 637 };
+// v1.212.1 — 649 on the walk as it runs, the hour in progress stood in (the reference walk: 637).
+const PIN_U1C_YEAR = { armed: 0, disclosed: 649 };
 
 test('★★★ U1c the year: no plan of the window of a closed record arms or states a start, and none moves a sizing figure', () => {
   let isArmed = 0;
@@ -1648,11 +1652,11 @@ test('★★★ U8 what stays: another window, an empty input and a closure leav
   // A pure compute: the inputs and the first plan are as they were.
   const deps = { ...caseOf(LABEL).deps, reserveFloorPct: 45, cushionPoolScale: MEASURED_SCALE, forceChargeEligible: false, lineForceChargeEligible: true, nowMs: t, socNowPct: 72 } as never;
   const inputs = buildNightChargeInputs(deps);
-  const first = computeNightChargePlan(inputs, undefined, 'legacy');
+  const first = computeNightChargePlan(inputs, undefined, planWalk());
   const before = JSON.stringify([inputs, first]);
-  computeNightChargePlan({ ...inputs, armedLineRunOnStartMs: WIN_OPEN } as never, undefined, 'legacy');
+  computeNightChargePlan({ ...inputs, armedLineRunOnStartMs: WIN_OPEN } as never, undefined, planWalk());
   assert.equal(JSON.stringify([inputs, first]), before);
-  assert.deepEqual(first, computeNightChargePlan(inputs, undefined, 'legacy'), 'the plan of record');
+  assert.deepEqual(first, computeNightChargePlan(inputs, undefined, planWalk()), 'the plan of record');
 });
 
 test('★★★ U8 past the cutoff the ceiling\'s words are reached: a pool the rest of the run takes to the panel\'s stop, with no re-ON left, says so, and walks none', () => {

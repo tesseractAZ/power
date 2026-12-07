@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as nca from '../src/nightChargeAdvisor.js';
+import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 import {
   computeNightChargePlan, buildNightChargeInputs, chargeLevelPct, chargeReservePct, statedBuyKwh,
   type NightChargeInputs, type NightChargePlan, type CushionPoolScale,
@@ -95,7 +96,9 @@ const PIN_T4 = { carried: [30, 44], disclosedOn: [0, 0], lineMode: [19, 29], cos
  *  lift is more points, and 2027-01-04 21:30 and 13:00 at 0.944 reach the 80% ceiling too (T1). */
 // v1.203.0 — with the lines in (49, 50]: their setpoint is the 50% write and their ask 51 (setpointIsAsk unchanged); 10 more line-mode
 // plans with an expected figure, 3 of them over the worst case.
-const PIN_T4_REVIEW = { setpointIsAsk: 32, expLine: 48, expOverWorst: 28, expOverDebiased: 22, expLineNoEv: 26, expOverWorstNoEv: 14, ceilingStop: 8 };
+// v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: expOverWorst 28, expOverDebiased 22,
+// expOverWorstNoEv 14).
+const PIN_T4_REVIEW = { setpointIsAsk: 32, expLine: 48, expOverWorst: 17, expOverDebiased: 15, expLineNoEv: 26, expOverWorstNoEv: 7, ceilingStop: 8 };
 
 /** The sizing fields no part of v1.200.0 may move (I-A1). */
 const SIZING = ['chargeTonight', 'buyKwh', 'buyKwhDebiased', 'requiredExtraKwh', 'targetSocPct', 'setpointSocPct',
@@ -107,7 +110,7 @@ const caseOf = (label: string) => CASES.find((c) => c.label === label)!;
 const yearPlan = (label: string, line: boolean | undefined, scale: CushionPoolScale | null = S944): NightChargePlan => {
   const c = caseOf(label);
   const deps = { ...c.deps, ...(scale != null ? { cushionPoolScale: scale } : {}), ...(line !== undefined ? { lineForceChargeEligible: line } : {}) };
-  return computeNightChargePlan(buildNightChargeInputs(deps as never), undefined, 'legacy');
+  return computeNightChargePlan(buildNightChargeInputs(deps as never), undefined, planWalk());
 };
 type LinePlan = NightChargePlan & {
   forceChargeLine?: { askPct: number; linePct: number };
@@ -170,16 +173,19 @@ test('★★★ T1 not eligible (advisory) ⇒ DISCLOSED: cushionShortfall with 
   assert.doesNotMatch(p.rationale, /only accepts a backup reserve up to 50%/, 'one sentence about the envelope, not two');
 });
 
-test('★★★ T1 absent ⇒ v1.199.1 byte for byte (the nameplate golden digest; the measured figures unchanged)', () => {
+test('★★★ T1 absent ⇒ v1.199.1 byte for byte (the nameplate golden digest; the measured figures unchanged)', () => onReferenceWalk(() => {
   const c = caseOf('2027-01-04 21:30');
-  assert.equal(planDigest(computeNightChargePlan(buildNightChargeInputs(c.deps), undefined, 'legacy')), GOLDEN.digests[c.label]);
+  assert.equal(planDigest(computeNightChargePlan(buildNightChargeInputs(c.deps), undefined, planWalk())), GOLDEN.digests[c.label]);
   const p = yearPlan('2027-01-04 21:30', undefined);
   assert.equal('forceChargeLine' in p || 'cushionShortfallCause' in p || 'expectedForceChargeMode' in p, false);
-});
+}));
 
 /* ══ T2 — 2026-10-29 21:30 at 0.944: the plan that said nothing about the 50% write ═════════════════ */
+// v1.212.1 — a night chosen on the reference walk (the walk as v1.212.0 made it), where setpoint = target = 66 and the
+// rationale is silent. With the half hour to 22:00 drained the projected target is 63.7 and the plan already speaks: T4
+// counts no silent plan on the walk as it runs.
 
-test('★★★ T2 2026-10-29 21:30 at 0.944 (line 65.95, setpoint = target = 66): the envelope is stated either way', () => {
+test('★★★ T2 2026-10-29 21:30 at 0.944 (line 65.95, setpoint = target = 66): the envelope is stated either way', () => onReferenceWalk(() => {
   const base = yearPlan('2026-10-29 21:30', undefined);
   assert.equal(base.cushionLineSocPct, 65.95);
   assert.equal(base.setpointSocPct, 66);
@@ -194,7 +200,7 @@ test('★★★ T2 2026-10-29 21:30 at 0.944 (line 65.95, setpoint = target = 66
   const disclosed = L(yearPlan('2026-10-29 21:30', false));
   assert.equal(disclosed.cushionShortfallCause, 'envelope');
   assert.match(disclosed.rationale, /tonight's 65\.95% outage line is above it and no force-charge runs in advisory mode, so the cushion is not fully held — residual risk remains\./);
-});
+}));
 
 /* ══ T3 — what does not qualify, and the edges ═════════════════════════════════════════════════════ */
 
@@ -353,9 +359,9 @@ test('★★★ T4 the year: no sizing figure moves, every over-envelope charge 
   for (const c of CASES) {
     for (const [scaleName, scale] of [['np', null], ['m', S944]] as const) {
       const deps = scale != null ? { ...c.deps, cushionPoolScale: scale } : c.deps;
-      const base = computeNightChargePlan(buildNightChargeInputs(deps), undefined, 'legacy');
-      const on = L(computeNightChargePlan(buildNightChargeInputs({ ...deps, lineForceChargeEligible: true } as never), undefined, 'legacy'));
-      const off = L(computeNightChargePlan(buildNightChargeInputs({ ...deps, lineForceChargeEligible: false } as never), undefined, 'legacy'));
+      const base = computeNightChargePlan(buildNightChargeInputs(deps), undefined, planWalk());
+      const on = L(computeNightChargePlan(buildNightChargeInputs({ ...deps, lineForceChargeEligible: true } as never), undefined, planWalk()));
+      const off = L(computeNightChargePlan(buildNightChargeInputs({ ...deps, lineForceChargeEligible: false } as never), undefined, planWalk()));
       for (const [k, p] of [['on', on], ['off', off]] as const) {
         assert.deepEqual(sizing(p), sizing(base), `${c.label} ${scaleName} ${k}: I-A1`);
         assert.equal(p.cushionTroughSocPct ?? null, base.cushionTroughSocPct ?? null, `${c.label}: I-A5 trough`);
@@ -444,7 +450,8 @@ test('★★★ T4 the year: no sizing figure moves, every over-envelope charge 
   // v1.203.0 — 30 / 44: the lines in (49, 50] qualify (the 50% reserve holds them at 49), 3 / 3 of them at 21:30, 4 / 2 sized short.
   assert.deepEqual(
     { q: [counts['q.np'], counts['q.m']], q2130: [counts['q2130.np'], counts['q2130.m']], sized: [counts['sized.np'], counts['sized.m']] },
-    { q: [30, 44], q2130: [11, 16], sized: [13, 17] },
+    // v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: sized 13 / 17).
+    { q: [30, 44], q2130: [11, 16], sized: [14, 18] },
   );
   assert.deepEqual(
     { carried: [counts['carried.np'] ?? 0, counts['carried.m'] ?? 0], disclosedOn: [counts['disclosedOn.np'] ?? 0, counts['disclosedOn.m'] ?? 0],
@@ -454,8 +461,10 @@ test('★★★ T4 the year: no sizing figure moves, every over-envelope charge 
   assert.deepEqual(
     { claimed: [counts['claimed.np'] ?? 0, counts['claimed.m'] ?? 0], claimedNoFc: [counts['claimedNoFc.np'] ?? 0, counts['claimedNoFc.m'] ?? 0],
       silent: [counts['silent.np'] ?? 0, counts['silent.m'] ?? 0] },
-    { claimed: [13, 22], claimedNoFc: [10, 14], silent: [0, 1] },
-    'the defect: 13 / 22 (v1.202.0; 24 on v1.199.1\'s walks) claimed the cushion over the envelope; 10 / 14 (15) with no cost stop at the line; 0 / 1 silent (2026-10-29 21:30 at 0.944)',
+    // v1.212.1 — re-measured on the walk as it runs (the reference walk: 13 / 22, 10 / 14 and 0 / 1 silent, 2026-10-29 21:30
+    // at 0.944: T2 holds that night on the reference walk).
+    { claimed: [12, 21], claimedNoFc: [9, 13], silent: [0, 0] },
+    'the defect: 12 / 21 (13 / 22 on v1.202.0\'s walk; 24 on v1.199.1\'s) claimed the cushion over the envelope; 9 / 13 (10 / 14) with no cost stop at the line; none silent',
   );
   assert.deepEqual(
     { setpointIsAsk: counts.setpointIsAsk ?? 0, expLine: counts.expLine ?? 0, expOverWorst: counts.expOverWorst ?? 0,
@@ -1551,7 +1560,7 @@ const yearPlanAt = (label: string, h: number, basis: 'np' | 'm', o: { gate?: 'li
   const deps: Record<string, unknown> = { ...c.deps, outageCushionHours: h, ...(basis === 'm' ? { cushionPoolScale: S944 } : {}) };
   if ((o.line ?? true) !== undefined) deps.lineForceChargeEligible = o.line ?? true;
   if ((o.gate ?? 'live') === 'live') deps.forceChargeEligible = deps.objectiveMode === 'cost' && ((deps.costMaxSocPct as number | undefined) ?? 90) > 50;
-  return L(computeNightChargePlan(buildNightChargeInputs(deps as never), undefined, 'legacy'));
+  return L(computeNightChargePlan(buildNightChargeInputs(deps as never), undefined, planWalk()));
 };
 /** The supervised context the evening job passes: the armed record (armFromPlan) through armedForceChargeAnnouncement.
  *  A plan issued inside its window (a mid-window re-plan, which arms nothing) gets the record armFromPlan would write. */
@@ -1793,7 +1802,9 @@ test('★★★ T21 (H1) the stated close is what the window can reach: capped a
   }
   // (d) 2026-11-27 21:30, nameplate, 17 h: a one-hour window; the pool opens at ~42.7% and the window delivers 7.2 kWh:
   // the reach is under the 50% reserve, so the stated close is the reserve, under the 50.09% line — 'closeUnder'.
-  const dd = yearPlanAt('2026-11-27 21:30', 17, 'np');
+  // v1.212.1 — (d) and (e) are nights chosen on the reference walk (the walk as v1.212.0 made it): with the half hour to 22:00
+  // drained neither keeps its path, so each is planned on the walk it was chosen on.
+  const dd = onReferenceWalk(() => yearPlanAt('2026-11-27 21:30', 17, 'np'));
   assert.equal(dd.cushionLineSocPct, 50.09);
   assert.equal(dd.expectedWriteLevelPct, 50);
   assert.equal(dd.cushionEnvelopeReason, 'closeUnder');
@@ -1801,7 +1812,7 @@ test('★★★ T21 (H1) the stated close is what the window can reach: capped a
   // (e) 2027-02-15 21:30, nameplate, 18 h: the walk's ~79.2% capped to ~69.7%, still at or over the 69.24% line on the median walk.
   // v1.205.0 — no longer carried: counted from the end of the at-open allowance the window's reach does not hold it ('lateStart');
   // the stated close is the median's, unchanged (lineAtOpenAllowance.test.ts AO-4).
-  const e = yearPlanAt('2027-02-15 21:30', 18, 'np');
+  const e = onReferenceWalk(() => yearPlanAt('2027-02-15 21:30', 18, 'np'));
   assert.equal(e.expectedWriteLevelPct, 69.7);
   assert.equal(e.cushionShortfallCause ?? null, 'envelope');
   assert.equal(e.cushionEnvelopeReason, 'lateStart');
@@ -2787,7 +2798,8 @@ test('★★★ T24 (Fix9) a line night\'s force-charge "waits on" a reading of 
 // v1.205.0 — 135 plans more name the line: a cost-carried night's close past its stop, capped at the window's reach (H1), under the
 // line on nights already disclosed for their sizing (each NOTE beside the caps note); and 5 more: cost-carried nights disclosed
 // 'lateStart' (the at-open allowance), whose NOTE names the line where nothing did.
-const PIN_T24_YEAR = { plans: 15596, armed: 6108, stated50: 6 };
+// v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: 15,596 plans, 6,108 armed).
+const PIN_T24_YEAR = { plans: 15762, armed: 6141, stated50: 6 };
 
 test('★★★ T24 (Fix8) the year at the edges: the rationale, the push and the card of every line plan state each relation true — but the rationale of a line stated at 50.00, counted', () => {
   const got = { plans: 0, armed: 0, stated50: 0 };

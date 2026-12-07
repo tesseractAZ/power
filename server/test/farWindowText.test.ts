@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { computeNightChargePlan, buildNightChargeInputs, type NightChargePlan } from '../src/nightChargeAdvisor.js';
+import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 import { buildNightChargeMessage } from '../src/notify.js';
 import { eveningAnnouncement } from '../src/chargeAnnounce.js';
 import { farWindowWords, farNoteWords } from '../src/chargeText.js';
@@ -72,7 +73,9 @@ test('★★★ FW-2 the window\'s words: named from the moment the text is writ
   assert.equal(farWindowWords({ startMs: MON0, endMs: MON5 }, Number.NEGATIVE_INFINITY), null);
 });
 
-test('★★★ FW-3 the 21:30 push of a window a day or more out, shape by shape, word for word — and the evenings beside it unmoved', () => {
+// v1.212.1 — the golden's renders, and v1.205.1's beside them (`was`), are records: its cases are planned on the reference walk, the walk
+// as v1.212.0 made it. The year's far pushes (FW-4, FW-5) are held by rule on the walk as it runs.
+test('★★★ FW-3 the 21:30 push of a window a day or more out, shape by shape, word for word — and the evenings beside it unmoved', () => onReferenceWalk(() => {
   const cases = farTextCases();
   assert.deepEqual(GOLDEN.cases.map((g) => g.name), cases.map((c) => c.name));
   assert.equal(cases.filter((c) => c.kind === 'far').length, 28);
@@ -182,7 +185,7 @@ test('★★★ FW-3 the 21:30 push of a window a day or more out, shape by shap
   assert.equal(noFigure.title, 'Night-charge: charging to ~32% Monday 12am–5am');
   assert.ok(noFigure.body.startsWith('No charge is planned for tonight: the charge window opens Monday at 12:00 AM. Charging the backup pool to ~32% in that window. Whole-house island projection'), noFigure.body);
   assert.doesNotMatch(`${noFigure.title} ${noFigure.body}`, /kWh|—/, noFigure.body);
-});
+}));
 
 /**
  * The far plans of the fixture year, every input a literal written here:
@@ -205,7 +208,7 @@ function* farYear(): Generator<{ where: string; p: NightChargePlan; gate: boolea
   const CASES = legacyIdentityCases();
   type Deps = (typeof CASES)[number]['deps'];
   const live = (d: Deps): Deps => ({ ...d, forceChargeEligible: d.objectiveMode === 'cost' && (d.costMaxSocPct ?? 90) > 50 } as Deps);
-  const planOf = (d: Deps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, 'legacy');
+  const planOf = (d: Deps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, planWalk());
   for (const c of CASES.filter((x) => / 21:30$/.test(x.label))) {
     for (const b of ['np', 'm'] as const) for (let h = 4; h <= 20; h++) for (const gate of [true, false]) {
       const p = planOf({ ...live(c.deps), outageCushionHours: h, ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: gate } as Deps);
@@ -307,26 +310,28 @@ const NEAR_HOLD_LEAD: Record<HoldKind, RegExp> = {
 /** The far plans of the sweep and their pushes by kind, as measured on the change. Which plan is which kind is the planner's doing
  *  (unchanged by v1.206.0); what each push must say is in the rules below, not in these counts.
  *   - year: the fixture's own far evenings reach no sized hold (holds 0), which is why the variants exist;
- *   - variants: 34 on each of the 52 far evenings (1,768 plans), 359 of them sized holds, by kind in `holds`;
+ *   - variants: 34 on each of the 52 far evenings (1,768 plans), 358 of them sized holds, by kind in `holds`;
  *   - holdRendersWithANote: every hold whose window cannot cover the cushion carries its caps note (and its EV note where unmodelled);
  *   - lows: how the island lows are said — one figure or two, and the two forms of a reserve read above the write;
  *   - basis: the plans that carry a basis sentence or a title suffix, counted apart (the counts above are those of the year and the
  *     variants alone, as first measured): the Cores dark (cushion only), the provisional solar band, and the panel-measured basis on
  *     the same pool × objective × minimum-buy grid, and the Cores dark with a full pool at 4 h. `holdsWithABasisSentence`: the sized
  *     holds whose lead is followed by a provisional-band, cushion-only or panel-basis sentence — on every kind of hold but the
- *     whole-house one (the legacy cushion basis is not in this set). */
+ *     whole-house one (the legacy cushion basis is not in this set).
+ *  v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: variants 1,269 pushes and 359 holds,
+ *  177 / 142 / 31 / 9 by kind; lows 1,378 / 7,520; basis 2,602 pushes and 846 holds, 626 / 160 / 60 by kind, lows 1,696 / 1,892). */
 const PIN_FAR = {
   year: { plans: 3588, armed: 3308, advisory: 3308, refused: 3308, noPlan: 280, holds: 0 },
-  variants: { plans: 1768, armed: 1269, advisory: 1269, refused: 1269, noPlan: 140, holds: 359 },
-  holds: { underMinBuy: 177, cannotCover: 142, cushionHoldsPack: 31, cushionHoldsWholeHouse: 9 },
+  variants: { plans: 1768, armed: 1270, advisory: 1270, refused: 1270, noPlan: 140, holds: 358 },
+  holds: { underMinBuy: 179, cannotCover: 142, cushionHoldsPack: 29, cushionHoldsWholeHouse: 8 },
   holdRendersWithANote: 142,
-  lows: { same: 1378, differ: 7520, fullBuySame: 8, fullBuyDiffer: 160 },
+  lows: { same: 1366, differ: 7534, fullBuySame: 8, fullBuyDiffer: 160 },
   basis: {
-    plans: { plans: 3752, armed: 2602, advisory: 2602, refused: 2602, noPlan: 304, holds: 846 },
-    holds: { underMinBuy: 626, cannotCover: 160, cushionHoldsPack: 60, cushionHoldsWholeHouse: 0 },
-    holdRendersWithANote: 160,
-    holdsWithABasisSentence: { underMinBuy: 626, cannotCover: 160, cushionHoldsPack: 60, cushionHoldsWholeHouse: 0 },
-    lows: { same: 1696, differ: 1892, fullBuySame: 0, fullBuyDiffer: 0 },
+    plans: { plans: 3752, armed: 2607, advisory: 2607, refused: 2607, noPlan: 304, holds: 841 },
+    holds: { underMinBuy: 624, cannotCover: 162, cushionHoldsPack: 55, cushionHoldsWholeHouse: 0 },
+    holdRendersWithANote: 162,
+    holdsWithABasisSentence: { underMinBuy: 624, cannotCover: 162, cushionHoldsPack: 55, cushionHoldsWholeHouse: 0 },
+    lows: { same: 1696, differ: 1902, fullBuySame: 0, fullBuyDiffer: 0 },
   },
 };
 
@@ -443,12 +448,13 @@ const farTitleOf = (near: string, when: string): string => {
 };
 /** What the far pushes of the sweep carry, counted by the shape of the push (armed and advisory renders; FW-5 holds each to the same
  *  plan's inside 24 h). No count is zero: every sentence below, and the title's suffix, is carried by a charge and by a reserve hold.
- *  `refusedWithABasisSentence`: the refused pushes whose lead is followed by the short cushion-only basis sentence. */
+ *  `refusedWithABasisSentence`: the refused pushes whose lead is followed by the short cushion-only basis sentence.
+ *  v1.212.1 — re-measured on the walk as it runs (the reference walk: provisionalBand reserveHold 264; economic 60 / 38). */
 const PIN_CARRIED = {
   panelBasis: { charge: 1520, reserveHold: 268 },
-  provisionalBand: { charge: 1536, reserveHold: 264 },
+  provisionalBand: { charge: 1536, reserveHold: 274 },
   cushionOnlyBasis: { charge: 1700, reserveHold: 4 },
-  economic: { charge: 60, reserveHold: 38 },
+  economic: { charge: 42, reserveHold: 34 },
   titleSuffix: { charge: 1700, reserveHold: 4 },
   refusedWithABasisSentence: 852,
 };
@@ -562,12 +568,13 @@ test('★★★ FW-7 a refusal reason and a basis sentence pass through a far pu
   assert.deepEqual([isFar(provUnder), provUnder.chargeTonight, (provUnder.requiredExtraKwh ?? 0) > 0, provUnder.pvBandWiden != null], [true, false, true, true]);
   assert.equal(farHold(provUnder), `${UNDER} PROVISIONAL SOLAR BAND: 9 of 14 calibration days scored, so the P10 PV this plan is sized on is widened ×1.05 (the next 24 h: ~26.2 → ~24.8 kWh) and the multi-day carry by ±52% per √day; the full band returns at 14 scored days.`);
   // The hold whose cushion holds (2026-10-24, a full pool): on the provisional band, and with the panel-measured basis on the plan.
+  // v1.212.1 — the closes on the walk as it runs, the half hour to 22:00 drained: ~48.6% and ~53.6% (the reference walk: ~50.5%, ~55.5%).
   const full = { ...legacyIdentityCases().find((x) => x.label === '2026-10-24 21:30')!.deps, socNowPct: 100, objectiveMode: 'resilience' as const, forceChargeEligible: false };
-  const provHolds = computeNightChargePlan(buildNightChargeInputs({ ...full, ...PROVISIONAL }), undefined, 'legacy');
+  const provHolds = computeNightChargePlan(buildNightChargeInputs({ ...full, ...PROVISIONAL }), undefined, planWalk());
   assert.deepEqual([isFar(provHolds), provHolds.chargeTonight, provHolds.requiredExtraKwh, provHolds.pvBandWiden != null], [true, false, 0, true]);
-  assert.equal(farHold(provHolds), 'No charge is needed in the Monday 12am–5am window — even if the grid were lost from now on, the pack would close the charge window at ~50.5%, at or above the 23.4% floor+cushion line. Nothing is armed for it.'
+  assert.equal(farHold(provHolds), 'No charge is needed in the Monday 12am–5am window — even if the grid were lost from now on, the pack would close the charge window at ~48.6%, at or above the 23.4% floor+cushion line. Nothing is armed for it.'
     + ' PROVISIONAL SOLAR BAND: 9 of 14 calibration days scored, so the P10 PV this plan is sized on is widened ×1.05 (the next 24 h: ~37.7 → ~36.5 kWh) and the multi-day carry by ±39% per √day; the full band returns at 14 scored days.');
-  assert.equal(farHold(onPanelBasis(computeNightChargePlan(buildNightChargeInputs(full), undefined, 'legacy'))), 'No charge is needed in the Monday 12am–5am window — even if the grid were lost from now on, the pack would close the charge window at ~55.5%, at or above the 23.4% floor+cushion line. Nothing is armed for it.'
+  assert.equal(farHold(onPanelBasis(computeNightChargePlan(buildNightChargeInputs(full), undefined, planWalk()))), 'No charge is needed in the Monday 12am–5am window — even if the grid were lost from now on, the pack would close the charge window at ~53.6%, at or above the 23.4% floor+cushion line. Nothing is armed for it.'
     + " Solar from the panel's readings (7-day energy balance 0.9997, refused above 1.05).");
 });
 

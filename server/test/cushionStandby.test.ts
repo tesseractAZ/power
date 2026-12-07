@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { transformSync } from 'esbuild';
 import * as nca from '../src/nightChargeAdvisor.js';
+import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 import {
   computeNightChargePlan, buildNightChargeInputs, cushionLineKwh, outageCushionKwh, askOf, middayReentryLinePct,
   floorCushionLinePct, chargeReservePct,
@@ -84,7 +85,7 @@ const yearPlan = (deps: NightChargeInputDeps, scale?: CushionPoolScale | null, w
     ...(scale != null ? { cushionPoolScale: scale } : {}),
     ...(w !== undefined ? { cushionStandbyW: w } : {}),
     ...(line !== undefined ? { lineForceChargeEligible: line } : {}),
-  } as NightChargeInputDeps), HOLD, 'legacy'));
+  } as NightChargeInputDeps), HOLD, planWalk()));
 
 /** measuredCushionLine.test.ts's scenario: a 92.16 kWh pool, a 10% floor, 1.445 kW × 8 h × 1.5 ÷ 0.92 =
  *  18.85 kWh of cushion, 25% at 21:00, a 23:00–05:00 window, a 3.6 kW P90 house and no sun. */
@@ -363,7 +364,8 @@ test('★★★ S5 MONOTONE — on the year, w = 0…1500 in 30 W steps on both 
   assert.ok(out.expectedFalls > 0, 'the expected buy is not monotone in w: the set it is held in is ≥ the w = 0 plan');
   // v1.202.0 — the walks drain w too: a hold's no-buy setpoint falls as w rises, and the arrival and the expected buy can
   // fall below the w = 0 plan (disclosures). What is written and sized does not (the monotone set, asserted in the sweep).
-  assert.deepEqual([out.softUnderW0, out.holdSetpointFalls], [{ targetSocPct: 17_752, expectedBuyKwh: 366 }, 6416]);
+  // v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: 17,752 and 6,416).
+  assert.deepEqual([out.softUnderW0, out.holdSetpointFalls], [{ targetSocPct: 17_124, expectedBuyKwh: 366 }, 5802]);
   // The example (critique B R2): 0.19 → 0.02 kWh from 570 to 600 W (v1.201.0: 3.43 → 3.27), while the line, setpoint and buy rise.
   const deps = caseOf(PIN_S5_FALL.label).deps;
   const a = yearPlan(deps, S944, PIN_S5_FALL.from), b = yearPlan(deps, S944, PIN_S5_FALL.to);
@@ -383,14 +385,16 @@ test('★★★ S5 MONOTONE — on the year, w = 0…1500 in 30 W steps on both 
  *  And with the year's 4 h cases at 8, 12, 14 and 16 h at 270 W: the plans whose expected buy or write level falls
  *  below the 0 W plan, and the armed lines the standby disarms — none (v1.200.0 arms a line whatever its ask). */
 const PIN_S5_LINE = {
-  labels: ['2027-01-04 21:30', '2027-01-04 13:00'], fromW: 1050, levels: [80, 76.8, 74.9], swept: [2391, 17_900],
+  labels: ['2027-01-04 21:30', '2027-01-04 13:00'], fromW: 1050, levels: [80, 76.8, 74.9], swept: [2387, 18_100],
   handOff: { label: '2027-01-12 +1 01:30', fromW: { np: 570, m: 390 }, levels: [70, 50], expectedBuyKwh: 35.34 },
-  hours: { 8: { m: [30, 0], np: [23, 0] }, 12: { m: [57, 0], np: [52, 0] }, 14: { m: [81, 0], np: [66, 0] }, 16: { m: [106, 0], np: [88, 0] } } as Record<number, Record<'m' | 'np', [number, number]>>,
+  hours: { 8: { m: [30, 0], np: [23, 0] }, 12: { m: [57, 0], np: [53, 0] }, 14: { m: [82, 0], np: [68, 0] }, 16: { m: [106, 0], np: [89, 0] } } as Record<number, Record<'m' | 'np', [number, number]>>,
   example8: { label: '2027-04-13 21:30', expectedBuyKwh: [38.5, 44.33], expectedWriteLevelPct: [72.3, 79.1] },
   example16: { label: '2026-10-26 21:30', expectedBuyKwh: [56.29, 56.29], expectedWriteLevelPct: [96.5, 97] },
   /** v1.202.0 — the ≥-w0 set's disclosure falls with the walks draining w, the holds' setpoint falls, and the one night A's
    *  re-ON walk re-carries as w rises (the critique's claim flip in a write mode; measuredPlannerWalks.test.ts T12). */
-  soft: { targetSocPct: 3110, expectedWriteLevelPct: 434, expectedBuyKwh: 52 }, holdSetpointFalls: 336, reCarried: ['2026-10-13 13:00|m|420'],
+  soft: { targetSocPct: 3213, expectedWriteLevelPct: 434, expectedBuyKwh: 52 }, holdSetpointFalls: 319, reCarried: ['2026-10-13 13:00|m|420'],
+  // v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: swept 2391 / 17,900; hours
+  // 12 np 52, 14 m 81 / np 66, 16 np 88; soft targetSocPct 3110, holdSetpointFalls 336). The monotone set holds as before.
 };
 
 test('★★★ S5 LINE NIGHTS — with line force-charge eligibility (a write mode) the monotone set holds as w rises; the expected buy and its write level are ≥ the w = 0 plan except on carried line nights, as measured', () => {
@@ -487,7 +491,8 @@ const PIN_S5_CLIFF = {
   b: { label: '2027-02-01 21:30', hours: 47.65, minBuyKwh: 40, at0: [true, 42.47, 39.38, 50], at270: [true, 84.88, 78.71, 50] },
   // 2027-02-09 21:30 at 14 h on ×0.75, unmeetable at 0 W: v1.200.1's proxy [requirement, buy, target] — on the measured
   // pool (61.27, 66.06, 94.6 on v1.201.0's walks) — then full effort.
-  c: { label: '2027-02-09 21:30', hours: 14, proxy: [50.67, 54.64, 91.2], full: [99.04, 106.8, 100] },
+  // v1.212.1 — `proxy` on the walk as it runs, the half hour to 22:00 drained (the reference walk: 50.67, 54.64, 91.2).
+  c: { label: '2027-02-09 21:30', hours: 14, proxy: [52.82, 56.95, 92.8], full: [99.04, 106.8, 100] },
   // (d) [crossings, plans] over 12/20/30 h × three scales, and with eligibility at 20 h; there the nights its line walk
   // re-carries ('closeUnder' at one figure, closing at or above the higher line at the next) — v1.202.0's five; v1.200.1's
   // walks re-carried 2027-01-26 21:30 and 13:00 at 750 W and 2027-04-26 21:30 and 13:00 at 600 W, on ×0.75.
@@ -596,8 +601,9 @@ test('★★★ S6 SCOPE — the cost formula is untouched: a cost target above 
 const PIN_S6_COST = {
   // v1.202.0 — `rose`: a write the walks' drain lifts (2027-06-04 13:00: the window, an EV sharing it, no longer reaches the
   // line, so the shortfall keeps the raw surplus and the ceiling rises 42.7 → 51.5%, written 43 → 50).
-  m: { atOrAboveAsk: 414, between: ['2027-03-21 21:30', '2027-03-21 +1 01:30'], rose: ['2027-06-04 13:00'] },
-  np: { atOrAboveAsk: 417, between: ['2027-08-09 13:00'], rose: ['2027-06-04 13:00'] },
+  // v1.212.1 — atOrAboveAsk on the walk as it runs (the reference walk: 414 / 417).
+  m: { atOrAboveAsk: 420, between: ['2027-03-21 21:30', '2027-03-21 +1 01:30'], rose: ['2027-06-04 13:00'] },
+  np: { atOrAboveAsk: 421, between: ['2027-08-09 13:00'], rose: ['2027-06-04 13:00'] },
   // v1.202.0 — the buy rises with the walks' drain (20.28 → 21.28 kWh; v1.201.0: 20.28 both).
   example: { label: '2027-08-09 13:00', costCeilingSocPct: 49.2, line: [46.71, 49.05], written: [49, 50], buyKwh: [20.28, 21.28] },
 };
@@ -677,9 +683,12 @@ test('★★★ S6 (I-B3, the tripwire) — the standby is divided by the scale 
 // v1.202.0 — on the measured pool 2027-05-20 21:30 already charges with no standby (v1.201.0's case: a 1.76 kWh charge);
 // 2026-10-25 21:30 is the year's first night between the lines: its pack at the close, 42.1%, holds the 41.74% line and not
 // the 42.98% one.
+// v1.212.1 — a named night, chosen for a hold between the two lines on the walk as v1.212.0 made it: S7 plans it on the
+// reference walk (fixtures/planWalk.ts). On the walk as it runs the half hour to 22:00 is drained and the night charges
+// before the standby is counted.
 const PIN_S7_HOLD = { label: '2026-10-25 21:30', buyKwh: 2.02 };
 
-test('★★ S7 AGREEMENT — a hold whose pack at the close sits between the two lines charges; a charge-bound night that held the old line discloses a shortfall and still writes the line', () => {
+test('★★ S7 AGREEMENT — a hold whose pack at the close sits between the two lines charges; a charge-bound night that held the old line discloses a shortfall and still writes the line', () => onReferenceWalk(() => {
   // v1.203.0 — on the planner with no hold point: this test measures the standby's effect (see HOLD).
   onV1202(() => {
   const deps = caseOf(PIN_S7_HOLD.label).deps;
@@ -711,7 +720,7 @@ test('★★ S7 AGREEMENT — a hold whose pack at the close sits between the tw
   }
   assert.ok(n >= 250, `${n} nights`);
   });
-});
+}));
 
 test('★★ S7 LEGS — the backup leg asks more against the higher line; the mid-day T_mid line term is ⌈the new line⌉; the re-entry line is not a cushion', () => {
   const backup = (o: Partial<NightChargeInputs> & { cushionStandbyW?: unknown } = {}) => plan({
@@ -761,19 +770,22 @@ const PIN_S8_CARRIER = { m: { qualifying: 53, carried: 53, rest: 0 }, np: { qual
 /** Measured (v1.201.0 review): the same year in the states the add-on runs — lineForceChargeEligible true (a write
  *  mode) and false (advisory) — against v1.200.1 in the same state: writes raised, shortfalls disclosed (the
  *  envelope's included), holds that charge, charges that hold, and the plans the line force-charge carries. */
-/** v1.202.0 — re-measured as PIN_S8 (v1.201.0: writtenUp 156 / 162, shortfallOn 5 on, 15 / 18 off, holdToCharge 3). */
+/** v1.202.0 — re-measured as PIN_S8 (v1.201.0: writtenUp 156 / 162, shortfallOn 5 on, 15 / 18 off, holdToCharge 3).
+ *  v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: writtenUp 163 on both
+ *  pools; shortfallOn 13 / 10 on, 24 / 21 off; holdToCharge 15 / 9; soft targetSocPct 169 / 190, setpointSocPct 85 / 94).
+ *  Nothing written or sized falls, as before. */
 const PIN_S8_LIVE = {
   on: {
-    m: { writtenUp: 163, shortfallOn: 13, holdToCharge: 15, chargeToHold: 0, carried: [37, 53], carryDropped: 0, soft: { targetSocPct: 169, expectedBuyKwh: 6, setpointSocPct: 85, expectedWriteLevelPct: 6 }, reCarried: 0 },
-    np: { writtenUp: 163, shortfallOn: 10, holdToCharge: 9, chargeToHold: 0, carried: [22, 40], carryDropped: 0, soft: { targetSocPct: 190, expectedBuyKwh: 5, setpointSocPct: 94, expectedWriteLevelPct: 4 }, reCarried: 0 },
+    m: { writtenUp: 172, shortfallOn: 11, holdToCharge: 11, chargeToHold: 0, carried: [37, 54], carryDropped: 0, soft: { targetSocPct: 166, expectedBuyKwh: 6, setpointSocPct: 76, expectedWriteLevelPct: 6 }, reCarried: 0 },
+    np: { writtenUp: 168, shortfallOn: 10, holdToCharge: 12, chargeToHold: 0, carried: [22, 40], carryDropped: 0, soft: { targetSocPct: 181, expectedBuyKwh: 5, setpointSocPct: 84, expectedWriteLevelPct: 4 }, reCarried: 0 },
   },
   off: {
-    m: { writtenUp: 163, shortfallOn: 24, holdToCharge: 15, chargeToHold: 0, carried: [0, 0], carryDropped: 0, soft: { targetSocPct: 169, expectedBuyKwh: 4, setpointSocPct: 85 }, reCarried: 0 },
-    np: { writtenUp: 163, shortfallOn: 21, holdToCharge: 9, chargeToHold: 0, carried: [0, 0], carryDropped: 0, soft: { targetSocPct: 190, expectedBuyKwh: 5, setpointSocPct: 94 }, reCarried: 0 },
+    m: { writtenUp: 172, shortfallOn: 24, holdToCharge: 11, chargeToHold: 0, carried: [0, 0], carryDropped: 0, soft: { targetSocPct: 166, expectedBuyKwh: 4, setpointSocPct: 76 }, reCarried: 0 },
+    np: { writtenUp: 168, shortfallOn: 22, holdToCharge: 12, chargeToHold: 0, carried: [0, 0], carryDropped: 0, soft: { targetSocPct: 181, expectedBuyKwh: 5, setpointSocPct: 84 }, reCarried: 0 },
   },
 };
 
-test('★★★ S8 THE YEAR at (0.944, 270) and (nameplate, 270) against v1.200.1: nothing written or sized falls, the counts as measured; A\'s carrier holds (rest = 0)', () => {
+test('★★★ S8 THE YEAR at (0.944, 270) and (nameplate, 270) against v1.200.1: nothing written or sized falls, the counts as measured; A\'s carrier holds (rest = 0)', () => onReferenceWalk(() => {
   // v1.203.0 — on the planner with no hold point: this test measures the standby's effect (see HOLD).
   onV1202(() => {
   // v1.202.0 — against the same plan with no figure (the walks then drain none): the line, a charge night's setpoint and
@@ -831,7 +843,7 @@ test('★★★ S8 THE YEAR at (0.944, 270) and (nameplate, 270) against v1.200.
     assert.deepEqual(carrier, PIN_S8_CARRIER[name], `${name}: the carrier's counts`);
   }
   });
-});
+}));
 
 test('★★★ S8 THE YEAR in a write mode and in advisory mode (eligibility true / false): nothing written or sized falls either, the counts as measured', () => {
   // v1.203.0 — on the planner with no hold point: this test measures the standby's effect (see HOLD).
@@ -884,19 +896,23 @@ test('★★★ S8 THE YEAR in a write mode and in advisory mode (eligibility tr
  *  v1.205.0 — that close capped at the window's reach (H1, as a line walk's): more nights sized short are under by it, on both
  *  sides of the standby (write [2, 6] → [6, 9] and [3, 7] → [8, 10]; standing [74, 83] → [85, 94] and [73, 86] → [84, 94]), so
  *  fewer are newly under at 270 W; no night's mode or reason moves. And the at-open allowance: on a standing 50, 3 line-mode nights
- *  on each pool are disclosed 'lateStart' without the standby and 1 with it (their median walk holds the line). */
+ *  on each pool are disclosed 'lateStart' without the standby and 1 with it (their median walk holds the line).
+ *  v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in: one more night carries a line above 50 at
+ *  ×0.944 with the standby (write m [37, 53] → [37, 54]), more nights stand on a 50 (np [659, 669] → [670, 678], m [665, 674] →
+ *  [674, 681]) and one 'lateStart' is left without the standby where there were three. No night is left undisclosed under its
+ *  line. The figures in the paragraphs above are the reference walk's. */
 const PIN_S8_MODES = {
   write: {
-    np: { nights: [22, 40], crossed: 18, before: { cost: 3, 'cost+caps': 7, line: 10, 'line+caps': 2 }, after: { cost: 8, 'cost+caps': 9, line: 16, 'line+caps': 7 }, under: [6, 9], undisclosed: [0, 0], newUnder: ['2026-10-29 +1 01:30', '2026-11-13 21:30', '2027-05-16 +1 01:30'], closeFell: 3, buyFell: 0 },
-    m: { nights: [37, 53], crossed: 16, before: { cost: 6, 'cost+caps': 9, line: 16, 'line+caps': 6 }, after: { cost: 11, 'cost closeUnder': 1, 'cost+caps': 11, line: 22, 'line+caps': 8 }, under: [8, 10], undisclosed: [0, 0], newUnder: ['2026-10-13 13:00', '2026-10-29 +1 01:30'], closeFell: 5, buyFell: 2 },
+    np: { nights: [22, 40], crossed: 18, before: { cost: 3, 'cost+caps': 7, line: 9, 'line+caps': 3 }, after: { cost: 9, 'cost+caps': 8, line: 15, 'line+caps': 8 }, under: [6, 9], undisclosed: [0, 0], newUnder: ['2026-10-29 +1 01:30', '2026-11-13 21:30', '2027-05-16 +1 01:30'], closeFell: 3, buyFell: 0 },
+    m: { nights: [37, 54], crossed: 17, before: { cost: 6, 'cost+caps': 9, line: 15, 'line+caps': 7 }, after: { cost: 12, 'cost closeUnder': 1, 'cost+caps': 10, line: 22, 'line+caps': 9 }, under: [8, 10], undisclosed: [0, 0], newUnder: ['2026-10-13 13:00', '2026-10-29 +1 01:30'], closeFell: 5, buyFell: 2 },
   },
   advisory: {
     np: { nights: [22, 40], crossed: 18, before: { advisory: 22 }, after: { advisory: 40 }, under: [22, 37], undisclosed: [0, 0], newUnder: 15, closeFell: 0, buyFell: 0 },
-    m: { nights: [37, 53], crossed: 16, before: { advisory: 37 }, after: { advisory: 53 }, under: [37, 53], undisclosed: [0, 0], newUnder: 16, closeFell: 0, buyFell: 0 },
+    m: { nights: [37, 54], crossed: 17, before: { advisory: 37 }, after: { advisory: 54 }, under: [37, 54], undisclosed: [0, 0], newUnder: 17, closeFell: 0, buyFell: 0 },
   },
   stand: {
-    np: { nights: [659, 669], crossed: 10, before: { 'stand cost': 149, 'stand cost closeUnder': 4, 'stand cost+caps': 52, 'stand line': 299, 'stand line closeUnder': 1, 'stand line lateStart': 3, 'stand line+caps': 151 }, after: { 'stand cost': 132, 'stand cost closeUnder': 3, 'stand cost+caps': 54, 'stand line': 315, 'stand line closeUnder': 4, 'stand line lateStart': 1, 'stand line+caps': 160 }, under: [85, 94], undisclosed: [0, 0], newUnder: 12, closeFell: 146, buyFell: 26 },
-    m: { nights: [665, 674], crossed: 9, before: { 'stand cost': 144, 'stand cost closeUnder': 4, 'stand cost+caps': 50, 'stand line': 311, 'stand line closeUnder': 2, 'stand line lateStart': 3, 'stand line+caps': 151 }, after: { 'stand cost': 126, 'stand cost closeUnder': 6, 'stand cost+caps': 46, 'stand line': 331, 'stand line closeUnder': 2, 'stand line lateStart': 1, 'stand line+caps': 162 }, under: [84, 94], undisclosed: [0, 0], newUnder: 13, closeFell: 181, buyFell: 31 },
+    np: { nights: [670, 678], crossed: 8, before: { 'stand cost': 152, 'stand cost closeUnder': 4, 'stand cost+caps': 52, 'stand line': 313, 'stand line closeUnder': 1, 'stand line lateStart': 1, 'stand line+caps': 147 }, after: { 'stand cost': 137, 'stand cost closeUnder': 3, 'stand cost+caps': 51, 'stand line': 323, 'stand line closeUnder': 3, 'stand line+caps': 161 }, under: [85, 94], undisclosed: [0, 0], newUnder: 12, closeFell: 149, buyFell: 26 },
+    m: { nights: [674, 681], crossed: 7, before: { 'stand cost': 146, 'stand cost closeUnder': 4, 'stand cost+caps': 51, 'stand line': 323, 'stand line closeUnder': 2, 'stand line lateStart': 1, 'stand line+caps': 147 }, after: { 'stand cost': 128, 'stand cost closeUnder': 6, 'stand cost+caps': 45, 'stand line': 339, 'stand line closeUnder': 1, 'stand line+caps': 162 }, under: [84, 94], undisclosed: [0, 0], newUnder: 13, closeFell: 184, buyFell: 31 },
   },
 };
 

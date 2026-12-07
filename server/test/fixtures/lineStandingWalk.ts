@@ -10,6 +10,7 @@
  * it from a panel's last quota instead (panelGridAt), a sample that may predate the tick.
  */
 import { computeNightChargePlan, buildNightChargeInputs, setExpectedBuyObserverForTesting, type NightChargePlan, type ExpectedBuy } from '../../src/nightChargeAdvisor.js';
+import { planWalk } from './planWalk.js';
 import { armFromPlan, emptyActuationState, decideActuation, writeWindowEndMs, type NightActuationState } from '../../src/nightChargeActuator.js';
 import * as nfc from '../../src/nightForceCharge.js';
 import { decideForceCharge, forceChargeRateKw, evDisplacedPackKwh } from '../../src/nightForceCharge.js';
@@ -81,7 +82,7 @@ const planOf = (d: Deps, b: Basis, h: number, floor: number | null): NightCharge
   try {
     const p = computeNightChargePlan(buildNightChargeInputs({
       ...live(d), outageCushionHours: h, ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: true, ...(floor != null ? { reserveFloorPct: floor } : {}),
-    } as never)!, undefined, 'legacy') as NightChargePlan & Record<string, any>;
+    } as never)!, undefined, planWalk()) as NightChargePlan & Record<string, any>;
     if (seen.e?.closeReachCapped === true) reachCapped.add(p);
     return p;
   } finally { setExpectedBuyObserverForTesting(null); }

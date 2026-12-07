@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as nca from '../src/nightChargeAdvisor.js';
+import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 import {
   buildNightChargeInputs, computeNightChargePlan, resolveCheapWindow, pessimisticPrePeakSurplus,
   eveningBasisDefers,
@@ -89,7 +90,7 @@ function night1117(o: {
     ...o.over,
   } as NightChargeInputDeps;
 }
-const planOf = (d: NightChargeInputDeps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, 'legacy');
+const planOf = (d: NightChargeInputDeps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, planWalk());
 const hourAt = (hours: ReadonlyArray<NightChargeHour>, ts: number): NightChargeHour => {
   const h = hours.find((x) => x.ts === ts);
   assert.ok(h, `no horizon hour at ${new Date(ts).toISOString()}`);
@@ -222,7 +223,7 @@ test('★★★ the gate: 4 scored days plan on the widened band; 3 are refused 
   assert.equal(at4.basisComplete, true);
   assert.equal(at4.basisBlockedBy, null);
   assert.equal(at4.pvBandWiden?.factor, K4);
-  const p4 = computeNightChargePlan(at4, undefined, 'legacy');
+  const p4 = computeNightChargePlan(at4, undefined, planWalk());
   assert.equal(p4.basisComplete, true);
   assert.equal(p4.chargeTonight, true, 'a pool at its floor gets a charge plan');
   assert.equal(p4.setpointSocPct, 33, 'the islanded line 31.12%, asked to the whole percent above it and one point more (v1.203.0: the panel holds a point under a reserve it charged up to)');
@@ -302,7 +303,7 @@ test('★★★ hand-worked: the band hours carry the widened P10, the plan says
   assert.equal(noon.pvP50W, SUN_P50_W, 'P50 untouched');
   assert.equal(noon.loadP90W, 3220, 'band-hour load untouched');
   assert.equal(hourAt(inputs.horizon, phx(11, 18, 2)).pvP10W, 0, 'a night hour stays 0');
-  const p = computeNightChargePlan(inputs, undefined, 'legacy');
+  const p = computeNightChargePlan(inputs, undefined, planWalk());
   assert.deepEqual(p.pvBandWiden, {
     factor: 1.3102, calScoredDays: 4, fullCalScoredDays: 14,
     bandP10Kwh: 21.9, widenedP10Kwh: 16.91, rollupHalfFrac: 0.5551,
@@ -365,8 +366,8 @@ test('★★★ a band hour with no P50: the widened P10 is 0 and the P50 walks 
   assert.equal(hourAt(full.horizon, missingTs).pvP10W, SUN_P10_W, 'unchanged on the full basis');
   assert.equal(hourAt(full.horizon, missingTs).pvP50W, null);
   // The expected (P50) carry to the window open crosses that hour and does not move.
-  const unwidened = computeNightChargePlan(buildNightChargeInputs({ ...mk(14), calScoredDays: 14 }), undefined, 'legacy');
-  const provPlan = computeNightChargePlan(prov, undefined, 'legacy');
+  const unwidened = computeNightChargePlan(buildNightChargeInputs({ ...mk(14), calScoredDays: 14 }), undefined, planWalk());
+  const provPlan = computeNightChargePlan(prov, undefined, planWalk());
   assert.ok(provPlan.expectedStartSocPct != null);
   assert.equal(provPlan.expectedStartSocPct, unwidened.expectedStartSocPct);
 });
@@ -403,14 +404,14 @@ test('★★★ hand-worked: a long-gap night keeps only the WIDENED pre-peak P1
   // Unwidened on the full basis — the published figure, verbatim.
   assert.equal(buildNightChargeInputs(longGapNight(14)).prePeakPvSurplusP10Kwh, 5);
   // The ceiling rises with the narrower headroom: (92.16 − 3.59) / 92.16 = 96.1% against 94.6%.
-  const pProv = computeNightChargePlan(prov, undefined, 'legacy');
-  const pFull = computeNightChargePlan(buildNightChargeInputs({ ...longGapNight(6), calScoredDays: 14 }), undefined, 'legacy');
+  const pProv = computeNightChargePlan(prov, undefined, planWalk());
+  const pFull = computeNightChargePlan(buildNightChargeInputs({ ...longGapNight(6), calScoredDays: 14 }), undefined, planWalk());
   assert.equal(pProv.costCeilingSocPct, 96.1);
   assert.equal(pFull.costCeilingSocPct, 94.6);
   // A provisional plan with no hours to widen sets the headroom aside (the full long-gap buy).
   const bare = buildNightChargeInputs(longGapNight(6, false));
   assert.equal(bare.prePeakPvSurplusP10Kwh, null);
-  assert.equal(computeNightChargePlan(bare, undefined, 'legacy').costCeilingSocPct, 99);
+  assert.equal(computeNightChargePlan(bare, undefined, planWalk()).costCeilingSocPct, 99);
 });
 
 /* ── nothing moves at 14 ────────────────────────────────────────────────── */
@@ -434,7 +435,7 @@ function withPrePeakBasis(d: NightChargeInputDeps): NightChargeInputDeps {
   return { ...d, prePeakSurplusBasis: basis } as NightChargeInputDeps;
 }
 
-test('★★★ a year of plans with the provisional minimum passed: every 30-day plan is byte-identical; only 9-day plans move', () => {
+test('★★★ a year of plans with the provisional minimum passed: every 30-day plan is byte-identical; only 9-day plans move', () => onReferenceWalk(() => {
   const cases = legacyIdentityCases();
   let moved = 0;
   let identical = 0;
@@ -457,7 +458,7 @@ test('★★★ a year of plans with the provisional minimum passed: every 30-da
   }
   assert.ok(moved >= 10, `not vacuous: ${moved} provisional plans`);
   assert.ok(identical > 1000);
-});
+}));
 
 test('★★ n = 14 and n = 30 give the same plan, byte for byte (calScoredDays never reaches the plan past the gate)', () => {
   for (const nowMs of [NOW_1117, phx(11, 17, 13)]) {
@@ -492,8 +493,8 @@ test('★★★ the widening only ever moves the plan toward buying more (n = 4.
       longGap++;
       assert.ok(provIn.prePeakPvSurplusP10Kwh == null || provIn.prePeakPvSurplusP10Kwh <= flatIn.prePeakPvSurplusP10Kwh + 1e-9, c.label);
     }
-    const prov = computeNightChargePlan(provIn, undefined, 'legacy');
-    const flat = computeNightChargePlan(flatIn, undefined, 'legacy');
+    const prov = computeNightChargePlan(provIn, undefined, planWalk());
+    const flat = computeNightChargePlan(flatIn, undefined, planWalk());
     compared++;
     // The P50 disclosures the widening must not touch, and the morning surplus (P90 PV).
     assert.equal(prov.expectedStartSocPct, flat.expectedStartSocPct, `${c.label}: expected start`);

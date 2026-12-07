@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as nca from '../src/nightChargeAdvisor.js';
+import { onReferenceWalk, planWalk, type PlanWalk } from './fixtures/planWalk.js';
 import {
   computeNightChargePlan, buildNightChargeInputs, askOf, lineNotHeldOf, LINE_CARRY_CLOSE_TOLERANCE_PCT,
   type NightChargeInputs, type NightChargeInputDeps, type NightChargePlan, type CushionPoolScale,
@@ -61,7 +62,7 @@ const yearPlan = (deps: NightChargeInputDeps, o: { scale?: unknown; w?: unknown;
     ...(o.h != null ? { outageCushionHours: o.h } : {}),
     ...(o.scale !== undefined ? { cushionPoolScale: o.scale } : {}),
     ...(o.w !== undefined ? { cushionStandbyW: o.w } : {}),
-  } as NightChargeInputDeps), HOLD0, 'legacy');
+  } as NightChargeInputDeps), HOLD0, planWalk());
 const HOURS = Array.from({ length: 17 }, (_, i) => 4 + i);
 const clock = (ms: number | null | undefined): string | null => (ms == null ? null : new Date(ms - 7 * 3_600_000).toISOString().slice(11, 16));
 
@@ -86,7 +87,8 @@ test('★★★ T1 THE REFERENCE PLANT at ×0.944 with 270 W, a write mode: the 
   const s = at('2026-09-29 sunny 60%');
   assert.deepEqual([s.costCeilingSocPct, written(s), clock(s.expectedForceChargeStartMs)], [77.7, 50, '02:54']);
   const r30 = at('2026-09-29 resilience 30%');
-  assert.deepEqual([written(r30), r30.buyKwh, r30.expectedBuyKwh], [34, 23.66, 9.01], 'v1.201.0: 34, 22.59, 8.80');
+  // v1.212.1 — a 21:30 plan: the worst case drains the half hour to 22:00 (25.5 kWh; the reference walk: 23.66).
+  assert.deepEqual([written(r30), r30.buyKwh, r30.expectedBuyKwh], [34, 25.5, 9.01], 'v1.201.0: 34, 22.59, 8.80');
 });
 
 /* ══ T2 — applied once ══════════════════════════════════════════════════════════════════════════════════ */
@@ -177,7 +179,7 @@ const withoutScale = (p: NightChargePlan): string => {
   return planDigest(rest as NightChargePlan);
 };
 
-test('★★★ T4 (pin) FAIL-SAFE — no scale, one that is no reading, or a unit scale, with no standby: the golden plan byte for byte (the key aside), and no planPool', () => {
+test('★★★ T4 (pin) FAIL-SAFE — no scale, one that is no reading, or a unit scale, with no standby: the golden plan byte for byte (the key aside), and no planPool', () => onReferenceWalk(() => {
   for (const c of CASES) {
     for (const sc of [undefined, null, { scale: Number.NaN, basis: 'measured' }, { scale: Number.POSITIVE_INFINITY, basis: 'measured' },
       { scale: Number.NEGATIVE_INFINITY, basis: 'measured' }, { scale: -1, basis: 'measured' }, { scale: 0.3, basis: 'measured' },
@@ -189,7 +191,7 @@ test('★★★ T4 (pin) FAIL-SAFE — no scale, one that is no reading, or a un
       if (sc != null && p.cushionBasis !== 'islanded-outage') assert.equal('cushionPoolScale' in p, false, `${c.label} ${JSON.stringify(sc)}: no key`);
     }
   }
-});
+}));
 
 test('★★★ T4 every basis whose scale is plausible walks at its own scale: held and min-known are the measured plan at the same scale, the key\'s basis aside', () => {
   for (const h of [4, 12]) for (const c of CASES) {
@@ -230,7 +232,7 @@ test('★★★ T5 THE RESILIENCE FLOOR OF EVERY WRITE at s ∈ {1, 0.97, 0.944,
   let n = 0, starved = 0, minBuyHolds = 0, maxGapPts = 0;
   for (const s of [1, 0.97, 0.944, 0.9, 0.8]) for (const h of [4, 8, 12, 16, 20]) for (const c of CASES) {
     const deps = { ...stateDeps(c.deps, 'write'), outageCushionHours: h, cushionStandbyW: 270, cushionPoolScale: { scale: s, basis: 'measured' } } as NightChargeInputDeps;
-    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, 'legacy');
+    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, planWalk());
     if (p.cushionLineSocPct == null || (p.cushionBasis !== 'islanded-outage' && p.cushionBasis !== 'disabled')) continue;
     if (p.chargeTonight) {
       n += 1;
@@ -259,8 +261,9 @@ test('★★★ T5 THE RESILIENCE FLOOR OF EVERY WRITE at s ∈ {1, 0.97, 0.944,
 });
 /** Measured (v1.202.0): the year's islanded holds with a requirement at the five scales and five hours — those the window
  *  cannot serve (disclosed) and the minimum-buy holds — and the largest requirement of a minimum-buy hold in points of its
- *  pool (the bound at a 1 kWh minimum buy is about 1.07 points on the measured pool, 1.26 at ×0.8). */
-const PIN_T5_MINBUY = { starved: 0, minBuyHolds: 85, maxGapPts: 1.194 };
+ *  pool (the bound at a 1 kWh minimum buy is about 1.07 points on the measured pool, 1.26 at ×0.8).
+ *  v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: 85 holds, 1.194 points). */
+const PIN_T5_MINBUY = { starved: 0, minBuyHolds: 53, maxGapPts: 1.112 };
 
 /* ══ T6 / T6b — the cost room's conversion at v1.201.0's percent; the de-bias's gate at other standby figures ══════════ */
 
@@ -268,12 +271,13 @@ const FIG = JSON.parse(readFileSync(PLANNER_WALKS_FIGURES_PATH, 'utf8')) as {
   cases: number; main: { generatedAt: string; groups: Record<string, string> }; c: { generatedAt: string; groups: Record<string, string> };
   mainStandby: { generatedAt: string; groups: Record<string, string> };
 };
-/** The groups as this tree plans them, computed once for T6, T8 and T9. */
-let nowGroups: Record<string, string> | null = null;
+/** The groups as this tree plans them, computed once a walk for T6, T8 and T9 (v1.212.1: T6, T6b and T8 hold the planner to
+ *  v1.201.0's frozen parts on the reference walk; T9 holds the planner as it runs to `c`). */
+const nowGroups: Partial<Record<PlanWalk, Record<string, string>>> = {};
 // v1.203.0 — the groups on the planner with no hold point (HOLD0), against v1.201.0's frozen parts; T9 holds the planner's own to `c`.
-const groupsNow = (): Record<string, string> => (nowGroups ??= figGroups(HOLD0));
-let ownGroups: Record<string, string> | null = null;
-const groupsOwn = (): Record<string, string> => (ownGroups ??= figGroups());
+const groupsNow = (): Record<string, string> => (nowGroups[planWalk()] ??= figGroups(HOLD0));
+const ownGroups: Partial<Record<PlanWalk, Record<string, string>>> = {};
+const groupsOwn = (): Record<string, string> => (ownGroups[planWalk()] ??= figGroups());
 /** The cost stops that fall against v1.201.0 in the figures' groups: each a night v1.201.0's walks disclosed short of its
  *  line (so its de-bias kept the raw surplus) that the walks on the measured pool hold, so the de-bias v1.201.0 applies to
  *  every night that holds its line applies — never the room itself (the de-biased headroom is wider than the raw one). */
@@ -290,7 +294,7 @@ const PIN_T6_WRITE_FALLS: ReadonlyArray<{ label: string; h: number; basis: Cushi
   { label: '2027-07-12 +1 01:30', h: 7, basis: 'min-known', scale: 0.9, written: 43 },
 ];
 
-test('★★★ T6 THE COST ROOM\'S CONVERSION IS v1.201.0\'s: COST55\'s 40.3% and the reference plant\'s 80.4% ceilings; against v1.201.0 in its figures no cost write falls, and every stop that does is the de-bias\'s gate (pinned), as are the substitute scales\' three cost write falls; every cost write at or above ⌈line⌉', () => {
+test('★★★ T6 THE COST ROOM\'S CONVERSION IS v1.201.0\'s: COST55\'s 40.3% and the reference plant\'s 80.4% ceilings; against v1.201.0 in its figures no cost write falls, and every stop that does is the de-bias\'s gate (pinned), as are the substitute scales\' three cost write falls; every cost write at or above ⌈line⌉', () => onReferenceWalk(() => {
   const i = (o: Partial<NightChargeInputs> = {}): NightChargeInputs => ({
     nowMs: Date.UTC(2026, 9, 20, 4), fullKwh: N, socNowPct: 25, reserveFloorPct: 10, cushionPct: 15, socCoherent: true,
     islandedLoadKw: 1.445, outageCushionHours: 8, islandedLoadSafety: 1.5, legEff: 0.927, dischargeEff: 0.92, chargeCapKw: 10, gridInputCapKw: null,
@@ -340,7 +344,7 @@ test('★★★ T6 THE COST ROOM\'S CONVERSION IS v1.201.0\'s: COST55\'s 40.3% a
     assert.equal(written(p), Math.ceil(p.cushionLineSocPct! - 1e-9), `${at}: the write is ⌈line⌉`);
     assert.ok(!p.cushionShortfall && p.costCeilingSurplusKwh! > p.costCeilingSurplusRawKwh! + 0.005, `${at}: the de-bias applied on a night that holds its line`);
   }
-});
+}));
 
 /** Measured against c692f30e (v1.201.0) in a write mode over 4-20 h at 0, 90 and 336 W (270 W is T6's), on every plausible
  *  basis: every cost stop and cost write that falls, v1.201.0's value (`was`) and v1.202.0's (`is`), and (`line`) every cost
@@ -394,7 +398,7 @@ const costStopOf = (p: NightChargePlan, deps: NightChargeInputDeps): number | nu
  *  the de-bias reads the sized flag alone). */
 const sizingHeld = (p: NightChargePlan): boolean => !p.cushionShortfall || p.cushionShortfallCause === 'envelope';
 
-test('★★★ T6b THE DE-BIAS\'S GATE AT 0, 90 AND 336 W: against v1.201.0 at ×0.944 in its figures (the frozen `mainStandby`) no resilience write falls and no charge night holds, and every cost write or stop that falls, or that a lowered ceiling hands to the line force-charge, is pinned, as are the ceilings that fall beside them (a line night\'s start target, or nothing the night does); over 4-20 h on every plausible basis each pinned fall is the gate, a write to ⌈line⌉ and a stop at or above it; every cost write at or above min(50, ⌈line⌉) and every de-biased ceiling of a night whose sizing holds its line at or above it', () => {
+test('★★★ T6b THE DE-BIAS\'S GATE AT 0, 90 AND 336 W: against v1.201.0 at ×0.944 in its figures (the frozen `mainStandby`) no resilience write falls and no charge night holds, and every cost write or stop that falls, or that a lowered ceiling hands to the line force-charge, is pinned, as are the ceilings that fall beside them (a line night\'s start target, or nothing the night does); over 4-20 h on every plausible basis each pinned fall is the gate, a write to ⌈line⌉ and a stop at or above it; every cost write at or above min(50, ⌈line⌉) and every de-biased ceiling of a night whose sizing holds its line at or above it', () => onReferenceWalk(() => {
   assert.equal(FIG.mainStandby.generatedAt.startsWith('c692f30e'), true);
   // The frozen figures' hours at ×0.944: the falls there are exactly the pinned ones.
   const atHours: string[] = [];
@@ -430,7 +434,7 @@ test('★★★ T6b THE DE-BIAS\'S GATE AT 0, 90 AND 336 W: against v1.201.0 at 
   // Every pinned fall, between the hours and on the substitute scales: the gate, a write at ⌈line⌉, a stop at or above it.
   for (const f of PIN_T6B_FALLS) {
     const deps = { ...stateDeps(caseOf(f.label).deps, 'write'), outageCushionHours: f.h, cushionStandbyW: f.w, cushionPoolScale: { scale: f.scale, basis: f.basis } } as NightChargeInputDeps;
-    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, 'legacy');
+    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, planWalk());
     const at = `${f.label} ${f.h} h ${f.basis} ${f.w} W`;
     const ceilL = Math.ceil(p.cushionLineSocPct! - 1e-9);
     assert.equal(p.objective, 'cost_arbitrage', at);
@@ -487,7 +491,7 @@ test('★★★ T6b THE DE-BIAS\'S GATE AT 0, 90 AND 336 W: against v1.201.0 at 
     }
   }
   assert.ok(costNights > 10_000 && debiased > 1_000, `${costNights} cost nights, ${debiased} de-biased ceilings`);
-});
+}));
 
 /* ══ T7 — the tick's mirror ═════════════════════════════════════════════════════════════════════════════ */
 
@@ -523,7 +527,7 @@ const PIN_T8: Record<string, { wUp: number; holdToCharge: number; stopUp: number
   'fixture|m': { wUp: 56, holdToCharge: 46, stopUp: 10, stopDown: 1 },
 };
 
-test('★★ T8 THE YEAR against v1.201.0 (c692f30e, the frozen `main` figures): writes rise and holds charge, as measured', () => {
+test('★★ T8 THE YEAR against v1.201.0 (c692f30e, the frozen `main` figures): writes rise and holds charge, as measured', () => onReferenceWalk(() => {
   const got: Record<string, { wUp: number; holdToCharge: number; stopUp: number; stopDown: number }> = {};
   const now = groupsNow();
   for (const [st, b] of FIG_GROUPS) {
@@ -541,12 +545,12 @@ test('★★ T8 THE YEAR against v1.201.0 (c692f30e, the frozen `main` figures):
     got[`${st}|${b}`] = g;
   }
   assert.deepEqual(got, PIN_T8);
-});
+}));
 
 test('★★★ T9 THE FIGURES as measured (measuredPlannerWalks.figures.json `c`), group by group', () => {
   // v1.203.0 — regenerated for the panel's hold point: the planner's own groups (groupsOwn), and v1.202.0's are the planner with
   // none (groupsNow, the pins above). Against them every token that moved is a write one point higher.
-  assert.equal(FIG.c.generatedAt.startsWith('v1.203.0'), true);
+  assert.equal(FIG.c.generatedAt.startsWith('v1.212.1'), true);
   const now = groupsOwn();
   const v1202 = groupsNow();
   for (const k of Object.keys(now)) {
@@ -644,17 +648,18 @@ test('★★★ T11b THE LEGACY BAND AND A DISABLED CUSHION AS THE WALKS\' STAND
 /** Measured (v1.202.0): the disclosed nights that more modeled drain claims (disclosed at 0 W, carried at 270 W), at ×0.944
  *  over 4-20 h, in a write mode and on a standing 50 (critique defect 2): A's re-ON walk switching a latched night back on,
  *  or the 270 W cushion's higher line handing a cost-carried night to the line force-charge's own walk. Each holds its line
- *  by its own walk (T13). */
+ *  by its own walk (T13).
+ *  v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in: 2026-10-19 21:30 leaves the lists (write 15 h
+ *  and 16 h, stand 4 h); the reference walk listed 22 and 19 nights. */
 const PIN_T12_RECARRIED = {
-  write: ['2027-03-01 13:00 11 h', '2027-05-06 21:30 13 h', '2026-10-19 21:30 15 h', '2026-11-29 +1 01:30 15 h', '2027-05-31 21:30 15 h',
-    '2027-05-31 13:00 15 h', '2026-10-19 21:30 16 h', '2026-11-29 21:30 16 h', '2026-11-29 +1 01:30 16 h', '2027-05-31 21:30 16 h',
-    '2027-05-31 13:00 16 h', '2027-06-07 21:30 16 h', '2027-06-07 13:00 16 h', '2027-08-09 21:30 16 h', '2026-11-29 13:00 17 h',
-    '2026-12-14 21:30 18 h', '2026-12-14 13:00 18 h', '2027-01-26 21:30 19 h', '2027-01-26 +1 01:30 19 h', '2027-01-26 21:30 20 h',
-    '2027-01-26 +1 01:30 20 h', '2027-03-01 21:30 20 h'],
-  stand: ['2026-10-19 21:30 4 h', '2027-08-09 13:00 5 h', '2026-11-29 21:30 7 h', '2027-04-13 13:00 7 h', '2026-11-29 13:00 8 h',
-    '2027-08-09 21:30 8 h', '2026-11-11 21:30 9 h', '2026-11-11 13:00 9 h', '2027-05-31 21:30 9 h', '2027-05-31 13:00 9 h',
-    '2026-10-15 13:00 10 h', '2027-03-01 21:30 10 h', '2027-05-31 13:00 10 h', '2026-10-15 13:00 11 h', '2027-02-24 21:30 13 h',
-    '2027-02-24 13:00 13 h', '2027-10-07 21:30 14 h', '2027-10-07 13:00 18 h', '2027-10-07 13:00 19 h'],
+  write: ['2027-03-01 13:00 11 h', '2027-05-06 21:30 13 h', '2026-11-29 +1 01:30 15 h', '2027-05-31 21:30 15 h', '2027-05-31 13:00 15 h',
+    '2026-11-29 21:30 16 h', '2026-11-29 +1 01:30 16 h', '2027-05-31 21:30 16 h', '2027-05-31 13:00 16 h', '2027-06-07 21:30 16 h',
+    '2027-06-07 13:00 16 h', '2027-08-09 21:30 16 h', '2026-11-29 13:00 17 h', '2026-12-14 21:30 18 h', '2026-12-14 13:00 18 h',
+    '2027-01-26 21:30 19 h', '2027-01-26 +1 01:30 19 h', '2027-01-26 21:30 20 h', '2027-01-26 +1 01:30 20 h', '2027-03-01 21:30 20 h'],
+  stand: ['2027-08-09 13:00 5 h', '2026-11-29 21:30 7 h', '2027-04-13 13:00 7 h', '2026-11-29 13:00 8 h', '2027-08-09 21:30 8 h',
+    '2026-11-11 21:30 9 h', '2026-11-11 13:00 9 h', '2027-05-31 21:30 9 h', '2027-05-31 13:00 9 h', '2026-10-15 13:00 10 h',
+    '2027-03-01 21:30 10 h', '2027-05-31 13:00 10 h', '2026-10-15 13:00 11 h', '2027-02-24 21:30 13 h', '2027-02-24 13:00 13 h',
+    '2027-10-07 21:30 14 h', '2027-10-07 13:00 18 h', '2027-10-07 13:00 19 h'],
 };
 
 test('★★★ T12 THE WALK STANDBY, with B\'s hiLift rule extended: from 0 to 270 W no charge night\'s write, the requirement, the worst-case buy, the cost ceiling or a line night\'s ask falls, and no charge night holds; the claims more drain makes, pinned', () => {
@@ -702,7 +707,7 @@ test('★★★ T13 NO LINE NIGHT UNDER ITS LINE UNDISCLOSED, in a write mode, a
   let lineNights = 0;
   for (const st of ['write', 'advisory', 'stand'] as const) for (const sc of [S944, undefined]) for (const h of HOURS) for (const c of CASES) {
     const deps = { ...stateDeps(c.deps, st), outageCushionHours: h, cushionStandbyW: 270, ...(sc ? { cushionPoolScale: sc } : {}) } as NightChargeInputDeps;
-    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, 'legacy');
+    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, planWalk());
     if (p.forceChargeLine == null && p.cushionEnvelopeReason == null) continue;
     lineNights += 1;
     if (p.cushionShortfall) continue;
@@ -730,10 +735,12 @@ const PIN_T14_MAIN = [
 // v1.205.0 — the close past the stop capped at the window's reach (H1, the line walk's own reach): 128 more nights sized short name a
 // close under their line on each pool, and one night held before is disclosed at ×0.944 (2027-02-19 21:30 at 10 h: its walk past the
 // stop held the 60.55% line, but the window reaches ~59.8%).
-const PIN_T14_C = { disclosed: { m: 29, np: 25 }, capped: { m: 185, np: 198 } };
+// v1.212.1 — re-measured on the walk as it runs, the hour in progress stood in (the reference walk: disclosed m 29, capped m 185;
+// 'lateStart' 7 / 7).
+const PIN_T14_C = { disclosed: { m: 28, np: 25 }, capped: { m: 187, np: 198 } };
 /** v1.205.0 (review) — the cost-carried nights disclosed 'lateStart' (their close past the stop holds the line on the median walk, not
  *  with the at-open allowance), which carry the field too, at or above the line: measured on the landed change. */
-const PIN_T14_LATE = { m: 7, np: 7 };
+const PIN_T14_LATE = { m: 2, np: 3 };
 const CLOSE_NOTE = (p: NightChargePlan): string => ` NOTE: on the median load the pool is expected to close at ~${p.expectedCloseAfterStopPct}%, under tonight's ${p.cushionLineSocPct}% outage line, so the cushion is not fully held — residual risk remains.`;
 const CAPS_NOTE = ' NOTE: charge/pool caps prevent fully meeting the cushion — residual risk remains.';
 const r1 = (n: number): number => Math.round(n * 10) / 10;
@@ -783,7 +790,7 @@ test('★★★ T14 A LINE NIGHT THE COST FORCE-CHARGE CARRIES walks its drawbac
   const late = { m: 0, np: 0 };
   for (const [b, sc] of [['m', S944], ['np', undefined]] as const) for (const h of HOURS) for (const c of CASES) {
     const deps = { ...stateDeps(c.deps, 'write'), outageCushionHours: h, cushionStandbyW: 270, ...(sc ? { cushionPoolScale: sc } : {}) } as NightChargeInputDeps;
-    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, 'legacy');
+    const p = computeNightChargePlan(buildNightChargeInputs(deps), HOLD0, planWalk());
     const at = `${c.label} ${h} h ${b}`;
     if (p.forceChargeLine != null && p.expectedForceChargeMode !== 'line' && p.chargeTonight && p.cushionShortfall && p.expectedCloseAfterStopPct == null) {
       const close = drawbackClose(p, deps);
@@ -825,7 +832,7 @@ test('★★★ T15 THE LEDGER: plan_pool_kwh and plan_walk_standby_w on every s
   assert.deepEqual(cols(yearPlan(caseOf('2026-10-12 resilience').deps), N), { plan_pool_kwh: N, plan_walk_standby_w: 0 });
   const hold = CASES.map((c) => yearPlan(c.deps, { scale: S944, w: 270 })).find((p) => !p.chargeTonight && p.requiredExtraKwh != null)!;
   assert.deepEqual(cols(hold, N), { plan_pool_kwh: POOL, plan_walk_standby_w: 270 }, 'a hold carries its pool too');
-  const refused = computeNightChargePlan({ ...buildNightChargeInputs({ ...caseOf('2026-10-12 resilience').deps, cushionPoolScale: S944, cushionStandbyW: 270 } as never), basisComplete: false }, undefined, 'legacy');
+  const refused = computeNightChargePlan({ ...buildNightChargeInputs({ ...caseOf('2026-10-12 resilience').deps, cushionPoolScale: S944, cushionStandbyW: 270 } as never), basisComplete: false }, undefined, planWalk());
   assert.equal(refused.basisComplete, false);
   assert.deepEqual(cols(refused, N), { plan_pool_kwh: null, plan_walk_standby_w: null }, 'a refused plan counted no pool');
   const tmp = mkdtempSync(join(tmpdir(), 'ef-nc-plan-pool-'));

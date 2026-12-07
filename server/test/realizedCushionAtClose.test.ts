@@ -43,6 +43,7 @@ const { clampReserveTarget } = await import('../src/nightChargeActuator.js');
 const { goldenInputs } = await import('./fixtures/overnightTextCases.js');
 const { legacyIdentityCases } = await import('./fixtures/legacyIdentityFixtures.js');
 import type { NightLedgerRow } from '../src/recorder.js';
+import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 
 const H = 3_600_000;
 const DAY = 86_400_000;
@@ -157,7 +158,7 @@ test('★★★ the detector still fires: a pool at the close under the line is 
   assert.equal(computeNightChargeReadiness([row(1, { ...short, cushion_breached: 1, actuated: 0, scored: 0 })], NOW).metrics.activeStrikes, 0);
 });
 
-test('★★ a line above the panel\'s 50% maximum with no force-charge riding: the claim fails at the close, and strikes', () => {
+test('★★ a line above the panel\'s 50% maximum with no force-charge riding: the claim fails at the close, and strikes', () => onReferenceWalk(() => {
   // The year fixture's 2026-10-29 evening: a 63.94% line, written at the 50% envelope, no
   // force-charge, cushionShortfall false (it does not count the envelope). The pool the hold leaves
   // is 50%, under the line the plan claimed. The old rule (the low after the close against the 30%
@@ -169,7 +170,7 @@ test('★★ a line above the panel\'s 50% maximum with no force-charge riding: 
   // before the 22:00 horizon). With the stand-in the same night needs more than its window delivers and
   // discloses the shortfall (pinned below), so it is no longer an undisclosed claim; the scorer still
   // judges rows that earlier releases recorded, and this is one.
-  const p = computeNightChargePlan(inp, undefined, 'legacy');
+  const p = computeNightChargePlan(inp, undefined, planWalk());
   assert.equal(computeNightChargePlan(inp).cushionShortfall, true, 'with the stand-in: disclosed');
   assert.equal(p.chargeTonight, true);
   assert.equal(p.cushionShortfall, false);
@@ -182,7 +183,7 @@ test('★★ a line above the panel\'s 50% maximum with no force-charge riding: 
   const r = { reserve_floor_pct: p.reserveFloorPct, cushion_pct: p.cushionPct, cushion_line_soc_pct: p.cushionLineSocPct!, window_kind: 'overnight', window_close_soc_pct: written, actual_min_soc_pct: low };
   assert.equal(oldRule(r), 0, `the old rule never saw it (low ${low}% against ${p.reserveFloorPct} + ${p.cushionPct})`);
   assert.equal(realizedCushionBreach(r), 1);
-});
+}));
 
 test('★★ the tolerance is the 0.1 reading\'s half step, and no wider', () => {
   assert.equal(REALIZED_CLOSE_TOLERANCE_PCT, 0.05);

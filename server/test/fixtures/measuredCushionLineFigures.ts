@@ -15,6 +15,7 @@ import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildNightChargeInputs, computeNightChargePlan, type NightChargePlan, type CushionPoolScale } from '../../src/nightChargeAdvisor.js';
+import { planWalk } from './planWalk.js';
 import { clampReserveTarget } from '../../src/nightChargeActuator.js';
 import { legacyIdentityCases } from './legacyIdentityFixtures.js';
 
@@ -48,7 +49,7 @@ export function figuresOf(p: NightChargePlan): Figures {
 export function measuredFigures(scale: CushionPoolScale = MEASURED_SCALE): Record<string, Figures> {
   const out: Record<string, Figures> = {};
   for (const c of legacyIdentityCases()) {
-    out[c.label] = figuresOf(computeNightChargePlan(buildNightChargeInputs({ ...c.deps, cushionPoolScale: scale }), undefined, 'legacy'));
+    out[c.label] = figuresOf(computeNightChargePlan(buildNightChargeInputs({ ...c.deps, cushionPoolScale: scale }), undefined, planWalk()));
   }
   return out;
 }

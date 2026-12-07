@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { computeNightChargePlan, buildNightChargeInputs, type NightChargePlan } from '../src/nightChargeAdvisor.js';
+import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 import { clampReserveTarget } from '../src/nightChargeActuator.js';
 import { eveningAnnouncement } from '../src/chargeAnnounce.js';
 import { legacyIdentityCases } from './fixtures/legacyIdentityFixtures.js';
@@ -27,7 +28,7 @@ const H24 = 86_400_000;
 const CASES = legacyIdentityCases();
 type Deps = (typeof CASES)[number]['deps'];
 const live = (d: Deps): Deps => ({ ...d, forceChargeEligible: d.objectiveMode === 'cost' && (d.costMaxSocPct ?? 90) > 50 } as Deps);
-const planOf = (d: Deps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, 'legacy');
+const planOf = (d: Deps): NightChargePlan => computeNightChargePlan(buildNightChargeInputs(d), undefined, planWalk());
 const WHY = "a prior night's reserve write is unresolved";
 
 /** The pins: captured at 8f4b6748 (v1.205.1). `far` plans are counted, never hashed here. */
@@ -37,7 +38,7 @@ const PIN = {
   spoken: 41350, spokenSha256: 'ce9a96d3e3807b657b751e79aeccb1be19abcfd9879692c10361624ce9b11c5f',
 };
 
-test('★★★ inside 24 h every 21:30 push, and far or near every spoken notice, is byte-identical to v1.205.1: the year as issued, the 21:30 plans at 4-20 h on both pools with the line gate on and off, and the dark year', (t) => {
+test('★★★ inside 24 h every 21:30 push, and far or near every spoken notice, is byte-identical to v1.205.1: the year as issued, the 21:30 plans at 4-20 h on both pools with the line gate on and off, and the dark year', (t) => onReferenceWalk(() => {
   const near = createHash('sha256');
   const spoken = createHash('sha256');
   const n = { plans: 0, nearPlans: 0, farPlans: 0, nearPushes: 0, spoken: 0 };
@@ -75,4 +76,4 @@ test('★★★ inside 24 h every 21:30 push, and far or near every spoken notic
   // What this run measured, printed on every run (the evidence beside a commit hash), then held to the pin.
   t.diagnostic(`measured ${JSON.stringify(measured)}`);
   assert.deepEqual(measured, PIN);
-});
+}));
