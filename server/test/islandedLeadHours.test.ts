@@ -175,6 +175,10 @@ test('★★★ P5 the last part-hour of a window can charge 9 kW × 0.5 h = 4.5
   // 45 % needs 4.05 kWh (met); 44 % needs 4.95 kWh, more than the half hour delivers (not met, and said).
   assert.deepEqual([at(45)[0].requiredExtraKwh, at(45)[0].cushionShortfall], [4.05, false]);
   assert.equal(at(44)[0].cushionShortfall, true);
+  // A forecast gap at the close as well (the horizon from B + 10 h): the hour after the close is drained whole, after the
+  // window. 48 + L − (0.5 − L ÷ 9) − 1 − 24 = 25 gives L = 2.5 × 0.9 = 2.25; without that hour it was the 1.35 above.
+  const gap = computeNightChargePlan(base({ nowMs: B + 8.5 * H, horizon: hz(B + 10 * H, 24), chargeCapKw: 10, socNowPct: 48 }));
+  assert.deepEqual([gap.requiredExtraKwh, gap.islandedLead], [2.25, { hours: 1.5, drainKwh: 1.5, loadKw: 0.9 }]);
 });
 
 /* ══ Y — the fixture year against the walk as it was ══════════════════════ */
@@ -245,6 +249,35 @@ test('★★★ Y2 THE YEAR at the builder: the stand-in is set only where the h
 });
 /** As measured: the cases whose inputs carry a stand-in (582 of them sized: Y1), and those with a session's EV in it. */
 const PIN_Y2 = [734, 152];
+
+test("★★★ Y3 THE YEAR at the builder, from the band itself: the house load keeps an expected EV unless the committed block replaced it, and a session's EV is predicted only from its start", () => {
+  const seen = { blockFromFirstHour: 0, blockLater: 0, sessionInTheHour: 0, noBlock: 0 };
+  for (const c of legacyIdentityCases()) {
+    const deps = c.deps as NightChargeInputDeps;
+    const i = buildNightChargeInputs(deps)!;
+    if (i.horizonLead == null) continue;
+    const hourNow = Math.floor(i.nowMs / H) * H;
+    const band = new Map(deps.bandHours.map((h) => [h.ts, h]));
+    const src = band.get(i.horizon.find((h) => h.ts >= hourNow)!.ts);
+    if (src == null) continue;
+    const lead = i.horizonLead.hours[0];
+    const startHour = deps.ev?.chargeStartMs != null ? Math.floor(deps.ev.chargeStartMs / H) * H : null;
+    const placed = i.horizonLead.evBlockEndMs != null && startHour != null;
+    // A session that starts at or before the first horizon hour is laid from that hour: the block replaced its expected EV.
+    const fromFirst = placed && startHour <= src.ts;
+    const houseW = fromFirst ? Math.max(0, src.loadP90W - (src.embeddedEvW ?? 0)) : src.loadP90W;
+    const tomorrow = band.get(hourNow + 24 * H);
+    if (tomorrow != null) assert.equal(lead.loadP90W, Math.max(houseW, Math.max(0, tomorrow.loadP90W - (tomorrow.embeddedEvW ?? 0))), c.label);
+    else assert.ok(lead.loadP90W >= houseW, c.label);
+    const inTheHour = placed && startHour <= hourNow;
+    assert.equal(lead.evP90W > 0, inTheHour, `${c.label}: a session's EV only from its start`);
+    if (inTheHour) assert.equal(lead.evP90W, Math.min(deps.evMaxLoadW ?? 0, (deps.ev?.p90SessionKwh ?? 0) * 1000), c.label);
+    seen[!placed ? 'noBlock' : inTheHour ? 'sessionInTheHour' : fromFirst ? 'blockFromFirstHour' : 'blockLater'] += 1;
+  }
+  assert.deepEqual(seen, PIN_Y3);
+});
+/** As measured over the 734 stood-in cases. */
+const PIN_Y3 = { blockFromFirstHour: 39, blockLater: 129, sessionInTheHour: 152, noBlock: 414 };
 
 /* ══ A — never below the same clock hour tomorrow ═════════════════════════ */
 
