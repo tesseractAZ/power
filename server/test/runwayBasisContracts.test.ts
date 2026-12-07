@@ -550,6 +550,8 @@ test('★★★ SCOPE — source pins: the planner, JIT force-charge and MPC nev
     'const walkStandbyW = standbyW?.w ?? 0;',
     'const planPoolField: { planPool?: { kwh: number; standbyW: number } } = fullKwh !== panelFullKwh || walkStandbyW > 0',
     '? { planPool: { kwh: Math.round(fullKwh * 1000) / 1000, standbyW: walkStandbyW } } : {};',
+    // v1.212.1 — the stand-in for the hour in progress drains the walk's standby too (the helper is given the walk's figure)
+    "const lead = leadStandIn === 'legacy' ? [] : islandedLeadHours({ horizon, nowMs, lead: inputs.horizonLead, evMarkMs: nowMs >= windowStart ? windowEnd : windowStart, dischargeEff, standbyW: walkStandbyW });",
     'standbyW: walkStandbyW,', // the expected carry
     "const standbyNote = standby != null && standby.basis === 'runway-overhead' && standby.w > 0",
     "? `, ${round1(standby.kwh)} kWh of it the runway's ${Math.round(standby.w)} W standby figure`",

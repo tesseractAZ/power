@@ -84,7 +84,7 @@ const yearPlan = (deps: NightChargeInputDeps, scale?: CushionPoolScale | null, w
     ...(scale != null ? { cushionPoolScale: scale } : {}),
     ...(w !== undefined ? { cushionStandbyW: w } : {}),
     ...(line !== undefined ? { lineForceChargeEligible: line } : {}),
-  } as NightChargeInputDeps), ...(HOLD !== undefined ? [HOLD] : [])));
+  } as NightChargeInputDeps), HOLD, 'legacy'));
 
 /** measuredCushionLine.test.ts's scenario: a 92.16 kWh pool, a 10% floor, 1.445 kW × 8 h × 1.5 ÷ 0.92 =
  *  18.85 kWh of cushion, 25% at 21:00, a 23:00–05:00 window, a 3.6 kW P90 house and no sun. */

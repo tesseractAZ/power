@@ -61,7 +61,7 @@ export function figPlan(d: NightChargeInputDeps, st: FigState, b: FigBasis, h: n
   const sc = FIG_SCALES[b];
   return computeNightChargePlan(buildNightChargeInputs({
     ...stateDeps(d, st), outageCushionHours: h, cushionStandbyW: w, ...(sc != null ? { cushionPoolScale: sc } : {}),
-  } as NightChargeInputDeps), ...(hold !== undefined ? [hold] : []));
+  } as NightChargeInputDeps), hold, 'legacy');
 }
 /** The token of a plan: "" a hold; the written reserve; and "/stop" where the cost force-charge rides the night. */
 export function figToken(p: NightChargePlan, deps: NightChargeInputDeps): string {

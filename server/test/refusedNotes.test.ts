@@ -38,7 +38,7 @@ const planAt = (label: string, b: 'np' | 'm', h: number, extra: Record<string, u
     ...live(CASES.find((c) => c.label === label)!.deps as unknown as Record<string, unknown>), outageCushionHours: h,
     ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: true, ...extra,
   } as never)!,
-} as never) as P;
+} as never, undefined, 'legacy') as P;
 /** Every 21:30 plan of the fixture year at 4-20 h on both pools (AO-14, AO-15's sweep). */
 function* year(): Generator<{ where: string; p: P }> {
   for (const c of CASES.filter((x) => / 21:30$/.test(x.label))) for (const b of ['np', 'm'] as const) for (let h = 4; h <= 20; h++) {

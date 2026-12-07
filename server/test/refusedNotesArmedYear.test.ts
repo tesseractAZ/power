@@ -40,7 +40,7 @@ const planAt = (label: string, b: 'np' | 'm', h: number, lineGate: boolean): Nig
     ...live(CASES.find((c) => c.label === label)!.deps as unknown as Record<string, unknown>), outageCushionHours: h,
     ...(b === 'm' ? { cushionPoolScale: MEASURED_SCALE } : {}), lineForceChargeEligible: lineGate,
   } as never)!,
-} as never);
+} as never, undefined, 'legacy');
 
 const MODEL = buildApsREvModel();
 const phx = (mo: number, d: number, h: number, mi = 0): number => Date.UTC(2026, mo - 1, d, h + 7, mi);

@@ -168,11 +168,19 @@ test('★★ the overnight leg keeps its own setpoint rule (no T_mid, no basis f
 
 /* ══ the anchors ════════════════════════════════════════════════════════════ */
 
-/** Independent: the islanded P10/P90 walk the planner sizes on, from `fromMs`'s hour to `toMs`,
+/** Independent: the islanded P10/P90 walk the planner sizes on, from NOW to `toMs`,
  *  lifted to `hold` entering the first hour at/after `holdAt`. v1.194.0 — a surplus hour's net is
- *  stored at legEff (the charge leg); the morning's P10 sun over the house is one. */
+ *  stored at legEff (the charge leg); the morning's P10 sun over the house is one.
+ *  v1.212.1 — anchored at the clock, not at the horizon's first hour: the band begins at 22:00 and
+ *  NOW is 21:30, so the half hour before it is drained first, with no sun, at the larger of the
+ *  first hour's P90 load and the same clock hour tomorrow's (21:00 on 10-15). Both are 2.8 kW × 1.35
+ *  = 3.78 kW here: 0.5 h × 3.78 kW ÷ 0.94 = 2.01 kWh, 2.18 points of the 92.16 kWh pool. */
 function islandedWalkPct(socPct: number, hours: NightChargeHour[], toMs: number, hold?: { pct: number; atMs: number }): number {
   let pack = (socPct / 100) * POOL;
+  const hourInProgress = Math.floor(NOW / H) * H;
+  const sameHourTomorrowW = hours.find((h) => h.ts === hourInProgress + 24 * H)?.loadP90W ?? 0;
+  const remainderH = (hours[0].ts - NOW) / H;
+  pack = Math.max(0, pack - (remainderH * Math.max(hours[0].loadP90W, sameHourTomorrowW)) / ETA / 1000);
   let lifted = false;
   for (const h of hours) {
     if (h.ts >= toMs) break;
@@ -197,12 +205,16 @@ function expectedWalkPct(socPct: number, hours: NightChargeHour[], toMs: number,
   return Math.round((pack / POOL) * 1000) / 10;
 }
 
-test('★★★ unarmed: 60% at 21:30 walks to ~26% at 10:00 islanded — under the line', () => {
+test('★★★ unarmed: 60% at 21:30 walks to ~24% at 10:00 islanded — under the line', () => {
   const p = plan();
   const hours = buildNightChargeInputs(deps()).horizon;
+  // v1.212.1 — 23.9, where the walk from 22:00 gave 26.1: the half hour from 21:30 is 2.18 points
+  // (the oracle's derivation), and 26.1 − 2.18 = 23.9 to the tenth.
+  assert.equal(hours[0].ts, phx(10, 14, 22), 'the horizon begins at the next hour, as the forecast builds it');
   assert.equal(p.projSocAtWindowStartPct, islandedWalkPct(60, hours, COST.startMs));
+  assert.equal(p.projSocAtWindowStartPct, 23.9);
   assert.ok(p.projSocAtWindowStartPct! < p.cushionLineSocPct!, `${p.projSocAtWindowStartPct}% < ${p.cushionLineSocPct}%`);
-  assert.ok(Math.abs(p.projSocAtWindowStartPct! - 26) < 3);
+  assert.ok(Math.abs(p.projSocAtWindowStartPct! - 24) < 3);
   assert.equal(p.expectedStartSocPct, expectedWalkPct(60, hours, COST.startMs));
 });
 

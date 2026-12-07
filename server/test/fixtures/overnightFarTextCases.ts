@@ -47,7 +47,7 @@ const depsOf = (label: string): NightChargeInputDeps => {
   return c.deps;
 };
 type Inputs = NightChargeInputs;
-const planOf = (d: NightChargeInputDeps, inputs: (i: Inputs) => Inputs = (i) => i): NightChargePlan => computeNightChargePlan(inputs(buildNightChargeInputs(d)));
+const planOf = (d: NightChargeInputDeps, inputs: (i: Inputs) => Inputs = (i) => i): NightChargePlan => computeNightChargePlan(inputs(buildNightChargeInputs(d)), undefined, 'legacy');
 /** The planner's inputs with no median load: the plan then carries no expected figure (expectedBuyKwh null). */
 const noMedianLoad = (i: Inputs): Inputs => ({ ...i, horizon: i.horizon.map((h) => ({ ...h, loadP50W: null })) });
 const shapeOf = (p: NightChargePlan): FarTextCase['shape'] => (!p.basisComplete ? 'insufficient_basis' : p.chargeTonight ? 'charge' : 'hold');
