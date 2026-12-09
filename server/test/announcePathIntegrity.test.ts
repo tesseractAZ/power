@@ -154,14 +154,15 @@ test('#4: a genuinely successful dispatch still earns verification', () => {
 });
 
 test('THE DEFECT (#12): the consent notice bypasses the same-level storm gate', () => {
-  assert.match(SRC, /opts\?: \{ consentNotice\?: boolean \}/,
+  // v1.213.0 — beside selfRetried (the caller retries the notice itself: no deferred replay of it here).
+  assert.match(SRC, /opts\?: \{ consentNotice\?: boolean; selfRetried\?: boolean \}/,
     'announce() must accept a consent-notice flag');
-  assert.match(SRC, /runBroadcast\(level, priority, message, opts\?\.consentNotice === true, messageEs\)/,
+  assert.match(SRC, /runBroadcast\(level, priority, message, opts\?\.consentNotice === true, messageEs, false, 'dedicated', null, undefined, undefined, undefined, ownRetry\)/,
     'the flag must reach runBroadcast as bypassStormGate');
 });
 
 test('#12: the night-charge arm actually passes it', () => {
   const idx = readFileSync(resolve(import.meta.dirname, '../src/index.ts'), 'utf8');
-  assert.match(idx, /broadcast\.announce\('medium', spoken, spokenEs, \{ consentNotice: true \}\)/,
+  assert.match(idx, /broadcast\.announce\('medium', spoken, spokenEs, \{ consentNotice: true, selfRetried: speakersAlone \}\)/,
     'the supervised arm is the consent checkpoint — it must not be storm-gated away');
 });

@@ -121,7 +121,13 @@ test('★★★ every exit of the broadcast routine releases an idle retry slot'
   // BEFORE any scheduleBroadcastRetry call could re-arm the slot.
   const stormExit = code.indexOf("return { ok: false, errors: ['suppressed: same-or-lower level within gap'] };", attempt);
   assert.ok(stormExit > attempt, 'the same-level storm gate still returns early');
-  assert.ok(stormExit < code.indexOf('scheduleBroadcastRetry(', attempt),
+  // v1.213.0 — the attempt arms its deferred retries through one closure (deferRetry), DEFINED at its head and
+  // CALLED only further down: the property is that no call — of either — comes ahead of the storm exit.
+  const defer = code.indexOf('    const deferRetry = (reason: string): void => {\n      if (ownRetry) scheduleBroadcastRetry(', attempt);
+  assert.ok(defer > attempt && defer < stormExit, 'the deferred retry is a closure at the head of the attempt');
+  const afterDefer = code.indexOf('\n', code.indexOf('if (ownRetry) scheduleBroadcastRetry(', defer));
+  const directArm = code.indexOf('scheduleBroadcastRetry(', afterDefer); // none at all, today: every arm is a deferRetry call
+  assert.ok(stormExit < code.indexOf('deferRetry(', attempt) && (directArm < 0 || stormExit < directArm),
     'and it exits before anything can arm a retry — so only a finally can release the slot');
 
   // v1.187.4 — the try also holds the deferred retry's run-time staleness drop (an early return
