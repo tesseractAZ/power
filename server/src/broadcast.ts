@@ -1303,7 +1303,8 @@ export interface BroadcastMonitor {
   announce: (
     priority: AlarmPriority, message: string, messageEs: string | null,
     opts?: { consentNotice?: boolean },
-  ) => Promise<{ ok: boolean; error?: string }>;
+    // v1.213.0 — `verified`: the speakers confirmed it. false = a dispatch that timed out (delivery UNKNOWN), which is still ok.
+  ) => Promise<{ ok: boolean; verified?: boolean; error?: string }>;
   config: () => BroadcastConfig;
   status: () => BroadcastStatus;
   stop: () => void;
@@ -4598,7 +4599,7 @@ export function startBroadcastMonitor(
       message: string,
       messageEs: string | null,
       opts?: { consentNotice?: boolean },
-    ): Promise<{ ok: boolean; error?: string }> => {
+    ): Promise<{ ok: boolean; verified?: boolean; error?: string }> => {
       try {
         cfg = loadBroadcastConfig();
         if (!cfg.enabled) return { ok: false, error: 'broadcast disabled' };
@@ -4629,7 +4630,7 @@ export function startBroadcastMonitor(
         // v1.48.0 — dedicated-path alarms (SoC ladder / runway) earn the same
         // one-shot spoken retry as condition broadcasts, replaying THIS message.
         noteSpokenRenderFailure(level, priority, r, message, messageEs);
-        return r.ok ? { ok: true } : { ok: false, error: r.errors.join('; ') || 'broadcast failed' };
+        return r.ok ? { ok: true, verified: r.verified === true } : { ok: false, error: r.errors.join('; ') || 'broadcast failed' };
       } catch (e: any) {
         const err = e?.message ?? String(e);
         log(`broadcast: announce failed: ${err}`);

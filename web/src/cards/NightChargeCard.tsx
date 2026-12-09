@@ -150,6 +150,8 @@ interface NightActuation {
   reserveStandingAtMs?: number | null;
   /** v1.200.0 (Fix10) — a line night whose start is closed (lineStartClosedStatus): absent on any other night. */
   lineStartClosed?: { text: string; cancel: boolean };
+  /** v1.213.0 — what went wrong with the night, in the morning summary's words: the banner says it in place of "Completed". */
+  closeFlag?: string | null;
   /** v1.200.0 (Fix10 review 1) — a line night's write the panel has not read back (lineWriteUnreadStatus). */
   lineWriteUnread?: boolean;
 }

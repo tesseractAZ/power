@@ -259,8 +259,9 @@ const MUTANTS = [
   {
     id: 'CO-E-i. ★★★ (critique) a transient refusal\'s fallback arms at 21:30 and latches',
     file: NCA, tests: [T_CO],
-    find: '  return (plan == null || (!plan.basisComplete && plan.basisTransient === true) || plan.cushionOnly?.transient === true\n',
-    to: '  return (plan == null || (!plan.basisComplete && plan.basisTransient === true) /* MUTANT */\n',
+    // v1.213.0 — anchor moved: a verdict on the panel's readings ends a charge's wait.
+    find: '    || (plan.cushionOnly?.transient === true && !(plan.chargeTonight === true && pvRefusalStands(plan.pvBasisRefusedBy)))\n',
+    to: '    /* MUTANT */\n',
     why: 'A restart at 21:10 latches a smaller resilience arm in place of the cost plan minutes away (161 of 365 21:30 plans, ~19 kWh each).',
   },
   {

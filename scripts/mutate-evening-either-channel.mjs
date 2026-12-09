@@ -1,0 +1,175 @@
+#!/usr/bin/env node
+/**
+ * mutate-evening-either-channel.mjs — v1.213.0: the evening announcement on either channel, the low finish, and the 22:30 wait.
+ *
+ *   R   the rules of the evening's announcement (eveningNotice.ts)
+ *   J   the evening job (index.ts, run by test/eveningNotice.test.ts as its own text)
+ *   B   the speakers' confirmation handed on (broadcast.ts)
+ *   L   the low finish and the line night's flag (notify.ts)
+ *   C   the record, the card and the wiring
+ *   W   the wait to 22:30 (nightChargeAdvisor.eveningBasisDefers, pvRefusalStands)
+ *
+ *   node scripts/mutate-evening-either-channel.mjs
+ */
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const EN = resolve(REPO, 'server/src/eveningNotice.ts');
+const IX = resolve(REPO, 'server/src/index.ts');
+const BR = resolve(REPO, 'server/src/broadcast.ts');
+const NO = resolve(REPO, 'server/src/notify.ts');
+const AC = resolve(REPO, 'server/src/nightChargeActuator.ts');
+const AD = resolve(REPO, 'server/src/nightChargeAdvisor.ts');
+const CT = resolve(REPO, 'web/src/cards/nightChargeText.ts');
+const SUBSET = ['test/eveningNotice.test.ts', 'test/nightCloseFlag.test.ts', 'test/eveningWait.test.ts'];
+
+const DUE = 'return !o.pushFailed || o.spokenAtMs == null || o.nowMs - o.spokenAtMs >= SPOKEN_NOTICE_RETRY_GAP_MS;';
+const STANDS = 'return o.nowMin < o.cutoffMin && o.armed.day === o.day && !o.armed.cancelled;';
+const SPEAK = 'if (supervisedCtx && plan && spokenNoticeDue({ pushFailed: pushError != null, spokenAtMs: notice.spokenAtMs, nowMs: Date.now() })) {';
+const LOW = 'return announced - read > LOW_FINISH_TOLERANCE_PTS ? { read: round1(read), announced: round1(announced) } : null;';
+const LOWIF = 'const low = flagged == null && nightLine == null && ownLine == null ? lowFinish(o.cost) : null;';
+const BANNER = '  if (a.revertedAtMs != null && a.closeFlag) return { text: `Night charge: ${a.closeFlag} — reserve restored to ${prior}%.`, settled: false, cancel: null };\n';
+const WAIT = '    || (plan.cushionOnly?.transient === true && !(plan.chargeTonight === true && pvRefusalStands(plan.pvBasisRefusedBy)))\n';
+
+const MUTANTS = [
+  /* ── R ── */
+  { id: 'R1. ★★★ a dispatch that timed out counts as heard', file: EN,
+    find: '  return a.ok === true && a.verified === true;', to: '  return a.ok === true; /* MUTANT */',
+    why: 'A write arms on a notice nobody may have heard.' },
+  { id: 'R2. ★★★ an answer that says nothing of it counts as confirmed', file: EN,
+    find: '  return a.ok === true && a.verified === true;', to: '  return a.ok === true && a.verified !== false; /* MUTANT */',
+    why: 'Silence is not a confirmation.' },
+  { id: 'R3. ★★★ the notice is spoken every minute while the push fails', file: EN, find: DUE, to: 'return true; /* MUTANT */',
+    why: 'Up to ninety announcements of one plan in an evening.' },
+  { id: 'R4. ★★★ the notice is spoken once and never again', file: EN, find: DUE, to: 'return !o.pushFailed || o.spokenAtMs == null; /* MUTANT */',
+    why: 'One speaker timeout at 21:30 costs the night.' },
+  { id: 'R5. ★★ a push that went waits on the gap too', file: EN, find: DUE, to: 'return o.spokenAtMs == null || o.nowMs - o.spokenAtMs >= SPOKEN_NOTICE_RETRY_GAP_MS; /* MUTANT */',
+    why: 'The notice beside the push that arms the night is dropped.' },
+  { id: 'R6. ★★ the gap is open at its end', file: EN, find: DUE, to: DUE.replace('>= SPOKEN', '> SPOKEN').replace(';', '; /* MUTANT */'),
+    why: 'The boundary.' },
+  { id: 'R7. ★★★ the owed push outlives the cutoff', file: EN, find: STANDS, to: 'return o.armed.day === o.day && !o.armed.cancelled; /* MUTANT */',
+    why: 'A phone buzzes at 3 AM with the evening plan.' },
+  { id: 'R8. ★★★ the owed push says "armed" of a cancelled night', file: EN, find: STANDS, to: 'return o.nowMin < o.cutoffMin && o.armed.day === o.day; /* MUTANT */',
+    why: 'An announcement of a write that will not happen.' },
+  { id: 'R9. ★★★ the owed push goes for another evening\'s arm', file: EN, find: STANDS, to: 'return o.nowMin < o.cutoffMin && !o.armed.cancelled; /* MUTANT */',
+    why: 'Its figures are not the standing arm\'s.' },
+  { id: 'R10. ★★ yesterday\'s evening carries over', file: EN,
+    find: 'return n != null && n.day === day ? n :', to: 'return n != null ? n : /* MUTANT */',
+    why: 'Tonight starts inside last night\'s gap.' },
+  { id: 'R11. ★★★ the words deny an arm that stands', file: EN,
+    find: '  const state = o.priorArmStands\n', to: '  const state = (false as boolean) /* MUTANT */\n',
+    why: '"nothing is armed" over Saturday\'s arm, which writes.' },
+  /* ── J ── */
+  { id: 'J1. ★★★ THE DEFECT: a failed push skips the second channel', file: IX,
+    find: '      if (armedCandidate == null) throw e;\n', to: '      throw e; /* MUTANT */\n',
+    why: 'No spoken notice, no reserve, no charge.' },
+  { id: 'J2. ★★★ a failed push counts as delivered', file: IX,
+    find: "    const haNotifyDelivered = pushError == null && cfg.channel !== 'none';", to: "    const haNotifyDelivered = cfg.channel !== 'none'; /* MUTANT */",
+    why: 'A write nobody was told of fires.' },
+  { id: 'J3. ★★★ a hold\'s failed push is swallowed', file: IX,
+    find: '      if (armedCandidate == null) throw e;\n', to: '      /* MUTANT */\n',
+    why: 'The evening latches with nothing sent.' },
+  { id: 'J4. ★★★ any accepted dispatch arms', file: IX,
+    find: '        audibleDelivered = spokenNoticeConfirmed(a);', to: '        audibleDelivered = a.ok === true; /* MUTANT */',
+    why: 'See R1: wired at the job.' },
+  { id: 'J5. ★★★ the gap never reaches the job', file: IX, find: SPEAK, to: 'if (supervisedCtx && plan) { /* MUTANT */',
+    why: 'See R3.' },
+  { id: 'J6. ★★ the gap runs from a stamp never made', file: IX,
+    find: '      eveningNotice = { ...notice, spokenAtMs: Date.now() };\n', to: '      /* MUTANT */\n',
+    why: 'See R3.' },
+  { id: 'J7. ★★★ the card is left reading "armed"', file: IX,
+    find: '          await sendDrawerCard(cfg, eveningUndeliveredMessage({', to: '          if (false as boolean) await sendDrawerCard(cfg, eveningUndeliveredMessage({ /* MUTANT */',
+    why: 'The owner goes to bed on a charge that will not happen.' },
+  { id: 'J8. ★★★ an undelivered evening latches', file: IX,
+    find: '        throw new Error(`nothing armed: the push failed (${pushError}) and the spoken notice is not confirmed`);\n', to: '        /* MUTANT */\n',
+    why: 'One failed minute costs the night.' },
+  { id: 'J9. ★★ the push a spoken-only night owes is forgotten', file: IX,
+    find: '        if (pushError != null) eveningNotice = { ...eveningNotice, pushOwed: msg };\n', to: '        /* MUTANT */\n',
+    why: 'The phone never learns of the charge.' },
+  { id: 'J10. ★★ a push is owed on a night whose push went', file: IX,
+    find: '        if (pushError != null) eveningNotice = { ...eveningNotice, pushOwed: msg };\n', to: '        eveningNotice = { ...eveningNotice, pushOwed: msg }; /* MUTANT */\n',
+    why: 'Every evening is pushed twice.' },
+  { id: 'J11. ★★★ the cutoff is not told', file: IX,
+    find: '        eveningNotice = { ...eveningNotice, undelivered: u };\n', to: '        /* MUTANT */\n',
+    why: 'The night is lost in a log line, as before.' },
+  { id: 'J12. ★★ an undelivered write outlives the attempt that armed or held', file: IX,
+    find: '{ ...eveningNoticeFor(eveningNotice, today), undelivered: null };', to: '{ ...eveningNoticeFor(eveningNotice, today) }; /* MUTANT */',
+    why: 'A hold is called a charge that did not arm.' },
+  { id: 'J13. ★★★ the web card is not told at the cutoff', file: IX,
+    find: '  if (reason != null) {\n    writeNightChargeLatch({ ...readNightChargeLatch(),', to: '  if (reason != null && (false as boolean)) { /* MUTANT */\n    writeNightChargeLatch({ ...readNightChargeLatch(),',
+    why: 'It leads with the charge\'s expected figure.' },
+  { id: 'J14. ★★ the cutoff\'s words go out every minute', file: IX,
+    find: '  eveningNotice = { ...n, undelivered: null };\n', to: '  /* MUTANT */\n',
+    why: 'Said once.' },
+  { id: 'J15. ★★★ the cutoff path never calls it', file: IX,
+    find: '    await closeUndeliveredEvening(today, cutoffMin); // v1.213.0\n', to: '    /* MUTANT */\n',
+    why: 'See J11.' },
+  { id: 'J16. ★★ a sent push stays owed', file: IX,
+    find: "    eveningNotice = { ...n, pushOwed: null };\n    app.log.info(", to: "    /* MUTANT */\n    app.log.info(",
+    why: 'The plan is pushed every minute to 23:00.' },
+  { id: 'J17. ★★★ a prior arm is called superseded whether or not the new one was announced', file: IX,
+    find: '      if (haNotifyDelivered || audibleDelivered) {\n        // v1.79.0', to: "      if (nightActuationMem.day != null && priorArmSuperseded(nightActuationMem, today)) recorder.recordNightOutcome(nightActuationMem.day, {}); /* MUTANT */\n      if (haNotifyDelivered || audibleDelivered) {\n        // v1.79.0",
+    why: 'The ledger closes an arm that is still going to write.' },
+  /* ── B ── */
+  { id: 'B1. ★★★ announce drops the confirmation', file: BR,
+    find: '{ ok: true, verified: r.verified === true }', to: '{ ok: true, verified: true } /* MUTANT */',
+    why: 'See R1: at its source.' },
+  /* ── L ── */
+  { id: 'L1. ★★★ no finish is low', file: NO, find: LOW, to: 'return null; /* MUTANT */', why: 'The rule.' },
+  { id: 'L2. ★★★ any gap is low', file: NO, find: LOW, to: LOW.replace('LOW_FINISH_TOLERANCE_PTS', '0 /* MUTANT */'),
+    why: 'A 50% reserve held at 49% is a failure every night.' },
+  { id: 'L3. ★★ a gap of one point is low', file: NO, find: LOW, to: LOW.replace('> LOW', '>= LOW').replace(': null;', ': null; /* MUTANT */'), why: 'See L2.' },
+  { id: 'L4. ★★★ a reading hours after the close is the close\'s', file: NO,
+    find: '  if (cost == null || cost.readLate === true) return null;', to: '  if (cost == null) return null; /* MUTANT */',
+    why: 'A pool read at noon "fell short".' },
+  { id: 'L5. ★★★ a low finish overwrites a named failure', file: NO, find: LOWIF, to: LOWIF.replace('flagged == null && ', '/* MUTANT */ '),
+    why: 'The slot that refused is no longer named.' },
+  { id: 'L6. ★★★ a line night is judged on the announced level', file: NO, find: LOWIF, to: LOWIF.replace(' && nightLine == null && ownLine == null', ' /* MUTANT */'),
+    why: 'It has a close account of its own.' },
+  { id: 'L7. ★★ the close is said twice', file: NO,
+    find: '    if (!closeSaid) night += ', to: '    night += /* MUTANT */ ', why: 'Two statements of one reading.' },
+  { id: 'L8. ★★ a reserve-only low finish gives no figures', file: NO,
+    find: '    if (!closeSaid) night += ', to: '    if (false as boolean) night += /* MUTANT */ ', why: 'A failure with no reading behind it.' },
+  { id: 'L9. ★★★ the flag never leaves the summary', file: NO,
+    find: '    return { closeFlag: flagged.title, message: {', to: '    return { closeFlag: null /* MUTANT */, message: {',
+    why: 'The card reads "Completed".' },
+  { id: 'L10. ★★ a line night has no flag', file: NO,
+    find: 'closeFlag: nightLine != null ? lineCloseFlag(fc, nightLine, lineRead) : null,', to: 'closeFlag: null, /* MUTANT */',
+    why: 'See L9.' },
+  { id: 'L11. ★★ a line night that held is flagged for a force-charge it did not need', file: NO,
+    find: "    case 'neverStarted': return read == null ? 'force-charge did not run' : null;", to: "    case 'neverStarted': return 'force-charge did not run'; /* MUTANT */", why: 'A failure that cost nothing.' },
+  { id: 'L12. ★★ a line night\'s late reading judges its close', file: NO,
+    find: 'const lineRead = o.closeReadLate !== true && ', to: 'const lineRead = /* MUTANT */ ', why: 'See L4.' },
+  /* ── C ── */
+  { id: 'C1. ★★★ the card reads "Completed" over a failure', file: CT, find: BANNER, to: '  /* MUTANT */\n', why: 'The defect.' },
+  { id: 'C2. ★★ the failure is shown muted', file: CT, find: BANNER, to: BANNER.replace('settled: false', 'settled: true /* MUTANT */'), why: 'It reads as settled.' },
+  { id: 'C3. ★★★ the flag shows on a night still standing', file: CT, find: BANNER, to: BANNER.replace('a.revertedAtMs != null && a.closeFlag', 'a.closeFlag /* MUTANT */'),
+    why: 'Its Cancel is gone.' },
+  { id: 'C4. ★★★ a restart loses the flag', file: AC,
+    find: '    closeFlag: str(o.closeFlag),\n', to: '    closeFlag: null, /* MUTANT */\n', why: 'The card goes back to "Completed".' },
+  { id: 'C5. ★★★ the flag is never stamped', file: IX,
+    find: '    if (account.closeFlag != null) persistNightActuation(', to: '    if (false as boolean) persistNightActuation( /* MUTANT */ ', why: 'See C1.' },
+  /* ── W ── */
+  { id: 'W1. ★★★ THE DEFECT: a decided night waits for the Cores', file: AD, find: WAIT, to: '    || plan.cushionOnly?.transient === true /* MUTANT */\n',
+    why: 'An hour less to cancel, for data that cannot arrive.' },
+  { id: 'W2. ★★★ no cushion-only plan waits', file: AD, find: WAIT, to: '    /* MUTANT */\n',
+    why: 'A restart at 21:10 latches the smaller plan with the full one minutes away.' },
+  { id: 'W3. ★★★ a Core-covered night is decided in a start-up', file: AD,
+    find: "cancelled: false, latched: false, 'not-needed': false,", to: "cancelled: false, latched: false, 'not-needed': true, /* MUTANT */",
+    why: 'See W2: the Cores\' own band is what is being built.' },
+  { id: 'W4. ★★★ a panel not read this evening decides it', file: AD,
+    find: "advisory: false, 'stale-panel': false,", to: "advisory: false, 'stale-panel': true, /* MUTANT */",
+    why: 'No verdict was read.' },
+  { id: 'W5. ★★★ a failed balance is not a verdict', file: AD,
+    find: 'stale: true, balance: true,', to: 'stale: true, balance: false, /* MUTANT */', why: 'See W1: the nights it was seen on.' },
+  { id: 'W7. ★★★ a hold is decided at 21:30 too', file: AD, find: WAIT, to: WAIT.replace('plan.chargeTonight === true && ', '/* MUTANT */ '),
+    why: 'An hour more of drain would have armed it (2026-11-02).' },
+  { id: 'W6. ★★ no reason is a verdict', file: AD,
+    find: '  return r != null && REFUSAL_STANDS[r.code] === true;', to: '  return r == null || REFUSAL_STANDS[r.code] === true; /* MUTANT */', why: 'See W2.' },
+];
+
+// Mutants run in parallel, each in its own copy of the tree (scripts/lib/mutateParallel.mjs);
+// the verdict procedure per mutant (subset, then the full suite on a subset pass) is unchanged.
+import { runMutantsParallel } from './lib/mutateParallel.mjs';
+await runMutantsParallel({ name: 'mutate-evening-either-channel', mutants: MUTANTS, subset: SUBSET, root: REPO });

@@ -199,7 +199,8 @@ test('★★★ index.ts: the evening job\'s overnight calls are the route\'s ov
   assert.equal(args(ROUTE, 'supervised.').length, 8, 'the eight arguments are read');
   assert.deepEqual(args(INDEX, 'supervisedCtx.'), args(ROUTE, 'supervised.'));
   // Spoken only beside an armed write, in both.
-  assert.match(INDEX, /if \(supervisedCtx && plan\) \{\n/);
+  // v1.213.0 — and, in the job, no more often than the notice is due (eveningNotice.spokenNoticeDue): always, beside a push that went.
+  assert.match(INDEX, /if \(supervisedCtx && plan && spokenNoticeDue\(\{ pushFailed: pushError != null, [^\n]*\}\)\) \{\n/);
   assert.match(ROUTE, /if \(!supervised \|\| !plan\) return \{ push, spoken: null \};/);
 });
 
@@ -207,7 +208,7 @@ test('★★★ index.ts: the summary and the revert page branch to the mid-day 
   // v1.189.0 (review) — the summary goes from sendRestoreSummary (the restore read back, or its grace ran).
   const revert = INDEX.slice(INDEX.indexOf('function sendRestoreSummary('), INDEX.indexOf('let nightReserveReadSinceBoot'));
   const mid = revert.indexOf('if (isMiddayLeg(state)) {');
-  const night = revert.indexOf('void sendNotification(loadNotifyConfig(), buildNightChargeMorningSummary({');
+  const night = revert.indexOf('const account = nightChargeMorningAccount({');
   assert.ok(mid > 0 && night > mid, 'the mid-day branch comes first, the overnight summary in its else');
   assert.match(revert.slice(mid, night), /\n {2}\} else \{\n {4}$/);
   const page = INDEX.slice(INDEX.indexOf('function pageRevertDeadline('), INDEX.indexOf('async function runNightActuationTickInner('));
