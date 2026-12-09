@@ -29,7 +29,10 @@ const STANDS = 'return o.nowMin < o.cutoffMin && o.armed.day === o.day && !o.arm
 const SPEAK = '    const speakNow = supervisedCtx != null && plan != null && spokenNoticeDue({ speakersAlone, spokenAtMs: notice.spokenAtMs, nowMs: Date.now() });';
 const LOW = 'return announced - read > LOW_FINISH_TOLERANCE_PTS ? { read: round1(read), announced: round1(announced) } : null;';
 const LOWIF = 'const low = flagged == null && nightLine == null && ownLine == null ? lowFinish(o.cost) : null;';
-const BANNER = '  if (a.revertedAtMs != null && a.closeFlag) return { text: `Night charge: ${a.closeFlag} — reserve restored to ${prior}%.`, settled: false, cancel: null };\n';
+const BANNER = '  if (a.revertedAtMs != null && a.closeFlag) {\n'
+  + "    const restore = a.revertVerifiedAtMs != null ? `reserve restored to ${prior}%` : `reserve restore to ${prior}% sent`;\n"
+  + '    return { text: `Night charge: ${a.closeFlag} — ${restore}.`, settled: false, cancel: null };\n'
+  + '  }\n';
 const WAIT = '    || (plan.cushionOnly?.transient === true && !(plan.chargeTonight === true && pvRefusalStands(plan.pvBasisRefusedBy)))\n';
 
 const MUTANTS = [
