@@ -22,11 +22,11 @@ const NO = resolve(REPO, 'server/src/notify.ts');
 const AC = resolve(REPO, 'server/src/nightChargeActuator.ts');
 const AD = resolve(REPO, 'server/src/nightChargeAdvisor.ts');
 const CT = resolve(REPO, 'web/src/cards/nightChargeText.ts');
-const SUBSET = ['test/eveningNotice.test.ts', 'test/nightCloseFlag.test.ts', 'test/eveningWait.test.ts'];
+const SUBSET = ['test/eveningNotice.test.ts', 'test/nightCloseFlag.test.ts', 'test/eveningWait.test.ts', 'test/consentNoticeReplay.test.ts'];
 
-const DUE = 'return !o.pushFailed || o.spokenAtMs == null || o.nowMs - o.spokenAtMs >= SPOKEN_NOTICE_RETRY_GAP_MS;';
+const DUE = 'return !o.speakersAlone || o.spokenAtMs == null || o.nowMs - o.spokenAtMs >= SPOKEN_NOTICE_RETRY_GAP_MS;';
 const STANDS = 'return o.nowMin < o.cutoffMin && o.armed.day === o.day && !o.armed.cancelled;';
-const SPEAK = 'if (supervisedCtx && plan && spokenNoticeDue({ pushFailed: pushError != null, spokenAtMs: notice.spokenAtMs, nowMs: Date.now() })) {';
+const SPEAK = '    const speakNow = supervisedCtx != null && plan != null && spokenNoticeDue({ speakersAlone, spokenAtMs: notice.spokenAtMs, nowMs: Date.now() });';
 const LOW = 'return announced - read > LOW_FINISH_TOLERANCE_PTS ? { read: round1(read), announced: round1(announced) } : null;';
 const LOWIF = 'const low = flagged == null && nightLine == null && ownLine == null ? lowFinish(o.cost) : null;';
 const BANNER = '  if (a.revertedAtMs != null && a.closeFlag) return { text: `Night charge: ${a.closeFlag} — reserve restored to ${prior}%.`, settled: false, cancel: null };\n';
@@ -42,7 +42,7 @@ const MUTANTS = [
     why: 'Silence is not a confirmation.' },
   { id: 'R3. ★★★ the notice is spoken every minute while the push fails', file: EN, find: DUE, to: 'return true; /* MUTANT */',
     why: 'Up to ninety announcements of one plan in an evening.' },
-  { id: 'R4. ★★★ the notice is spoken once and never again', file: EN, find: DUE, to: 'return !o.pushFailed || o.spokenAtMs == null; /* MUTANT */',
+  { id: 'R4. ★★★ the notice is spoken once and never again', file: EN, find: DUE, to: 'return !o.speakersAlone || o.spokenAtMs == null; /* MUTANT */',
     why: 'One speaker timeout at 21:30 costs the night.' },
   { id: 'R5. ★★ a push that went waits on the gap too', file: EN, find: DUE, to: 'return o.spokenAtMs == null || o.nowMs - o.spokenAtMs >= SPOKEN_NOTICE_RETRY_GAP_MS; /* MUTANT */',
     why: 'The notice beside the push that arms the night is dropped.' },
@@ -73,25 +73,25 @@ const MUTANTS = [
   { id: 'J4. ★★★ any accepted dispatch arms', file: IX,
     find: '        audibleDelivered = spokenNoticeConfirmed(a);', to: '        audibleDelivered = a.ok === true; /* MUTANT */',
     why: 'See R1: wired at the job.' },
-  { id: 'J5. ★★★ the gap never reaches the job', file: IX, find: SPEAK, to: 'if (supervisedCtx && plan) { /* MUTANT */',
+  { id: 'J5. ★★★ the gap never reaches the job', file: IX, find: SPEAK, to: '    const speakNow = supervisedCtx != null && plan != null; /* MUTANT */',
     why: 'See R3.' },
   { id: 'J6. ★★ the gap runs from a stamp never made', file: IX,
     find: '      eveningNotice = { ...notice, spokenAtMs: Date.now() };\n', to: '      /* MUTANT */\n',
     why: 'See R3.' },
   { id: 'J7. ★★★ the card is left reading "armed"', file: IX,
-    find: '          await sendDrawerCard(cfg, eveningUndeliveredMessage({', to: '          if (false as boolean) await sendDrawerCard(cfg, eveningUndeliveredMessage({ /* MUTANT */',
+    find: '        await sendDrawerCard(cfg, eveningUndeliveredMessage({', to: '        if (false as boolean) await sendDrawerCard(cfg, eveningUndeliveredMessage({ /* MUTANT */',
     why: 'The owner goes to bed on a charge that will not happen.' },
   { id: 'J8. ★★★ an undelivered evening latches', file: IX,
-    find: '        throw new Error(`nothing armed: the push failed (${pushError}) and the spoken notice is not confirmed`);\n', to: '        /* MUTANT */\n',
+    find: "        throw new Error(`nothing armed: ${pushError != null ? `the push failed (${pushError})` : 'no push is configured'} and the spoken notice is not confirmed`);\n", to: '        /* MUTANT */\n',
     why: 'One failed minute costs the night.' },
   { id: 'J9. ★★ the push a spoken-only night owes is forgotten', file: IX,
-    find: '        if (pushError != null) eveningNotice = { ...eveningNotice, pushOwed: msg };\n', to: '        /* MUTANT */\n',
+    find: '          eveningNotice = { ...eveningNotice, pushOwed: msg };\n', to: '          /* MUTANT */\n',
     why: 'The phone never learns of the charge.' },
   { id: 'J10. ★★ a push is owed on a night whose push went', file: IX,
-    find: '        if (pushError != null) eveningNotice = { ...eveningNotice, pushOwed: msg };\n', to: '        eveningNotice = { ...eveningNotice, pushOwed: msg }; /* MUTANT */\n',
+    find: '        if (pushError != null) {\n          eveningNotice = { ...eveningNotice, pushOwed: msg };\n', to: '        if (true as boolean) { /* MUTANT */\n          eveningNotice = { ...eveningNotice, pushOwed: msg };\n',
     why: 'Every evening is pushed twice.' },
   { id: 'J11. ★★★ the cutoff is not told', file: IX,
-    find: '        eveningNotice = { ...eveningNotice, undelivered: u };\n', to: '        /* MUTANT */\n',
+    find: '        eveningNotice = { ...eveningNotice, undelivered };\n', to: '        /* MUTANT */\n',
     why: 'The night is lost in a log line, as before.' },
   { id: 'J12. ★★ an undelivered write outlives the attempt that armed or held', file: IX,
     find: '{ ...eveningNoticeFor(eveningNotice, today), undelivered: null };', to: '{ ...eveningNoticeFor(eveningNotice, today) }; /* MUTANT */',
@@ -150,6 +150,42 @@ const MUTANTS = [
     find: '    closeFlag: str(o.closeFlag),\n', to: '    closeFlag: null, /* MUTANT */\n', why: 'The card goes back to "Completed".' },
   { id: 'C5. ★★★ the flag is never stamped', file: IX,
     find: '    if (account.closeFlag != null) persistNightActuation(', to: '    if (false as boolean) persistNightActuation( /* MUTANT */ ', why: 'See C1.' },
+  /* ── S: the speakers as the arming channel (review of v1.213.0) ── */
+  { id: 'S1. ★★★ the monitor replays a notice the job retries itself', file: IX,
+    find: "{ consentNotice: true, selfRetried: speakersAlone }", to: "{ consentNotice: true, selfRetried: false /* MUTANT */ }",
+    why: 'A deferred replay, never counted, tells the house of a charge that never arms.' },
+  { id: 'S2. ★★★ selfRetried never reaches the deferred retry', file: BR,
+    find: "      if (ownRetry) scheduleBroadcastRetry(", to: "      if (true as boolean) scheduleBroadcastRetry( /* MUTANT */", why: 'See S1.' },
+  { id: 'S3. ★★★ a timed-out dispatch is confirmed', file: BR,
+    find: "    return { ok: errors.length === 0, errors, verified: errors.length === 0 && !deliveryUnverified };",
+    to: "    return { ok: errors.length === 0, errors, verified: errors.length === 0 }; /* MUTANT */",
+    why: 'A notice nobody may have heard arms the night.' },
+  { id: 'S4. ★★★ the card reads "armed" while the speakers are tried', file: IX,
+    find: "    if (pushError != null && armedCandidate != null) await correctCard(speakNow);", to: "    /* MUTANT */",
+    why: 'For a minute of speech, and after it where the speakers time out, the card claims a write nothing armed.' },
+  { id: 'S5. ★★★ a confirmed notice leaves the card reading "not armed"', file: IX,
+    find: "          try { await sendDrawerCard(cfg, msg); } catch (e: any) {", to: "          try { /* MUTANT */ } catch (e: any) {",
+    why: 'The night is armed and its card says otherwise until morning.' },
+  { id: 'S6. ★★★ the card promises a spoken notice in quiet hours', file: EN,
+    find: "  return t < o.cutoffAtMs && !o.quietAt(t) ? t : null;", to: "  return t < o.cutoffAtMs ? t : null; /* MUTANT */",
+    why: 'A medium announcement is held in quiet hours: the card names an attempt that cannot play.' },
+  { id: 'S7. ★★ the card promises the speakers when they are off', file: EN,
+    find: "  if (!o.enabled || o.spokenAtMs == null) return null;", to: "  if (o.spokenAtMs == null) return null; /* MUTANT */", why: 'See S6.' },
+  { id: 'S8. ★★★ speakers alone: an unconfirmed notice ends the evening', file: IX,
+    find: "      } else if (pushError != null || (cfg.channel === 'none' && (spokenUnconfirmed || (!speakNow && retrying)))) {", to: "      } else if (pushError != null) { /* MUTANT */",
+    why: 'With NOTIFY_CHANNEL none, one timed-out notice at 21:30 latches the night unarmed with 90 minutes left.' },
+  { id: 'S10. ★★★ speakers alone: the minute after an unconfirmed notice ends the evening', file: IX,
+    find: "(cfg.channel === 'none' && (spokenUnconfirmed || (!speakNow && retrying)))", to: "(cfg.channel === 'none' && spokenUnconfirmed) /* MUTANT */",
+    why: 'The retry lasts one minute: the next tick, with no notice due, latches the night unarmed.' },
+  { id: 'S9. ★★★ the line warning is silenced by an undelivered evening', file: IX,
+    find: "refusal === ARM_UNDELIVERED_REASON ? null : refusal);", to: "refusal); /* MUTANT */",
+    why: 'The only message naming the outage line and Charge Now never goes.' },
+  { id: 'S11. ★★ the card calls a restore the panel never read back "restored"', file: CT,
+    find: "    const restore = a.revertVerifiedAtMs != null ? `reserve restored to ${prior}%` : `reserve restore to ${prior}% sent`;",
+    to: "    const restore = `reserve restored to ${prior}%`; /* MUTANT */", why: 'The summary said "sent"; the card claims more than is known.' },
+  { id: 'S12. ★★ a grid loss reads "Completed" on the card', file: NO,
+    find: "    return { closeFlag: cancelled ? null : 'stopped (grid lost)', message: {", to: "    return { closeFlag: null, message: { /* MUTANT */",
+    why: 'The night stopped early and the card calls it completed.' },
   /* ── W ── */
   { id: 'W1. ★★★ THE DEFECT: a decided night waits for the Cores', file: AD, find: WAIT, to: '    || plan.cushionOnly?.transient === true /* MUTANT */\n',
     why: 'An hour less to cancel, for data that cannot arrive.' },
@@ -165,6 +201,12 @@ const MUTANTS = [
     find: 'stale: true, balance: true,', to: 'stale: true, balance: false, /* MUTANT */', why: 'See W1: the nights it was seen on.' },
   { id: 'W7. ★★★ a hold is decided at 21:30 too', file: AD, find: WAIT, to: WAIT.replace('plan.chargeTonight === true && ', '/* MUTANT */ '),
     why: 'An hour more of drain would have armed it (2026-11-02).' },
+  { id: 'W8. ★★★ a climatology-tier forecast is a verdict', file: AD,
+    find: "  band: false, 'no-capacity': false,", to: "  band: true, 'no-capacity': false, /* MUTANT */",
+    why: 'A restart whose weather fetch has not come back latches the cushion-only plan at 21:30 on a night the panel plan passes by 22:30.' },
+  { id: 'W9. ★★ a capacity this poll lacks is a verdict', file: AD,
+    find: "  band: false, 'no-capacity': false, 'no-capacity-ratio': false, 'no-membership-record': false,",
+    to: "  band: false, 'no-capacity': true, 'no-capacity-ratio': true, 'no-membership-record': true, /* MUTANT */", why: 'See W8.' },
   { id: 'W6. ★★ no reason is a verdict', file: AD,
     find: '  return r != null && REFUSAL_STANDS[r.code] === true;', to: '  return r == null || REFUSAL_STANDS[r.code] === true; /* MUTANT */', why: 'See W2.' },
 ];

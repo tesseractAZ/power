@@ -1302,7 +1302,9 @@ export interface BroadcastMonitor {
    */
   announce: (
     priority: AlarmPriority, message: string, messageEs: string | null,
-    opts?: { consentNotice?: boolean },
+    // v1.213.0 — `selfRetried`: the caller tries this announcement again itself, so this layer replays none of it (no deferred
+    // retry, no spoken render retry): a replay the caller never hears of would speak words it did not stand behind.
+    opts?: { consentNotice?: boolean; selfRetried?: boolean },
     // v1.213.0 — `verified`: the speakers confirmed it. false = a dispatch that timed out (delivery UNKNOWN), which is still ok.
   ) => Promise<{ ok: boolean; verified?: boolean; error?: string }>;
   config: () => BroadcastConfig;
@@ -2827,6 +2829,8 @@ export function startBroadcastMonitor(
 
   // v1.186.0 — the BroadcastKind of the attempt about to run (set by runBroadcastInner).
   let attemptKind: BroadcastKind = 'dedicated';
+  /** v1.213.0 — false: the caller retries the attempt about to run itself (announce's `selfRetried`), so it arms no deferred retry. */
+  let attemptOwnRetry = true;
   /** v1.187.4 — the condition episode the attempt about to run was requested in (runBroadcast). */
   let attemptEpisode = 0;
   /** v1.187.5 — the generation of the attempt about to run (runBroadcastInner): the next one for a
@@ -2857,6 +2861,12 @@ export function startBroadcastMonitor(
     const generation = attemptGeneration; // v1.187.5 — which announcement this is (conditionRetrySuperseded)
     const named = attemptNamed; // v1.187.11 — the alert the words name (a retry's re-arm carries it)
     const tag = kind === 'test' ? 'TEST ' : '';
+    // v1.213.0 — the deferred retry, unless the caller retries this announcement itself.
+    const ownRetry = attemptOwnRetry;
+    const deferRetry = (reason: string): void => {
+      if (ownRetry) scheduleBroadcastRetry(level, rung, message, messageEs, reason, kind, episode, generation, named);
+      else log(`broadcast: ${level} not retried here (${reason}) — its caller tries again itself`);
+    };
     if (!supervised) return { ok: false, errors: ['not supervised'] };
     // v1.25.0 — at least one Music Assistant target is required (SIP targets are an
     // ADD-ON channel, not a standalone one): it keeps the audible-health self-alert +
@@ -3110,7 +3120,7 @@ export function startBroadcastMonitor(
     const usable = preflight.usable.length;
     if (usable === 0) {
       errors.push('all broadcast targets unavailable (HA/MA restarting?)');
-      scheduleBroadcastRetry(level, rung, message, messageEs, 'all broadcast targets unavailable', kind, episode, generation, named);
+      deferRetry('all broadcast targets unavailable');
       lastBroadcastAt = Date.now(); lastLevel = level; lastOutcome = 'failure'; lastErrors = errors;
       lastBroadcastKind = kind;
       persistStatus();
@@ -3130,7 +3140,7 @@ export function startBroadcastMonitor(
     const call = await playAnnounce(url, rr.sizeBytes);
     if (!call.ok) {
       errors.push(`music_assistant.play_announcement: ${call.error}`);
-      scheduleBroadcastRetry(level, rung, message, messageEs, 'play_announcement failed after in-call retries', kind, episode, generation, named);
+      deferRetry('play_announcement failed after in-call retries');
     } else if (!call.verified) {
       // Dispatched, outcome unknown. No retry (v1.118.1) and no verification credit.
       deliveryUnverified = true;
@@ -3145,7 +3155,7 @@ export function startBroadcastMonitor(
     // and re-dispatch rather than report a success no one heard.
     if (call.ok && dt < 2000) {
       errors.push(`unverified: completed in ${dt}ms — too fast for real playback`);
-      scheduleBroadcastRetry(level, rung, message, messageEs, `suspiciously fast completion (${dt}ms)`, kind, episode, generation, named);
+      deferRetry(`suspiciously fast completion (${dt}ms)`);
     } else if (call.ok && kind === 'condition') {
       // v1.187.4 — played: the tone-only fallback and a delivery-unknown timeout included.
       noteConditionAudible(level, episode, named);
@@ -3367,8 +3377,10 @@ export function startBroadcastMonitor(
     staleReason?: () => string | null, // v1.187.4 — a deferred retry's run-time check
     episode = conditionEpisode, // v1.187.4 — the condition episode the broadcast was requested in
     retryOf?: number, // v1.187.5 — a deferred retry: the generation of the announcement it replays
+    ownRetry = true, // v1.213.0 — false: the caller retries it itself (attemptOwnRetry)
   ): Promise<{ ok: boolean; errors: string[]; verified?: boolean }> => {
     attemptKind = kind; // v1.186.0 — read once, at entry, by the attempt below
+    attemptOwnRetry = ownRetry;
     attemptEpisode = episode;
     // v1.187.5 — a new announcement takes the next generation; a retry keeps its announcement's, so
     // its own re-arm is never "a newer announcement" (scheduleBroadcastRetry: outranked).
@@ -3483,13 +3495,14 @@ export function startBroadcastMonitor(
     // commit lands belongs to the episode it was requested for. A deferred retry passes its own.
     episode = conditionEpisode,
     retryOf?: number, // v1.187.5 — forwarded; set by deferred retries (their announcement's generation)
+    ownRetry = true, // v1.213.0 — forwarded; false from announce's `selfRetried`
   ): Promise<{ ok: boolean; errors: string[]; verified?: boolean }> => {
     realAudibleInFlight++;
     const queued = kind === 'condition' && retryOf == null && named != null ? queuedConditionKey(level, named) : null;
     if (queued != null) countQueuedCondition(queued, 1);
     const run = () => {
       if (queued != null) countQueuedCondition(queued, -1);
-      return runBroadcastInner(level, rung, message, messageEs, bypassStormGate, skipSip, kind, named, staleReason, episode, retryOf);
+      return runBroadcastInner(level, rung, message, messageEs, bypassStormGate, skipSip, kind, named, staleReason, episode, retryOf, ownRetry);
     };
     const p = broadcastChain.then(run, run);
     broadcastChain = p.catch(() => undefined);
@@ -4598,7 +4611,7 @@ export function startBroadcastMonitor(
       priority: AlarmPriority,
       message: string,
       messageEs: string | null,
-      opts?: { consentNotice?: boolean },
+      opts?: { consentNotice?: boolean; selfRetried?: boolean },
     ): Promise<{ ok: boolean; verified?: boolean; error?: string }> => {
       try {
         cfg = loadBroadcastConfig();
@@ -4618,7 +4631,8 @@ export function startBroadcastMonitor(
           return { ok: false, error: 'suppressed: quiet hours' };
         }
         const level = klaxonLevelForPriority(priority);
-        const r = await runBroadcast(level, priority, message, opts?.consentNotice === true, messageEs);
+        const ownRetry = opts?.selfRetried !== true;
+        const r = await runBroadcast(level, priority, message, opts?.consentNotice === true, messageEs, false, 'dedicated', null, undefined, undefined, undefined, ownRetry);
         // v1.187.0 — a storm-gated announcement is recorded apart (noteSuppression, in the gate):
         // nothing was rendered or played, so it is not the last broadcast.
         if (!isStormSuppression(r)) {
@@ -4629,7 +4643,8 @@ export function startBroadcastMonitor(
         }
         // v1.48.0 — dedicated-path alarms (SoC ladder / runway) earn the same
         // one-shot spoken retry as condition broadcasts, replaying THIS message.
-        noteSpokenRenderFailure(level, priority, r, message, messageEs);
+        // v1.213.0 — not where the caller retries it itself (`selfRetried`).
+        if (ownRetry) noteSpokenRenderFailure(level, priority, r, message, messageEs);
         return r.ok ? { ok: true, verified: r.verified === true } : { ok: false, error: r.errors.join('; ') || 'broadcast failed' };
       } catch (e: any) {
         const err = e?.message ?? String(e);

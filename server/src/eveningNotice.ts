@@ -8,9 +8,12 @@
  *
  * Now a failed push on a night with a write to arm goes on to the speakers, and a notice they CONFIRMED arms the night. A dispatch that
  * timed out may have been heard and may not (broadcast.ts, "delivery UNKNOWN"): it is not a confirmation. With neither channel through,
- * nothing is armed, the card is corrected at once, and the job tries again: the push every minute, the speakers no more often than
- * SPOKEN_NOTICE_RETRY_GAP_MS, because an unconfirmed notice may have been heard. A night armed on the speakers alone still owes its
- * push, which is retried to the cutoff.
+ * nothing is armed, and the job tries again: the push every minute, the speakers no more often than SPOKEN_NOTICE_RETRY_GAP_MS,
+ * because an unconfirmed notice may have been heard. The Home Assistant card the failed push left reading "armed" is corrected as soon
+ * as the push fails, ahead of the spoken attempt, and put back once the speakers confirm. A night armed on the speakers alone still owes
+ * its push, which is retried to the cutoff. Where the speakers are the arming channel the broadcast layer replays nothing of the notice
+ * (announce's `selfRetried`): a replay the job never hears of could tell the house of a charge that never arms. With NOTIFY_CHANNEL
+ * 'none' the speakers are the only channel from the start: a notice dispatched and not confirmed is tried again as above.
  *
  * In memory only: a restart starts the evening's attempts over. PURE.
  */
@@ -43,10 +46,32 @@ export function eveningNoticeFor(n: EveningNotice | null, day: string): EveningN
   return n != null && n.day === day ? n : { day, spokenAtMs: null, undelivered: null, pushOwed: null };
 }
 
-/** Whether the notice may be spoken now: always beside a push that went (the evening's one notice, as before); beside one that failed,
- *  when none has been spoken this evening or the last is SPOKEN_NOTICE_RETRY_GAP_MS old. PURE. */
-export function spokenNoticeDue(o: { pushFailed: boolean; spokenAtMs: number | null; nowMs: number }): boolean {
-  return !o.pushFailed || o.spokenAtMs == null || o.nowMs - o.spokenAtMs >= SPOKEN_NOTICE_RETRY_GAP_MS;
+/** Whether the notice may be spoken now: always beside a push that went (the evening's one notice, as before); where the speakers are
+ *  the only channel left (`speakersAlone`: the push failed, or NOTIFY_CHANNEL is 'none'), when none has been spoken this evening or the
+ *  last attempt is SPOKEN_NOTICE_RETRY_GAP_MS old. PURE. */
+export function spokenNoticeDue(o: { speakersAlone: boolean; spokenAtMs: number | null; nowMs: number }): boolean {
+  return !o.speakersAlone || o.spokenAtMs == null || o.nowMs - o.spokenAtMs >= SPOKEN_NOTICE_RETRY_GAP_MS;
+}
+
+/** When the next spoken attempt can actually play, or null: the speakers are switched off, nothing has been tried yet, the attempt
+ *  would fall at or after the cutoff, or inside quiet hours (which hold a medium announcement). What the card promises is this and no
+ *  more. PURE. */
+export function nextSpokenNoticeAtMs(o: {
+  enabled: boolean; spokenAtMs: number | null; nowMs: number; cutoffAtMs: number; quietAt: (ms: number) => boolean;
+}): number | null {
+  if (!o.enabled || o.spokenAtMs == null) return null;
+  const t = Math.max(o.nowMs, o.spokenAtMs + SPOKEN_NOTICE_RETRY_GAP_MS);
+  return t < o.cutoffAtMs && !o.quietAt(t) ? t : null;
+}
+
+/** ★★ The card a hold leaves when NIGHT_CHARGE_NOTIFY_ON_HOLD is off: an earlier attempt's "not armed yet" card would otherwise stand,
+ *  promising attempts the job no longer makes. PURE. */
+export function eveningNowHoldsMessage(): NotifyMessage {
+  return {
+    severity: 'info', dedupId: 'night_charge_plan',
+    title: "Night-charge: this evening's plan now holds",
+    body: "The plan made since the last attempt needs no charge tonight, so it arms nothing and the announcement is not tried again.",
+  };
 }
 
 /** Whether a spoken notice counts as delivered: the speakers took it AND confirmed it. `verified` false is a dispatch that timed out
@@ -72,6 +97,10 @@ export function owedPushStands(o: {
  */
 export function eveningUndeliveredMessage(o: {
   farWhen: string | null; priorArmStands: boolean; cutoffText: string; final: boolean;
+  /** Not final: the spoken notice is being tried as the card goes up. */
+  speakingNow?: boolean;
+  /** Not final: when the next spoken attempt can play ("9:46 PM"), from nextSpokenNoticeAtMs; null = none is promised. */
+  spokenAgainText?: string | null;
 }): NotifyMessage {
   const what = o.farWhen != null ? `the ${o.farWhen} charge` : "tonight's charge";
   const state = o.priorArmStands
@@ -83,7 +112,11 @@ export function eveningUndeliveredMessage(o: {
       : `Night-charge: ${what} ${o.final ? 'did not arm' : 'is not armed yet'}`,
     body: o.final
       ? `Neither the phone notification nor the spoken notice was confirmed as delivered by ${o.cutoffText}, so ${state}`
-      : `Neither the phone notification nor the spoken notice is confirmed as delivered, so ${state} `
-        + `The phone notification is tried again every minute until ${o.cutoffText}, and the spoken notice about every ${SPOKEN_NOTICE_RETRY_GAP_MS / 60_000} minutes.`,
+      : o.speakingNow === true
+        ? `The phone notification failed, so ${state} The spoken notice is being tried now; the phone notification is tried again `
+          + `every minute until ${o.cutoffText}.`
+        : `Neither the phone notification nor the spoken notice is confirmed as delivered, so ${state} `
+          + `The phone notification is tried again every minute until ${o.cutoffText}`
+          + `${o.spokenAgainText != null ? `, and the spoken notice again at about ${o.spokenAgainText}` : ''}.`,
   };
 }

@@ -4155,7 +4155,8 @@ const MUTANTS = [
   {
     id: 'F10r1-d(x). ★★ the refusal is not read',
     file: IDX, tests: [T_UNHELD],
-    find: 'servedArmRefusal(latch.armRefused, plan, NIGHT_CHARGE_MODE, nowMs));\n  if (due == null) return;',
+    // v1.213.0 — re-pointed: the refusal is read into `refusal` (an undelivered evening's counts as none).
+    find: 'refusal === ARM_UNDELIVERED_REASON ? null : refusal);\n  if (due == null) return;',
     to: 'null); /* MUTANT */\n  if (due == null) return;',
     why: 'See F10r1-d(iv), through the wiring.',
   },

@@ -15,9 +15,12 @@ import type { PvBasisReason } from '../src/panelPvSelection.js';
 
 const AT_2130 = 21 * 60 + 30;
 type Code = PvBasisReason['code'];
-const VERDICTS: Code[] = ['no-membership-record', 'no-capacity', 'no-constants', 'overlap-hold', 'night-reading', 'vendor-mismatch', 'restart',
-  'too-few-field-days', 'stale', 'balance', 'slot-unresolved', 'no-capacity-ratio', 'band'];
-const NOT_VERDICTS: Code[] = ['advisory', 'stale-panel', 'cancelled', 'latched', 'not-needed'];
+const VERDICTS: Code[] = ['no-constants', 'overlap-hold', 'night-reading', 'vendor-mismatch', 'restart',
+  'too-few-field-days', 'stale', 'balance', 'slot-unresolved'];
+/** No verdict read, every Core's own meter covered yesterday, or a refusal a moment can make (review of v1.213.0: 'band' is a forecast at
+ *  the climatology tier while the weather cache refills after a restart or a failed fetch; the other three read this poll of the panel,
+ *  the cushion tracker's seeded scale, and the slot map). Each still waits for its second look at 22:30, as in v1.212.1. */
+const NOT_VERDICTS: Code[] = ['advisory', 'stale-panel', 'cancelled', 'latched', 'not-needed', 'band', 'no-capacity', 'no-capacity-ratio', 'no-membership-record'];
 const cushionOnly = (code: Code | null, o: object = {}) =>
   ({ basisComplete: true, basisTransient: false, chargeTonight: true, cushionOnly: { transient: true }, pvBasisTransient: false, pvBasisRefusedBy: code == null ? null : { code }, ...o });
 

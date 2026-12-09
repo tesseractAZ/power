@@ -4869,17 +4869,20 @@ export const DEFAULT_COST_MAX_SOC_PCT = 90;
 export const NIGHT_PLAN_STALE_DEFER_UNTIL_MIN = 22 * 60 + 30;
 
 /**
- * ★★★ v1.213.0 — whether a refusal of the panel's own solar readings (plan.pvBasisRefusedBy) STANDS for the evening: a verdict was read, on
- * whole days already past or on what is known of the slots, and nothing the next hour brings can change it. false: no verdict was read at
- * all ('advisory', 'stale-panel', 'cancelled', a recompute inside a latched window), or the verdict is that every Core's own meter covered
- * yesterday ('not-needed'), where the Cores' own band is what a start-up is still building. One entry per code, so a new one must be decided.
+ * ★★★ v1.213.0 — whether a refusal of the panel's own solar readings (plan.pvBasisRefusedBy) STANDS for the evening: a verdict was read on
+ * whole days already past (the recorder's), and nothing the next hour brings can change it. false: no verdict was read at all ('advisory',
+ * 'stale-panel', 'cancelled', a recompute inside a latched window); the verdict is that every Core's own meter covered yesterday
+ * ('not-needed'), where the Cores' own band is what a start-up is still building; or the refusal can come of a moment rather than of the
+ * days: 'band' (a forecast at the climatology tier while the weather cache refills after a restart or a failed fetch), 'no-capacity'
+ * (the pack capacity this poll of the panel carries), 'no-capacity-ratio' (the pool scale the cushion tracker seeds at start-up) and
+ * 'no-membership-record' (the slot map). One entry per code, so a new one must be decided.
  * PURE.
  */
 const REFUSAL_STANDS: Record<PvBasisReason['code'], boolean> = {
   advisory: false, 'stale-panel': false, cancelled: false, latched: false, 'not-needed': false,
-  'no-membership-record': true, 'no-capacity': true, 'no-constants': true, 'overlap-hold': true, 'night-reading': true,
-  'vendor-mismatch': true, restart: true, 'too-few-field-days': true, stale: true, balance: true,
-  'slot-unresolved': true, 'no-capacity-ratio': true, band: true,
+  band: false, 'no-capacity': false, 'no-capacity-ratio': false, 'no-membership-record': false,
+  'no-constants': true, 'overlap-hold': true, 'night-reading': true, 'vendor-mismatch': true, restart: true,
+  'too-few-field-days': true, stale: true, balance: true, 'slot-unresolved': true,
 };
 export function pvRefusalStands(r: Pick<PvBasisReason, 'code'> | null | undefined): boolean {
   return r != null && REFUSAL_STANDS[r.code] === true;

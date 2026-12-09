@@ -92,7 +92,9 @@ test('★★★ F2 unconfirmed at its stop, a reserve-only night and a start the
 test('★★★ F3 never on a night that ended early, one that carries an outage line, one with no account, or one a failure already names', () => {
   for (const ended of ['cancelled', 'gridLoss'] as const) {
     const a = nightChargeMorningAccount(night(ran, close(30), { ended }));
-    assert.equal(a.closeFlag, null);
+    // Review of v1.213.0: a grid loss is flagged on the card in the title's own words; a cancel, the owner's own act, is not.
+    assert.equal(a.closeFlag, ended === 'gridLoss' ? 'stopped (grid lost)' : null);
+    if (a.closeFlag != null) assert.ok(a.message.title.startsWith(`Night-charge: ${a.closeFlag} — `), a.message.title);
     assert.doesNotMatch(a.message.title, /fell short/);
   }
   const line = { kind: 'ran', stopPct: null, expectedLeg: true, line: { linePct: 55 } } as unknown as FC;
@@ -167,6 +169,9 @@ test('★★★ F5 the card says what the summary said, as a warning with nothin
   for (const none of [null, undefined, '']) {
     assert.deepEqual(actuationBannerState({ ...a, closeFlag: none }, null), { text: 'Completed — reserve restored to 16%.', settled: true, cancel: null });
   }
+  // Review of v1.213.0: a restore only the cloud has acknowledged (no readback, no retry yet) is "sent", as in the summary's title.
+  assert.deepEqual(actuationBannerState({ ...a, closeFlag: 'force-charge did not run', revertVerifiedAtMs: null }, null),
+    { text: 'Night charge: force-charge did not run — reserve restore to 16% sent.', settled: false, cancel: null });
   // What comes ahead of it still does: a restore not confirmed, and a reserve someone else set.
   assert.match(actuationBannerState({ ...a, closeFlag: 'x', revertVerifiedAtMs: null, revertRetries: 1 }, null).text, /^Restore not confirmed/);
   assert.match(actuationBannerState({ ...a, closeFlag: 'x', foreignSettledAtMs: at, foreignReservePct: 30 }, null).text, /^The reserve was set to 30%/);

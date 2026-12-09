@@ -105,8 +105,12 @@ function tonightBannerState(a: BannerTextActuation, deadline: string | null, res
   if (revertUnconfirmed(a)) {
     return { text: `Restore not confirmed — the panel has not reported the reserve back at ${prior}%.`, settled: false, cancel: null };
   }
-  // ★★★ v1.213.0 — a night the morning summary calls anything but completed is not "Completed" here either.
-  if (a.revertedAtMs != null && a.closeFlag) return { text: `Night charge: ${a.closeFlag} — reserve restored to ${prior}%.`, settled: false, cancel: null };
+  // ★★★ v1.213.0 — a night the morning summary flags (the server's closeFlag) is not "Completed" here either; the restore in the summary's
+  // words: "restored" once the panel read it back, "sent" while only the cloud has acknowledged it.
+  if (a.revertedAtMs != null && a.closeFlag) {
+    const restore = a.revertVerifiedAtMs != null ? `reserve restored to ${prior}%` : `reserve restore to ${prior}% sent`;
+    return { text: `Night charge: ${a.closeFlag} — ${restore}.`, settled: false, cancel: null };
+  }
   if (a.revertedAtMs != null) return { text: `Completed — reserve restored to ${prior}%.`, settled: true, cancel: null };
   if (a.cancelled) {
     const text = a.appliedAtMs != null ? 'Cancelled — the applied write reverts within a minute.'

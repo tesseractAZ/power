@@ -996,7 +996,8 @@ function lineCloseFlag(fc: ForceChargeNightOutcome, linePct: number, read: numbe
 }
 
 /** ★★★ v1.213.0 — the morning summary, and what went wrong with the night in a few words (`closeFlag`; null = nothing): the summary's
- *  title where it carries one, and the web card's banner in place of "Completed". A night that ended early has its own words on both. PURE. */
+ *  title where it carries one, and the web card's banner in place of "Completed". A grid loss is flagged; a cancel, the owner's own act, is
+ *  not. PURE. */
 export function nightChargeMorningAccount(o: NightMorningInput): { message: NotifyMessage; closeFlag: string | null } {
   const base = { severity: 'info' as const, dedupId: 'night_charge_actuation' };
   const day = o.day ?? '—';
@@ -1018,7 +1019,7 @@ export function nightChargeMorningAccount(o: NightMorningInput): { message: Noti
     const stopClose = stopLine == null ? '' : ` ${linePoolStandsWords(stopLine, o.closePoolPct)}`;
     const hand = stopLine != null && !cancelled && o.closeText != null && (stopRead == null || under)
       ? ` ${lineChargeNowByHandWords(o.closeText, 'once the grid is back')}` : '';
-    return { closeFlag: null, message: {
+    return { closeFlag: cancelled ? null : 'stopped (grid lost)', message: {
       ...base,
       title: `Night-charge: ${cancelled ? 'cancelled' : 'stopped (grid lost)'} — ${titleRestore}`,
       body:
