@@ -150,7 +150,8 @@ test('THE DEFECT (#4): the MA timeout returns ok WITHOUT verification credit', (
 });
 
 test('#4: a genuinely successful dispatch still earns verification', () => {
-  assert.match(SRC, /if \(last\.ok\) return \{ ok: true, verified: true \};/);
+  // v1.213.0 (review) — with the play call's own time beside it (callMs), for the too-fast check.
+  assert.match(SRC, /if \(last\.ok\) return \{ ok: true, verified: true, callMs: Date\.now\(\) - tCall \};/);
 });
 
 test('THE DEFECT (#12): the consent notice bypasses the same-level storm gate', () => {

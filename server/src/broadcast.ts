@@ -2696,7 +2696,7 @@ export function startBroadcastMonitor(
   //
   // ok=true, verified=false means: do not retry (a retry storm is worse), but do
   // not spend this as evidence that the alarm was delivered either.
-  const playAnnounce = async (url: string, sizeBytes?: number | null): Promise<{ ok: boolean; verified: boolean; error?: string }> => {
+  const playAnnounce = async (url: string, sizeBytes?: number | null): Promise<{ ok: boolean; verified: boolean; error?: string; callMs?: number }> => {
     // v0.24.1 — pin each target's STANDING volume from config BEFORE announcing.
     // RAOP/AirPlay speakers (ecobee in particular) handle MA's announce_volume
     // set→play→restore unreliably and fall back to their standing volume — which
@@ -2738,11 +2738,14 @@ export function startBroadcastMonitor(
       // v1.119.0 — budget sized to THIS clip (see announceTimeoutMs), so a long
       // announcement completes instead of timing out and being replayed.
       const budgetMs = announceTimeoutMs(sizeBytes);
+      const tCall = Date.now();
       last = await callHaService('music_assistant', 'play_announcement', params, {
         headersTimeoutMs: budgetMs,
         bodyTimeoutMs: budgetMs + 45_000,
       });
-      if (last.ok) return { ok: true, verified: true };
+      // v1.213.0 (review) — how long THIS call took (callMs), for the too-fast check: not the render, the volume pin, or an
+      // earlier in-call attempt and its sleep ahead of it.
+      if (last.ok) return { ok: true, verified: true, callMs: Date.now() - tCall };
       // v1.118.0 — A TIMEOUT IS NOT A FAILURE. Same lesson v1.48.3 learned on
       // the SIP path, which this path never got: under load Music Assistant
       // regularly starts playing and answers the HTTP call late, so a
@@ -3153,9 +3156,13 @@ export function startBroadcastMonitor(
     // (observed 17-34 s). A sub-2 s "ok" means HA returned without playing
     // (entity registered but its player not ready) — treat as unverified
     // and re-dispatch rather than report a success no one heard.
-    if (call.ok && dt < 2000) {
-      errors.push(`unverified: completed in ${dt}ms — too fast for real playback`);
-      deferRetry(`suspiciously fast completion (${dt}ms)`);
+    // ★★★ v1.213.0 (review) — timed on the play_announcement call that succeeded (playAnnounce's callMs), as the reference has always
+    // said. Timed from t0 it took in the render (an uncached Piper render of a new text is ~7 s), the preflight and the volume pin, so
+    // a play HA answered at once without playing read as heard — and the evening job now arms on that alone after a failed push.
+    const playMs = call.callMs ?? dt;
+    if (call.ok && playMs < 2000) {
+      errors.push(`unverified: completed in ${playMs}ms — too fast for real playback`);
+      deferRetry(`suspiciously fast completion (${playMs}ms)`);
     } else if (call.ok && kind === 'condition') {
       // v1.187.4 — played: the tone-only fallback and a delivery-unknown timeout included.
       noteConditionAudible(level, episode, named);

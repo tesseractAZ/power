@@ -319,6 +319,35 @@ export async function sendDrawerCard(cfg: NotifyConfig, msg: NotifyMessage): Pro
   }
 }
 
+/**
+ * ★★ v1.213.0 (review) — the evening announcement's order: the phone push FIRST, and the drawer card only once it has gone. In
+ * sendNotification's order the card went up ahead of the push, so a push that then failed left it reading "armed" (for up to the push's
+ * timeouts, every minute the job retried) while nothing was. Throws as sendNotification does when the announcement did not go: every push
+ * target failed, or, with no push target, the card (then the delivery itself) could not be posted. A card that fails after the push went
+ * is returned, not thrown: the push is the delivery.
+ */
+export async function sendPushThenCard(cfg: NotifyConfig, msg: NotifyMessage): Promise<{ cardError: string | null }> {
+  if (cfg.channel === 'none') return { cardError: null };
+  if (cfg.pushTargets.length === 0) {
+    await sendDrawerCard(cfg, msg);
+    return { cardError: null };
+  }
+  await dispatchMobilePush(
+    cfg.pushTargets,
+    buildMobilePushPayload(msg, { criticalBypassDnd: cfg.criticalBypassDnd }),
+    (target, payload) => callHaService('notify', target, payload, {
+      headersTimeoutMs: NOTIFY_HEADERS_TIMEOUT_MS,
+      bodyTimeoutMs: NOTIFY_BODY_TIMEOUT_MS,
+    }),
+  );
+  try {
+    await sendDrawerCard(cfg, msg);
+    return { cardError: null };
+  } catch (e: any) {
+    return { cardError: String(e?.message ?? e) };
+  }
+}
+
 export async function sendNotification(cfg: NotifyConfig, msg: NotifyMessage): Promise<void> {
   if (cfg.channel === 'none') return;
 

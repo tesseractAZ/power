@@ -200,7 +200,7 @@ test('★★★ index.ts: the evening job\'s overnight calls are the route\'s ov
   assert.deepEqual(args(INDEX, 'supervisedCtx.'), args(ROUTE, 'supervised.'));
   // Spoken only beside an armed write, in both.
   // v1.213.0 — and, in the job, no more often than the notice is due (eveningNotice.spokenNoticeDue): always, beside a push that went.
-  assert.match(INDEX, /\n {4}const speakNow = supervisedCtx != null && plan != null && spokenNoticeDue\(\{ speakersAlone, [^\n]*\}\);\n/);
+  assert.match(INDEX, /\n {4}const speakNow = supervisedCtx != null && plan != null\n {6}&& spokenNoticeDue\(\{ speakersAlone, [^\n]*\}\);\n/);
   assert.match(INDEX, /\n {4}if \(supervisedCtx && plan && speakNow\) \{\n/);
   assert.match(ROUTE, /if \(!supervised \|\| !plan\) return \{ push, spoken: null \};/);
 });

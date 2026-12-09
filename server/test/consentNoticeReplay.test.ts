@@ -6,10 +6,13 @@
  *
  *   1. `verified`: a play that ran is true; a dispatch that timed out (delivery UNKNOWN, playAnnounce's `{ ok: true, verified:
  *      false }`) is ok but false. Were it true, a notice nobody may have heard would arm the night.
- *   2. `selfRetried`: where the speakers are the arming channel the job retries the notice itself, every 15 minutes, and counts
- *      each attempt. A deferred retry of the monitor's own replays the words with nothing reported back, so the house could hear
- *      "Charging the backup pool …" on a night that never arms. With `selfRetried` the monitor replays nothing; without it (a night
- *      the push already armed) it replays as it always has.
+ *   2. `selfRetried`: where the speakers are the arming channel the job retries the notice itself and counts each attempt. A
+ *      deferred retry of the monitor's own replays the words with nothing reported back, so the house could hear "Charging the
+ *      backup pool …" on a night that never arms. With `selfRetried` the monitor replays nothing, by any of its four paths (a play
+ *      that failed, no usable target, a play answered too fast, a spoken render that failed); without it (a night the push already
+ *      armed) it replays as it always has.
+ *   3. (review) the too-fast check times the PLAY, not the attempt: a play Home Assistant answered at once after a slow render
+ *      (an uncached Piper render of a new text is ~7 s) is not one anybody heard.
  *
  * Fake Home Assistant through undici's MockAgent; time moved forward through Date.now so a play reads as long enough to be real.
  */
@@ -48,8 +51,13 @@ let offset = 0;
 Date.now = () => realNow() + offset;
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
-/** What each play_announcement call does, in order: a status, or a transport error. */
-type Step = { status?: number; error?: string };
+/** What each play_announcement call does, in order: a status, or a transport error; `fast`: answered at once, without playing. */
+type Step = { status?: number; error?: string; fast?: boolean };
+/** The speakers' state as Home Assistant reads it, and how the spoken render goes (its time, and whether it fails once). */
+let speakerState = 'idle';
+let renderMs = 0;
+/** Spoken passes to fail: the renderer retries a failed pass once itself (audioRenderer), so two fail the render. */
+let renderFails = 0;
 let steps: Step[] = [];
 const plays: Array<{ url: string; status: number }> = [];
 const PLAY = '/core/api/services/music_assistant/play_announcement';
@@ -62,7 +70,7 @@ ha.intercept({ path: '/core/api/services', method: 'GET' })
   .reply(200, JSON.stringify([{ domain: 'music_assistant', services: { play_announcement: {} } }])).persist();
 ha.intercept({ path: '/core/api/states', method: 'GET' }).reply(200, '[]').persist();
 ha.intercept({ path: (p: string) => p.startsWith('/core/api/states/'), method: 'GET' })
-  .reply(200, JSON.stringify({ state: 'idle', attributes: {} })).persist();
+  .reply(() => ({ statusCode: 200, data: JSON.stringify({ state: speakerState, attributes: {} }) })).persist();
 ha.intercept({ path: PLAY, method: 'POST' }).reply((opts) => {
   const step = steps.shift() ?? {};
   const status = step.status ?? 200;
@@ -70,12 +78,16 @@ ha.intercept({ path: PLAY, method: 'POST' }).reply((opts) => {
   // A dispatch that times out does so after its full budget (~80 s live): only then is it read as delivery UNKNOWN.
   if (step.error != null) { offset += 80_000; throw new Error(step.error); }
   // A real announcement blocks until playback ends (17–34 s live): a play under 2 s reads as unplayed.
-  return { statusCode: status, data: () => sleep(40).then(() => { if (status === 200) offset += 30_000; return status === 200 ? '[]' : '{"message":"x"}'; }) };
+  return { statusCode: status, data: () => sleep(40).then(() => { if (status === 200 && step.fast !== true) offset += 30_000; return status === 200 ? '[]' : '{"message":"x"}'; }) };
 }).persist();
 
 const KLAXON = mkdtempSync(resolve(tmpdir(), 'ef-consent-klaxon-'));
 await generateAudioAssets(KLAXON, () => {});
-const renderTts = async () => ({ ok: true as const, wav: pcmToWav(Buffer.alloc(2 * 1100), 22050, 2, 1), durationMs: 1 });
+const renderTts = async () => {
+  offset += renderMs;
+  if (renderFails > 0) { renderFails--; return { ok: false, error: 'tts down' }; }
+  return { ok: true, wav: pcmToWav(Buffer.alloc(2 * 1100), 22050, 2, 1), durationMs: 1 };
+};
 const store = { get: () => ({ alerts: [] }) } as any;
 after(async () => {
   setGlobalDispatcher(prev);
@@ -85,7 +97,7 @@ after(async () => {
 });
 
 /** One monitor, one announce of the evening notice; then the plays the monitor made of it, its own replays included. */
-async function evening(text: string, first: Step, opts: { consentNotice: true; selfRetried?: boolean }) {
+async function evening(text: string, first: Step, opts: { consentNotice: true; selfRetried?: boolean }, after?: () => Promise<void>) {
   const logs: string[] = [];
   const cacheDir = mkdtempSync(resolve(tmpdir(), 'ef-consent-cache-'));
   const mon = B.startBroadcastMonitor(store, (m: string) => logs.push(m), {
@@ -98,10 +110,12 @@ async function evening(text: string, first: Step, opts: { consentNotice: true; s
     steps = [first];
     const a = await mon.announce('medium', text, null, opts);
     await sleep(1500); // five times the deferred retry's delay
+    if (after) await after();
     return { a, plays: plays.length, logs };
   } finally {
     mon.stop();
     rmSync(cacheDir, { recursive: true, force: true });
+    speakerState = 'idle'; renderMs = 0; renderFails = 0;
   }
 }
 
@@ -128,4 +142,47 @@ test('★★★ selfRetried: a notice whose first play failed is not replayed by
   const own = await evening('Night charge notice four. Charging the backup pool to about 80 percent.', { status: 500 }, { consentNotice: true });
   assert.equal(own.a.ok, false);
   assert.ok(own.plays >= 2, `the monitor's own deferred retry replays it (${own.plays} play(s))\n${own.logs.join('\n')}`);
+});
+
+test('★★★ (review) a play Home Assistant answered at once after a slow render is NOT confirmed: the check times the play, not the render', async () => {
+  renderMs = 7_000;
+  const fast = await evening('Night charge notice five. Charging the backup pool to about 80 percent.', { fast: true }, { consentNotice: true, selfRetried: true });
+  assert.equal(fast.a.ok, false, fast.logs.join('\n'));
+  assert.match(String((fast.a as { error?: string }).error), /too fast for real playback/);
+  assert.equal(spokenNoticeConfirmed(fast.a), false, 'a play nobody heard never arms the night');
+  assert.equal(fast.plays, 1);
+  assert.ok(fast.logs.some((l) => /not retried here \(suspiciously fast completion \(\d+ms\)\) — its caller tries again itself/.test(l)), fast.logs.join('\n'));
+  // And a slow render with a real play is confirmed as before.
+  renderMs = 7_000;
+  const real = await evening('Night charge notice six. Charging the backup pool to about 80 percent.', {}, { consentNotice: true, selfRetried: true });
+  assert.deepEqual(real.a, { ok: true, verified: true });
+  // Not vacuous: the same fast answer, no selfRetried, is replayed by the monitor.
+  renderMs = 7_000;
+  const own = await evening('Night charge notice seven. Charging the backup pool to about 80 percent.', { fast: true }, { consentNotice: true });
+  assert.ok(own.plays >= 2, `${own.plays} play(s)\n${own.logs.join('\n')}`);
+});
+
+test('★★★ selfRetried: no usable speaker — nothing played and nothing scheduled; without it, a deferred retry is', async () => {
+  speakerState = 'unavailable';
+  const self = await evening('Night charge notice eight. Charging the backup pool to about 80 percent.', {}, { consentNotice: true, selfRetried: true });
+  assert.equal(self.a.ok, false);
+  assert.equal(self.plays, 0);
+  assert.ok(self.logs.some((l) => /not retried here \(all broadcast targets unavailable\) — its caller tries again itself/.test(l)), self.logs.join('\n'));
+  assert.ok(!self.logs.some((l) => /deferred retry \d\/\d in/.test(l)), self.logs.join('\n'));
+  speakerState = 'unavailable';
+  const own = await evening('Night charge notice nine. Charging the backup pool to about 80 percent.', {}, { consentNotice: true });
+  assert.ok(own.logs.some((l) => /all broadcast targets unavailable — deferred retry 1\/\d in/.test(l)), own.logs.join('\n'));
+});
+
+test('★★★ selfRetried: a spoken render that failed is not spoken again 90 s later by the monitor\'s tick; without it, it is', async () => {
+  const past90 = async () => { offset += 91_000; await sleep(400); };
+  renderFails = 2;
+  const self = await evening('Night charge notice ten. Charging the backup pool to about 80 percent.', {}, { consentNotice: true, selfRetried: true }, past90);
+  assert.equal(self.a.ok, false, 'the words did not render: not a delivered notice');
+  assert.equal(self.plays, 1, `the tone alone, once\n${self.logs.join('\n')}`);
+  assert.ok(!self.logs.some((l) => /spoken render failed — one retry scheduled/.test(l)), self.logs.join('\n'));
+  renderFails = 2;
+  const own = await evening('Night charge notice eleven. Charging the backup pool to about 80 percent.', {}, { consentNotice: true }, past90);
+  assert.ok(own.logs.some((l) => /spoken render failed — one retry scheduled/.test(l)), own.logs.join('\n'));
+  assert.ok(own.plays >= 2, `${own.plays} play(s)\n${own.logs.join('\n')}`);
 });

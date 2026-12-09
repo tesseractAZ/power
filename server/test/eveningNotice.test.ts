@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import {
   eveningNoticeFor, spokenNoticeDue, spokenNoticeConfirmed, owedPushStands, eveningUndeliveredMessage, SPOKEN_NOTICE_RETRY_GAP_MS,
-  nextSpokenNoticeAtMs, eveningNowHoldsMessage, type EveningNotice,
+  nextSpokenNoticeAtMs, eveningNowHoldsMessage, spokenNoticeArms, SPOKEN_ATTEMPT_SLACK_MS, type EveningNotice,
 } from '../src/eveningNotice.js';
 import { eveningNotArmedReason, ARM_UNDELIVERED_REASON, emptyActuationState, APPLY_LEAD_MS } from '../src/nightChargeActuator.js';
 import { farWindowWords } from '../src/chargeText.js';
@@ -24,7 +24,10 @@ import { fmtMinuteOfDay } from '../src/nightSchedule.js';
  *  E4 — the cutoff.   E5 — the push a night armed on the speakers alone still owes.
  *  E6 — a prior arm is called superseded only by an arm that was announced.
  *  E7 — review of v1.213.0: the card corrected before the speakers are tried and put back on a confirmation; what it promises of
- *       the speakers (quiet hours, switched off); the speakers as the only channel; the monitor's own replays; the line warning.
+ *       the speakers (quiet hours, switched off, the cutoff, the tick it runs on); a notice that went out unconfirmed is not said again;
+ *       the monitor's own replays; the line warning.
+ *  E8 — second review: an evening on a 24:00 cutoff is closed at the next day's first tick; a deferred minute withdraws the card's
+ *       promises; the push goes before the card that says "armed".
  */
 
 const INDEX = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
@@ -41,6 +44,8 @@ const runIn = (body: string, env: object): Promise<unknown> => {
   // eslint-disable-next-line no-new-func
   return (new Function('env', `with (env) {\n${js}\nreturn __run(); }`) as (e: object) => Promise<unknown>)(env);
 };
+const PAST = (): string => fnBody('async function closePastUndeliveredEvening(');
+const DEFER = (): string => fnBody('async function cardForDeferredEvening(');
 const ANNOUNCE = between('    const cfg = loadNotifyConfig();\n    const msg = buildNightChargeMessage(', '    app.log.info(`night-charge: evening advisory sent (${shape}) and latched for ${today}.`);\n');
 const fnBody = (head: string): string => { const f = between(head, '\n}\n'); return f.slice(f.indexOf('{\n', f.indexOf('): Promise<void>')) + 2, -2); };
 const OWED = fnBody('async function retryOwedEveningPush(');
@@ -83,6 +88,15 @@ function evening(o: { channel?: 'ha' | 'none'; prior?: object; farWindow?: boole
       rec.pushes.push(m.title);
     },
     sendDrawerCard: async (_cfg: unknown, m: Msg) => { if (rec.drawer) throw rec.drawer; rec.drawers.push(m); },
+    // notify.sendPushThenCard: the push, then the card; Home Assistant down fails both.
+    sendPushThenCard: async (cfg: { channel: string }, m: Msg) => {
+      if (cfg.channel === 'none') return { cardError: null };
+      if (rec.drawer) throw rec.drawer;
+      if (rec.push) throw rec.push;
+      rec.pushes.push(m.title);
+      rec.drawers.push(m);
+      return { cardError: null };
+    },
     broadcast: {
       announce: async (_p: unknown, _m: unknown, _e: unknown, opts: unknown) => {
         rec.spoken++; rec.opts.push(opts); clock += rec.speakMs; if (rec.speak instanceof Error) throw rec.speak; return rec.speak;
@@ -100,13 +114,22 @@ function evening(o: { channel?: 'ha' | 'none'; prior?: object; farWindow?: boole
     readNightChargeLatch: () => env.latch, writeNightChargeLatch: (l: Record<string, any>) => { env.latch = l; rec.latches.push(l); }, latch: {},
     siteMinuteOfDay: (ms: number) => 21 * 60 + 30 + Math.floor((ms - T2130) / MIN), nightScheduleNow: () => ({ eveningCutoffMin: CUTOFF }),
     eveningNoticeFor, spokenNoticeDue, spokenNoticeConfirmed, owedPushStands, eveningUndeliveredMessage, eveningNotArmedReason, farWindowWords, fmtMinuteOfDay,
-    nextSpokenNoticeAtMs,
+    nextSpokenNoticeAtMs, spokenNoticeArms,
   };
   return {
     rec, env, at: (min: number) => { clock = T2130 + min * MIN; },
     attempt: async (): Promise<string | null> => { try { await runIn(ANNOUNCE, env); return null; } catch (e) { return (e as Error).message; } },
     owed: () => { env.nowMs = clock; return runIn(OWED, env); },
     close: () => runIn(CLOSE, env),
+    /** The day's first tick: closePastUndeliveredEvening, with closeUndeliveredEvening run as index.ts's own text. */
+    // A name the text assigns must resolve on env itself (a `with` scope writes through to the object that holds it), so the two
+    // parameters are swapped in and back rather than shadowed.
+    past: async (today: string) => {
+      const keep = { today: env.today, cutoffMin: env.cutoffMin };
+      env.closeUndeliveredEvening = async (d: string, c: number) => { Object.assign(env, { today: d, cutoffMin: c }); await runIn(CLOSE, env); };
+      try { env.today = today; await runIn(PAST(), env); } finally { Object.assign(env, keep); }
+    },
+    deferred: () => runIn(DEFER(), env),
   };
 }
 const FAILED = new Error('HA push failed on all 1 target(s)');
@@ -117,21 +140,31 @@ const DID_NOT = "Night-charge: tonight's charge did not arm";
 /* ══ E1 — the rules ═══════════════════════════════════════════════════════ */
 
 test('★★★ E1 the record is the evening\'s own: another day\'s never carries over', () => {
-  const n: EveningNotice = { day: DAY, spokenAtMs: 5, undelivered: { windowStartMs: W0, windowEndMs: W1, farWhen: null }, pushOwed: null };
+  const n: EveningNotice = { day: DAY, spokenAtMs: 5, spokenUnconfirmed: true, undelivered: { windowStartMs: W0, windowEndMs: W1, farWhen: null }, pushOwed: null };
   assert.equal(eveningNoticeFor(n, DAY), n);
-  const fresh = { day: '2026-12-09', spokenAtMs: null, undelivered: null, pushOwed: null };
+  const fresh = { day: '2026-12-09', spokenAtMs: null, spokenUnconfirmed: false, undelivered: null, pushOwed: null };
   assert.deepEqual(eveningNoticeFor(n, '2026-12-09'), fresh);
   assert.deepEqual(eveningNoticeFor(null, '2026-12-09'), fresh);
 });
 
-test('★★★ E1 the spoken notice: always beside a push that went; beside one that failed, once per 15 minutes', () => {
+test('★★★ E1 the spoken notice: always beside a push that went; beside one that failed, once per 15 minutes after an attempt that did not go out, and never again after one that went out unconfirmed', () => {
   assert.equal(SPOKEN_NOTICE_RETRY_GAP_MS, 15 * MIN);
-  const due = (speakersAlone: boolean, ago: number | null): boolean => spokenNoticeDue({ speakersAlone, spokenAtMs: ago == null ? null : T2130 - ago, nowMs: T2130 });
+  const due = (speakersAlone: boolean, ago: number | null, spokenUnconfirmed = false): boolean =>
+    spokenNoticeDue({ speakersAlone, spokenAtMs: ago == null ? null : T2130 - ago, spokenUnconfirmed, nowMs: T2130 });
   assert.equal(due(false, null), true);
   assert.equal(due(false, 1), true);
+  assert.equal(due(false, 1, true), true, 'beside a push that went, what it says is armed');
   assert.equal(due(true, null), true);
   assert.equal(due(true, 15 * MIN - 1), false);
   assert.equal(due(true, 15 * MIN), true);
+  assert.equal(due(true, 15 * MIN, true), false, 'it may have been heard: said again, it repeats a promise nothing armed');
+  assert.equal(due(true, 90 * MIN, true), false);
+});
+
+test('★★★ E1 what arms: standing in for a failed push, a confirmed notice; with NOTIFY_CHANNEL none, one that went out, as through v1.212.1', () => {
+  const cases = [{ ok: true, verified: true }, { ok: true, verified: false }, { ok: true }, { ok: false, verified: true }, { ok: false }];
+  assert.deepEqual(cases.map((a) => spokenNoticeArms(a, { onlyChannel: false })), [true, false, false, false, false]);
+  assert.deepEqual(cases.map((a) => spokenNoticeArms(a, { onlyChannel: true })), [true, true, true, false, false]);
 });
 
 test('★★★ E1 confirmed is ok AND verified: a dispatch that timed out, or one that does not say, is not', () => {
@@ -159,7 +192,9 @@ test('★★★ E1 the words: nothing armed, and what is tried; at the cutoff, w
   assert.deepEqual(m({}), { ...same, title: NOT_YET, body: 'Neither the phone notification nor the spoken notice is confirmed as delivered, so nothing is armed. The phone notification is tried again every minute until 23:00.' });
   assert.equal(m({ spokenAgainText: '21:46' }).body, 'Neither the phone notification nor the spoken notice is confirmed as delivered, so nothing is armed. The phone notification is tried again every minute until 23:00, and the spoken notice again at about 21:46.');
   assert.deepEqual(m({ speakingNow: true }), { ...same, title: NOT_YET, body: 'The phone notification failed, so nothing is armed. The spoken notice is being tried now; the phone notification is tried again every minute until 23:00.' });
-  assert.equal(m({ final: true, spokenAgainText: '21:46', speakingNow: true }).body, m({ final: true }).body, 'the cutoff promises nothing');
+  assert.equal(m({ spokenUnconfirmed: true }).body, 'The phone notification failed and the speakers did not confirm the spoken notice, so nothing is armed. If the spoken notice was heard, what it said is not armed, and it is not said again. The phone notification is tried again every minute until 23:00.');
+  assert.equal(m({ deferred: true, spokenUnconfirmed: true, spokenAgainText: '21:46' }).body, 'Neither the phone notification nor the spoken notice is confirmed as delivered, so nothing is armed. The announcement is tried again once this evening\'s plan can be made, until 23:00.');
+  assert.equal(m({ final: true, spokenAgainText: '21:46', speakingNow: true, deferred: true, spokenUnconfirmed: true }).body, m({ final: true }).body, 'the cutoff promises nothing');
   assert.deepEqual(m({ final: true }), { ...same, title: DID_NOT, body: 'Neither the phone notification nor the spoken notice was confirmed as delivered by 23:00, so nothing is armed and the reserve is unchanged.' });
   assert.equal(m({ farWhen: 'Monday 12am–5am' }).title, 'Night-charge: the Monday 12am–5am charge is not armed yet');
   assert.deepEqual(m({ final: true, priorArmStands: true, farWhen: 'Monday 12am–5am' }), { ...same, title: "Night-charge: this evening's plan for the Monday 12am–5am charge was not announced",
@@ -179,6 +214,7 @@ test('★★★ E2 the push goes: armed and latched, whatever the speakers did �
     assert.equal(e.rec.spoken, 1);
     assert.deepEqual(e.rec.opts, [{ consentNotice: true, selfRetried: false }], 'armed by the push: the monitor retries as it always has');
     assert.deepEqual(e.rec.drawers.map((d) => d.title), ['ARMED']);
+    assert.deepEqual(e.rec.pushes, ['ARMED']);
     assert.equal(card(e), 'ARMED');
     assert.equal(e.env.eveningNotice.pushOwed, null);
     const said = e.rec.logs.find((l) => l.includes('supervised write ARMED'))!;
@@ -194,23 +230,26 @@ test('★★★ E2 THE DEFECT: the push fails and the speakers confirm — armed
   assert.equal(e.rec.armed.length, 1);
   assert.deepEqual(e.rec.latches.map((l) => [l.lastNotifyDay, l.armRefused]), [[DAY, null]]);
   assert.equal(card(e), 'ARMED', 'the card is true');
-  // The plan's card, as the failed push left it; corrected before the speakers; put back on their confirmation.
-  assert.deepEqual(e.rec.drawers.map((d) => d.title), ['ARMED', NOT_YET, 'ARMED']);
-  assert.match(e.rec.drawers[1].body, /The spoken notice is being tried now/);
+  // No "armed" card from the failed push (the push goes first); "not armed yet" before the speakers; the plan's card on their confirmation.
+  assert.deepEqual(e.rec.drawers.map((d) => d.title), [NOT_YET, 'ARMED']);
+  assert.match(e.rec.drawers[0].body, /The spoken notice is being tried now/);
   assert.deepEqual(e.rec.opts, [{ consentNotice: true, selfRetried: true }], 'the job is the only retry of the speakers');
   assert.equal(e.env.eveningNotice.pushOwed.title, 'ARMED');
   assert.ok(e.rec.logs.some((l) => l.includes('announced via audible;')));
 });
 
-test('★★★ E2 the push fails and the speakers do not confirm: nothing armed, nothing latched, the card corrected', async () => {
+test('★★★ E2 the push fails and the speakers do not confirm: nothing armed, nothing latched, the card says what is tried', async () => {
   for (const speak of [{ ok: true, verified: false }, { ok: true }, { ok: false, error: 'suppressed: quiet hours' }, { ok: false, error: 'x' }, new Error('x')] as Spoke[]) {
     const e = evening(); e.rec.push = FAILED; e.rec.speak = speak;
     assert.match((await e.attempt())!, /nothing armed/, JSON.stringify(speak));
     assert.equal(e.rec.armed.length, 0);
     assert.equal(e.rec.latches.length, 0, 'the minute tick tries again');
     assert.equal(card(e), NOT_YET);
-    assert.deepEqual(e.rec.drawers.map((d) => d.title), ['ARMED', NOT_YET, NOT_YET], 'corrected before the speakers and after them');
-    assert.match(e.rec.drawers.at(-1)!.body, /, and the spoken notice again at about 21:45\.$/);
+    assert.deepEqual(e.rec.drawers.map((d) => d.title), [NOT_YET, NOT_YET], 'before the speakers and after them; never "armed"');
+    const wentOut = !(speak instanceof Error) && speak.ok;
+    assert.equal(e.env.eveningNotice.spokenUnconfirmed, wentOut);
+    assert.match(e.rec.drawers.at(-1)!.body, wentOut ? /If the spoken notice was heard, what it said is not armed, and it is not said again\./
+      : /, and the spoken notice again at about 21:45\.$/, JSON.stringify(speak));
     assert.deepEqual(e.rec.opts, [{ consentNotice: true, selfRetried: true }]);
     assert.deepEqual(e.env.eveningNotice.undelivered, { windowStartMs: W0, windowEndMs: W1, farWhen: null });
     assert.equal(e.env.eveningNotice.pushOwed, null);
@@ -233,21 +272,15 @@ test('★★★ E2 no write to arm: a failed push throws as it always has — no
   assert.equal(card(e), 'ARMED', "the plan's own card stands");
 });
 
-test('★★★ E2 no channel configured: armed on confirmed speakers; a notice dispatched and not confirmed is tried again; one they could not take latches, as before', async () => {
-  const yes = evening({ channel: 'none' });
-  assert.equal(await yes.attempt(), null);
-  assert.equal(yes.rec.armed.length, 1);
-  assert.equal(yes.env.eveningNotice.pushOwed, null, 'no push was ever owed');
-  assert.deepEqual(yes.rec.opts, [{ consentNotice: true, selfRetried: true }], 'the speakers are the only channel from the start');
-  const again = evening({ channel: 'none' }); again.rec.speak = { ok: true, verified: false };
-  assert.equal(await again.attempt(), 'nothing armed: no push is configured and the spoken notice is not confirmed');
-  assert.equal(again.rec.armed.length + again.rec.latches.length, 0, 'the minute tick tries again');
-  again.at(1);
-  assert.notEqual(await again.attempt(), null);
-  assert.equal(again.rec.spoken, 1, 'no more often than every 15 minutes');
-  again.at(15); again.rec.speak = { ok: true, verified: true };
-  assert.equal(await again.attempt(), null);
-  assert.equal(again.rec.armed.length, 1, 'armed on the attempt the speakers confirmed');
+test('★★★ E2 no channel configured: armed on a notice that went out, confirmed or not, as through v1.212.1; one the speakers could not take latches, as before', async () => {
+  for (const speak of [{ ok: true, verified: true }, { ok: true, verified: false }] as Spoke[]) {
+    const yes = evening({ channel: 'none' }); yes.rec.speak = speak;
+    assert.equal(await yes.attempt(), null);
+    assert.equal(yes.rec.armed.length, 1, JSON.stringify(speak));
+    assert.equal(yes.env.eveningNotice.pushOwed, null, 'no push was ever owed');
+    assert.deepEqual(yes.rec.opts, [{ consentNotice: true, selfRetried: true }], 'the speakers are the only channel from the start: no replay of the monitor\'s own');
+    assert.ok(yes.rec.logs.some((l) => l.includes('announced via audible;')));
+  }
   for (const speak of [{ ok: false, error: 'broadcast disabled' }, { ok: false, error: 'suppressed: quiet hours' }, new Error('x')] as Spoke[]) {
     const no = evening({ channel: 'none' }); no.rec.speak = speak;
     assert.equal(await no.attempt(), null);
@@ -265,8 +298,22 @@ test('★★ E2 a window a day or more out is named on the card, never "tonight"
 
 /* ══ E3 — an evening of attempts ══════════════════════════════════════════════ */
 
-test('★★★ E3 ninety minutes of a dead push and unconfirmed speakers: the push every minute, the voice every 15 from where the last one ended', async () => {
+test('★★★ E3 ninety minutes of a dead push and an unconfirmed notice: the push every minute, the notice once — it may have been heard', async () => {
   const e = evening(); e.rec.push = FAILED; e.rec.speak = { ok: true, verified: false }; e.rec.speakMs = MIN;
+  const spokeAt: number[] = [];
+  for (let m = 0; m < 90; m++) {
+    e.at(m);
+    const before = e.rec.spoken;
+    assert.notEqual(await e.attempt(), null);
+    if (e.rec.spoken > before) spokeAt.push(m);
+    assert.equal(card(e), NOT_YET, `minute ${m}`);
+  }
+  assert.deepEqual(spokeAt, [0]);
+  assert.equal(e.rec.armed.length, 0);
+});
+
+test('★★★ E3 ninety minutes of a dead push and speakers that cannot take the notice: the push every minute, the voice every 15 from where the last one ended', async () => {
+  const e = evening(); e.rec.push = FAILED; e.rec.speak = { ok: false, error: 'play_announcement failed' }; e.rec.speakMs = MIN;
   let pushes = 0; const spokeAt: number[] = [];
   for (let m = 0; m < 90; m++) {
     e.at(m);
@@ -394,16 +441,25 @@ test('★★★ E7 the card promises a spoken attempt only where one can play: n
   const quiet = (h0: number, h1: number) => (t: number) => { const h = new Date(t).getUTCHours(); return h0 < h1 ? h >= h0 && h < h1 : h >= h0 || h < h1; };
   const at = (h: number, m: number) => Date.UTC(2026, 11, 8, h, m);
   const n = (o: Partial<Parameters<typeof nextSpokenNoticeAtMs>[0]>) => nextSpokenNoticeAtMs({
-    enabled: true, spokenAtMs: at(21, 30), nowMs: at(21, 31), cutoffAtMs: at(23, 0), quietAt: () => false, ...o,
+    enabled: true, spokenAtMs: at(21, 30), spokenUnconfirmed: false, nowMs: at(21, 31), cutoffAtMs: at(23, 0), quietAt: () => false, ...o,
   });
+  assert.equal(SPOKEN_ATTEMPT_SLACK_MS, 90_000);
   assert.equal(n({}), at(21, 45));
   assert.equal(n({ nowMs: at(21, 50) }), at(21, 50), 'overdue: the next minute');
   assert.equal(n({ quietAt: quiet(22, 6), spokenAtMs: at(21, 50), nowMs: at(21, 51) }), null, '22:05 is in quiet hours');
   assert.equal(n({ quietAt: quiet(22, 6) }), at(21, 45), 'before they begin');
+  assert.equal(n({ quietAt: quiet(22, 6), spokenAtMs: at(21, 44) + 40_000 }), null, 'due 21:59:40, it runs at the 22:00 tick: inside them');
   assert.equal(n({ enabled: false }), null);
   assert.equal(n({ spokenAtMs: null }), null);
+  assert.equal(n({ spokenUnconfirmed: true }), null, 'never said again');
   assert.equal(n({ spokenAtMs: at(22, 46), nowMs: at(22, 47) }), null, '23:01 is past the cutoff');
-  assert.equal(n({ spokenAtMs: at(22, 44), nowMs: at(22, 45) }), at(22, 59));
+  assert.equal(n({ spokenAtMs: at(22, 44), nowMs: at(22, 45) }), null, 'due 22:59, it can run at the 23:00 tick, which latches');
+  assert.equal(n({ spokenAtMs: at(22, 43), nowMs: at(22, 44) }), at(22, 58));
+  assert.equal(n({ spokenAtMs: at(22, 43) + 40_000, nowMs: at(22, 44) }), null);
+});
+
+test('★★★ E7 the job hands the cutoff minute\'s START: never an instant\'s seconds past it', () => {
+  assert.ok(INDEX.includes('        cutoffAtMs: nowT - (nowT % 60_000) + (cutoffMin - siteMinuteOfDay(nowT)) * 60_000,\n'));
 });
 
 test('★★★ E7 the job: in quiet hours, or with the speakers off, the card promises the phone notification alone', async () => {
@@ -414,13 +470,21 @@ test('★★★ E7 the job: in quiet hours, or with the speakers off, the card p
   const off = evening({ speakers: false }); off.rec.push = FAILED; off.rec.speak = { ok: false, error: 'broadcast disabled' };
   await off.attempt();
   assert.doesNotMatch(off.rec.drawers.at(-1)!.body, /spoken notice again/);
-  // A minute with no spoken attempt: one correction, ahead of nothing, naming the attempt to come.
-  const later = evening(); later.rec.push = FAILED; later.rec.speak = { ok: true, verified: false };
+  // A minute with no spoken attempt: one card, naming the attempt to come — or, after a notice that went out, saying it is not repeated.
+  const later = evening(); later.rec.push = FAILED; later.rec.speak = { ok: false, error: 'x' };
   await later.attempt();
   later.at(5); const d = later.rec.drawers.length;
   await later.attempt();
-  assert.deepEqual(later.rec.drawers.slice(d).map((x) => x.title), ['ARMED', NOT_YET]);
+  assert.deepEqual(later.rec.drawers.slice(d).map((x) => x.title), [NOT_YET]);
   assert.match(later.rec.drawers.at(-1)!.body, /spoken notice again at about 21:45\.$/);
+  const heard = evening(); heard.rec.push = FAILED; heard.rec.speak = { ok: true, verified: false };
+  await heard.attempt();
+  heard.at(5); await heard.attempt();
+  assert.match(heard.rec.drawers.at(-1)!.body, /it is not said again\. The phone notification is tried again every minute until 23:00\.$/);
+  // In quiet hours, "being tried now" is not said of an attempt the broadcast layer holds.
+  const held = evening({ quiet: [21, 6] }); held.rec.push = FAILED; held.rec.speak = { ok: false, error: 'suppressed: quiet hours' };
+  await held.attempt();
+  assert.ok(!held.rec.drawers.some((x) => x.body.includes('being tried now')));
 });
 
 test('★★★ E7 a hold left by an attempt with notifications off for holds: the "not armed yet" card is replaced, once', () => {
@@ -435,4 +499,46 @@ test('★★★ E7 the outage-line warning: an undelivered evening said nothing,
   const fn = between('function pushLineNotArmedIfDue(', '\n}\n');
   assert.ok(fn.includes('  const refusal = servedArmRefusal(latch.armRefused, plan, NIGHT_CHARGE_MODE, nowMs);\n'));
   assert.ok(fn.includes('lineNotArmedPushDue(closure, plan, latch.lineNotArmedWindowStartMs ?? null, refusal === ARM_UNDELIVERED_REASON ? null : refusal);'));
+});
+
+/* ══ E8 — second review of v1.213.0 ══════════════════════════════════════════ */
+
+test('★★★ E8 a 24:00 cutoff, which the minute of the day never reaches: the next day\'s first tick closes the evening — the web card\'s reason and the last message', async () => {
+  const job = between('async function runNightChargeEveningJobInner(): Promise<void> {', '\n}\n');
+  assert.ok(job.includes('  const today = siteYmd(nowMs);\n  await closePastUndeliveredEvening(today); // v1.213.0 (review)\n  const latch = readNightChargeLatch();\n'));
+  const e = evening(); e.rec.push = FAILED; e.rec.speak = { ok: false, error: 'x' };
+  Object.assign(e.env, { cutoffMin: 24 * 60, nightScheduleNow: () => ({ eveningCutoffMin: 24 * 60 }) });
+  await e.attempt();
+  assert.match(e.rec.drawers.at(-1)!.body, /until 24:00/);
+  await e.past(DAY);
+  assert.equal(card(e), NOT_YET, 'the same day: nothing to close');
+  await e.past('2026-12-09');
+  assert.equal(card(e), DID_NOT);
+  assert.match(e.rec.drawers.at(-1)!.body, /by 24:00, so nothing is armed and the reserve is unchanged\.$/);
+  assert.deepEqual(e.env.latch.armRefused, { reason: ARM_UNDELIVERED_REASON, windowStartMs: W0, windowEndMs: W1 });
+  const n = e.rec.drawers.length;
+  await e.past('2026-12-09');
+  assert.equal(e.rec.drawers.length, n, 'once');
+  // An evening that armed, or one the cutoff already closed, has nothing to close.
+  const armed = evening(); await armed.attempt(); await armed.past('2026-12-09');
+  assert.deepEqual(armed.rec.drawers.map((d) => d.title), ['ARMED']);
+});
+
+test('★★★ E8 a minute that defers after an attempt that armed nothing: the card withdraws what it promised — nothing is tried until the plan can be made', async () => {
+  const job = between('async function runNightChargeEveningJobInner(): Promise<void> {', '\n}\n');
+  assert.equal(job.split('      await cardForDeferredEvening(today, cutoffMin); // v1.213.0 (review)\n      return;\n').length - 1, 2, 'both deferrals: a stale panel and a basis that waits');
+  const e = evening(); e.rec.push = FAILED; e.rec.speak = { ok: false, error: 'x' };
+  await e.attempt();
+  assert.match(e.rec.drawers.at(-1)!.body, /spoken notice again at about 21:45/);
+  await e.deferred();
+  assert.equal(card(e), NOT_YET);
+  assert.match(e.rec.drawers.at(-1)!.body, /tried again once this evening's plan can be made, until 23:00\.$/);
+  assert.doesNotMatch(e.rec.drawers.at(-1)!.body, /every minute|spoken notice again/);
+  const none = evening(); await none.deferred();
+  assert.equal(none.rec.drawers.length, 0, 'no undelivered attempt: no card');
+});
+
+test('★★★ E8 a write to arm: the push goes before the card that says it is armed; a plan with nothing to arm keeps the card first', () => {
+  const send = between('      if (armedCandidate != null) {\n        const { cardError } = await sendPushThenCard(cfg, msg);\n', '      } else {\n        await sendNotification(cfg, msg);\n      }\n');
+  assert.ok(send.length > 0);
 });
