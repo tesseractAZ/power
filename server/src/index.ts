@@ -5893,7 +5893,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
       // is armed only once the push has gone (sendPushThenCard). Otherwise the card first, as before: it says nothing is armed.
       if (armedCandidate != null) {
         ({ cardError } = await sendPushThenCard(cfg, msg));
-        if (cardError != null) app.log.warn(`night-charge: the evening push went; its Home Assistant card could not be posted (${cardError}), and is tried again each minute while the charge stands`);
+        if (cardError != null) app.log.warn(`night-charge: the evening push went; its Home Assistant card could not be posted (${cardError}), and is tried again each minute to midnight while the charge stands`);
       } else {
         await sendNotification(cfg, msg);
       }
