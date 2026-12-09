@@ -42,6 +42,9 @@ export interface EveningNotice {
   undelivered: UndeliveredWrite | null;
   /** The push a night armed on the speakers alone still owes; null = none. */
   pushOwed: NotifyMessage | null;
+  /** (review 3) The plan's card a night armed by the push still owes: the push went and the card could not be posted, so an earlier
+   *  minute's "not armed yet" card, or yesterday's, stands over an armed night; null = none (owedCardStands). */
+  cardOwed: NotifyMessage | null;
 }
 
 export interface UndeliveredWrite {
@@ -53,7 +56,7 @@ export interface UndeliveredWrite {
 
 /** This evening's record, or a fresh one: an earlier evening's never carries over. PURE. */
 export function eveningNoticeFor(n: EveningNotice | null, day: string): EveningNotice {
-  return n != null && n.day === day ? n : { day, spokenAtMs: null, spokenUnconfirmed: false, undelivered: null, pushOwed: null };
+  return n != null && n.day === day ? n : { day, spokenAtMs: null, spokenUnconfirmed: false, undelivered: null, pushOwed: null, cardOwed: null };
 }
 
 /** Whether the notice may be spoken now: always beside a push that went (the evening's one notice, as before); where the speakers are
@@ -110,6 +113,13 @@ export function owedPushStands(o: {
   return o.nowMin < o.cutoffMin && o.armed.day === o.day && !o.armed.cancelled;
 }
 
+/** (review 3) Whether the owed card is still worth posting: while the arm it shows stands as it was announced (this evening's own, not
+ *  cancelled), past the cutoff too. A card is silent, so the cutoff that ends the owed push (a phone that buzzes at 3 AM) does not end it,
+ *  and until it is up the card left standing says the night is not armed. The caller stops at the day's end. PURE. */
+export function owedCardStands(o: { day: string; armed: { day: string | null; cancelled: boolean } }): boolean {
+  return o.armed.day === o.day && !o.armed.cancelled;
+}
+
 /**
  * What the Home Assistant card says of a write neither channel announced: the plan's own card, corrected in place (its dedupId), because
  * that one was written ahead of the push and says the write is armed. `final`: at the cutoff, when nothing tries again. `priorArmStands`:
@@ -141,7 +151,9 @@ export function eveningUndeliveredMessage(o: {
         ? `The phone notification failed, so ${state} The spoken notice is being tried now; the phone notification is tried again `
           + `every minute until ${o.cutoffText}.`
         : o.deferred === true
-          ? `Neither the phone notification nor the spoken notice is confirmed as delivered, so ${state} The announcement is tried again `
+          ? `Neither the phone notification nor the spoken notice is confirmed as delivered, so ${state} `
+            + (o.spokenUnconfirmed === true ? 'If the spoken notice was heard, what it said is not armed. The phone notification is tried again '
+              : 'The announcement is tried again ')
             + `once this evening's plan can be made, until ${o.cutoffText}.`
           : o.spokenUnconfirmed === true
             ? `The phone notification failed and the speakers did not confirm the spoken notice, so ${state} If the spoken notice was `

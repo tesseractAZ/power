@@ -2868,7 +2868,7 @@ export function startBroadcastMonitor(
     const ownRetry = attemptOwnRetry;
     const deferRetry = (reason: string): void => {
       if (ownRetry) scheduleBroadcastRetry(level, rung, message, messageEs, reason, kind, episode, generation, named);
-      else log(`broadcast: ${level} not retried here (${reason}) — its caller tries again itself`);
+      else log(`broadcast: ${level} not retried here (${reason}) — its caller asked for no replay (selfRetried)`);
     };
     if (!supervised) return { ok: false, errors: ['not supervised'] };
     // v1.25.0 — at least one Music Assistant target is required (SIP targets are an

@@ -136,7 +136,7 @@ test('★★★ selfRetried: a notice whose first play failed is not replayed by
   const self = await evening('Night charge notice three. Charging the backup pool to about 80 percent.', { status: 500 }, { consentNotice: true, selfRetried: true });
   assert.equal(self.a.ok, false);
   assert.equal(self.plays, 1, 'the job is the only retry');
-  assert.ok(self.logs.some((l) => /not retried here \(play_announcement failed after in-call retries\) — its caller tries again itself/.test(l)), self.logs.join('\n'));
+  assert.ok(self.logs.some((l) => /not retried here \(play_announcement failed after in-call retries\) — its caller asked for no replay \(selfRetried\)/.test(l)), self.logs.join('\n'));
 
   // Not vacuous: the same failure on a night the push already armed is replayed, as before v1.213.0.
   const own = await evening('Night charge notice four. Charging the backup pool to about 80 percent.', { status: 500 }, { consentNotice: true });
@@ -151,7 +151,7 @@ test('★★★ (review) a play Home Assistant answered at once after a slow ren
   assert.match(String((fast.a as { error?: string }).error), /too fast for real playback/);
   assert.equal(spokenNoticeConfirmed(fast.a), false, 'a play nobody heard never arms the night');
   assert.equal(fast.plays, 1);
-  assert.ok(fast.logs.some((l) => /not retried here \(suspiciously fast completion \(\d+ms\)\) — its caller tries again itself/.test(l)), fast.logs.join('\n'));
+  assert.ok(fast.logs.some((l) => /not retried here \(suspiciously fast completion \(\d+ms\)\) — its caller asked for no replay \(selfRetried\)/.test(l)), fast.logs.join('\n'));
   // And a slow render with a real play is confirmed as before.
   renderMs = 7_000;
   const real = await evening('Night charge notice six. Charging the backup pool to about 80 percent.', {}, { consentNotice: true, selfRetried: true });
@@ -167,7 +167,7 @@ test('★★★ selfRetried: no usable speaker — nothing played and nothing sc
   const self = await evening('Night charge notice eight. Charging the backup pool to about 80 percent.', {}, { consentNotice: true, selfRetried: true });
   assert.equal(self.a.ok, false);
   assert.equal(self.plays, 0);
-  assert.ok(self.logs.some((l) => /not retried here \(all broadcast targets unavailable\) — its caller tries again itself/.test(l)), self.logs.join('\n'));
+  assert.ok(self.logs.some((l) => /not retried here \(all broadcast targets unavailable\) — its caller asked for no replay \(selfRetried\)/.test(l)), self.logs.join('\n'));
   assert.ok(!self.logs.some((l) => /deferred retry \d\/\d in/.test(l)), self.logs.join('\n'));
   speakerState = 'unavailable';
   const own = await evening('Night charge notice nine. Charging the backup pool to about 80 percent.', {}, { consentNotice: true });

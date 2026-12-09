@@ -372,7 +372,7 @@ import { parsePersistedIslandedLoad, eveningBasisDefers, cushionOnlyFills } from
 import { nightScheduleOf, nightScheduleLogLine, nightScheduleRepairIssues, fmtMinuteOfDay, type NightSchedule } from './nightSchedule.js';
 // v1.213.0 — the evening announcement when the phone push fails.
 import {
-  eveningNoticeFor, spokenNoticeDue, spokenNoticeConfirmed, spokenNoticeArms, owedPushStands, eveningUndeliveredMessage, nextSpokenNoticeAtMs,
+  eveningNoticeFor, spokenNoticeDue, spokenNoticeConfirmed, spokenNoticeArms, owedPushStands, owedCardStands, eveningUndeliveredMessage, nextSpokenNoticeAtMs,
   eveningNowHoldsMessage, type EveningNotice, type UndeliveredWrite,
 } from './eveningNotice.js';
 import { ARM_UNDELIVERED_REASON } from './nightChargeActuator.js';
@@ -5599,6 +5599,25 @@ async function retryOwedEveningPush(today: string, nowMs: number): Promise<void>
   }
 }
 
+/** ★★ v1.213.0 (review 3) — the plan's card a night armed by the push still owes (eveningNotice.ts, owedCardStands): posted each
+ *  minute while the arm stands, to the day's end, so the card left standing stops saying the night is not armed. */
+async function retryOwedEveningCard(today: string): Promise<void> {
+  const n = eveningNotice;
+  if (n == null || n.cardOwed == null) return;
+  if (n.day !== today || !owedCardStands({ day: n.day, armed: nightActuationMem })) {
+    eveningNotice = { ...n, cardOwed: null };
+    app.log.warn(`night-charge: the Home Assistant card for ${n.day}'s charge was never posted (the push announced it); no longer trying.`);
+    return;
+  }
+  try {
+    await sendDrawerCard(loadNotifyConfig(), n.cardOwed);
+    eveningNotice = { ...n, cardOwed: null };
+    app.log.info(`night-charge: the Home Assistant card for ${today}'s armed charge is up, after the push that announced it.`);
+  } catch (e: any) {
+    app.log.debug(`night-charge: the owed evening card failed again (${e?.message ?? e})`);
+  }
+}
+
 /** ★★★ v1.213.0 — the cutoff, on an evening whose write neither channel announced (eveningNotice.ts): the web card reads why
  *  (servedArmRefusal) and a last message says the charge did not arm. An earlier evening's arm for the same window still writes, and then
  *  neither says otherwise. Called with the day latched, so a message that fails is not tried again. */
@@ -5636,7 +5655,7 @@ async function cardForDeferredEvening(today: string, cutoffMin: number): Promise
   const u = n.undelivered;
   try {
     await sendDrawerCard(loadNotifyConfig(), eveningUndeliveredMessage({
-      farWhen: u.farWhen, cutoffText: fmtMinuteOfDay(cutoffMin), final: false, deferred: true,
+      farWhen: u.farWhen, cutoffText: fmtMinuteOfDay(cutoffMin), final: false, deferred: true, spokenUnconfirmed: n.spokenUnconfirmed,
       priorArmStands: eveningNotArmedReason({ refused: null, candidate: u, delivered: false, prior: nightActuationMem }) == null,
     }));
   } catch (e: any) {
@@ -5651,6 +5670,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
   const latch = readNightChargeLatch();
   if (latch.lastNotifyDay === today) { // already fired today (survives restart)
     await retryOwedEveningPush(today, nowMs);
+    await retryOwedEveningCard(today); // v1.213.0 (review 3)
     return;
   }
 
@@ -5867,19 +5887,20 @@ async function runNightChargeEveningJobInner(): Promise<void> {
     // arms it. With none there is nothing else to say, and the job retries as it always has.
     const notice = eveningNotice = { ...eveningNoticeFor(eveningNotice, today), undelivered: null };
     let pushError: string | null = null;
+    let cardError: string | null = null;
     try {
       // direct — bypasses quiet-hours/min-severity (I10). v1.213.0 (review) — a write to arm: the push first, and the card that says it
       // is armed only once the push has gone (sendPushThenCard). Otherwise the card first, as before: it says nothing is armed.
       if (armedCandidate != null) {
-        const { cardError } = await sendPushThenCard(cfg, msg);
-        if (cardError != null) app.log.warn(`night-charge: the evening push went; its Home Assistant card could not be posted (${cardError})`);
+        ({ cardError } = await sendPushThenCard(cfg, msg));
+        if (cardError != null) app.log.warn(`night-charge: the evening push went; its Home Assistant card could not be posted (${cardError}), and is tried again each minute while the charge stands`);
       } else {
         await sendNotification(cfg, msg);
       }
     } catch (e: any) {
       if (armedCandidate == null) throw e;
       pushError = String(e?.message ?? e);
-      app.log.warn(`night-charge: the evening push failed (${pushError}); the spoken notice alone can announce tonight's write.`);
+      app.log.warn(`night-charge: the evening push failed (${pushError}); ${notice.spokenUnconfirmed ? 'the spoken notice went out unconfirmed earlier and is not said again while the push fails' : "the spoken notice alone can announce tonight's write"}.`);
     }
     // NOTIFY_CHANNEL 'none' makes sendNotification a silent no-op — that is
     // NOT a delivered announcement for arming purposes.
@@ -5954,7 +5975,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
         // out, as through v1.212.1 (spokenNoticeArms).
         audibleDelivered = spokenNoticeArms(a, { onlyChannel: cfg.channel === 'none' });
         spokenOut = a.ok && !spokenNoticeConfirmed(a);
-        if (a.ok && !audibleDelivered) app.log.warn('night-charge: the speakers did not confirm the spoken notice; it does not count as announced, and it is not said again this evening.');
+        if (speakersAlone && a.ok && !audibleDelivered) app.log.warn('night-charge: the speakers did not confirm the spoken notice; standing in for the failed push it does not count as announced, and it is said again only beside a push that goes.');
         // v1.78.0 — a config-mandated quiet-hours suppression is healthy, not a
         // failure; logging it at WARN made 3/3 nightly arms read as broken and
         // hid the signature a REAL audible breakage would share.
@@ -6015,6 +6036,10 @@ async function runNightChargeEveningJobInner(): Promise<void> {
           try { await sendDrawerCard(cfg, msg); } catch (e: any) {
             app.log.warn(`night-charge: the plan card could not be put back (${e?.message ?? e})`);
           }
+        } else if (cardError != null) {
+          // v1.213.0 (review 3) — armed by the push, whose card could not be posted: an earlier minute's "not armed yet" card, or
+          // yesterday's, stands over an armed night. The card is owed (retryOwedEveningCard).
+          eveningNotice = { ...eveningNotice, cardOwed: msg };
         }
       } else if (pushError != null) {
         // ★★★ v1.213.0 — neither channel: nothing is armed and the minute tick tries again (the catch below does not latch). The card
