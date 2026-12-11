@@ -115,7 +115,7 @@ When `NIGHT_CHARGE_MODE` is `supervised` (or `auto`), each charge night runs one
    **The close account of a night with no outage line** (`costNightAccount`). The overnight
    summary of a night the window ended, whose record carries no outage line and whose
    force-charge rode it, also says what ended the force-charge and gives the pool reading beside
-   the level the evening notice named. `sendRestoreSummary` passes seven inputs as `cost`
+   the level the evening notice named. `sendRestoreSummary` passes eight inputs as `cost`
    (`NightChargeCostClose`) where `forceChargeLineNightPct` is null, and null otherwise:
    `announcedLevelPct` (stamped at the arm from `chargeLevelPct`: the force-charge stop where the
    notice expects a start, the written reserve where it expects none); `poolPct` (the panel's
@@ -124,7 +124,8 @@ When `NIGHT_CHARGE_MODE` is `supervised` (or `auto`), each charge night runs one
    `offReason` and `offAtMs` (`forceChargeOffReason`, `forceChargeOffAtMs`); `onReissues`
    (`forceChargeOnRetries`); and `leftOutSlots` (the record's `forceChargeLeftOutSlots`: the
    connected slots the ON was not sent to because the pool alarm named their Core out of the
-   backup pool, null with none; optional in `NightChargeCostClose`).
+   backup pool, null with none; optional in `NightChargeCostClose`); `announcedWindowBound`
+   (v1.213.2, stamped at the arm from `chargeEndsShortOfLevel`: the notice said "toward").
    A start was announced when the announced level equals the outcome's stop, both at one
    decimal.
    - **What ended the force-charge.** It ended at its stop when the OFF reason is `target`, with

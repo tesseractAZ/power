@@ -5867,7 +5867,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
       // against the active leg, and refuses with armRefusalReason's words, unchanged.
       const arm = armCycle(nightCycleView(), today, [{
         role: 'cost', kind: 'overnight', plan, forceChargeEnabled: forceChargeOn(), lineForceChargeEnabled: lineForceChargeOn(), nextOnPeakStartMs: armOnPeakStartMs,
-        announcedLevelPct: chargeLevelPct(plan), announcedExpectedKwh: statedBuyKwh(plan),
+        announcedLevelPct: chargeLevelPct(plan), announcedExpectedKwh: statedBuyKwh(plan), announcedWindowBound: chargeEndsShortOfLevel(plan),
       }], nowMs, plan.reserveFloorPct);
       armedCycle = arm.cycle;
       armedCandidate = arm.cycle?.active ?? null;
@@ -7846,6 +7846,7 @@ function sendRestoreSummary(state: ChargeLegState, restore: RestoreSummaryKind, 
       // line night's is; a night whose record carries a line keeps its own account.
       cost: lineNight == null ? {
         announcedLevelPct: state.announcedLevelPct, poolPct: freshPoolSocPct(nowMs), readLate: lineCloseReadingLate(state, nowMs),
+        announcedWindowBound: state.announcedWindowBound, // v1.213.2 — a close the evening notice said the window ends short of
         offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOffAtMs, onReissues: state.forceChargeOnRetries,
         leftOutSlots: state.forceChargeLeftOutSlots, // v1.209.0 — the slots the ON was not sent to (the pool alarm named their Core out of the pool)
       } : null,

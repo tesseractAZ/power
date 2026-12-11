@@ -920,6 +920,9 @@ export interface NightChargeCostClose {
   /** The slots the ON was not sent to because the pool alarm named their Core out of the backup pool (the record's
    *  forceChargeLeftOutSlots). null/omitted/[] = none. */
   leftOutSlots?: number[] | null;
+  /** v1.213.2 — the evening notice said the window closes before the level it named (the leg's announcedWindowBound): the close is
+   *  stated against that, and is never a low finish (lowFinish). null/omitted = it did not say so, or a record armed before it. */
+  announcedWindowBound?: boolean | null;
 }
 
 /**
@@ -1004,7 +1007,10 @@ export const LOW_FINISH_TOLERANCE_PTS = 1;
  *  Whatever the force-charge did: a charge that reached its stop and was drawn down again before the close finished low too. null: it did
  *  not, or it cannot be said (no level on the record, no reading, or one taken too long after the close). PURE. */
 export function lowFinish(cost: NightChargeCostClose | null | undefined): { read: number; announced: number } | null {
-  if (cost == null || cost.readLate === true) return null;
+  // v1.213.2 — a close the evening notice itself said the window ends short of is what was announced, not a failure: the level
+  // is the plan's own (chargeEndsShortOfLevel), so this follows any tariff's short windows with no list of days. A force-charge
+  // that did not take effect is still named by its own lead.
+  if (cost == null || cost.readLate === true || cost.announcedWindowBound === true) return null;
   const { poolPct: read, announcedLevelPct: announced } = cost;
   if (read == null || announced == null || !Number.isFinite(read) || !Number.isFinite(announced)) return null;
   return announced - read > LOW_FINISH_TOLERANCE_PTS ? { read: round1(read), announced: round1(announced) } : null;
@@ -1751,10 +1757,14 @@ function costNightAccount(
   if (fc.kind === 'neverStarted' && !startAnnounced) return null;
   const poolRead = cost.poolPct != null && Number.isFinite(cost.poolPct) ? cost.poolPct : null;
   const read = poolRead != null ? round1(poolRead) : null;
-  const namedAfter = announced != null ? `; the evening notice named ~${announced}%` : '';
+  // v1.213.2 — on a night the evening notice said closes short of the level, the close is set beside what it said.
+  const bound = cost.announcedWindowBound === true && announced != null;
+  const namedAfter = announced == null ? ''
+    : bound ? `; the evening notice said the window would close before ~${announced}%` : `; the evening notice named ~${announced}%`;
   const close = read == null ? `; the pool was not read at the close (no fresh panel reading)${namedAfter}`
     : cost.readLate === true ? `; the pool reads ${read}% now, past the window close${namedAfter}`
-      : `; the pool read ${read}% at the close${announced != null ? `, against the ~${announced}% the evening notice named` : ''}`;
+      : bound ? `; the pool read ${read}% at the close${namedAfter}`
+        : `; the pool read ${read}% at the close${announced != null ? `, against the ~${announced}% the evening notice named` : ''}`;
   const offClock = cost.offAtMs != null && Number.isFinite(cost.offAtMs) && Math.abs(cost.offAtMs) <= MAX_DATE_MS
     ? phxShortClock(cost.offAtMs) : null;
   const atStop = cost.offReason === 'target';

@@ -1,3 +1,17 @@
+## 1.213.2
+
+### A charge the evening notice said the window ends short of is not called a failure
+
+- **No "fell short" on a window that was announced as too short.** Since 1.213.0 a close more than a point under the announced level is called a failure. Where the plan sees that the window cannot reach the level, the evening notice already says so: the notification charges "toward" the level, and the speakers say the window ends before it gets there. The morning summary and the card still read "fell short". On the reference tariff that is Friday's one-hour window from 23:00. Such a night now reads "completed", and the summary sets the reading beside what the notice said: "the pool read 62% at the close; the evening notice said the window would close before ~76.3%".
+- **Any rate plan, no setting.** What the notice said is recorded with the charge when it is armed, by the same rule both notices use, and kept across a restart. A window too short for its level is treated this way on any day of any tariff, with no list of days to keep.
+- **What is still flagged.** A night whose notice said it would reach the level is judged as before. A force-charge that did not run, or did not take effect on a slot, is still named on any night, a window-bound one included. Nothing flags a window-bound close that ends below what the window could deliver.
+- **What does not change.** How a plan is sized, when it is announced, every write, and the options.
+- **Detail.** Chapter 15 part 4 of the reference, "A low finish"; part 2 for the summary's inputs.
+
+### Verification
+
+7,459 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed. `nightCloseFlag.test.ts` (18 tests) holds a window-bound close against every outcome, reading and end of the night: it is never a low finish, what went wrong is still named, the record keeps what the notice said across a restart, and the arm stamps the rule both notices say "toward" by. `mutate-evening-either-channel.mjs` breaks each rule in turn and requires a test to fail.
+
 ## 1.213.1
 
 ### A cancel pressed while the charge is announced is kept; a replayed notice is checked first
