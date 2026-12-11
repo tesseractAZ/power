@@ -977,7 +977,8 @@ test('★★★ C7 notify.ts: the builder calls costNightAccount once, only wher
   // One call in the file, one read of the input.
   assert.equal(NOTIFY.split('costNightAccount(').length - 1, 2, 'the declaration and one call');
   assert.equal(builder.split('costNightAccount(').length - 1, 1);
-  assert.equal(NOTIFY.split('o.cost').length - 1, 2, 'and lowFinish (v1.213.0)');
+  assert.equal(NOTIFY.split('o.cost').length - 1, 3, 'and lowFinish (v1.213.0), and windowBoundClose (v1.213.2)');
+  assert.ok(builder.includes('    const wb = windowBoundClose(o.cost);\n'));
   assert.ok(builder.includes('  const low = flagged == null && nightLine == null && ownLine == null ? lowFinish(o.cost) : null;\n'));
   // A night that ended early has returned before it; a reserve-only night never reaches its branch.
   const early = builder.indexOf("  if (o.ended === 'cancelled' || o.ended === 'gridLoss') {\n");

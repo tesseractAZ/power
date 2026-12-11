@@ -1007,13 +1007,23 @@ export const LOW_FINISH_TOLERANCE_PTS = 1;
  *  Whatever the force-charge did: a charge that reached its stop and was drawn down again before the close finished low too. null: it did
  *  not, or it cannot be said (no level on the record, no reading, or one taken too long after the close). PURE. */
 export function lowFinish(cost: NightChargeCostClose | null | undefined): { read: number; announced: number } | null {
-  // v1.213.2 — a close the evening notice itself said the window ends short of is what was announced, not a failure: the level
-  // is the plan's own (chargeEndsShortOfLevel), so this follows any tariff's short windows with no list of days. A force-charge
+  // v1.213.2 — a close the evening notice itself said the window ends short of is what was announced, not a failure: the record
+  // carries it from the plan (announcedWindowBound), so this follows any tariff's short windows with no list of days. A force-charge
   // that did not take effect is still named by its own lead.
   if (cost == null || cost.readLate === true || cost.announcedWindowBound === true) return null;
   const { poolPct: read, announcedLevelPct: announced } = cost;
   if (read == null || announced == null || !Number.isFinite(read) || !Number.isFinite(announced)) return null;
   return announced - read > LOW_FINISH_TOLERANCE_PTS ? { read: round1(read), announced: round1(announced) } : null;
+}
+
+/** v1.213.2 — the close of a night the evening notice said the window ends short of (announcedWindowBound): the reading and the level
+ *  it named, for a night with no close account of its own to set them side by side. null: not such a night, or it cannot be said (no
+ *  level on the record, no reading, or one taken too long after the close). PURE. */
+export function windowBoundClose(cost: NightChargeCostClose | null | undefined): { read: number; announced: number } | null {
+  if (cost == null || cost.readLate === true || cost.announcedWindowBound !== true) return null;
+  const { poolPct: read, announcedLevelPct: announced } = cost;
+  if (read == null || announced == null || !Number.isFinite(read) || !Number.isFinite(announced)) return null;
+  return { read: round1(read), announced: round1(announced) };
 }
 
 /** ★★★ v1.213.0 — what the web card says went wrong on a night whose record carries an outage line, or null. Its push keeps its own close
@@ -1187,6 +1197,11 @@ export function nightChargeMorningAccount(o: NightMorningInput): { message: Noti
   if (low != null) {
     flagged = { lead: 'fell short of the level announced', title: `fell short (${low.read}% at the close, ~${low.announced}% announced)` };
     if (!closeSaid) night += `The pool read ${low.read}% at the close, against the ~${low.announced}% the evening notice named. `;
+  } else if (!closeSaid && nightLine == null && ownLine == null) {
+    // v1.213.2 — a window-bound night with no close account of its own (a reserve-only night; a start the evening notice did not
+    // expect) states its reading beside what the notice said, in the account's words.
+    const wb = windowBoundClose(o.cost);
+    if (wb != null) night += `The pool read ${wb.read}% at the close; the evening notice said the window would close before ~${wb.announced}%. `;
   }
   if (flagged != null) {
     return { closeFlag: flagged.title, message: {

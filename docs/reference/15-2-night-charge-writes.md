@@ -125,7 +125,7 @@ When `NIGHT_CHARGE_MODE` is `supervised` (or `auto`), each charge night runs one
    (`forceChargeOnRetries`); and `leftOutSlots` (the record's `forceChargeLeftOutSlots`: the
    connected slots the ON was not sent to because the pool alarm named their Core out of the
    backup pool, null with none; optional in `NightChargeCostClose`); `announcedWindowBound`
-   (v1.213.2, stamped at the arm from `chargeEndsShortOfLevel`: the notice said "toward").
+   (v1.213.2: the spoken notice said "toward", `chargeEndsShortOfLevel`; part 4).
    A start was announced when the announced level equals the outcome's stop, both at one
    decimal.
    - **What ended the force-charge.** It ended at its stop when the OFF reason is `target`, with
@@ -186,7 +186,8 @@ When `NIGHT_CHARGE_MODE` is `supervised` (or `auto`), each charge night runs one
      named". With `readLate`: "; the pool reads 61% now, past the window close; the evening notice
      named ~56.7%". With no reading: "; the pool was not read at the close (no fresh panel
      reading); the evening notice named ~56.7%". With no announced level on the record the
-     "against" or "named" part is dropped. The clause states two figures and no verdict (a low
+     "against" or "named" part is dropped; with `announcedWindowBound`, "; the evening notice said the
+     window would close before ~56.7%" stands in for it. The clause states two figures and no verdict (a low
      finish is the lead's and the title's, below): the reading is a whole percent, taken when the
      summary goes, beside a one-decimal level.
    - **The lead and the title.** A flagged night takes a lead other than "completed" and a title

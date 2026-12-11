@@ -59,10 +59,10 @@ export interface ChargeLegFields {
   announcedLevelPct: number | null;
   /** The expected draw the evening announcement named, kWh. */
   announcedExpectedKwh: number | null;
-  /** v1.213.2 — the evening announcement said the window closes before the level it named ("toward", "which ends before it
-   *  gets there": nightChargeAdvisor.chargeEndsShortOfLevel, the rule both the push and the spoken notice word it by). The
-   *  morning summary then states the close without calling it a low finish (notify.ts lowFinish). null on a record armed
-   *  before it, which is judged as before. */
+  /** v1.213.2 — the evening announcement said the window closes before the level it named: the spoken notice's "toward" ("which
+   *  ends before it gets there", nightChargeAdvisor.chargeEndsShortOfLevel). The push words its own "toward" by chargeIsWindowBound,
+   *  which agrees on every night with no line walk, the only nights this is read. The morning summary then states the close without
+   *  calling it a low finish (notify.ts lowFinish). null on a record armed before it, which is judged as before. */
   announcedWindowBound: boolean | null;
   /** When the morning refresh re-planned this leg (stamped before any push). */
   refreshedAtMs: number | null;
