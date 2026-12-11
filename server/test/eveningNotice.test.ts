@@ -5,8 +5,10 @@ import ts from 'typescript';
 import {
   eveningNoticeFor, spokenNoticeDue, spokenNoticeConfirmed, owedPushStands, owedCardStands, eveningUndeliveredMessage, SPOKEN_NOTICE_RETRY_GAP_MS,
   nextSpokenNoticeAtMs, eveningNowHoldsMessage, spokenNoticeArms, SPOKEN_ATTEMPT_SLACK_MS, type EveningNotice,
+  armBeingAnnounced, eveningArmCancelled, eveningCancelledMessage, spokenReplayStale,
 } from '../src/eveningNotice.js';
 import { eveningNotArmedReason, ARM_UNDELIVERED_REASON, emptyActuationState, APPLY_LEAD_MS } from '../src/nightChargeActuator.js';
+import { asChargeLeg, cancelLeg, parseCancelLeg, priorArmSuperseded, withLiveTrailing, type ChargeCycleState } from '../src/chargeCycle.js';
 import { farWindowWords } from '../src/chargeText.js';
 import { fmtMinuteOfDay } from '../src/nightSchedule.js';
 
@@ -28,6 +30,8 @@ import { fmtMinuteOfDay } from '../src/nightSchedule.js';
  *       the monitor's own replays; the line warning.
  *  E8 — second review: an evening on a 24:00 cutoff is closed at the next day's first tick; a deferred minute withdraws the card's
  *       promises; the push goes before the card that says "armed".
+ *  E9 — v1.213.1: a cancel that lands while the evening is announcing its charge is kept, whatever the announcement comes to.
+ *  E10 — v1.213.1: when the speakers' own replay of the notice is stale, and what the job tells them.
  */
 
 const INDEX = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
@@ -51,6 +55,14 @@ const fnBody = (head: string): string => { const f = between(head, '\n}\n'); ret
 const OWED = fnBody('async function retryOwedEveningPush(');
 const OWEDCARD = (): string => fnBody('async function retryOwedEveningCard(');
 const CLOSE = fnBody('async function closeUndeliveredEvening(');
+const CANCELLED = (): string => fnBody('async function closeCancelledEvening(');
+const ROUTE = (): string => { const r = between("app.post('/api/night-charge/cancel'", '\n});\n'); return r.slice(r.indexOf('=> {\n') + 5, -4); };
+/** As runIn, for text that awaits nothing: a cancel is one synchronous step of the server. */
+const runSync = (body: string, env: object): unknown => {
+  const js = ts.transpileModule(`function __run() {\n${body}\n}`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+  // eslint-disable-next-line no-new-func
+  return (new Function('env', `with (env) {\n${js}\nreturn __run(); }`) as (e: object) => unknown)(env);
+};
 
 const DAY = '2026-12-08';
 const MIN = 60_000;
@@ -67,7 +79,10 @@ function evening(o: { channel?: 'ha' | 'none'; prior?: object; farWindow?: boole
     stamps: [] as unknown[], push: null as Error | null, drawer: null as Error | null, speak: { ok: true, verified: true } as Spoke, speakMs: 0,
     /** The card alone fails once the push has gone (sendPushThenCard returns it, as notify.ts does). */
     cardAfterPush: null as Error | null,
-    opts: [] as unknown[],
+    opts: [] as unknown[], stale: [] as Array<(() => string | null) | undefined>,
+    /** Run while the push, the card or the spoken notice is awaited (a cancel pressed then). */
+    codes: [] as number[], cancelStamps: [] as Array<Record<string, any>>,
+    duringPush: null as (() => void) | null, duringSpeech: null as (() => void) | null, duringCard: null as (() => void) | null,
   };
   let clock = T2130;
   class Clock extends Date { static now(): number { return clock; } }
@@ -77,7 +92,7 @@ function evening(o: { channel?: 'ha' | 'none'; prior?: object; farWindow?: boole
   const env: Record<string, any> = {
     Date: Clock, today: DAY, cutoffMin: CUTOFF, shape: 'charge', armRefused: null, NIGHT_CHARGE_MODE: 'auto', RESERVE_WRITE_MAX_PCT: 50, APPLY_LEAD_MS,
     plan: { window: { startMs: ws, endMs: we }, generatedAt: T2130, reserveFloorPct: 16, cushionShortfall: false },
-    fresh: null, armedCandidate: candidate, armedCycle: { active: candidate }, supersededPending: [],
+    fresh: null, armedCandidate: candidate, armedCycle: { active: candidate, pendingLegs: [], trailing: null }, supersededPending: [],
     supervisedCtx: { cancelDeadlineText: '11 PM', cancelDeadlineTextEs: 'las 11', targetPct: 50 },
     nightActuationMem: { ...emptyActuationState(), ...(o.prior ?? {}) }, eveningNotice: null as EveningNotice | null,
     app: { log: { info: log('info'), warn: log('warn'), error: log('error'), debug: log('debug') } },
@@ -90,9 +105,10 @@ function evening(o: { channel?: 'ha' | 'none'; prior?: object; farWindow?: boole
       if (rec.push) throw rec.push;
       rec.pushes.push(m.title);
     },
-    sendDrawerCard: async (_cfg: unknown, m: Msg) => { if (rec.drawer) throw rec.drawer; rec.drawers.push(m); },
+    sendDrawerCard: async (_cfg: unknown, m: Msg) => { rec.duringCard?.(); if (rec.drawer) throw rec.drawer; rec.drawers.push(m); },
     // notify.sendPushThenCard: the push, then the card; Home Assistant down fails both.
     sendPushThenCard: async (cfg: { channel: string }, m: Msg) => {
+      rec.duringPush?.();
       if (cfg.channel === 'none') return { cardError: null };
       if (rec.drawer) throw rec.drawer;
       if (rec.push) throw rec.push;
@@ -102,8 +118,9 @@ function evening(o: { channel?: 'ha' | 'none'; prior?: object; farWindow?: boole
       return { cardError: null };
     },
     broadcast: {
-      announce: async (_p: unknown, _m: unknown, _e: unknown, opts: unknown) => {
-        rec.spoken++; rec.opts.push(opts); clock += rec.speakMs; if (rec.speak instanceof Error) throw rec.speak; return rec.speak;
+      announce: async (_p: unknown, _m: unknown, _e: unknown, opts: { replayStale?: () => string | null }) => {
+        const { replayStale, ...rest } = opts;
+        rec.spoken++; rec.opts.push(rest); rec.stale.push(replayStale); clock += rec.speakMs; rec.duringSpeech?.(); if (rec.speak instanceof Error) throw rec.speak; return rec.speak;
       },
       config: () => ({ enabled: o.speakers ?? true, quietHours: o.quiet ?? null }),
     },
@@ -112,6 +129,8 @@ function evening(o: { channel?: 'ha' | 'none'; prior?: object; farWindow?: boole
     fmtSiteClock: (ms: number) => fmtMinuteOfDay(env.siteMinuteOfDay(ms)),
     nightChargeSpokenNotice: () => ({ en: 'x', es: 'y' }), chargeLevelPct: () => 76.3, statedBuyKwh: () => 20, chargeEndsShortOfLevel: () => false,
     persistCycle: (c: { active: object }) => { rec.armed.push(c); env.nightActuationMem = { ...c.active }; },
+    armAnnouncing: null, eveningArmCancelled, eveningCancelledMessage, spokenReplayStale,
+    closeCancelledEvening: (d: string) => env.runText(CANCELLED(), { today: d }),
     withLiveTrailing: (c: unknown) => c, stampLegOutcome: () => {}, buyFiguresLogText: () => 'figures', forceChargeArmNote: () => '', forceChargeOn: () => true, pvLatchOf: () => null,
     priorArmSuperseded: (p: { superseded?: boolean }) => p.superseded === true,
     recorder: { recordNightOutcome: (...a: unknown[]) => { rec.stamps.push([...a, rec.armed.length]); } }, legLedgerFields: (_r: unknown, f: unknown) => f, legRoleOf: () => 'cost',
@@ -119,9 +138,26 @@ function evening(o: { channel?: 'ha' | 'none'; prior?: object; farWindow?: boole
     siteMinuteOfDay: (ms: number) => 21 * 60 + 30 + Math.floor((ms - T2130) / MIN), nightScheduleNow: () => ({ eveningCutoffMin: CUTOFF }),
     eveningNoticeFor, spokenNoticeDue, spokenNoticeConfirmed, owedPushStands, owedCardStands, eveningUndeliveredMessage, eveningNotArmedReason, farWindowWords, fmtMinuteOfDay,
     nextSpokenNoticeAtMs, spokenNoticeArms,
+    /** A function's own text, its parameters set on env for the call (see `past`). */
+    runText: async (body: string, params: Record<string, unknown>) => {
+      const keep = Object.fromEntries(Object.keys(params).map((k) => [k, env[k]]));
+      Object.assign(env, params);
+      try { await runIn(body, env); } finally { Object.assign(env, keep); }
+    },
   };
   return {
-    rec, env, at: (min: number) => { clock = T2130 + min * MIN; },
+    rec, env,
+    /** POST /api/night-charge/cancel: the route's own text, over the cycle on record. What it answered. */
+    cancel: (body: unknown = undefined): Record<string, any> => {
+      const route = runSync(ROUTE(), Object.assign(Object.create(null), {
+        armAnnouncing: env.armAnnouncing, siteYmd: () => env.siteDay ?? env.today, Date: Clock, readNightChargeLatch: env.readNightChargeLatch,
+        nightActuationMem: env.nightActuationMem, nightCycleView: () => ({ active: env.nightActuationMem, pendingLegs: [], trailing: null }),
+        armBeingAnnounced, cancelLeg, parseCancelLeg, priorArmSuperseded, withLiveTrailing, req: { body }, reply: { code: (n: number) => { rec.codes.push(n); } },
+        persistCycle: env.persistCycle, stampLegOutcome: (l: object, f: object) => { rec.cancelStamps.push({ ...l, ...f }); }, writeWindowEndMs: () => null,
+        app: env.app, cycleLegsStatus: () => [],
+      }));
+      return route as Record<string, any>;
+    }, at: (min: number) => { clock = T2130 + min * MIN; },
     attempt: async (): Promise<string | null> => { try { await runIn(ANNOUNCE, env); return null; } catch (e) { return (e as Error).message; } },
     owed: () => { env.nowMs = clock; return runIn(OWED, env); },
     owedCard: () => runIn(OWEDCARD(), env),
@@ -613,4 +649,199 @@ test('★★★ E9 owedCardStands: this evening\'s own arm, not cancelled; no cu
   assert.equal(s({ armed: { day: DAY, cancelled: true } }), false);
   assert.equal(s({ armed: { day: '2026-12-07', cancelled: false } }), false);
   assert.equal(s({ armed: { day: null, cancelled: false } }), false);
+});
+
+/* ══ E9 — a cancel while the charge is being announced ════════════════════════ */
+
+/** Saturday's arm for the window Sunday's plan shares: what the evening finds on record. */
+const SATURDAY = { ...emptyActuationState(), day: '2026-12-07', targetPct: 44, windowStartMs: W0, windowEndMs: W1, leg: 'cost', windowKind: 'overnight' };
+const CANCEL_TITLE = "Night-charge: tonight's charge is cancelled";
+/** What holds once a cancel that landed mid-announcement is done with: no write stands, the evening is closed, and nothing says otherwise. */
+const keptCancelled = (e: ReturnType<typeof evening>, label: string): void => {
+  assert.equal(e.env.nightActuationMem.cancelled, true, `${label}: the cancel stands`);
+  assert.equal(e.env.nightActuationMem.day, DAY, `${label}: on tonight's charge`);
+  assert.ok(e.rec.armed.every((c) => (c as ChargeCycleState).active.cancelled), `${label}: no write was ever put on record`);
+  assert.deepEqual(e.rec.latches.map((l) => [l.lastNotifyDay, l.armRefused ?? null]), [[DAY, null]], `${label}: the evening is closed`);
+  assert.equal(e.env.armAnnouncing, null, label);
+  assert.equal(e.env.eveningNotice.pushOwed, null, label);
+  assert.equal(e.env.eveningNotice.cardOwed, null, label);
+  assert.equal(e.env.eveningNotice.undelivered, null, label);
+  assert.equal(card(e), CANCEL_TITLE, label);
+  assert.ok(!e.rec.logs.some((l) => l.includes('supervised write ARMED')), `${label}: never logged as armed`);
+};
+
+test('★★★ E9 THE DEFECT: a cancel pressed while the spoken notice plays is kept, whatever the two channels came to', async () => {
+  for (const push of [null, FAILED]) {
+    for (const speak of [{ ok: true, verified: true }, { ok: true, verified: false }, { ok: false, error: 'x' }, new Error('x')] as Spoke[]) {
+      for (const prior of [SATURDAY, emptyActuationState(), { ...SATURDAY, appliedAtMs: 1, revertedAtMs: 2 }]) {
+        const e = evening({ prior });
+        e.rec.push = push; e.rec.speak = speak;
+        e.rec.duringSpeech = () => { const r = e.cancel(); assert.equal(r.ok, true, JSON.stringify(r)); };
+        const label = JSON.stringify([push != null, speak, prior.day]);
+        assert.equal(await e.attempt(), null, label);
+        assert.equal(e.rec.spoken, 1, label);
+        keptCancelled(e, label);
+      }
+    }
+  }
+});
+
+test('★★★ E9 a cancel pressed while the push is sent: nothing is spoken of a charge that will not run', async () => {
+  for (const push of [null, FAILED]) {
+    const e = evening({ prior: SATURDAY });
+    e.rec.push = push;
+    e.rec.duringPush = () => { assert.equal(e.cancel().ok, true); };
+    assert.equal(await e.attempt(), null);
+    assert.equal(e.rec.spoken, 0);
+    keptCancelled(e, String(push));
+  }
+});
+
+test('★★★ E9 a cancel pressed while the "not armed yet" card goes up is kept too', async () => {
+  const e = evening({ prior: SATURDAY });
+  e.rec.push = FAILED;
+  e.rec.duringCard = () => { e.rec.duringCard = null; assert.equal(e.cancel().ok, true); };
+  assert.equal(await e.attempt(), null);
+  assert.equal(e.rec.spoken, 0);
+  keptCancelled(e, 'card');
+});
+
+test('★★★ E9 between two attempts of an evening neither channel announced: cancelled for good, with nothing pushed or spoken again', async () => {
+  const e = evening({ prior: SATURDAY });
+  e.rec.push = FAILED; e.rec.speak = { ok: false, error: 'x' };
+  assert.match((await e.attempt())!, /nothing armed/);
+  assert.equal(e.rec.latches.length, 0);
+  e.at(0.5);
+  const r = e.cancel();
+  assert.equal(r.ok, true);
+  assert.equal(r.actuation.day, DAY, "the answer is about tonight's charge, not the earlier evening's it replaces");
+  // The next minute's attempt, its push now good: it must not arm over the cancel.
+  e.at(1); e.rec.push = null; e.rec.speak = { ok: true, verified: true };
+  const { pushes, spoken } = { pushes: e.rec.pushes.length, spoken: e.rec.spoken };
+  assert.equal(await e.attempt(), null);
+  assert.deepEqual([e.rec.pushes.length, e.rec.spoken], [pushes, spoken]);
+  keptCancelled(e, 'next minute');
+});
+
+test("★★★ E9 a cancel of an earlier evening's charge, before tonight's is announced, does not cancel tonight's", async () => {
+  for (const prior of [{ ...SATURDAY, cancelled: true }, { ...emptyActuationState(), day: '2026-12-07', cancelled: true }]) {
+    const e = evening({ prior });
+    assert.equal(await e.attempt(), null);
+    assert.equal(e.env.nightActuationMem.cancelled, false);
+    assert.equal(e.env.nightActuationMem.day, DAY);
+    assert.ok(e.rec.logs.some((l) => l.includes('supervised write ARMED')));
+    assert.equal(card(e), 'ARMED');
+    assert.equal(e.env.armAnnouncing, null, 'no longer being announced');
+    // And after it is armed, the cancel is the record's, as it always was.
+    assert.equal(e.cancel().ok, true);
+    assert.equal(e.env.nightActuationMem.cancelled, true);
+  }
+});
+
+test('★★★ E9 the cancel route: mid-announcement it answers for tonight, and says what became of the charge it replaced', async () => {
+  // A weeknight: last night's record, restored, which alone would answer 409 "already completed".
+  const last = { ...SATURDAY, appliedAtMs: 1, revertedAtMs: 2 };
+  const e = evening({ prior: last });
+  e.rec.duringSpeech = () => {
+    const r = e.cancel();
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.actuation.day, DAY);
+    assert.equal(r.actuation.cancelled, true);
+    assert.equal(e.cancel().ok, true, 'pressed twice');
+  };
+  await e.attempt();
+  assert.deepEqual(e.rec.codes, []);
+  assert.deepEqual(e.rec.cancelStamps, [], 'last night ran: nothing to say of it');
+  assert.ok(e.rec.logs.some((l) => l.includes('owner CANCELLED') && l.includes('while it was being announced')));
+  // Saturday's charge, never written, is marked as the person's cancel (once).
+  const s = evening({ prior: SATURDAY });
+  s.rec.duringSpeech = () => { s.cancel(); s.cancel(); };
+  await s.attempt();
+  assert.deepEqual(s.rec.cancelStamps.map((x) => [x.day, x.arm_disposition]), [['2026-12-07', `cancelled by a person, as the ${DAY} plan for the same window was announced`]]);
+  // A leg the cycle has none of is still refused, and changes nothing.
+  const b = evening({ prior: SATURDAY });
+  b.rec.duringSpeech = () => { assert.equal(b.cancel({ leg: 'backup' }).error, 'no outage backup is armed'); };
+  await b.attempt();
+  assert.deepEqual(b.rec.codes, [409]);
+  assert.equal(b.env.nightActuationMem.cancelled, false);
+  assert.ok(b.rec.logs.some((l) => l.includes('supervised write ARMED')));
+});
+
+test('★★★ E9 outside an announcement the route answers for the record in place, as it always has', () => {
+  const pending: ChargeCycleState = { active: asChargeLeg({ ...SATURDAY, day: DAY } as never), pendingLegs: [], trailing: null };
+  const restored = { ...SATURDAY, appliedAtMs: 1, revertedAtMs: 2 };
+  // Nothing being announced; the evening closed; another day's, never closed.
+  for (const [armAnnouncing, latch, siteDay] of [[null, {}, DAY], [{ day: DAY, cycle: pending }, { lastNotifyDay: DAY }, DAY], [{ day: DAY, cycle: pending }, {}, '2026-12-09']] as const) {
+    const e = evening({ prior: restored });
+    Object.assign(e.env, { armAnnouncing, latch, siteDay });
+    assert.equal(e.cancel().error, 'tonight’s write already completed and reverted');
+    assert.deepEqual(e.rec.codes, [409]);
+    assert.equal(e.rec.armed.length, 0);
+  }
+  assert.equal(armBeingAnnounced(null, { today: DAY, latchedDay: null }), null);
+  assert.equal(armBeingAnnounced({ day: DAY, cycle: pending }, { today: DAY, latchedDay: '2026-12-07' }), pending);
+});
+
+test('★★★ E9 an evening that announces nothing to arm hands the cancel nothing', async () => {
+  const e = evening({ prior: SATURDAY });
+  Object.assign(e.env, { armedCandidate: null, armedCycle: null, supervisedCtx: null, armAnnouncing: { day: DAY, cycle: { active: SATURDAY, pendingLegs: [], trailing: null } } });
+  assert.equal(await e.attempt(), null);
+  assert.equal(e.env.armAnnouncing, null);
+});
+
+test('★★ E9 the words of the cancelled card, and one that cannot be posted', async () => {
+  assert.deepEqual(eveningCancelledMessage({ farWhen: null }), { severity: 'info', dedupId: 'night_charge_plan', title: CANCEL_TITLE,
+    body: 'The charge was cancelled on the Power panel, so nothing is armed and the reserve is unchanged.' });
+  assert.equal(eveningCancelledMessage({ farWhen: 'Monday 12am–5am' }).title, 'Night-charge: the Monday 12am–5am charge is cancelled');
+  const e = evening({ prior: SATURDAY, farWindow: true });
+  e.rec.duringSpeech = () => { e.cancel(); };
+  await e.attempt();
+  assert.match(card(e), /^Night-charge: the .+ charge is cancelled$/);
+  const f = evening({ prior: SATURDAY });
+  f.rec.duringSpeech = () => { f.cancel(); f.rec.drawer = new Error('HTTP 502'); };
+  assert.equal(await f.attempt(), null, 'the evening closes all the same');
+  assert.equal(f.rec.latches.length, 1);
+  assert.equal(f.env.nightActuationMem.cancelled, true);
+});
+
+test('★★★ E9 a cancelled evening is closed at the next minute, ahead of the recompute and the cutoff', () => {
+  assert.equal(eveningArmCancelled({ day: DAY, cancelled: true }, DAY), true);
+  assert.equal(eveningArmCancelled({ day: DAY, cancelled: false }, DAY), false);
+  assert.equal(eveningArmCancelled({ day: '2026-12-07', cancelled: true }, DAY), false, "an earlier evening's");
+  assert.equal(eveningArmCancelled({ day: null, cancelled: true }, DAY), false);
+  const job = INDEX.slice(INDEX.indexOf('async function runNightChargeEveningJobInner('));
+  const at = (t: string): number => { const i = job.indexOf(t); assert.ok(i > 0, t); return i; };
+  const check = at('  if (eveningArmCancelled(nightActuationMem, today)) {\n    await closeCancelledEvening(today);\n    return;\n  }\n');
+  assert.ok(check > at('if (latch.lastNotifyDay === today) {') && check < at('  const nowMin = siteMinuteOfDay(nowMs);') && check < at('if (nowMin >= cutoffMin) {'));
+});
+
+/* ══ E10 — the speakers' own replay of the notice ═════════════════════════════ */
+
+test('★★★ E10 a replay is stale once its charge is cancelled, replaced, or past the time to cancel; never before', () => {
+  const by = W0;
+  const stale = (o: Partial<Parameters<typeof spokenReplayStale>[0]> = {}) => spokenReplayStale({ day: DAY, cancelByMs: by, nowMs: T2130, armed: { day: DAY, cancelled: false }, ...o });
+  assert.equal(stale(), null);
+  assert.equal(stale({ armed: { day: DAY, cancelled: true } }), 'the charge it announced has been cancelled');
+  assert.equal(stale({ armed: { day: '2026-12-07', cancelled: false } }), 'the charge it announced is not the one on record');
+  assert.equal(stale({ armed: { day: null, cancelled: false } }), 'the charge it announced is not the one on record');
+  // It can take SPOKEN_ATTEMPT_SLACK_MS to be heard, so it goes only where it ends before the time it names.
+  assert.equal(stale({ nowMs: by - SPOKEN_ATTEMPT_SLACK_MS }), null);
+  assert.equal(stale({ nowMs: by - SPOKEN_ATTEMPT_SLACK_MS + 1 }), 'it could end after the time it gives to cancel by');
+});
+
+test('★★★ E10 the job hands the speakers that test, read when the replay would run', async () => {
+  const e = evening();
+  await e.attempt();
+  const stale = e.rec.stale[0]!;
+  assert.equal(stale(), null, 'armed as announced');
+  e.at(88.5); assert.equal(stale(), null);
+  e.at(89); assert.equal(stale(), 'it could end after the time it gives to cancel by');
+  e.at(1); e.env.nightActuationMem.cancelled = true;
+  assert.equal(stale(), 'the charge it announced has been cancelled');
+  // Cancelled while the first attempt played: the replay that attempt armed is stale as well.
+  const c = evening({ prior: SATURDAY });
+  c.rec.speak = { ok: false, error: 'x' };
+  c.rec.duringSpeech = () => { c.cancel(); };
+  await c.attempt();
+  assert.equal(c.rec.stale[0]!(), 'the charge it announced has been cancelled');
 });

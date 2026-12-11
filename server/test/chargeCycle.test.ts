@@ -873,8 +873,8 @@ test('★★★ SOURCE PIN: the cancel route takes { leg }, the status route ser
   const route = idx.slice(idx.indexOf("app.post('/api/night-charge/cancel'"), idx.indexOf('// v1.184.0 — the operator\'s "the grid is back"'));
   assert.ok(route.includes('const want = parseCancelLeg(req.body);'));
   assert.ok(route.includes('if (want === undefined) {\n    reply.code(400);'));
-  assert.ok(route.includes('const r = cancelLeg(nightCycleView(), want);'));
-  assert.ok(route.includes('persistCycle(r.cycle);'));
+  assert.ok(route.includes('const r = cancelLeg(announcing ?? nightCycleView(), want);'));
+  assert.ok(route.includes('persistCycle(announcing != null ? withLiveTrailing(r.cycle, nightActuationMem) : r.cycle);'));
   const status = idx.slice(idx.indexOf("app.get('/api/night-charge/status'"), idx.indexOf("app.post('/api/night-charge/cancel'"));
   assert.ok(status.includes('legs: cycleLegsStatus(nightCycleView(), Date.now()),'));
   const drift = idx.slice(idx.indexOf('function driftActuatorContext('), idx.indexOf('function forceChargeDriftActive('));

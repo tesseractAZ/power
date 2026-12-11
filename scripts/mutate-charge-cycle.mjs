@@ -427,8 +427,8 @@ const MUTANTS = [
   {
     id: 'C-iv. ★★★ the route ignores the leg named',
     file: IDX,
-    find: '  const r = cancelLeg(nightCycleView(), want);',
-    to: '  const r = cancelLeg(nightCycleView(), null); /* MUTANT */',
+    find: '  const r = cancelLeg(announcing ?? nightCycleView(), want);',
+    to: '  const r = cancelLeg(announcing ?? nightCycleView(), null); /* MUTANT */',
     why: '"Also cancel tonight\'s outage backup" cancels the daytime charge.',
   },
   {

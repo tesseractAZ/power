@@ -373,7 +373,8 @@ import { nightScheduleOf, nightScheduleLogLine, nightScheduleRepairIssues, fmtMi
 // v1.213.0 — the evening announcement when the phone push fails.
 import {
   eveningNoticeFor, spokenNoticeDue, spokenNoticeConfirmed, spokenNoticeArms, owedPushStands, owedCardStands, eveningUndeliveredMessage, nextSpokenNoticeAtMs,
-  eveningNowHoldsMessage, type EveningNotice, type UndeliveredWrite,
+  eveningNowHoldsMessage, armBeingAnnounced, eveningArmCancelled, eveningCancelledMessage, spokenReplayStale,
+  type ArmAnnouncing, type EveningNotice, type UndeliveredWrite,
 } from './eveningNotice.js';
 import { ARM_UNDELIVERED_REASON } from './nightChargeActuator.js';
 import { tariffModelFromEnv, legacyTariffFromEnv, resolveTariffFromEnv, rateOptionsHint, tariffRepairIssues, rateAt, localParts, seasonAt, cheapPeriodIdOf, APS_PERIOD } from './tariff.js';
@@ -5492,6 +5493,8 @@ let nightEveningJobInFlight = false; // v1.39.0: re-entrancy guard — a run slo
 // each send the evening notification.
 // ★★★ v1.213.0 — this evening's announcement, when its push failed (eveningNotice.ts). In memory: a restart starts the attempts over.
 let eveningNotice: EveningNotice | null = null;
+// ★★★ v1.213.1 — tonight's arm from its first announcement to the evening's latch: what a cancel pressed then is for (eveningNotice.ts).
+let armAnnouncing: ArmAnnouncing<ChargeCycleState> | null = null;
 async function runNightChargeEveningJob(): Promise<void> {
   if (nightEveningJobInFlight) return;
   nightEveningJobInFlight = true;
@@ -5638,6 +5641,23 @@ async function closeUndeliveredEvening(today: string, cutoffMin: number): Promis
   }
 }
 
+/** ★★★ v1.213.1 — the evening, once the charge it was announcing is cancelled (eveningNotice.ts): the cancel route has put tonight's arm on
+ *  record as cancelled, so nothing is armed, pushed or spoken again. The card left standing says it is armed, or is still being announced;
+ *  it says cancelled instead. The latch first: the minute tick must not announce it again. */
+async function closeCancelledEvening(today: string): Promise<void> {
+  armAnnouncing = null;
+  eveningNotice = { ...eveningNoticeFor(eveningNotice, today), undelivered: null };
+  writeNightChargeLatch({ lastNotifyDay: today });
+  app.log.info(`night-charge: tonight's charge (${today}) was cancelled while it was being announced; nothing is armed, and it is not announced again.`);
+  const { windowStartMs, windowEndMs } = nightActuationMem;
+  const farWhen = windowStartMs != null && windowEndMs != null ? farWindowWords({ startMs: windowStartMs, endMs: windowEndMs }, Date.now())?.when ?? null : null;
+  try {
+    await sendDrawerCard(loadNotifyConfig(), eveningCancelledMessage({ farWhen }));
+  } catch (e: any) {
+    app.log.warn(`night-charge: the cancelled card could not be posted (${e?.message ?? e})`);
+  }
+}
+
 /** ★★ v1.213.0 (review) — an undelivered evening the cutoff branch never closed: on a 24:00 cutoff (a cheap window opening at or after
  *  midnight, nightScheduleOf) siteMinuteOfDay (0–1439) never reaches it. Closed at the first tick of the next site day, as the cutoff
  *  would have: the web card's reason and the last message. */
@@ -5671,6 +5691,11 @@ async function runNightChargeEveningJobInner(): Promise<void> {
   if (latch.lastNotifyDay === today) { // already fired today (survives restart)
     await retryOwedEveningPush(today, nowMs);
     await retryOwedEveningCard(today); // v1.213.0 (review 3)
+    return;
+  }
+  // ★★★ v1.213.1 — cancelled between two attempts to announce it, or during one that ended with nothing armed.
+  if (eveningArmCancelled(nightActuationMem, today)) {
+    await closeCancelledEvening(today);
     return;
   }
 
@@ -5883,6 +5908,13 @@ async function runNightChargeEveningJobInner(): Promise<void> {
     }
     const cfg = loadNotifyConfig();
     const msg = buildNightChargeMessage(plan, shape, supervisedCtx, armRefused, NIGHT_CHARGE_MODE);
+    // ★★★ v1.213.1 — a cancel pressed from here until this arm is on record is this arm's (armBeingAnnounced). One that came during the
+    // recompute above, of an arm an earlier minute announced, has already put it there cancelled.
+    if (eveningArmCancelled(nightActuationMem, today)) {
+      await closeCancelledEvening(today);
+      return;
+    }
+    armAnnouncing = armedCycle != null ? { day: today, cycle: armedCycle } : null;
     // ★★★ v1.213.0 — a push that fails no longer skips the spoken notice (eveningNotice.ts): with a write to arm, either channel
     // arms it. With none there is nothing else to say, and the job retries as it always has.
     const notice = eveningNotice = { ...eveningNoticeFor(eveningNotice, today), undelivered: null };
@@ -5939,6 +5971,11 @@ async function runNightChargeEveningJobInner(): Promise<void> {
     };
     // v1.213.0 — the push failed, so the card went up from an earlier minute, or not at all: before the speakers are tried, what is true.
     if (pushError != null && armedCandidate != null) await correctCard(speakNow);
+    // v1.213.1 — cancelled while the push was sent: nothing is spoken of a charge that will not run.
+    if (eveningArmCancelled(nightActuationMem, today)) {
+      await closeCancelledEvening(today);
+      return;
+    }
     // The audible channel (reaches the owner without any phone-push
     // dependency): announce the armed write once, at the same evening moment.
     let audibleDelivered = false;
@@ -5970,7 +6007,12 @@ async function runNightChargeEveningJobInner(): Promise<void> {
         // v1.122.0 — consent checkpoint: never dropped by the same-level storm gate.
         // v1.213.0 — where the speakers are the arming channel this job is their only retry (`selfRetried`): a replay of the
         // broadcast layer's own would never be counted, and could tell the house of a charge that never arms.
-        const a = await broadcast.announce('medium', spoken, spokenEs, { consentNotice: true, selfRetried: speakersAlone });
+        // v1.213.1 — and any replay the layer does make (beside a push that went) asks first whether the charge still stands.
+        const cancelByMs = armedCandidate!.windowStartMs! - APPLY_LEAD_MS;
+        const a = await broadcast.announce('medium', spoken, spokenEs, {
+          consentNotice: true, selfRetried: speakersAlone,
+          replayStale: () => spokenReplayStale({ day: today, cancelByMs, nowMs: Date.now(), armed: nightActuationMem }),
+        });
         // v1.213.0 — standing in for a failed push, only a notice the speakers CONFIRMED; with NOTIFY_CHANNEL 'none', one that went
         // out, as through v1.212.1 (spokenNoticeArms).
         audibleDelivered = spokenNoticeArms(a, { onlyChannel: cfg.channel === 'none' });
@@ -5988,6 +6030,11 @@ async function runNightChargeEveningJobInner(): Promise<void> {
         app.log.warn(`night-charge: supervised announce failed (${e?.message ?? e})`);
       }
       eveningNotice = { ...notice, spokenAtMs: Date.now(), spokenUnconfirmed: spokenOut };
+    }
+    // ★★★ v1.213.1 — cancelled while the notice played: the cancel stands, and tonight's arm does not go on record over it.
+    if (eveningArmCancelled(nightActuationMem, today)) {
+      await closeCancelledEvening(today);
+      return;
     }
     if (armedCandidate) {
       if (haNotifyDelivered || audibleDelivered) {
@@ -6021,6 +6068,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
         // v1.189.0 — the whole cycle, only now it is delivered (the trailing leg, if any, with it, as
         // the ticks during the announcement left it: chargeCycle.withLiveTrailing).
         persistCycle(withLiveTrailing(armedCycle!, nightActuationMem));
+        armAnnouncing = null; // v1.213.1 — on record: a cancel from here is the record's
         for (const { leg, sharedWindow } of supersededPending) {
           app.log.info(`night-charge: prior ${leg.leg} leg for ${leg.day} (target ${leg.targetPct}%) superseded by tonight's plan${sharedWindow ? ' — the same window' : ''}.`);
           stampLegOutcome(leg, { arm_disposition: `superseded by the ${today} plan` });
@@ -7321,6 +7369,7 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     const results: string[] = [];
     let rejected = 0;
     for (const slot of action.slots) {
+      if (nightActuationMem.cancelled) { results.push(`ch${slot} not sent (cancelled)`); continue; } // v1.213.1 — between two slots
       const r = await setChannelForceCharge({ sn: shp2.sn, slot, on: true, source: { ua: 'night-force-charge' } });
       if (r.outcome !== 'success') rejected++;
       results.push(`ch${slot} ${r.outcome === 'success' ? 'ok' : `${r.code}`}`);
@@ -7395,6 +7444,7 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     const results: string[] = [];
     let limited = 0;
     for (const slot of action.slots) {
+      if (nightActuationMem.cancelled) { results.push(`ch${slot} not sent (cancelled)`); continue; } // v1.213.1 — between two slots
       const r = await setChannelForceCharge({ sn: shp2.sn, slot, on: true, source: { ua: 'night-force-charge-retry' } });
       if (r.rateLimited === true) limited++;
       results.push(`ch${slot} ${r.outcome === 'success' ? 'ok' : `${r.code}`}`);
@@ -7455,6 +7505,7 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     const results: string[] = [];
     let limited = 0;
     for (const slot of action.slots) {
+      if (nightActuationMem.cancelled) { results.push(`ch${slot} not sent (cancelled)`); continue; } // v1.213.1 — between two slots
       const r = await setChannelForceCharge({ sn: shp2.sn, slot, on: true, source: { ua: 'night-force-charge-line-reon' } });
       if (r.rateLimited === true) limited++;
       results.push(`ch${slot} ${r.outcome === 'success' ? 'ok' : `${r.code}`}`);
@@ -8210,7 +8261,8 @@ async function runNightActuationTickInner(): Promise<void> {
   if (r.outcome === 'success') {
     // v1.189.0 (review) — a grid-loss abort is kept with the restore: the summary goes after the
     // ACK (restoreSummaryDue) and says what ended the night.
-    persistNightActuation({ ...state, revertedAtMs: nowMs, lastError: null, revertGridLossAbort: action.gridLossAbort === true });
+    // v1.213.1 — on the live record, as every other write after a wait: a cancel pressed while the panel answered is on it.
+    persistNightActuation({ ...nightActuationMem, revertedAtMs: nowMs, lastError: null, revertGridLossAbort: action.gridLossAbort === true });
     // v1.187.0 (review) — where the hold ended, for the delivered-energy span
     // (nightLedgerScoring.deliveredHoldSpan): the restore lands on the first tick after
     // the close, and the pack charges until it does.
@@ -8262,7 +8314,8 @@ async function runNightActuationTickInner(): Promise<void> {
     } else {
       app.log.warn(`night-charge: reserve revert attempt ${attempts} failed (${r.code}: ${r.message}); will retry.`);
     }
-    persistNightActuation({ ...state, revertAttempts: attempts, revertEscalated: escalated, lastError: r.message ?? r.code ?? 'revert failed' });
+    // v1.213.1 — on the live record: the copy read before the wait put a cancel pressed during it back to not cancelled.
+    persistNightActuation({ ...nightActuationMem, revertAttempts: attempts, revertEscalated: escalated, lastError: r.message ?? r.code ?? 'revert failed' });
   }
 }
 
@@ -8806,12 +8859,18 @@ app.post('/api/night-charge/cancel', { preHandler: requireWriteAuth }, async (re
     reply.code(400);
     return { ok: false, error: 'leg must be "cost" or "backup"' };
   }
-  const r = cancelLeg(nightCycleView(), want);
+  // ★★★ v1.213.1 — while the evening announces tonight's arm, the cancel is for that arm (eveningNotice.armBeingAnnounced), and puts it on
+  // record cancelled. Set on the record in place, an earlier evening's, it was lost when the job put tonight's on record.
+  const announcing = armBeingAnnounced(armAnnouncing, { today: siteYmd(Date.now()), latchedDay: readNightChargeLatch().lastNotifyDay });
+  const r = cancelLeg(announcing ?? nightCycleView(), want);
   if (!r.ok) {
     reply.code(409);
     return { ok: false, error: r.error };
   }
-  persistCycle(r.cycle);
+  if (announcing != null && r.leg.day != null && priorArmSuperseded(nightActuationMem, r.leg.day)) {
+    stampLegOutcome(nightActuationMem, { arm_disposition: `cancelled by a person, as the ${r.leg.day} plan for the same window was announced` });
+  }
+  persistCycle(announcing != null ? withLiveTrailing(r.cycle, nightActuationMem) : r.cycle);
   const s = r.leg;
   // v1.200.1 — a stood night a person cancels before any device write of its ride: the disposition goes, so a cancel is no strike. With an ON on
   // the record it stays, graded as a written night's cancel after the apply is; and a cancel past the close changes nothing of the night. A
@@ -8822,7 +8881,7 @@ app.post('/api/night-charge/cancel', { preHandler: requireWriteAuth }, async (re
   }
   const which = s.leg === 'cost' && s.windowKind === 'overnight' ? '' : ` ${s.leg === 'backup' ? 'outage-backup' : 'daytime'} leg${r.where === 'pending' ? ' (pending)' : ''}`;
   app.log.info(
-    `night-charge: owner CANCELLED tonight's supervised write${which} (${s.day})${s.appliedAtMs != null ? ' — the applied write reverts within a minute' : s.reserveStandingAtMs != null ? ' — the reserve stood at the target: nothing to restore, and a force-charge of ours on switches off within a minute' : ''}.`,
+    `night-charge: owner CANCELLED tonight's supervised write${which} (${s.day})${announcing != null ? ' — while it was being announced' : s.appliedAtMs != null ? ' — the applied write reverts within a minute' : s.reserveStandingAtMs != null ? ' — the reserve stood at the target: nothing to restore, and a force-charge of ours on switches off within a minute' : ''}.`,
   );
   return { ok: true, actuation: s, leg: s.leg, legs: cycleLegsStatus(nightCycleView(), Date.now()) };
 });

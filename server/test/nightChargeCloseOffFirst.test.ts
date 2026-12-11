@@ -121,7 +121,7 @@ const INDEX = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../
 test('★★ the morning summary after a revert is not awaited, and the restore time is stamped for the ledger', () => {
   const fn = INDEX.indexOf('async function runNightActuationTickInner(');
   assert.ok(fn > 0);
-  const i = INDEX.indexOf("persistNightActuation({ ...state, revertedAtMs: nowMs, lastError: null, revertGridLossAbort: action.gridLossAbort === true });", fn);
+  const i = INDEX.indexOf("persistNightActuation({ ...nightActuationMem, revertedAtMs: nowMs, lastError: null, revertGridLossAbort: action.gridLossAbort === true });", fn);
   assert.ok(i > fn);
   const branch = INDEX.slice(i, INDEX.indexOf('\n    return;\n  }', i));
   // v1.189.0 — to the leg's own columns (stampLegOutcome; a backup leg's go to backup_*).

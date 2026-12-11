@@ -19,6 +19,9 @@
  * With NOTIFY_CHANNEL 'none' the speakers are the channel the owner configured, and a notice that went out arms as it did through
  * v1.212.1 (spokenNoticeArms); one that did not go out leaves the evening unarmed at once, as it did.
  *
+ * v1.213.1 — a cancel pressed while the evening is announcing its charge is that charge's (armBeingAnnounced, eveningArmCancelled), and
+ * the speakers' own replay of the notice is dropped once the charge it announced will not run (spokenReplayStale).
+ *
  * In memory only: a restart starts the evening's attempts over. PURE.
  */
 import type { NotifyMessage } from './notify.js';
@@ -162,4 +165,56 @@ export function eveningUndeliveredMessage(o: {
               + `The phone notification is tried again every minute until ${o.cutoffText}`
               + `${o.spokenAgainText != null ? `, and the spoken notice again at about ${o.spokenAgainText}` : ''}.`,
   };
+}
+
+/**
+ * ★★★ v1.213.1 — A CANCEL WHILE THE CHARGE IS BEING ANNOUNCED.
+ *
+ * The evening job makes tonight's arm, announces it (a push and about a minute of speech), and only then puts it on record. Until then the
+ * record is an earlier evening's, and the push already says "cancel before 11 PM". A cancel pressed in that minute was set on that earlier
+ * record and answered "cancelled"; the job then put tonight's arm on record over it, and the charge ran. It takes a record a cancel can
+ * still land on: on a Sunday evening, Saturday's arm for the window both evenings share.
+ *
+ * From the first attempt to the evening's latch the arm is held here (`ArmAnnouncing`), and the cancel route answers for it: tonight's arm
+ * goes on record cancelled. The job reads that back (eveningArmCancelled) after each wait, and arms, pushes and speaks nothing more.
+ */
+export interface ArmAnnouncing<C> {
+  /** The site day of the evening. */
+  day: string;
+  /** The charge cycle the evening is announcing, as it would go on record. */
+  cycle: C;
+}
+
+/** The cycle a cancel pressed now is for, when the evening is announcing one: today's, and the evening not yet closed (`latchedDay`);
+ *  null = the cancel is for the record in place. PURE. */
+export function armBeingAnnounced<C>(a: ArmAnnouncing<C> | null, o: { today: string; latchedDay: string | null }): C | null {
+  return a != null && a.day === o.today && o.latchedDay !== a.day ? a.cycle : null;
+}
+
+/** Whether tonight's charge was cancelled before the evening closed: the record is this evening's own, and cancelled. An earlier evening's
+ *  cancelled record is not: the next evening plans and announces afresh. PURE. */
+export function eveningArmCancelled(armed: { day: string | null; cancelled: boolean }, today: string): boolean {
+  return armed.day === today && armed.cancelled;
+}
+
+/** The card an evening cancelled mid-announcement leaves, over one that says the charge is armed, or is still being announced. PURE. */
+export function eveningCancelledMessage(o: { farWhen: string | null }): NotifyMessage {
+  return {
+    severity: 'info', dedupId: 'night_charge_plan',
+    title: `Night-charge: ${o.farWhen != null ? `the ${o.farWhen} charge` : "tonight's charge"} is cancelled`,
+    body: 'The charge was cancelled on the Power panel, so nothing is armed and the reserve is unchanged.',
+  };
+}
+
+/** ★★★ v1.213.1 — why the speakers' own replay of the evening notice must not be said (broadcast.announce's `replayStale`), or null: the
+ *  charge it announced was cancelled, or is no longer the one on record; or the replay could end after the time it gives to cancel by
+ *  (SPOKEN_ATTEMPT_SLACK_MS is the longest one takes). Read when the replay would run, never when it is scheduled: the evening's first
+ *  attempt is still playing then, and nothing is on record. PURE. */
+export function spokenReplayStale(o: {
+  day: string; cancelByMs: number; nowMs: number;
+  armed: { day: string | null; cancelled: boolean };
+}): string | null {
+  if (o.armed.day !== o.day) return 'the charge it announced is not the one on record';
+  if (o.armed.cancelled) return 'the charge it announced has been cancelled';
+  return o.nowMs + SPOKEN_ATTEMPT_SLACK_MS > o.cancelByMs ? 'it could end after the time it gives to cancel by' : null;
 }
