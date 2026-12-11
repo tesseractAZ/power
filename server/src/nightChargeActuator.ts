@@ -720,6 +720,9 @@ export interface NightActuationState {
   /** v1.200.0 (Fix9 review 1) — when the close account of a line night with no restore to summarise went
    *  (nightForceCharge.lineCloseAccountDue), stamped before it goes: once a record. */
   lineCloseAccountAtMs: number | null;
+  /** ★★★ v1.213.0 — what went wrong with the night, in the morning summary's words (notify.nightChargeMorningAccount closeFlag), stamped as
+   *  it goes: the web card's banner says it in place of "Completed". null = nothing, or no summary yet. Nothing else reads it. */
+  closeFlag: string | null;
   /** v1.200.1 — when the apply decision, every apply guard passed, found the panel already reading the target on a record with a
    *  line ask (decideActuation 'reserveStanding'). One-way: the night rides a standing reserve from here (nightForceCharge.reserveRideReady).
    *  It stands in for no write: appliedAtMs, applyVerifiedAtMs and priorReservePct stay null, so nothing of the night's revert, restore or
@@ -775,7 +778,7 @@ export function emptyActuationState(): NightActuationState {
     applyUnlandedAtMs: null,
     revertDeadlineHeldAtMs: null,
     revertGridLossAbort: false,
-    restoreSummaryAtMs: null, lineCloseAccountAtMs: null, restoreSummaryHeldAtMs: null,
+    restoreSummaryAtMs: null, lineCloseAccountAtMs: null, closeFlag: null, restoreSummaryHeldAtMs: null,
     reserveStandingAtMs: null, gridLostAtMs: null,
     lastError: null,
   };
@@ -902,6 +905,7 @@ export function coerceActuationState(raw: unknown): NightActuationState {
     // absent, it reads as sent then, so the update never sends a second one.
     restoreSummaryAtMs: o.restoreSummaryAtMs === undefined ? num(o.revertedAtMs) : num(o.restoreSummaryAtMs),
     lineCloseAccountAtMs: num(o.lineCloseAccountAtMs),
+    closeFlag: str(o.closeFlag),
     reserveStandingAtMs: num(o.reserveStandingAtMs),
     gridLostAtMs: num(o.gridLostAtMs),
     restoreSummaryHeldAtMs: num(o.restoreSummaryHeldAtMs),

@@ -60,6 +60,8 @@ export interface BannerTextActuation extends BannerActuation {
   /** v1.200.0 (Fix10) — the server's chargeCycle.lineStartClosedStatus: a line night whose start is closed, its words, and whether
    *  anything is left to cancel. Absent on any other night. */
   lineStartClosed?: { text: string; cancel: boolean };
+  /** v1.213.0 — what went wrong with the night, in the morning summary's words (the server's closeFlag); null/absent = nothing. */
+  closeFlag?: string | null;
   /** v1.200.0 (Fix10 review 1) — the server's chargeCycle.lineWriteUnreadStatus: a line night's write the panel has not read back.
    *  Absent on any other night. */
   lineWriteUnread?: boolean;
@@ -78,7 +80,7 @@ export interface BannerState {
 /**
  * v1.189.0 — the actuation banner, by the write's state, in this order: a restore the panel has
  * not confirmed (never "Completed", never muted; nothing left to cancel — the actuator is retrying
- * it), completed, cancelled, applied ("Cancel & revert"), a line night's closed start (the server's words) or armed ("Cancel tonight"). The card
+ * it), closed with something wrong (v1.213.0, closeFlag: never muted), completed, cancelled, applied ("Cancel & revert"), a line night's closed start (the server's words) or armed ("Cancel tonight"). The card
  * renders the button whenever `cancel` is set, in every shape it has: a recompute that holds, an
  * incomplete basis or a stale plan does not disarm the write (writeStands), so none of them may
  * hide its Cancel. `deadline` is the cancel deadline as HH:MM, or null.
@@ -102,6 +104,12 @@ function tonightBannerState(a: BannerTextActuation, deadline: string | null, res
   }
   if (revertUnconfirmed(a)) {
     return { text: `Restore not confirmed — the panel has not reported the reserve back at ${prior}%.`, settled: false, cancel: null };
+  }
+  // ★★★ v1.213.0 — a night the morning summary flags (the server's closeFlag) is not "Completed" here either; the restore in the summary's
+  // words: "restored" once the panel read it back, "sent" while only the cloud has acknowledged it.
+  if (a.revertedAtMs != null && a.closeFlag) {
+    const restore = a.revertVerifiedAtMs != null ? `reserve restored to ${prior}%` : `reserve restore to ${prior}% sent`;
+    return { text: `Night charge: ${a.closeFlag} — ${restore}.`, settled: false, cancel: null };
   }
   if (a.revertedAtMs != null) return { text: `Completed — reserve restored to ${prior}%.`, settled: true, cancel: null };
   if (a.cancelled) {

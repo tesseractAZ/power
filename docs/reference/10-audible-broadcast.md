@@ -61,7 +61,7 @@ alert condition transition (or a dedicated announce()/test()/preview() call)
  per-target volume_set (pin standing volume)  →  music_assistant.play_announcement
         │
         ▼
- verify: call ok AND wall-clock ≥ 2 s (a sub-2 s "ok" = HA dropped it)
+ verify: call ok AND the call itself ≥ 2 s (a sub-2 s "ok" = HA dropped it)
         │
         ▼
  record lastPlayed*, persist broadcast-last.json
@@ -383,7 +383,7 @@ via `media_player.play_media` with `announce: true`, `media_content_type:
 After the SIP dispatch, before the MA call:
 
 - **Pre-flight:** `getEntityState` each MA target; require `≥1` registered and not `'unavailable'`. During HA/MA restart windows entities briefly deregister and HA *accepts* `play_announcement` then silently drops it (3 confirmed swallowed broadcasts, each "ok" in 20–34 ms). If `usable === 0`, defer + retry, mark `lastOutcome = 'failure'`, and force a health probe (it counts toward the debounce run but does not restart or shorten its span, §13).
-- **Post-call verification:** a real MA announcement blocks until playback completes (17–34 s). If the call returns `ok` in **< 2000 ms**, it is treated as unverified (`unverified: completed in <n>ms — too fast for real playback`) and a retry is scheduled — a success no one heard is not reported as success.
+- **Post-call verification:** a real MA announcement blocks until playback completes (17–34 s). If the call returns `ok` in **< 2000 ms**, it is treated as unverified (`unverified: completed in <n>ms — too fast for real playback`) and a retry is scheduled — a success no one heard is not reported as success. Since v1.213.0 the time is the successful `play_announcement` call's own (`playAnnounce`'s `callMs`). Before, it ran from the start of the attempt, so a fresh render (about 7 s for a new text), the preflight and the volume pin counted toward it, and a play answered at once after them read as heard.
 
 Outcome (`'success'` / `'partial'` / `'failure'`), errors, level, spoken message,
 and last render diagnostics are persisted to `broadcast-last.json` (next to the

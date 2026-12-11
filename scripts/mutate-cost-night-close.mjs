@@ -151,7 +151,7 @@ const ACCOUNT_IF = "    if (costAccount != null) {";
 const NIGHT_SET = "      night = costAccount.night;";
 const FLAG_SET = "      flagged = costAccount.flagged;";
 const FLAG_IF = "  if (flagged != null) {";
-const FLAG_RETURN_HEAD = "    return {\n      ...base,";
+const FLAG_RETURN_HEAD = "    return { closeFlag: flagged.title, message: {\n      ...base,"; // v1.213.0 — the account's message
 const FLAG_TITLE = "      title: `Night-charge: ${flagged.title} — ${stood ? `reserve stood at ${raised}` : titleRestore}`,";
 const FLAG_BODY = "        `Supervised night charge for ${day} ${flagged.lead}: ${night}`";
 const FLAG_LEDGER = "        + \"Delivery vs plan scores in the ledger at tomorrow evening's update.\",";

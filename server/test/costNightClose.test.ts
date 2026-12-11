@@ -100,7 +100,17 @@ const close = (over: Partial<NightChargeCostClose> = {}): NightChargeCostClose =
 const night = (forceCharge: Outcome | null, cost?: NightChargeCostClose | null, over: Partial<Input> = {}): Input => ({
   day: DAY, targetPct: 50, restorePct: 16, expectedKwh: 6.2, forceCharge, ...(cost !== undefined ? { cost } : {}), ...over,
 });
-const msg = (i: Input) => buildNightChargeMorningSummary(i);
+/** v1.213.0 — the summary less the verdict of a LOW FINISH (nightCloseFlag.test.ts), which goes over the account these tests hold: its lead,
+ *  its half of the title, and the close it states where the account states none. Taken off, every word of the account is as it was. */
+const msg = (i: Input): ReturnType<typeof buildNightChargeMorningSummary> => {
+  const m = buildNightChargeMorningSummary(i);
+  return {
+    ...m,
+    title: m.title.replace(/^Night-charge: fell short \([\d.]+% at the close, ~[\d.]+% announced\) — /, 'Night-charge: '),
+    body: m.body.replace(`Supervised night charge for ${i.day ?? '—'} fell short of the level announced: `, `Supervised night charge for ${i.day ?? '—'} completed: `)
+      .replace(/ The pool read [\d.]+% at the close, against the ~[\d.]+% the evening notice named\. /, ' '),
+  };
+};
 /** The same, failing the assertion (with what was built) where the builder throws. */
 const built = (i: Input, what: string): ReturnType<typeof msg> => {
   try { return msg(i); } catch (e) { return assert.fail(`${what}: threw ${String(e)}`); }
@@ -947,15 +957,15 @@ test('★★★ C7 index.ts sendRestoreSummary passes `cost` only where the reco
   assert.ok(restore.includes('      closePoolPct: lineNight != null ? freshPoolSocPct(nowMs) : null,\n      linePct: lineNight,\n'));
   // One `cost`, in the overnight summary's own call: after the mid-day branch, with no call closed between them.
   assert.equal(restore.split('cost: ').length - 1, 1);
-  const call = restore.indexOf('void sendNotification(loadNotifyConfig(), buildNightChargeMorningSummary({');
+  const call = restore.indexOf('const account = nightChargeMorningAccount({');
   const cost = restore.indexOf('      cost: lineNight == null ? {');
   assert.ok(restore.indexOf('if (isMiddayLeg(state)) {') > 0 && restore.indexOf('if (isMiddayLeg(state)) {') < call && call < cost);
-  assert.ok(!restore.slice(call, cost).includes('}))'), 'the same call');
-  assert.ok(restore.slice(cost).includes('      } : null,\n    })).catch((e: any) => {\n'), 'its last argument');
+  assert.ok(!restore.slice(call, cost).includes('})'), 'the same call');
+  assert.ok(restore.slice(cost).includes('      } : null,\n    });\n'), 'its last argument');
 });
 
 test('★★★ C7 notify.ts: the builder calls costNightAccount once, only where neither the input nor the outcome carries a line, after the early-end return', () => {
-  const builder = sliceOf(NOTIFY, 'export function buildNightChargeMorningSummary(');
+  const builder = sliceOf(NOTIFY, 'export function nightChargeMorningAccount(');
   assert.ok(builder.includes(
     '    const costAccount = linePct == null && line == null\n'
     + '      ? costNightAccount(o.cost, fc, { reserve, toward, note, restored, gridLost: o.gridLost === true }) : null;\n'), builder);
@@ -965,7 +975,8 @@ test('★★★ C7 notify.ts: the builder calls costNightAccount once, only wher
   // One call in the file, one read of the input.
   assert.equal(NOTIFY.split('costNightAccount(').length - 1, 2, 'the declaration and one call');
   assert.equal(builder.split('costNightAccount(').length - 1, 1);
-  assert.equal(NOTIFY.split('o.cost').length - 1, 1);
+  assert.equal(NOTIFY.split('o.cost').length - 1, 2, 'and lowFinish (v1.213.0)');
+  assert.ok(builder.includes('  const low = flagged == null && nightLine == null && ownLine == null ? lowFinish(o.cost) : null;\n'));
   // A night that ended early has returned before it; a reserve-only night never reaches its branch.
   const early = builder.indexOf("  if (o.ended === 'cancelled' || o.ended === 'gridLoss') {\n");
   const call = builder.indexOf('costNightAccount(o.cost');
@@ -974,7 +985,7 @@ test('★★★ C7 notify.ts: the builder calls costNightAccount once, only wher
   const rides = builder.indexOf('  } else {\n', none);
   assert.ok(none > early && rides > none && rides < call, 'in the branch of a force-charge that rode the night');
   // The flag is the account's alone, and the title keeps the restore half.
-  assert.equal(builder.split('flagged = ').length - 1, 1);
+  assert.equal(builder.split('flagged = ').length - 1, 2, "and a low finish's (v1.213.0)");
   assert.ok(builder.includes('      flagged = costAccount.flagged;\n'));
   assert.ok(builder.includes('      title: `Night-charge: ${flagged.title} — ${stood ? `reserve stood at ${raised}` : titleRestore}`,\n'));
   // The account itself declines with no close account or no finite stop, and a never-started night with no start announced.

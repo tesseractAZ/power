@@ -130,7 +130,8 @@ test('★★ the morning summary after a revert is not awaited, and the restore 
   // v1.189.0 (review) — it goes from sendRestoreSummary once the restore read back, or its readback
   // grace ran (restoreSummaryDue), not on the ACK: still fire-and-forget.
   const summary = INDEX.slice(INDEX.indexOf('function sendRestoreSummary('), INDEX.indexOf('let nightReserveReadSinceBoot'));
-  assert.ok(summary.includes('void sendNotification(loadNotifyConfig(), buildNightChargeMorningSummary({'), 'the info push is fire-and-forget');
+  assert.ok(summary.includes('void sendNotification(loadNotifyConfig(), account.message).catch('), 'the info push is fire-and-forget');
+  assert.ok(summary.includes('const account = nightChargeMorningAccount({'));
   assert.ok(!summary.includes('await sendNotification('), 'the summary waits on no push');
   assert.ok(!branch.includes('await sendNotification('), 'nothing in the revert branch waits on a push');
 });

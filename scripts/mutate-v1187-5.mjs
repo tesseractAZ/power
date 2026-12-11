@@ -293,8 +293,9 @@ const MUTANTS = [
   {
     id: 'W-xx. ★★ the re-arm forgets the alert',
     file: BR,
-    find: "'play_announcement failed after in-call retries', kind, episode, generation, named);",
-    to: "'play_announcement failed after in-call retries', kind, episode, generation, null); /* MUTANT */",
+    // v1.213.0 — re-pointed: the three deferred retries of an attempt go through one call (deferRetry).
+    find: "      if (ownRetry) scheduleBroadcastRetry(level, rung, message, messageEs, reason, kind, episode, generation, named);",
+    to: "      if (ownRetry) scheduleBroadcastRetry(level, rung, message, messageEs, reason, kind, episode, generation, null); /* MUTANT */",
     why: 'As W-xvii, for a retry armed by a Music Assistant failure.',
   },
   {

@@ -331,6 +331,7 @@ import { nextOnPeakStartMs, onPeakEndMs, nextChargeableOpenMs, legObjective, leg
 import { isMiddayLeg, middaySummaryFromLeg, middayRevertDeadlineFromLeg } from './chargeAnnounce.js';
 import {
   buildMiddayChargeSummary, buildMiddayRevertDeadline, middayRevertDeadlineSpoken, buildMiddayRefreshMessage, onPeakDayWords,
+  farWindowWords,
 } from './chargeText.js';
 // R5 — the live morning refresh of an armed mid-day cost leg (morningRefresh.ts): inert until the
 // switch (liveRefreshDue finds no leg while nothing arms a super off-peak leg).
@@ -352,9 +353,9 @@ import {
 } from './middayShadow.js';
 import { pvSurplusFromBand, surplusSpanEndMs, chargeCeilingPctsOf } from './chargeTaper.js';
 import {
-  buildNightChargeMessage, sendNotification, loadNotifyConfig,
+  buildNightChargeMessage, sendNotification, sendDrawerCard, sendPushThenCard, loadNotifyConfig,
   // v1.187.22 — the after-the-fact night-charge pushes, built where their text is tested.
-  buildNightChargeMorningSummary, buildNightChargeApplyFailure, buildNightForceChargeOnFailure, buildLineForceChargeDeclinedStart,
+  buildNightChargeMorningSummary, nightChargeMorningAccount, buildNightChargeApplyFailure, buildNightForceChargeOnFailure, buildLineForceChargeDeclinedStart,
   buildLineForceChargeAtRisk, buildLineForceChargeGridOff, buildLineNightNotArmed,
   buildNightChargeRevertDeadline, buildNightChargeForeignReserve, buildNightChargeMissedApply, buildLineNightCloseAccount,
 } from './notify.js';
@@ -369,6 +370,12 @@ import {
 import { parsePersistedIslandedLoad, eveningBasisDefers, cushionOnlyFills } from './nightChargeAdvisor.js';
 // v1.191.0 (S6) — the night-charge schedule of the tariff in effect (the APS constants on the preset).
 import { nightScheduleOf, nightScheduleLogLine, nightScheduleRepairIssues, fmtMinuteOfDay, type NightSchedule } from './nightSchedule.js';
+// v1.213.0 — the evening announcement when the phone push fails.
+import {
+  eveningNoticeFor, spokenNoticeDue, spokenNoticeConfirmed, spokenNoticeArms, owedPushStands, owedCardStands, eveningUndeliveredMessage, nextSpokenNoticeAtMs,
+  eveningNowHoldsMessage, type EveningNotice, type UndeliveredWrite,
+} from './eveningNotice.js';
+import { ARM_UNDELIVERED_REASON } from './nightChargeActuator.js';
 import { tariffModelFromEnv, legacyTariffFromEnv, resolveTariffFromEnv, rateOptionsHint, tariffRepairIssues, rateAt, localParts, seasonAt, cheapPeriodIdOf, APS_PERIOD } from './tariff.js';
 import { tariffCurrency } from './money.js';
 // v1.187.0 — the scorer's span, cost and PV-evidence decisions, pure (nightLedgerScoring.ts).
@@ -5483,6 +5490,8 @@ let nightEveningJobInFlight = false; // v1.39.0: re-entrancy guard — a run slo
 // than the 60 s tick (analytics reports + a weather fetch, latch written only
 // after the awaited send) let overlapping runs each pass the latch check and
 // each send the evening notification.
+// ★★★ v1.213.0 — this evening's announcement, when its push failed (eveningNotice.ts). In memory: a restart starts the attempts over.
+let eveningNotice: EveningNotice | null = null;
 async function runNightChargeEveningJob(): Promise<void> {
   if (nightEveningJobInFlight) return;
   nightEveningJobInFlight = true;
@@ -5549,7 +5558,10 @@ function eveningJobClock(nowMs: number): { consumed: boolean; fireMin: number; n
  *  (chargeCycle.lineNotArmedPushDue). Stamped on the latch before it goes, not awaited. By hand until the add-on's close would be. */
 function pushLineNotArmedIfDue(plan: NightChargePlan | null, closure: LineClosure | null, nowMs: number): void {
   const latch = readNightChargeLatch();
-  const due = lineNotArmedPushDue(closure, plan, latch.lineNotArmedWindowStartMs ?? null, servedArmRefusal(latch.armRefused, plan, NIGHT_CHARGE_MODE, nowMs));
+  // v1.213.0 — "already said" is a refusal the evening's push named. An undelivered evening's (ARM_UNDELIVERED_REASON) named nothing:
+  // no push went, so this warning, the only message naming the line and Charge Now, still goes.
+  const refusal = servedArmRefusal(latch.armRefused, plan, NIGHT_CHARGE_MODE, nowMs);
+  const due = lineNotArmedPushDue(closure, plan, latch.lineNotArmedWindowStartMs ?? null, refusal === ARM_UNDELIVERED_REASON ? null : refusal);
   if (due == null) return;
   writeNightChargeLatch({ ...latch, lineNotArmedWindowStartMs: due.windowStartMs });
   const closeMs = writeWindowEndMs({ windowEndMs: due.windowEndMs, nextOnPeakStartMs: nextOnPeakStartMs(tariffModelFromEnv(), due.windowStartMs) })!;
@@ -5568,11 +5580,99 @@ function pvLatchOf(fresh: { plan: NightChargePlan; extras: NightPlanExtras } | n
   return { basis: sel.latch, asOfDay: sel.asOfDay, windowStartMs: w.startMs, windowEndMs: w.endMs };
 }
 
+/** ★★★ v1.213.0 — the push a night armed on the speakers alone still owes (eveningNotice.ts): tried again every minute to the cutoff,
+ *  while that arm stands as announced. Nothing here arms, cancels or speaks. */
+async function retryOwedEveningPush(today: string, nowMs: number): Promise<void> {
+  const n = eveningNotice;
+  if (n == null || n.pushOwed == null) return;
+  if (!owedPushStands({ nowMin: siteMinuteOfDay(nowMs), cutoffMin: nightScheduleNow().eveningCutoffMin, day: n.day, armed: nightActuationMem }) || n.day !== today) {
+    eveningNotice = { ...n, pushOwed: null };
+    app.log.warn(`night-charge: the push for ${n.day}'s armed charge never went (the spoken notice announced it); no longer trying.`);
+    return;
+  }
+  try {
+    await sendNotification(loadNotifyConfig(), n.pushOwed);
+    eveningNotice = { ...n, pushOwed: null };
+    app.log.info(`night-charge: the push for ${today}'s armed charge went, after the spoken notice had announced it.`);
+  } catch (e: any) {
+    app.log.debug(`night-charge: the owed evening push failed again (${e?.message ?? e})`);
+  }
+}
+
+/** ★★ v1.213.0 (review 3) — the plan's card a night armed by the push still owes (eveningNotice.ts, owedCardStands): posted each
+ *  minute while the arm stands, to the day's end, so the card left standing stops saying the night is not armed. */
+async function retryOwedEveningCard(today: string): Promise<void> {
+  const n = eveningNotice;
+  if (n == null || n.cardOwed == null) return;
+  if (n.day !== today || !owedCardStands({ day: n.day, armed: nightActuationMem })) {
+    eveningNotice = { ...n, cardOwed: null };
+    app.log.warn(`night-charge: the Home Assistant card for ${n.day}'s charge was never posted (the push announced it); no longer trying.`);
+    return;
+  }
+  try {
+    await sendDrawerCard(loadNotifyConfig(), n.cardOwed);
+    eveningNotice = { ...n, cardOwed: null };
+    app.log.info(`night-charge: the Home Assistant card for ${today}'s armed charge is up, after the push that announced it.`);
+  } catch (e: any) {
+    app.log.debug(`night-charge: the owed evening card failed again (${e?.message ?? e})`);
+  }
+}
+
+/** ★★★ v1.213.0 — the cutoff, on an evening whose write neither channel announced (eveningNotice.ts): the web card reads why
+ *  (servedArmRefusal) and a last message says the charge did not arm. An earlier evening's arm for the same window still writes, and then
+ *  neither says otherwise. Called with the day latched, so a message that fails is not tried again. */
+async function closeUndeliveredEvening(today: string, cutoffMin: number): Promise<void> {
+  const n = eveningNotice;
+  if (n == null || n.day !== today || n.undelivered == null) return;
+  const u = n.undelivered;
+  eveningNotice = { ...n, undelivered: null };
+  const reason = eveningNotArmedReason({ refused: null, candidate: u, delivered: false, prior: nightActuationMem });
+  if (reason != null) {
+    writeNightChargeLatch({ ...readNightChargeLatch(), armRefused: { reason, windowStartMs: u.windowStartMs, windowEndMs: u.windowEndMs } });
+  }
+  app.log.error(`night-charge: no write armed for ${today} — neither the push nor the spoken notice was confirmed by ${fmtMinuteOfDay(cutoffMin)}. A write the owner never heard about must not fire.`);
+  try {
+    await sendNotification(loadNotifyConfig(), eveningUndeliveredMessage({ farWhen: u.farWhen, priorArmStands: reason == null, cutoffText: fmtMinuteOfDay(cutoffMin), final: true }));
+  } catch (e: any) {
+    app.log.warn(`night-charge: the not-armed notice for ${today} failed (${e?.message ?? e})`);
+  }
+}
+
+/** ★★ v1.213.0 (review) — an undelivered evening the cutoff branch never closed: on a 24:00 cutoff (a cheap window opening at or after
+ *  midnight, nightScheduleOf) siteMinuteOfDay (0–1439) never reaches it. Closed at the first tick of the next site day, as the cutoff
+ *  would have: the web card's reason and the last message. */
+async function closePastUndeliveredEvening(today: string): Promise<void> {
+  const n = eveningNotice;
+  if (n == null || n.day === today || n.undelivered == null) return;
+  await closeUndeliveredEvening(n.day, nightScheduleNow().eveningCutoffMin);
+}
+
+/** ★★ v1.213.0 (review) — a minute that defers (a stale panel, a basis that waits) after an attempt that armed nothing: neither channel
+ *  is tried until the plan can be made, so the card stops promising either. */
+async function cardForDeferredEvening(today: string, cutoffMin: number): Promise<void> {
+  const n = eveningNotice;
+  if (n == null || n.day !== today || n.undelivered == null) return;
+  const u = n.undelivered;
+  try {
+    await sendDrawerCard(loadNotifyConfig(), eveningUndeliveredMessage({
+      farWhen: u.farWhen, cutoffText: fmtMinuteOfDay(cutoffMin), final: false, deferred: true, spokenUnconfirmed: n.spokenUnconfirmed,
+      priorArmStands: eveningNotArmedReason({ refused: null, candidate: u, delivered: false, prior: nightActuationMem }) == null,
+    }));
+  } catch (e: any) {
+    app.log.warn(`night-charge: the not-armed card could not be posted (${e?.message ?? e})`);
+  }
+}
+
 async function runNightChargeEveningJobInner(): Promise<void> {
   const nowMs = Date.now();
   const today = siteYmd(nowMs);
+  await closePastUndeliveredEvening(today); // v1.213.0 (review)
   const latch = readNightChargeLatch();
-  if (latch.lastNotifyDay === today) return; // already fired today (survives restart)
+  if (latch.lastNotifyDay === today) { // already fired today (survives restart)
+    await retryOwedEveningPush(today, nowMs);
+    await retryOwedEveningCard(today); // v1.213.0 (review 3)
+    return;
+  }
 
   const nowMin = siteMinuteOfDay(nowMs);
   // v1.191.0 (S6) — the schedule of the tariff in effect: on the APS preset fire = the configured
@@ -5622,6 +5722,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
     // beside a charge plan for that window, and only until the window closes.
     // v1.204.0 (F1) — and says no decision was made, so a recompute inside the window does not call it a decision (noDecision).
     writeNightChargeLatch({ lastNotifyDay: today, armRefused: latch.armRefused ?? null, noDecision: true });
+    await closeUndeliveredEvening(today, cutoffMin); // v1.213.0
     return;
   }
 
@@ -5638,6 +5739,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
         nightPlanStaleDeferLoggedDay = today;
         app.log.info(`night-charge: evening plan DEFERRED for ${today} — the panel reading is stale; retrying every minute until ${Math.floor(deferUntilMin / 60)}:${String(deferUntilMin % 60).padStart(2, '0')}, then planning on the last reading (disclosed).`);
       }
+      await cardForDeferredEvening(today, cutoffMin); // v1.213.0 (review)
       return;
     }
     const fresh = result;
@@ -5646,8 +5748,9 @@ async function runNightChargeEveningJobInner(): Promise<void> {
     if (eveningBasisDefers(fresh?.plan ?? null, nowMin, deferUntilMin)) {
       if (nightPlanBasisDeferLoggedDay !== today) {
         nightPlanBasisDeferLoggedDay = today;
-        app.log.info(`night-charge: evening plan DEFERRED for ${today} — ${fresh ? `the basis is incomplete (${fresh.plan.rationale})` : 'inputs unavailable'}; retrying every minute until ${Math.floor(deferUntilMin / 60)}:${String(deferUntilMin % 60).padStart(2, '0')}, then deciding on what is known.`);
+        app.log.info(`night-charge: evening plan DEFERRED for ${today} — ${fresh ? `${fresh.plan.basisComplete ? 'a fuller solar basis may be minutes away' : 'the basis is incomplete'} (${fresh.plan.rationale})` : 'inputs unavailable'}; retrying every minute until ${Math.floor(deferUntilMin / 60)}:${String(deferUntilMin % 60).padStart(2, '0')}, then deciding on what is known.`);
       }
+      await cardForDeferredEvening(today, cutoffMin); // v1.213.0 (review)
       return;
     }
     if (fresh) {
@@ -5692,6 +5795,13 @@ async function runNightChargeEveningJobInner(): Promise<void> {
       // v1.204.0 — with the basis this evening chose for its window (pvLatchOf).
       writeNightChargeLatch({ lastNotifyDay: today, pv: pvLatchOf(fresh, today) });
       app.log.info('night-charge: hold plan — notification suppressed (NIGHT_CHARGE_NOTIFY_ON_HOLD=false); latched.');
+      // v1.213.0 — an earlier attempt's "not armed yet" card would stand, promising attempts this latch ends.
+      if (eveningNotice?.day === today && eveningNotice.undelivered != null) {
+        eveningNotice = { ...eveningNotice, undelivered: null };
+        try { await sendDrawerCard(loadNotifyConfig(), eveningNowHoldsMessage()); } catch (e: any) {
+          app.log.warn(`night-charge: the hold card could not be posted (${e?.message ?? e})`);
+        }
+      }
       return;
     }
     // v1.171.1 — tonight reached a decision NOT to charge: cancel a prior night's arm it
@@ -5738,34 +5848,9 @@ async function runNightChargeEveningJobInner(): Promise<void> {
       armedCandidate = arm.cycle?.active ?? null;
       if (!armedCandidate) armRefused = arm.refused[0]?.reason ?? null;
       if (armedCandidate) {
-        // v1.79.0 — an earlier evening's never-applied ARM being replaced is a
-        // normal weekend pattern, but 3 ARMED vs 2 APPLIED was untraceable
-        // without a disposition line.
-        // v1.132.0 — this comment said "Fri and Sat both target the Monday
-        // window". Wrong for this tariff: FRIDAY has its own window (23:00 →
-        // 00:00, one hour, since the weekday rule is evaluated per-instant).
-        // The pair that genuinely shares a window is SAT + SUN, both resolving
-        // to Mon 00:00 → 05:00, because Saturday has no window of its own.
-        // v1.200.0 (Fix10 review 1) — the test is chargeCycle.priorArmSuperseded: it leaves a 'missed — ' disposition, the strike's evidence.
-        if (nightActuationMem.day != null && priorArmSuperseded(nightActuationMem, today)) {
-          app.log.info(`night-charge: prior ARM for ${nightActuationMem.day} (target ${nightActuationMem.targetPct}%, worst-case sizing ~${nightActuationMem.buyKwh ?? '—'} kWh) superseded by tonight's plan — one write fires at the shared window.`);
-          // v1.132.0 — and STAMP it. A log line is not the ledger: the superseded
-          // night keeps actuated=null forever, indistinguishable from four other
-          // dispositions (held below minimum buy, no window, advisory mode, apply
-          // guards refused). 2026-08-29 sat that way with buy_kwh=36, reading like
-          // a failed 36 kWh buy when it was a normal shared-window supersede.
-          try {
-            // To the leg's own column (chargeCycle.legLedgerFields), as every other leg stamp is.
-            recorder.recordNightOutcome(nightActuationMem.day, legLedgerFields(legRoleOf(nightActuationMem), {
-              arm_disposition: `superseded by the ${today} plan — Sat/Sun share one Monday window, so only the later arm writes`,
-            }) as Partial<NightLedgerRow>);
-          } catch (e: any) {
-            app.log.warn(`night-charge: supersede stamp failed for ${nightActuationMem.day} (${e?.message ?? e})`);
-          }
-        }
-        // v1.189.0 — and a prior cycle's pending leg that never wrote (chargeCycle.supersededLegs;
-        // the active leg is stamped above, as it always was). Stamped once the cycle that replaces
-        // it is persisted (below): an undelivered arm replaces nothing.
+        // v1.189.0 — a prior cycle's pending leg that never wrote (chargeCycle.supersededLegs; the active
+        // leg is stamped apart). Stamped once the cycle that replaces it is persisted (below): an
+        // undelivered arm replaces nothing.
         supersededPending = supersededLegs(nightCycleView(), arm.legs, today, nowMs).filter(({ leg }) => leg !== nightActuationMem);
         // v1.200.0 — the mode tonight's force-charge rides (forceChargeModeOf on the armed record and the
         // gates now, inside armedForceChargeAnnouncement): a LINE night is announced as the line force-charge
@@ -5798,14 +5883,67 @@ async function runNightChargeEveningJobInner(): Promise<void> {
     }
     const cfg = loadNotifyConfig();
     const msg = buildNightChargeMessage(plan, shape, supervisedCtx, armRefused, NIGHT_CHARGE_MODE);
-    await sendNotification(cfg, msg); // direct — bypasses quiet-hours/min-severity (I10)
+    // ★★★ v1.213.0 — a push that fails no longer skips the spoken notice (eveningNotice.ts): with a write to arm, either channel
+    // arms it. With none there is nothing else to say, and the job retries as it always has.
+    const notice = eveningNotice = { ...eveningNoticeFor(eveningNotice, today), undelivered: null };
+    let pushError: string | null = null;
+    let cardError: string | null = null;
+    try {
+      // direct — bypasses quiet-hours/min-severity (I10). v1.213.0 (review) — a write to arm: the push first, and the card that says it
+      // is armed only once the push has gone (sendPushThenCard). Otherwise the card first, as before: it says nothing is armed.
+      if (armedCandidate != null) {
+        ({ cardError } = await sendPushThenCard(cfg, msg));
+        if (cardError != null) app.log.warn(`night-charge: the evening push went; its Home Assistant card could not be posted (${cardError}), and is tried again each minute to midnight while the charge stands`);
+      } else {
+        await sendNotification(cfg, msg);
+      }
+    } catch (e: any) {
+      if (armedCandidate == null) throw e;
+      pushError = String(e?.message ?? e);
+      app.log.warn(`night-charge: the evening push failed (${pushError}); ${notice.spokenUnconfirmed ? 'the spoken notice went out unconfirmed earlier and is not said again while the push fails' : "the spoken notice alone can announce tonight's write"}.`);
+    }
     // NOTIFY_CHANNEL 'none' makes sendNotification a silent no-op — that is
     // NOT a delivered announcement for arming purposes.
-    const haNotifyDelivered = cfg.channel !== 'none';
+    const haNotifyDelivered = pushError == null && cfg.channel !== 'none';
+    // v1.213.0 — the speakers are the only channel left to arm a write: the push failed, or none is configured.
+    const speakersAlone = armedCandidate != null && (pushError != null || cfg.channel === 'none');
+    const undelivered: UndeliveredWrite | null = armedCandidate == null ? null : {
+      windowStartMs: armedCandidate.windowStartMs!, windowEndMs: armedCandidate.windowEndMs!,
+      farWhen: plan != null ? farWindowWords(plan.window, plan.generatedAt)?.when ?? null : null,
+    };
+    const speakNow = supervisedCtx != null && plan != null
+      && spokenNoticeDue({ speakersAlone, spokenAtMs: notice.spokenAtMs, spokenUnconfirmed: notice.spokenUnconfirmed, nowMs: Date.now() });
+    /** v1.213.0 — the plan's card, saying what is true while nothing is armed (eveningUndeliveredMessage): what is tried, and when. */
+    const correctCard = async (speakingNow: boolean): Promise<void> => {
+      if (pushError == null || undelivered == null) return;
+      const bc = broadcast.config();
+      const nowT = Date.now();
+      const quietAt = (t: number): boolean => bc.quietHours != null && inNotifyQuiet(new Date(t), bc.quietHours);
+      const n = eveningNoticeFor(eveningNotice, today);
+      const next = speakingNow ? null : nextSpokenNoticeAtMs({
+        enabled: bc.enabled, spokenAtMs: n.spokenAtMs, spokenUnconfirmed: n.spokenUnconfirmed, nowMs: nowT, quietAt,
+        // The cutoff minute's start (a site offset is whole minutes): not this instant's seconds past it.
+        cutoffAtMs: nowT - (nowT % 60_000) + (cutoffMin - siteMinuteOfDay(nowT)) * 60_000,
+      });
+      try {
+        await sendDrawerCard(cfg, eveningUndeliveredMessage({
+          farWhen: undelivered.farWhen, cutoffText: fmtMinuteOfDay(cutoffMin), final: false,
+          // "Being tried now" only of an attempt that can play: switched off or in quiet hours, the broadcast layer holds it.
+          speakingNow: speakingNow && bc.enabled && !quietAt(nowT),
+          spokenAgainText: next != null ? fmtSiteClock(next) : null, spokenUnconfirmed: n.spokenUnconfirmed,
+          priorArmStands: eveningNotArmedReason({ refused: null, candidate: undelivered, delivered: false, prior: nightActuationMem }) == null,
+        }));
+      } catch (e: any) {
+        app.log.warn(`night-charge: the not-armed card could not be posted (${e?.message ?? e})`);
+      }
+    };
+    // v1.213.0 — the push failed, so the card went up from an earlier minute, or not at all: before the speakers are tried, what is true.
+    if (pushError != null && armedCandidate != null) await correctCard(speakNow);
     // The audible channel (reaches the owner without any phone-push
     // dependency): announce the armed write once, at the same evening moment.
     let audibleDelivered = false;
-    if (supervisedCtx && plan) {
+    let spokenOut = false; // v1.213.0 — the notice went out and the speakers did not confirm it: it may have been heard
+    if (supervisedCtx && plan && speakNow) {
       // v1.187.22 — what the write will do: the level it drives the pool to and the expected draw
       // (none spoken with no expected figure). The worst case the plan is sized on is not spoken.
       // Disclose a plan that cannot hold the cushion — the HA notification says
@@ -5830,22 +5968,56 @@ async function runNightChargeEveningJobInner(): Promise<void> {
       const spokenEs = spokenPair.es;
       try {
         // v1.122.0 — consent checkpoint: never dropped by the same-level storm gate.
-        const a = await broadcast.announce('medium', spoken, spokenEs, { consentNotice: true });
-        audibleDelivered = a.ok === true;
+        // v1.213.0 — where the speakers are the arming channel this job is their only retry (`selfRetried`): a replay of the
+        // broadcast layer's own would never be counted, and could tell the house of a charge that never arms.
+        const a = await broadcast.announce('medium', spoken, spokenEs, { consentNotice: true, selfRetried: speakersAlone });
+        // v1.213.0 — standing in for a failed push, only a notice the speakers CONFIRMED; with NOTIFY_CHANNEL 'none', one that went
+        // out, as through v1.212.1 (spokenNoticeArms).
+        audibleDelivered = spokenNoticeArms(a, { onlyChannel: cfg.channel === 'none' });
+        spokenOut = a.ok && !spokenNoticeConfirmed(a);
+        if (speakersAlone && a.ok && !audibleDelivered) app.log.warn('night-charge: the speakers did not confirm the spoken notice; standing in for the failed push it does not count as announced, and it is said again only beside a push that goes.');
         // v1.78.0 — a config-mandated quiet-hours suppression is healthy, not a
         // failure; logging it at WARN made 3/3 nightly arms read as broken and
         // hid the signature a REAL audible breakage would share.
         if (!a.ok && String(a.error ?? '').startsWith('suppressed')) {
-          app.log.info(`night-charge: supervised announce suppressed (${a.error}) — arm delivered via HA notify`);
+          app.log.info(`night-charge: supervised announce suppressed (${a.error})${haNotifyDelivered ? ' — arm delivered via HA notify' : ''}`);
         } else if (!a.ok) {
           app.log.warn(`night-charge: supervised announce failed (${a.error ?? 'unknown'})`);
         }
       } catch (e: any) {
         app.log.warn(`night-charge: supervised announce failed (${e?.message ?? e})`);
       }
+      eveningNotice = { ...notice, spokenAtMs: Date.now(), spokenUnconfirmed: spokenOut };
     }
     if (armedCandidate) {
       if (haNotifyDelivered || audibleDelivered) {
+        // v1.79.0 — an earlier evening's never-applied ARM being replaced is a
+        // normal weekend pattern, but 3 ARMED vs 2 APPLIED was untraceable
+        // without a disposition line.
+        // v1.132.0 — this comment said "Fri and Sat both target the Monday
+        // window". Wrong for this tariff: FRIDAY has its own window (23:00 →
+        // 00:00, one hour, since the weekday rule is evaluated per-instant).
+        // The pair that genuinely shares a window is SAT + SUN, both resolving
+        // to Mon 00:00 → 05:00, because Saturday has no window of its own.
+        // v1.200.0 (Fix10 review 1) — the test is chargeCycle.priorArmSuperseded: it leaves a 'missed — ' disposition, the strike's evidence.
+        // v1.213.0 — said and stamped only once this arm is announced, as the record in place is replaced: stamped ahead of the
+        // announcement, it called a prior arm superseded on an evening that armed nothing and left that arm to write.
+        if (nightActuationMem.day != null && priorArmSuperseded(nightActuationMem, today)) {
+          app.log.info(`night-charge: prior ARM for ${nightActuationMem.day} (target ${nightActuationMem.targetPct}%, worst-case sizing ~${nightActuationMem.buyKwh ?? '—'} kWh) superseded by tonight's plan — one write fires at the shared window.`);
+          // v1.132.0 — and STAMP it. A log line is not the ledger: the superseded
+          // night keeps actuated=null forever, indistinguishable from four other
+          // dispositions (held below minimum buy, no window, advisory mode, apply
+          // guards refused). 2026-08-29 sat that way with buy_kwh=36, reading like
+          // a failed 36 kWh buy when it was a normal shared-window supersede.
+          try {
+            // To the leg's own column (chargeCycle.legLedgerFields), as every other leg stamp is.
+            recorder.recordNightOutcome(nightActuationMem.day, legLedgerFields(legRoleOf(nightActuationMem), {
+              arm_disposition: `superseded by the ${today} plan — Sat/Sun share one Monday window, so only the later arm writes`,
+            }) as Partial<NightLedgerRow>);
+          } catch (e: any) {
+            app.log.warn(`night-charge: supersede stamp failed for ${nightActuationMem.day} (${e?.message ?? e})`);
+          }
+        }
         // v1.189.0 — the whole cycle, only now it is delivered (the trailing leg, if any, with it, as
         // the ticks during the announcement left it: chargeCycle.withLiveTrailing).
         persistCycle(withLiveTrailing(armedCycle!, nightActuationMem));
@@ -5857,6 +6029,26 @@ async function runNightChargeEveningJobInner(): Promise<void> {
           // v1.200.1 — a night that stands: no write is due while the reserve reads the target, and its Cancel stands to the close.
           `night-charge: supervised write ARMED for ${today} — ${plan?.lineReserveStands === true ? `the reserve reads ${plan.reserveFloorPct}%, so no write is due while it does (a reading under ${armedCandidate.targetPct}% at ${new Date(armedCandidate.windowStartMs! - APPLY_LEAD_MS).toISOString()} lets the armed write go)` : `reserve → ${armedCandidate.targetPct}% at ${new Date(armedCandidate.windowStartMs! - APPLY_LEAD_MS).toISOString()}`} (${buyFiguresLogText(plan?.expectedBuyKwh, plan?.buyKwhDebiased ?? plan?.buyKwh)}); announced via ${[haNotifyDelivered ? 'HA notify' : null, audibleDelivered ? 'audible' : null].filter(Boolean).join(' + ')}; ${plan?.lineReserveStands === true ? 'cancellable to the close' : 'cancellable until the write moment'}. ${forceChargeArmNote(armedCandidate, plan)}`,
         );
+        // v1.213.0 — armed on the speakers alone: the push is still owed (retryOwedEveningPush), and the plan's card, which the
+        // failed push never posted (or a correction replaced), says what is armed.
+        if (pushError != null) {
+          eveningNotice = { ...eveningNotice, pushOwed: msg };
+          try { await sendDrawerCard(cfg, msg); } catch (e: any) {
+            app.log.warn(`night-charge: the plan card could not be put back (${e?.message ?? e})`);
+          }
+        } else if (cardError != null) {
+          // v1.213.0 (review 3) — armed by the push, whose card could not be posted: an earlier minute's "not armed yet" card, or
+          // yesterday's, stands over an armed night. The card is owed (retryOwedEveningCard).
+          eveningNotice = { ...eveningNotice, cardOwed: msg };
+        }
+      } else if (pushError != null) {
+        // ★★★ v1.213.0 — neither channel: nothing is armed and the minute tick tries again (the catch below does not latch). The card
+        // was corrected ahead of the speakers; after an attempt it is corrected again, to say what the next minutes try. At the cutoff
+        // (or, on a 24:00 cutoff, the next day's first tick) closeUndeliveredEvening says it did not arm. With NOTIFY_CHANNEL 'none'
+        // a notice that did not go out latches the evening unarmed, as before.
+        eveningNotice = { ...eveningNotice, undelivered };
+        if (speakNow) await correctCard(false);
+        throw new Error(`nothing armed: the push failed (${pushError}) and the spoken notice is not confirmed`);
       } else {
         app.log.error(
           `night-charge: supervised write NOT armed for ${today} — no announcement channel delivered (NOTIFY_CHANNEL='${cfg.channel}', audible failed). A write the owner never heard about must not fire; tonight stays advisory.`,
@@ -7579,10 +7771,10 @@ function sendRestoreSummary(state: ChargeLegState, restore: RestoreSummaryKind, 
       onPeak: onPeakAt != null ? { startMs: onPeakAt, endMs: onPeakEndMs(tariffModelFromEnv(), onPeakAt) } : null,
       ended: endedBy, restore,
     }))).catch((e: any) => {
-      app.log.debug(`night-charge: mid-day summary notify failed (${e?.message ?? e})`);
+      app.log.warn(`night-charge: the mid-day summary for ${state.day} could not be sent (${e?.message ?? e})`);
     });
   } else {
-    void sendNotification(loadNotifyConfig(), buildNightChargeMorningSummary({
+    const account = nightChargeMorningAccount({
       day: state.day, targetPct: state.targetPct, restorePct,
       expectedKwh: armedExpectedBuyKwh(state.day),
       forceCharge: forceChargeNightOutcome(state, forceChargeGatesOn()),
@@ -7606,11 +7798,14 @@ function sendRestoreSummary(state: ChargeLegState, restore: RestoreSummaryKind, 
         offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOffAtMs, onReissues: state.forceChargeOnRetries,
         leftOutSlots: state.forceChargeLeftOutSlots, // v1.209.0 — the slots the ON was not sent to (the pool alarm named their Core out of the pool)
       } : null,
-    })).catch((e: any) => {
-      app.log.debug(`night-charge: morning summary notify failed (${e?.message ?? e})`);
+    });
+    // ★★★ v1.213.0 — and for the web card, which read "Completed" for six hours over a slot that never charged.
+    if (account.closeFlag != null) persistNightActuation({ ...state, restoreSummaryAtMs: nowMs, closeFlag: account.closeFlag });
+    void sendNotification(loadNotifyConfig(), account.message).catch((e: any) => {
+      app.log.warn(`night-charge: the morning summary for ${state.day} could not be sent (${e?.message ?? e})`);
     });
   }
-  app.log.info(`night-charge: summary for ${state.day} sent — the restore to ${restorePct}% ${restore === 'readBack' ? 'read back' : `has not read back ${Math.round((nowMs - state.revertedAtMs) / 60_000)} min after it was acknowledged`}.`);
+  app.log.info(`night-charge: summary for ${state.day} due — the restore to ${restorePct}% ${restore === 'readBack' ? 'read back' : `has not read back ${Math.round((nowMs - state.revertedAtMs) / 60_000)} min after it was acknowledged`}.`);
 }
 
 /** v1.189.0 (review) — this process has read a reserve setting from a fresh panel readback since it

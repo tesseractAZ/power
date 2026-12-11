@@ -833,7 +833,7 @@ test('★★ wiring (index.ts is not reachable from a unit test): the spoken lin
   assert.match(idx, /sendNotification\(loadNotifyConfig\(\), buildNightChargeApplyFailure\(\{\n\s+day: state\.day, currentReservePct, targetPct: state\.targetPct, applyRetries: state\.applyRetries, expectedKwh,\n/);
   // v1.189.0 (review) — sent from sendRestoreSummary (the restore read back, or its grace ran), the
   // value restored being the record's prior.
-  assert.match(idx, /sendNotification\(loadNotifyConfig\(\), buildNightChargeMorningSummary\(\{\n\s+day: state\.day, targetPct: state\.targetPct, restorePct,\n\s+expectedKwh: armedExpectedBuyKwh\(state\.day\),\n/);
+  assert.match(idx, /const account = nightChargeMorningAccount\(\{\n\s+day: state\.day, targetPct: state\.targetPct, restorePct,\n\s+expectedKwh: armedExpectedBuyKwh\(state\.day\),\n/);
   assert.match(idx, /\n  const restorePct = state\.priorReservePct;\n  if \(restorePct == null \|\| state\.revertedAtMs == null\) return;\n/);
   // The ARMED log keeps both figures, labelled.
   assert.match(idx, /\(\$\{buyFiguresLogText\(plan\?\.expectedBuyKwh, plan\?\.buyKwhDebiased \?\? plan\?\.buyKwh\)\}\); announced via/);

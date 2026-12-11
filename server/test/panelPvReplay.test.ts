@@ -11,7 +11,8 @@
  *
  * Live settings: cost mode, ceiling 90, floor 16, the held ×0.944 pool scale, the Cores' 270 W standby. The decision time is the
  * real eveningBasisDefers: v1.203.0's cushion-only plan on its transient refusal (0 scored days) is the 22:30 last resort; a plan
- * on the panel's readings is decided at 21:30. Superseded arms (Saturday's arm of the Monday window, which Sunday's replaces) are
+ * on the panel's readings is decided at 21:30. v1.213.0 — and so is a cushion-only CHARGE whose panel readings a verdict refused: the 12
+ * refused nights of the record arm the same writes, an hour earlier; a hold keeps its second look at 22:30. Superseded arms (Saturday's arm of the Monday window, which Sunday's replaces) are
  * dropped before any sum (L4).
  *
  * The latch as index.ts reads it (latchedPvBasis): the evening job's own calls (21:30, 22:30) select on none (F1); the 00:30
@@ -107,9 +108,12 @@ interface NightOut {
   sel: PvSelection;
   /** v1.203.0: the plan of record (22:30) and its armed record. */
   a: { plan: NightChargePlan; arm: ReturnType<typeof arm>; at: '22:30' };
+  /** v1.213.0 — v1.203.0's own plan at 21:30, and what it would arm: what a refused night decided then is held to. */
+  a21: { plan: NightChargePlan; arm: ReturnType<typeof arm> };
   /** v1.204.0: the plan of record, its decision time and armed record, and the basis read at each of the three instants. */
   b: {
-    plan: NightChargePlan; arm: ReturnType<typeof arm>; at: '21:30' | '22:30'; kinds: Array<string | null>; setpoints: Array<number | null>;
+    /** v1.213.0 — `charges21`: the 21:30 plan is a charge. */
+    plan: NightChargePlan; arm: ReturnType<typeof arm>; at: '21:30' | '22:30'; charges21: boolean; kinds: Array<string | null>; setpoints: Array<number | null>;
     /** The selection at 21:30, 22:30 and 00:30, the latch latchedPvBasis read at each, and the latch the evening wrote. */
     sels: PvSelection[]; latchAt: Array<ReturnType<typeof latchedPvBasis>>; own: ReplayLatch | null;
   };
@@ -233,8 +237,9 @@ function replay(n: ReplayNight, objective: 'cost' | 'resilience' = 'cost', scale
   return {
     date: E, verdict: b21.v, sel: b21.sel,
     a: { plan: A22, arm: armA, at: '22:30' },
+    a21: { plan: A21, arm: arm(A21, dA21, E) },
     b: {
-      plan: decided.p, arm: armB, at: decided.at, kinds: [b21.p, b22.p, b00.p].map(kindOf), setpoints: [b21.p, b22.p, b00.p].map((p) => p.setpointSocPct ?? null),
+      plan: decided.p, arm: armB, at: decided.at, charges21: b21.p.chargeTonight, kinds: [b21.p, b22.p, b00.p].map(kindOf), setpoints: [b21.p, b22.p, b00.p].map((p) => p.setpointSocPct ?? null),
       sels: [b21.sel, b22.sel, b00.sel], latchAt: [b21.here, b22.here, b00.here], own,
     },
   };
@@ -248,18 +253,18 @@ const r2 = (x: number): number => Math.round(x * 100) / 100;
 test('★★★ the replay: 12 refused nights (10-16..10-27) and 9 panel nights (10-28..11-05), the armed write and force-charge of each, and the decision time', () => {
   // [date, v1.203.0 write/fc, v1.204.0 basis, write/fc, decided]
   const want: Array<[string, string, string, string, string]> = [
-    ['2026-10-16', '50/90', 'cushion-only', '50/90', '22:30'],
-    ['2026-10-17', '31/—', 'cushion-only', '31/—', '22:30'],
-    ['2026-10-18', '32/—', 'cushion-only', '32/—', '22:30'],
-    ['2026-10-19', '32/—', 'cushion-only', '32/—', '22:30'],
-    ['2026-10-20', '32/—', 'cushion-only', '32/—', '22:30'],
-    ['2026-10-21', '32/—', 'cushion-only', '32/—', '22:30'],
-    ['2026-10-22', '32/—', 'cushion-only', '32/—', '22:30'],
-    ['2026-10-23', '50/90', 'cushion-only', '50/90', '22:30'],
-    ['2026-10-24', '32/—', 'cushion-only', '32/—', '22:30'],
-    ['2026-10-25', '31/—', 'cushion-only', '31/—', '22:30'],
-    ['2026-10-26', '30/—', 'cushion-only', '30/—', '22:30'],
-    ['2026-10-27', '30/—', 'cushion-only', '30/—', '22:30'],
+    ['2026-10-16', '50/90', 'cushion-only', '50/90', '21:30'],
+    ['2026-10-17', '31/—', 'cushion-only', '31/—', '21:30'],
+    ['2026-10-18', '32/—', 'cushion-only', '32/—', '21:30'],
+    ['2026-10-19', '32/—', 'cushion-only', '32/—', '21:30'],
+    ['2026-10-20', '32/—', 'cushion-only', '32/—', '21:30'],
+    ['2026-10-21', '32/—', 'cushion-only', '32/—', '21:30'],
+    ['2026-10-22', '32/—', 'cushion-only', '32/—', '21:30'],
+    ['2026-10-23', '50/90', 'cushion-only', '50/90', '21:30'],
+    ['2026-10-24', '32/—', 'cushion-only', '32/—', '21:30'],
+    ['2026-10-25', '31/—', 'cushion-only', '31/—', '21:30'],
+    ['2026-10-26', '30/—', 'cushion-only', '30/—', '21:30'],
+    ['2026-10-27', '30/—', 'cushion-only', '30/—', '21:30'],
     ['2026-10-28', '30/—', 'panel', '50/80.4', '21:30'],
     ['2026-10-29', '29/—', 'panel', '50/90', '21:30'],
     ['2026-10-30', '50/90', 'panel', '50/79.1', '21:30'],
@@ -291,12 +296,16 @@ test('★★★ every refused night is byte-identical to v1.203.0 in the armed r
   let n = 0;
   for (const o of COST.filter((x) => x.sel.use === 'published')) {
     n++;
-    assert.deepEqual(o.b.arm.a, o.a.arm.a, `${o.date}: the armed record`);
-    assert.equal(o.b.arm.write, o.a.arm.write);
-    assert.equal(o.b.plan.rationale, o.a.plan.rationale + o.b.plan.pvBasisText, o.date);
+    // v1.213.0 — decided at 21:30 (each is a charge), so held to v1.203.0's plan of that instant, byte for byte; and what it writes is
+    // what v1.203.0's own 22:30 decision wrote.
+    assert.equal(o.b.at, '21:30', o.date);
+    assert.deepEqual([o.b.arm.write, o.b.arm.fc], [o.a.arm.write, o.a.arm.fc], `${o.date}: the write of 22:30`);
+    const ref = o.a21;
+    assert.deepEqual(o.b.arm.a, ref.arm.a, `${o.date}: the armed record`);
+    assert.equal(o.b.plan.rationale, ref.plan.rationale + o.b.plan.pvBasisText, o.date);
     assert.match(o.b.plan.pvBasisText!, /^ The panel's own solar readings are not used tonight: (only|none yet of) /);
     const strip = (x: NightChargePlan) => Object.fromEntries(Object.entries(x).filter(([k]) => k !== 'rationale' && !k.startsWith('pvBasis')));
-    assert.deepEqual(strip(o.b.plan), strip(o.a.plan), o.date);
+    assert.deepEqual(strip(o.b.plan), strip(ref.plan), o.date);
   }
   assert.equal(n, 12);
 });
@@ -316,13 +325,15 @@ test('★★★ L3: the verdict, the selection and the plan recomputed at 21:30,
   }
 });
 
-test('★★★ L4: the sums with Saturday\'s superseded arm dropped — panel nights v1.204.0 314.74 / 273.43 kWh (sized / expected) against v1.203.0 88.02 / 28.82; all 21 nights 534.65 / 368.56 against 307.93 / 123.95', () => {
+test('★★★ L4: the sums with Saturday\'s superseded arm dropped — panel nights v1.204.0 314.74 / 273.43 kWh (sized / expected) against v1.203.0 88.02 / 28.82; all 21 nights 508.29 / 360.87 against 307.93 / 123.95', () => {
   const sum = (xs: NightOut[], v: 'a' | 'b', f: 'buyKwh' | 'expectedBuyKwh'): number =>
     r2(xs.filter((o) => !superseded(o.date)).reduce((s, o) => s + (o[v].arm.a ? (o[v].plan[f] ?? 0) : 0), 0));
   const panel = COST.filter((o) => o.sel.use === 'planning');
   assert.equal(panel.length, 9);
   assert.deepEqual([sum(panel, 'b', 'buyKwh'), sum(panel, 'b', 'expectedBuyKwh'), sum(panel, 'a', 'buyKwh'), sum(panel, 'a', 'expectedBuyKwh')], [314.74, 273.43, 88.02, 28.82]);
-  assert.deepEqual([sum(COST, 'b', 'buyKwh'), sum(COST, 'b', 'expectedBuyKwh'), sum(COST, 'a', 'buyKwh'), sum(COST, 'a', 'expectedBuyKwh')], [534.65, 368.56, 307.93, 123.95]);
+  assert.deepEqual([sum(COST, 'b', 'buyKwh'), sum(COST, 'b', 'expectedBuyKwh'), sum(COST, 'a', 'buyKwh'), sum(COST, 'a', 'expectedBuyKwh')], [508.29, 360.87, 307.93, 123.95]);
+  // (v1.213.0: 534.65 / 368.56 before. The 12 refused nights are sized at 21:30, on the pool an hour before it drains further; each still
+  // arms the same level, which is what the panel charges to.)
   assert.deepEqual(COST.filter((o) => superseded(o.date)).map((o) => o.date), ['2026-10-17', '2026-10-24', '2026-10-31']);
 });
 
@@ -350,8 +361,11 @@ test('★★★ the decision-time effect, resilience: every night arms what v1.2
   assert.deepEqual(differ, [['2026-11-02', '30/—', '—/—', '22:30', '21:30', 1.48, 0]]);
   const n1102 = NIGHTS.find((n) => n.plan_date === '2026-11-02')!;
   assert.deepEqual([n1102.socAt21, n1102.socAt2130], [60, 57]);
-  // Every refused night is the same plan at the same time; every panel night is decided at 21:30.
-  for (const o of res) assert.equal(o.b.at, o.sel.use === 'planning' ? '21:30' : '22:30', o.date);
+  // Every panel night is decided at 21:30, and so is every refused night that charges then (v1.213.0). 10-23 does not: its 21:30 hold waits,
+  // and 22:30 arms the 32 v1.203.0 armed (4.02 kWh). Decided at 21:30 it would have armed nothing.
+  for (const o of res) assert.equal(o.b.at, o.sel.use === 'planning' || o.b.charges21 ? '21:30' : '22:30', o.date);
+  const waited = res.filter((o) => o.b.at === '22:30');
+  assert.deepEqual(waited.map((o) => [o.date, o.b.charges21, o.b.arm.write, o.a21.arm.write]), [['2026-10-16', false, null, null], ['2026-10-23', false, 32, null]]);
 });
 
 
@@ -545,7 +559,7 @@ test('★★★ W1: a fault planted from another recorded evening, every start 1
     n.forEach((x, i) => assert.ok(x >= n104[i], `×${scale} from ${starts[i]}: the wider line accepts as many nights or more`));
     const pin = pinned[scale];
     if (pin) for (const run of [got, was]) assert.deepEqual(run.find((g) => g.fromDay === pin[0])!.nights, pin[1], `×${scale} from ${pin[0]}`);
-    // A refused night is decided at 22:30 and an accepted one at 21:30, on the pool as it reads then: on the resilience objective
+    // A refused night that holds at 21:30 is decided at 22:30 and an accepted one at 21:30, on the pool as it reads then: on the resilience objective
     // a night the line newly accepts arms the write it armed at 1.04 but 11-02, whose 21:30 decision arms nothing where the 22:30
     // one armed 30 (the decision-time test above shows it on honest readings).
     got.forEach((g, i) => {
@@ -554,7 +568,7 @@ test('★★★ W1: a fault planted from another recorded evening, every start 1
         newly.push(`${tag} ${was[i].arm[day]}->${g.arm[day]}`);
         const night = NIGHTS.find((q) => q.plan_date.endsWith(day))!;
         const [at104, atLine] = [1.04, undefined].map((threshold) => replay(night, 'resilience', scale, { ro: { fault: { scale, fromDay: g.fromDay }, threshold } }));
-        assert.deepEqual([at104.sel.use, at104.b.at, atLine.sel.use, atLine.b.at], ['published', '22:30', 'planning', '21:30'], tag);
+        assert.deepEqual([at104.sel.use, at104.b.at, atLine.sel.use, atLine.b.at], ['published', at104.b.charges21 ? '21:30' : '22:30', 'planning', '21:30'], tag);
         if (at104.b.arm.write !== atLine.b.arm.write) lostWrite.push(`${tag} ${at104.b.arm.write ?? '—'}->${atLine.b.arm.write ?? '—'}`);
       }
     });

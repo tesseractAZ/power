@@ -286,9 +286,9 @@ export function buildMobilePushPayload(
   return { title: maskDeviceSerials(msg.title), message: maskDeviceSerials(msg.body), data };
 }
 
-export async function sendNotification(cfg: NotifyConfig, msg: NotifyMessage): Promise<void> {
-  if (cfg.channel === 'none') return;
-
+/** v1.213.0 — the Home Assistant card alone, with no push: the first half of sendNotification, and the evening job's correction of a
+ *  card that says a write is armed when no channel announced it (eveningNotice.ts). Throws when Home Assistant refuses it. */
+export async function sendDrawerCard(cfg: NotifyConfig, msg: NotifyMessage): Promise<void> {
   if (cfg.channel === 'ha') {
     // v0.15.18 — persistent_notification.create via the Supervisor's Core API
     // proxy. A stable notification_id means repeated sends update in place
@@ -316,13 +316,51 @@ export async function sendNotification(cfg: NotifyConfig, msg: NotifyMessage): P
     if (res.statusCode >= 300) {
       throw new Error(`HA persistent_notification.${service} returned HTTP ${res.statusCode}`);
     }
+  }
+}
+
+/**
+ * ★★ v1.213.0 (review) — the evening announcement's order: the phone push FIRST, and the drawer card only once it has gone. In
+ * sendNotification's order the card went up ahead of the push, so a push that then failed left it reading "armed" (for up to the push's
+ * timeouts, every minute the job retried) while nothing was. Throws as sendNotification does when the announcement did not go: every push
+ * target failed, or, with no push target, the card (then the delivery itself) could not be posted. A card that fails after the push went
+ * is returned, not thrown: the push is the delivery.
+ */
+export async function sendPushThenCard(cfg: NotifyConfig, msg: NotifyMessage): Promise<{ cardError: string | null }> {
+  if (cfg.channel === 'none') return { cardError: null };
+  if (cfg.pushTargets.length === 0) {
+    await sendDrawerCard(cfg, msg);
+    return { cardError: null };
+  }
+  await dispatchMobilePush(
+    cfg.pushTargets,
+    buildMobilePushPayload(msg, { criticalBypassDnd: cfg.criticalBypassDnd }),
+    (target, payload) => callHaService('notify', target, payload, {
+      headersTimeoutMs: NOTIFY_HEADERS_TIMEOUT_MS,
+      bodyTimeoutMs: NOTIFY_BODY_TIMEOUT_MS,
+    }),
+  );
+  try {
+    await sendDrawerCard(cfg, msg);
+    return { cardError: null };
+  } catch (e: any) {
+    return { cardError: String(e?.message ?? e) };
+  }
+}
+
+export async function sendNotification(cfg: NotifyConfig, msg: NotifyMessage): Promise<void> {
+  if (cfg.channel === 'none') return;
+
+  if (cfg.channel === 'ha') {
+    await sendDrawerCard(cfg, msg);
 
     // v1.124.0 — SECOND HALF: the actual phone push.
     //
     // The drawer card above is a durable record; it is NOT an alert. This is the
-    // part that lights a locked screen. Failures here are reported, never thrown:
-    // one unreachable device must not cost the drawer record or abort the other
-    // targets, and sendNotification is awaited inline inside the alarm evaluator.
+    // part that lights a locked screen. One unreachable device must not cost the
+    // drawer record or abort the other targets: with several, a failure is recorded;
+    // v1.213.0 (said wrongly until now) — with EVERY target failing it throws
+    // (dispatchMobilePush), which with one target is any failure at all.
     if (cfg.pushTargets.length > 0) {
       await dispatchMobilePush(
         cfg.pushTargets,
@@ -914,7 +952,7 @@ export interface NightChargeCostClose {
  * evening notice named. A night whose force-charge did not run, did not take effect or was never confirmed short
  * of its stop no longer goes under "completed" and the restore's title.
  */
-export function buildNightChargeMorningSummary(o: {
+export interface NightMorningInput {
   day: string | null;
   targetPct: number | null;
   restorePct: number;
@@ -953,7 +991,43 @@ export function buildNightChargeMorningSummary(o: {
    *  v1.208.0's words, byte for byte; never read on a night whose record carries a line (its own close account stands), on a
    *  reserve-only night, or on one that ended early. */
   cost?: NightChargeCostClose | null;
-}): NotifyMessage {
+}
+export function buildNightChargeMorningSummary(o: NightMorningInput): NotifyMessage {
+  return nightChargeMorningAccount(o).message;
+}
+
+/** ★★★ v1.213.0 — how far under the level announced a close may read and not be a LOW FINISH. The pool is read in whole percents, and the
+ *  panel holds a reserve one point under itself (PANEL_RESERVE_HOLD_UNDERSHOOT_PCT): a gap of one point shows nothing. */
+export const LOW_FINISH_TOLERANCE_PTS = 1;
+
+/** ★★★ v1.213.0 — a LOW FINISH: the pool read, at the close, more than LOW_FINISH_TOLERANCE_PTS under the level the evening notice named.
+ *  Whatever the force-charge did: a charge that reached its stop and was drawn down again before the close finished low too. null: it did
+ *  not, or it cannot be said (no level on the record, no reading, or one taken too long after the close). PURE. */
+export function lowFinish(cost: NightChargeCostClose | null | undefined): { read: number; announced: number } | null {
+  if (cost == null || cost.readLate === true) return null;
+  const { poolPct: read, announcedLevelPct: announced } = cost;
+  if (read == null || announced == null || !Number.isFinite(read) || !Number.isFinite(announced)) return null;
+  return announced - read > LOW_FINISH_TOLERANCE_PTS ? { read: round1(read), announced: round1(announced) } : null;
+}
+
+/** ★★★ v1.213.0 — what the web card says went wrong on a night whose record carries an outage line, or null. Its push keeps its own close
+ *  account; the card read "Completed" all the same. A close under the line; a force-charge that did not take effect; and one that never
+ *  started or was never confirmed, unless the pool is read at the line. PURE. */
+function lineCloseFlag(fc: ForceChargeNightOutcome, linePct: number, read: number | null): string | null {
+  if (read != null && read < linePct - 0.05) return `closed at ${round1(read)}%, under the ${lineBesidePct(linePct, round1(read))}% outage line`;
+  switch (fc.kind) {
+    case 'failed': return fc.partialSlots != null && fc.partialSlots.length > 0
+      ? `force-charge not applied on slot(s) ${fc.partialSlots.join(', ')}` : 'force-charge did not take effect';
+    case 'neverStarted': return read == null ? 'force-charge did not run' : null;
+    case 'unconfirmed': return read == null ? 'force-charge not confirmed' : null;
+    default: return null;
+  }
+}
+
+/** ★★★ v1.213.0 — the morning summary, and what went wrong with the night in a few words (`closeFlag`; null = nothing): the summary's
+ *  title where it carries one, and the web card's banner in place of "Completed". A grid loss is flagged; a cancel, the owner's own act, is
+ *  not. PURE. */
+export function nightChargeMorningAccount(o: NightMorningInput): { message: NotifyMessage; closeFlag: string | null } {
   const base = { severity: 'info' as const, dedupId: 'night_charge_actuation' };
   const day = o.day ?? '—';
   const raised = `${o.targetPct ?? '—'}%`;
@@ -974,7 +1048,7 @@ export function buildNightChargeMorningSummary(o: {
     const stopClose = stopLine == null ? '' : ` ${linePoolStandsWords(stopLine, o.closePoolPct)}`;
     const hand = stopLine != null && !cancelled && o.closeText != null && (stopRead == null || under)
       ? ` ${lineChargeNowByHandWords(o.closeText, 'once the grid is back')}` : '';
-    return {
+    return { closeFlag: cancelled ? null : 'stopped (grid lost)', message: {
       ...base,
       title: `Night-charge: ${cancelled ? 'cancelled' : 'stopped (grid lost)'} — ${titleRestore}`,
       body:
@@ -985,7 +1059,7 @@ export function buildNightChargeMorningSummary(o: {
             ? `${unread}; the reserve is restored to ${o.restorePct}% and nothing more is charged tonight.`
             : `the reserve, raised to ${raised}, is restored to ${o.restorePct}% and nothing more is charged tonight.`)
         + stopClose + hand,
-    };
+    } };
   }
   const held = isNoChargeKwh(o.expectedKwh);
   const expected = armedExpectedPhrase(o.expectedKwh);
@@ -1001,6 +1075,7 @@ export function buildNightChargeMorningSummary(o: {
   let night: string;
   // v1.209.0 — set only by a cost night's close account (costNightAccount): a lead and a title other than "completed".
   let flagged: { lead: string; title: string } | null = null;
+  let closeSaid = false; // v1.213.0 — the account below says where the pool closed (costNightAccount)
   if (fc.kind === 'none' && stood) {
     night = `the reserve stood at ${raised}; ${restored}`;
   } else if (fc.kind === 'none' && unread != null) {
@@ -1094,24 +1169,36 @@ export function buildNightChargeMorningSummary(o: {
     if (costAccount != null) {
       night = costAccount.night;
       flagged = costAccount.flagged;
+      closeSaid = true;
     }
   }
+  // ★★★ v1.213.0 — A LOW FINISH IS NOT "COMPLETED", whatever the force-charge did. A failure already named keeps its own lead and title.
+  // Never on a night that carries an outage line, which has a close account of its own. Where the account above states no close (a
+  // reserve-only night; a start the evening notice did not expect), the two figures are said here.
+  const ownLine = 'line' in fc ? fc.line : undefined;
+  const nightLine = o.linePct != null && Number.isFinite(o.linePct) ? o.linePct : ownLine?.linePct ?? null;
+  const low = flagged == null && nightLine == null && ownLine == null ? lowFinish(o.cost) : null;
+  if (low != null) {
+    flagged = { lead: 'fell short of the level announced', title: `fell short (${low.read}% at the close, ~${low.announced}% announced)` };
+    if (!closeSaid) night += `The pool read ${low.read}% at the close, against the ~${low.announced}% the evening notice named. `;
+  }
   if (flagged != null) {
-    return {
+    return { closeFlag: flagged.title, message: {
       ...base,
       title: `Night-charge: ${flagged.title} — ${stood ? `reserve stood at ${raised}` : titleRestore}`,
       body:
         `Supervised night charge for ${day} ${flagged.lead}: ${night}`
         + "Delivery vs plan scores in the ledger at tomorrow evening's update.",
-    };
+    } };
   }
-  return {
+  const lineRead = o.closeReadLate !== true && o.closePoolPct != null && Number.isFinite(o.closePoolPct) ? o.closePoolPct : null;
+  return { closeFlag: nightLine != null ? lineCloseFlag(fc, nightLine, lineRead) : null, message: {
     ...base,
     title: `Night-charge: ${stood ? `reserve stood at ${raised}` : titleRestore}`,
     body:
       `Supervised night charge for ${day} completed: ${night}`
       + "Delivery vs plan scores in the ledger at tomorrow evening's update.",
-  };
+  } };
 }
 
 /** v1.200.0 (Fix9 review 1) — what a person can still do by hand when no force-charge of the add-on's will: Charge Now, which rides no
@@ -1641,9 +1728,9 @@ const MAX_DATE_MS = 8.64e15;
  *    failed or was never confirmed too. A re-issue of the ON is counted where one was made, its absence said on a night
  *    the ON did not take effect, and nothing said of it where the count on the record is not a count.
  *  - A slot the ON was not sent to (the pool alarm named its Core out of the backup pool) is named.
- *  - The close: the pool as read when this account goes, beside the level the evening notice named. Two figures and no verdict —
- *    a whole-percent reading against a one-decimal level supports none (57% read against ~56.7%). A reading taken too long after
- *    the close is told as "reads now"; no reading is said so.
+ *  - The close: the pool as read when this account goes, beside the level the evening notice named. Two figures and no verdict
+ *    here (since v1.213.0 the caller gives one, past a point of difference: lowFinish). A reading taken too long after the close is
+ *    told as "reads now"; no reading is said so.
  *  - `flagged`: the lead and title of a night whose force-charge did not run, did not take effect, or was never confirmed short of
  *    its stop. null ⇒ "completed" and the restore's title, as before. A force-charge that never started with the pool read at or
  *    above its stop at the close is not flagged: decideForceCharge declines a start there, and the record keeps no reason for a

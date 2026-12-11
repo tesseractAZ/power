@@ -4869,6 +4869,26 @@ export const DEFAULT_COST_MAX_SOC_PCT = 90;
 export const NIGHT_PLAN_STALE_DEFER_UNTIL_MIN = 22 * 60 + 30;
 
 /**
+ * ★★★ v1.213.0 — whether a refusal of the panel's own solar readings (plan.pvBasisRefusedBy) STANDS for the evening: a verdict was read on
+ * whole days already past (the recorder's), and nothing the next hour brings can change it. false: no verdict was read at all ('advisory',
+ * 'stale-panel', 'cancelled', a recompute inside a latched window); the verdict is that every Core's own meter covered yesterday
+ * ('not-needed'), where the Cores' own band is what a start-up is still building; or the refusal can come of a moment rather than of the
+ * days: 'band' (a forecast at the climatology tier while the weather cache refills after a restart or a failed fetch), 'no-capacity'
+ * (the pack capacity this poll of the panel carries), 'no-capacity-ratio' (the pool scale the cushion tracker seeds at start-up) and
+ * 'no-membership-record' (the slot map). One entry per code, so a new one must be decided.
+ * PURE.
+ */
+const REFUSAL_STANDS: Record<PvBasisReason['code'], boolean> = {
+  advisory: false, 'stale-panel': false, cancelled: false, latched: false, 'not-needed': false,
+  band: false, 'no-capacity': false, 'no-capacity-ratio': false, 'no-membership-record': false,
+  'no-constants': true, 'overlap-hold': true, 'night-reading': true, 'vendor-mismatch': true, restart: true,
+  'too-few-field-days': true, stale: true, balance: true, 'slot-unresolved': true,
+};
+export function pvRefusalStands(r: Pick<PvBasisReason, 'code'> | null | undefined): boolean {
+  return r != null && REFUSAL_STANDS[r.code] === true;
+}
+
+/**
  * v1.186.5 — the evening job DEFERS an incomplete basis the way it defers a stale panel:
  * no plan row, no notification, no latch, no cancel of a prior arm; the minute tick
  * retries until NIGHT_PLAN_STALE_DEFER_UNTIL_MIN, and from then on the night is decided
@@ -4880,7 +4900,8 @@ export const NIGHT_PLAN_STALE_DEFER_UNTIL_MIN = 22 * 60 + 30;
  * TRANSIENT-shaped failure defers (`basisTransient`); a persistent one is decided at once.
  */
 export function eveningBasisDefers(
-  plan: { basisComplete: boolean; basisTransient?: boolean; cushionOnly?: { transient: boolean } | null; pvBasisTransient?: boolean } | null,
+  plan: { basisComplete: boolean; basisTransient?: boolean; cushionOnly?: { transient: boolean } | null; pvBasisTransient?: boolean;
+    chargeTonight?: boolean; pvBasisRefusedBy?: Pick<PvBasisReason, 'code'> | null } | null,
   nowMin: number,
   /** v1.191.0 (W3) — the schedule's deferral end (nightSchedule.ts staleDeferUntilMin):
    *  NIGHT_PLAN_STALE_DEFER_UNTIL_MIN on the APS preset. */
@@ -4892,7 +4913,13 @@ export function eveningBasisDefers(
   // so the fallback is the deferral end's last resort, never a latch at 21:30.
   // v1.204.0 (L1) — and a night whose panel basis is in the transient class (no planning report yet after a start-up, one built for
   // another evening): the panel plan may be minutes away, so whatever stands in for it waits to the deferral end too.
-  return (plan == null || (!plan.basisComplete && plan.basisTransient === true) || plan.cushionOnly?.transient === true
+  // ★★★ v1.213.0 — but not a cushion-only CHARGE whose panel readings a verdict refused (pvRefusalStands). Its "0 scored days" is the
+  // Cores' solar meter, which with the Cores dark no hour of waiting fills, and the verdict is on days already past: every such evening
+  // waited from 21:30 to 22:30 for the Cores, and the owner's time to cancel fell from 90 minutes to 30. A HOLD keeps its second look
+  // at the deferral end: there is nothing to cancel, and an hour more of the evening's drain has turned one into a charge
+  // (panelPvReplay.test.ts: 2026-10-23, 11-02).
+  return (plan == null || (!plan.basisComplete && plan.basisTransient === true)
+    || (plan.cushionOnly?.transient === true && !(plan.chargeTonight === true && pvRefusalStands(plan.pvBasisRefusedBy)))
     || plan.pvBasisTransient === true)
     && nowMin < deferUntilMin;
 }

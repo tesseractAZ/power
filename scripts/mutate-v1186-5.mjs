@@ -91,8 +91,9 @@ const MUTANTS = [
     file: NCA,
     // v1.203.0 — anchor moved: the cushion-only plan's transient refusal defers beside it.
     // v1.204.0 — and the panel basis's transient class on the next line.
-    find: '  return (plan == null || (!plan.basisComplete && plan.basisTransient === true) || plan.cushionOnly?.transient === true\n',
-    to: '  return (plan == null || !plan.basisComplete || plan.cushionOnly?.transient === true /* MUTANT */\n',
+    // v1.213.0 — and the cushion-only plan's own line.
+    find: '  return (plan == null || (!plan.basisComplete && plan.basisTransient === true)\n',
+    to: '  return (plan == null || !plan.basisComplete /* MUTANT */\n',
     why: 'A genuine coverage miss is announced at 22:30 instead of 21:30 — an hour less for the owner to act.',
   },
   {

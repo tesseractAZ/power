@@ -266,8 +266,9 @@ const MUTANTS = [
   {
     id: 'U-v. ★★ a sub-2 s "ok" counts',
     file: BR,
-    find: '    if (call.ok && dt < 2000) {',
-    to: "    if (call.ok && kind === 'condition') noteConditionAudible(level, episode, named); /* MUTANT */\n    if (call.ok && dt < 2000) {",
+    // v1.213.0 — re-pointed: the check times the play call (playMs), not the attempt.
+    find: '    if (call.ok && playMs < 2000) {',
+    to: "    if (call.ok && kind === 'condition') noteConditionAudible(level, episode, named); /* MUTANT */\n    if (call.ok && playMs < 2000) {",
     why: 'HA answered without playing; the red was heard by no one, yet its green is announced as if it had been.',
   },
   {

@@ -1130,7 +1130,9 @@ test('★★★ U6 the push of a window no record holds: once, on a served charg
   const push = INDEX.slice(pushAt, INDEX.indexOf('\n}\n', pushAt));
   assert.ok(push.indexOf('writeNightChargeLatch({ ...latch, lineNotArmedWindowStartMs: due.windowStartMs });') > 0, push);
   assert.ok(push.indexOf('writeNightChargeLatch({ ...latch, lineNotArmedWindowStartMs: due.windowStartMs });') < push.indexOf('sendNotification('), 'stamped before it goes');
-  assert.ok(push.includes('servedArmRefusal(latch.armRefused, plan, NIGHT_CHARGE_MODE, nowMs)'), push);
+  assert.ok(push.includes('const refusal = servedArmRefusal(latch.armRefused, plan, NIGHT_CHARGE_MODE, nowMs);'), push);
+  // The refusal read reaches the rule (an undelivered evening's, which named nothing, counts as none): not merely read.
+  assert.ok(push.includes('const due = lineNotArmedPushDue(closure, plan, latch.lineNotArmedWindowStartMs ?? null, refusal === ARM_UNDELIVERED_REASON ? null : refusal);'), push);
   const writer = INDEX.slice(INDEX.indexOf('function writeNightChargeLatch('), INDEX.indexOf('\n}\n', INDEX.indexOf('function writeNightChargeLatch(')));
   assert.ok(writer.includes('lineNotArmedWindowStartMs: l.lineNotArmedWindowStartMs ?? nightChargeLatchMem.lineNotArmedWindowStartMs ?? null,'), writer);
   assert.ok(writer.includes('atomicWriteFileSync(NIGHT_CHARGE_LATCH_PATH, JSON.stringify(nightChargeLatchMem));'), writer);
