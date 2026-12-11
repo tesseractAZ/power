@@ -51,8 +51,9 @@ let offset = 0;
 Date.now = () => realNow() + offset;
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
-/** What each play_announcement call does, in order: a status, or a transport error; `fast`: answered at once, without playing. */
-type Step = { status?: number; error?: string; fast?: boolean };
+/** What each play_announcement call does, in order: a status, or a transport error; `fast`: answered at once, without playing;
+ *  `holdMs`: how long it plays, in real time; `onEnd`: run as it ends. */
+type Step = { status?: number; error?: string; fast?: boolean; holdMs?: number; onEnd?: () => void };
 /** The speakers' state as Home Assistant reads it, and how the spoken render goes (its time, and whether it fails once). */
 let speakerState = 'idle';
 let renderMs = 0;
@@ -78,7 +79,7 @@ ha.intercept({ path: PLAY, method: 'POST' }).reply((opts) => {
   // A dispatch that times out does so after its full budget (~80 s live): only then is it read as delivery UNKNOWN.
   if (step.error != null) { offset += 80_000; throw new Error(step.error); }
   // A real announcement blocks until playback ends (17–34 s live): a play under 2 s reads as unplayed.
-  return { statusCode: status, data: () => sleep(40).then(() => { if (status === 200 && step.fast !== true) offset += 30_000; return status === 200 ? '[]' : '{"message":"x"}'; }) };
+  return { statusCode: status, data: () => sleep(step.holdMs ?? 40).then(() => { step.onEnd?.(); if (status === 200 && step.fast !== true) offset += 30_000; return status === 200 ? '[]' : '{"message":"x"}'; }) };
 }).persist();
 
 const KLAXON = mkdtempSync(resolve(tmpdir(), 'ef-consent-klaxon-'));
@@ -97,7 +98,8 @@ after(async () => {
 });
 
 /** One monitor, one announce of the evening notice; then the plays the monitor made of it, its own replays included. */
-async function evening(text: string, first: Step, opts: { consentNotice: true; selfRetried?: boolean }, after?: () => Promise<void>) {
+async function evening(text: string, first: Step, opts: { consentNotice: true; selfRetried?: boolean; replayStale?: () => string | null }, after?: (mon?: ReturnType<typeof B.startBroadcastMonitor>) => Promise<void>, more: Step[] = [],
+  onAnnounced?: (mon: ReturnType<typeof B.startBroadcastMonitor>) => void) {
   const logs: string[] = [];
   const cacheDir = mkdtempSync(resolve(tmpdir(), 'ef-consent-cache-'));
   const mon = B.startBroadcastMonitor(store, (m: string) => logs.push(m), {
@@ -107,11 +109,12 @@ async function evening(text: string, first: Step, opts: { consentNotice: true; s
     await sleep(80);
     offset += 20 * 60_000; // past every storm and identical-message gap of the monitor's boot
     plays.length = 0;
-    steps = [first];
+    steps = [first, ...more];
     const a = await mon.announce('medium', text, null, opts);
+    onAnnounced?.(mon);
     await sleep(1500); // five times the deferred retry's delay
-    if (after) await after();
-    return { a, plays: plays.length, logs };
+    if (after) await after(mon);
+    return { a, plays: plays.length, logs, lastAt: mon.status().lastBroadcastAt };
   } finally {
     mon.stop();
     rmSync(cacheDir, { recursive: true, force: true });
@@ -185,4 +188,106 @@ test('★★★ selfRetried: a spoken render that failed is not spoken again 90 
   const own = await evening('Night charge notice eleven. Charging the backup pool to about 80 percent.', {}, { consentNotice: true }, past90);
   assert.ok(own.logs.some((l) => /spoken render failed — one retry scheduled/.test(l)), own.logs.join('\n'));
   assert.ok(own.plays >= 2, `${own.plays} play(s)\n${own.logs.join('\n')}`);
+});
+
+/* ══ v1.213.1 — `replayStale`: a replay whose caller no longer stands by it ════════════════════ */
+
+const GONE = 'the charge it announced has been cancelled';
+
+test('★★★ replayStale: THE DEFECT — a notice waiting for its deferred retry is dropped once its charge is cancelled; one that stands is replayed', async () => {
+  const gone = await evening('Night charge notice twenty. Charging the backup pool to about 80 percent.', { status: 500 },
+    { consentNotice: true, replayStale: () => GONE });
+  assert.equal(gone.a.ok, false);
+  assert.equal(gone.plays, 1, `the first attempt alone: ${gone.logs.join('\n')}`);
+  assert.ok(gone.logs.some((l) => l.includes(`deferred yellow retry dropped — ${GONE}`)), gone.logs.join('\n'));
+  const stands = await evening('Night charge notice twenty-one. Charging the backup pool to about 80 percent.', { status: 500 },
+    { consentNotice: true, replayStale: () => null });
+  assert.ok(stands.plays >= 2, `${stands.plays} play(s)\n${stands.logs.join('\n')}`);
+});
+
+test('★★★ replayStale is read when the replay runs, never on the first attempt or when the replay is scheduled', async () => {
+  // The evening job's own first attempt: nothing is on record until it ends.
+  let asked = 0;
+  const played = await evening('Night charge notice twenty-two. Charging the backup pool to about 80 percent.', {},
+    { consentNotice: true, replayStale: () => { asked++; return GONE; } });
+  assert.deepEqual(played.a, { ok: true, verified: true });
+  assert.equal(played.plays, 1);
+  assert.equal(asked, 0);
+  // The evening job's own order: stale (not on record) while it plays, fails and schedules its replay; on record once announce returns.
+  let onRecord = false;
+  const own = await evening('Night charge notice twenty-three. Charging the backup pool to about 80 percent.', { status: 500 },
+    { consentNotice: true, replayStale: () => (onRecord ? null : GONE) }, undefined, [], () => { onRecord = true; });
+  assert.equal(own.a.ok, false);
+  assert.ok(own.plays >= 2, `${own.plays} play(s)\n${own.logs.join('\n')}`);
+  assert.ok(!own.logs.some((l) => l.includes(GONE)), own.logs.join('\n'));
+});
+
+test('★★★ replayStale is asked as the replay reaches the head of the chain, not as its timer fires', async () => {
+  // The timer (300 ms) fires while another announcement plays for 900; the charge is cancelled before that one ends.
+  let playing = true;
+  const r = await evening('Night charge notice twenty-four. Charging the backup pool to about 80 percent.', { status: 500 },
+    { consentNotice: true, replayStale: () => (playing ? null : GONE) }, async () => { await sleep(600); }, [],
+    (mon) => {
+      offset += 20 * 60_000;
+      steps = [{ holdMs: 900, onEnd: () => { playing = false; } }];
+      void mon.announce('high', 'Something else is wrong.', null);
+    });
+  assert.equal(playing, false, 'the other announcement played');
+  assert.ok(r.logs.some((l) => l.includes(`deferred yellow retry dropped — ${GONE}`)), r.logs.join('\n'));
+});
+
+test('★★★ replayStale goes with each re-arm: a replay that fails again is dropped when the charge is cancelled before the next', async () => {
+  let asked = 0;
+  const r = await evening('Night charge notice twenty-five. Charging the backup pool to about 80 percent.', { status: 500 },
+    { consentNotice: true, replayStale: () => (++asked >= 2 ? GONE : null) }, undefined, [{ status: 500 }, { status: 500 }, { status: 500 }]);
+  assert.equal(asked, 2, r.logs.join('\n'));
+  assert.ok(r.logs.some((l) => /deferred retry 2\/3 in/.test(l)), 'the first replay ran and failed');
+  assert.ok(r.logs.some((l) => l.includes(`deferred yellow retry dropped — ${GONE}`)), r.logs.join('\n'));
+  assert.ok(!r.logs.some((l) => /deferred retry 3\/3 in/.test(l)), r.logs.join('\n'));
+});
+
+test('★★★ replayStale: the words that did not render are not spoken 90 s later for a cancelled charge, nor by the retry that replay arms', async () => {
+  const past90 = async () => { offset += 91_000; await sleep(400); };
+  renderFails = 2;
+  const gone = await evening('Night charge notice twenty-six. Charging the backup pool to about 80 percent.', {}, { consentNotice: true, replayStale: () => GONE }, past90);
+  assert.equal(gone.plays, 1, `the tone alone, once\n${gone.logs.join('\n')}`);
+  assert.ok(gone.logs.some((l) => l.includes(`spoken retry dropped — ${GONE}`)), gone.logs.join('\n'));
+  renderFails = 2;
+  const stands = await evening('Night charge notice twenty-seven. Charging the backup pool to about 80 percent.', {}, { consentNotice: true, replayStale: () => null }, past90);
+  assert.ok(stands.plays >= 2, `${stands.plays} play(s)\n${stands.logs.join('\n')}`);
+  // It is asked at the 90 s tick and at the head of the chain; its play fails, and the deferred retry that arms asks again.
+  let asked = 0;
+  renderFails = 2;
+  const again = await evening('Night charge notice twenty-eight. Charging the backup pool to about 80 percent.', {},
+    { consentNotice: true, replayStale: () => (++asked >= 3 ? GONE : null) }, async () => { await past90(); await sleep(800); }, [{ status: 500 }, { status: 500 }, { status: 500 }]);
+  assert.equal(asked, 3, again.logs.join('\n'));
+  assert.ok(again.logs.some((l) => l.includes(`deferred yellow retry dropped — ${GONE}`)), again.logs.join('\n'));
+});
+
+test('★★★ replayStale: cancelled while the spoken retry waits in the chain — dropped there, and the last broadcast is not marked', async () => {
+  let asked = 0;
+  renderFails = 2;
+  const r = await evening('Night charge notice twenty-nine. Charging the backup pool to about 80 percent.', {},
+    { consentNotice: true, replayStale: () => (++asked >= 2 ? GONE : null) }, async () => { offset += 91_000; await sleep(400); });
+  assert.equal(asked, 2, r.logs.join('\n'));
+  assert.equal(r.plays, 1);
+  assert.ok(r.logs.some((l) => l.includes(`deferred yellow retry dropped — ${GONE}`)), r.logs.join('\n'));
+  assert.ok(Date.now() - r.lastAt! > 91_000, 'nothing played, so the last broadcast is the tone');
+});
+
+test('★★ replayStale: a test that throws drops nothing, and one announcement\'s test never reaches another\'s replay', async () => {
+  const thrown = await evening('Night charge notice thirty. Charging the backup pool to about 80 percent.', { status: 500 },
+    { consentNotice: true, replayStale: () => { throw new Error('boom'); } });
+  assert.ok(thrown.plays >= 2, thrown.logs.join('\n'));
+  assert.ok(thrown.logs.some((l) => l.includes('the test of a replay failed (boom); the replay goes')), thrown.logs.join('\n'));
+  // The notice's own attempt, then another announcement whose play fails: it is replayed.
+  const two = await evening('Night charge notice thirty-one. Charging the backup pool to about 80 percent.', {}, { consentNotice: true, replayStale: () => GONE },
+    async (mon) => {
+      offset += 20 * 60_000;
+      steps = [{ status: 500 }, { status: 500 }];
+      await mon!.announce('high', 'Something else entirely is wrong.', null);
+      await sleep(1200);
+    });
+  assert.ok(two.plays >= 3, `${two.plays} play(s)\n${two.logs.join('\n')}`);
+  assert.ok(!two.logs.some((l) => l.includes(GONE)), two.logs.join('\n'));
 });

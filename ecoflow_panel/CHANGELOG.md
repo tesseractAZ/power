@@ -1,3 +1,18 @@
+## 1.213.1
+
+### A cancel pressed while the charge is announced is kept; a replayed notice is checked first
+
+- **A cancel during the evening announcement was lost.** The evening sends the notification, speaks the notice for about a minute, and only then records the charge. A cancel pressed in that minute was recorded against an earlier evening's charge, and the new charge was then recorded over it. The web card offered that cancel when an earlier evening's charge for the same window was still waiting, as on a Sunday evening: the card read "Cancelled — no write tonight", and the charge would have run. The cancel is now for the charge being announced: nothing is armed, and nothing more is pushed or spoken. A notification or a spoken notice already on its way still goes out. The Home Assistant card then says the charge is cancelled.
+- **A cancel between two tries is kept as well.** When neither the notification nor the spoken notice gets through, the evening tries again every minute. A cancel pressed in between now ends the evening; before, the next minute could arm the charge again.
+- **A replayed notice is checked first.** When the spoken notice cannot be played beside a notification that went, the speakers try it again over the next several minutes. The replay was not checked, so the house could hear "Charging the backup pool" after the charge had been cancelled. It is now dropped when the charge is cancelled or replaced, or when too little time is left before the time it gives to cancel by.
+- **A cancel during a panel write.** One pressed while the panel was refusing the restore that follows a grid loss was lost, and the charge could go on when the grid came back. One pressed while Charge Now was being switched on slot by slot let the remaining slots start, for about a minute. The first is now kept. The second now stops the slots not yet started; one already on is switched off within a minute, as before.
+- **What does not change.** How a plan is sized, when it is announced, every write of a night that is not cancelled, and the options.
+- **Detail.** Chapter 15 part 1 of the reference, "A cancel while the charge is being announced"; chapter 10 for the replay.
+
+### Verification
+
+7,452 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed. `eveningNotice.test.ts` (49 tests) presses Cancel during the push, the card, the speech and between two tries of the evening job's own source, through the cancel route's own source, against every outcome of both channels. `consentNoticeReplay.test.ts` (12) runs the real broadcast monitor: a replay is dropped once its charge is cancelled, on every retry path, and a notice that stands is replayed as before. `cancelDuringWrite.test.ts` (5) presses it during a restore and between two slots. `mutate-evening-either-channel.mjs` breaks each rule in turn and requires a test to fail.
+
 ## 1.213.0
 
 ### A failed push no longer cancels the charge; a charge that ends low says so; no waiting for the Cores

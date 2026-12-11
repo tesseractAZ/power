@@ -73,7 +73,7 @@ const SUBSET = [
 // v1.195.0 — re-pointed: the call carries the critical the words named (N8).
 const NOTE_SIP = "          if (r.ok > 0 && kind === 'condition') noteConditionAudible(level, episode, named);";
 // v1.187.5 — re-pointed: the run-time check is two thunks (the episode, then a newer announcement).
-const RUN_CHECK = '        () => staleAtRun() ?? supersededAtRun(), episode, generation);';
+const RUN_CHECK = '        () => staleAtRun() ?? supersededAtRun() ?? replayStaleNow(replayStale), episode, generation, true, replayStale);';
 
 const MUTANTS = [
   /* ── (1) the restart question ─────────────────────────────────────────────────────────── */
@@ -470,7 +470,7 @@ const MUTANTS = [
     id: 'R-i. ★★★ no run-time episode check: the armed level is replayed whatever the condition',
     file: BR,
     find: RUN_CHECK,
-    to: '        () => supersededAtRun(), episode, generation); /* MUTANT */',
+    to: '        () => supersededAtRun() ?? replayStaleNow(replayStale), episode, generation, true, replayStale); /* MUTANT */',
     why: 'A cleared red is spoken after its all-clear: the last words in the house a critical that has cleared.',
   },
   {
@@ -484,7 +484,7 @@ const MUTANTS = [
     id: 'R-iii. ★★ checked when the timer fires, not when the retry runs',
     file: BR,
     find: RUN_CHECK,
-    to: '        ((s) => () => s ?? supersededAtRun())(staleAtRun()), episode, generation); /* MUTANT */',
+    to: '        ((s) => () => s ?? supersededAtRun() ?? replayStaleNow(replayStale))(staleAtRun()), episode, generation, true, replayStale); /* MUTANT */',
     why: 'A retry queued behind a broadcast in flight is played after the green committed meanwhile.',
   },
   {

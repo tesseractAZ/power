@@ -1204,7 +1204,7 @@ test('★★ wiring (index.ts is not reachable from a unit test): the refused ar
   // v1.200.0 — both gates (a line night's outcome), and a line night's pool at the close.
   assert.match(idx, /\n\s+expectedKwh: armedExpectedBuyKwh\(state\.day\),\n\s+forceCharge: forceChargeNightOutcome\(state, forceChargeGatesOn\(\)\),\n\s+ended: endedBy, restore,\n/);
   assert.match(idx, /\n  const endedBy = state\.revertGridLossAbort \? 'gridLoss' as const : state\.cancelled \? 'cancelled' as const : 'window' as const;\n/);
-  assert.match(idx, /persistNightActuation\(\{ \.\.\.state, revertedAtMs: nowMs, lastError: null, revertGridLossAbort: action\.gridLossAbort === true \}\);/);
+  assert.match(idx, /persistNightActuation\(\{ \.\.\.nightActuationMem, revertedAtMs: nowMs, lastError: null, revertGridLossAbort: action\.gridLossAbort === true \}\);/);
   // What the force-charge did is read from the record, never from the armed ceiling and the option alone.
   assert.doesNotMatch(idx, /armedForceChargeStopPct\(/);
 });

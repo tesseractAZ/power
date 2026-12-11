@@ -1143,8 +1143,8 @@ const MUTANTS = [
   {
     id: 'K-xi. ★★ the grid-loss abort is not kept with the restore',
     file: IDX,
-    find: '    persistNightActuation({ ...state, revertedAtMs: nowMs, lastError: null, revertGridLossAbort: action.gridLossAbort === true });',
-    to: '    persistNightActuation({ ...state, revertedAtMs: nowMs, lastError: null }); /* MUTANT */',
+    find: '    persistNightActuation({ ...nightActuationMem, revertedAtMs: nowMs, lastError: null, revertGridLossAbort: action.gridLossAbort === true });',
+    to: '    persistNightActuation({ ...nightActuationMem, revertedAtMs: nowMs, lastError: null }); /* MUTANT */',
     why: 'A night the grid loss stopped is summarised as completed, with its full expected figure.',
   },
 ];

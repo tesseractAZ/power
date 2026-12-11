@@ -1083,7 +1083,7 @@ test('★★★ a night tick by tick: the summary goes on the readback when the 
 test('★★★ index.ts: the summary is not sent on the ACK; it goes from the tick when it is owed, and on the readback tick', () => {
   const idx = SRC('index.ts');
   const tick = idx.slice(idx.indexOf('async function runNightActuationTickInner('), idx.indexOf('\nif (nightChargeEnabled) {'));
-  const ackAt = tick.indexOf("persistNightActuation({ ...state, revertedAtMs: nowMs, lastError: null, revertGridLossAbort: action.gridLossAbort === true });");
+  const ackAt = tick.indexOf("persistNightActuation({ ...nightActuationMem, revertedAtMs: nowMs, lastError: null, revertGridLossAbort: action.gridLossAbort === true });");
   assert.ok(ackAt > 0);
   const ackBranch = tick.slice(ackAt, tick.indexOf('\n    return;\n  }', ackAt));
   assert.doesNotMatch(ackBranch, /sendNotification\(|sendRestoreSummary\(|buildNightChargeMorningSummary\(|buildMiddayChargeSummary\(/, 'nothing is pushed on the ACK');

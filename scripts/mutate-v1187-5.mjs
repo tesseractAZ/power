@@ -66,22 +66,22 @@ const MUTANTS = [
   {
     id: 'S-i. ★★★ no run-time check for a newer announcement',
     file: BR,
-    find: '        () => staleAtRun() ?? supersededAtRun(), episode, generation);',
-    to: '        () => staleAtRun(), episode, generation); /* MUTANT */',
+    find: '        () => staleAtRun() ?? supersededAtRun() ?? replayStaleNow(replayStale), episode, generation, true, replayStale);',
+    to: '        () => staleAtRun() ?? replayStaleNow(replayStale), episode, generation, true, replayStale); /* MUTANT */',
     why: 'THE DEFECT: A\'s retry queued behind C plays the cleared A, and C (its retry storm-gated or cancelled) is never named.',
   },
   {
     id: 'S-ii. ★★ superseded judged when the timer fires, not when the retry runs',
     file: BR,
-    find: '        () => staleAtRun() ?? supersededAtRun(), episode, generation);',
-    to: '        ((s) => () => staleAtRun() ?? s)(supersededAtRun()), episode, generation); /* MUTANT */',
+    find: '        () => staleAtRun() ?? supersededAtRun() ?? replayStaleNow(replayStale), episode, generation, true, replayStale);',
+    to: '        ((s) => () => staleAtRun() ?? s ?? replayStaleNow(replayStale))(supersededAtRun()), episode, generation, true, replayStale); /* MUTANT */',
     why: 'A\'s retry fires while C is still playing (nothing newer yet) and plays after C has failed and armed.',
   },
   {
     id: 'S-iii. ★★ the timer does not pass the announcement\'s generation',
     file: BR,
-    find: '        () => staleAtRun() ?? supersededAtRun(), episode, generation);',
-    to: '        () => staleAtRun() ?? supersededAtRun(), episode); /* MUTANT */',
+    find: '        () => staleAtRun() ?? supersededAtRun() ?? replayStaleNow(replayStale), episode, generation, true, replayStale);',
+    to: '        () => staleAtRun() ?? supersededAtRun() ?? replayStaleNow(replayStale), episode, undefined, true, replayStale); /* MUTANT */',
     why: 'Every re-run is a new announcement: its own re-arm outranks the slot with a fresh budget, and a failing announcement is retried forever.',
   },
   {
@@ -294,15 +294,15 @@ const MUTANTS = [
     id: 'W-xx. ★★ the re-arm forgets the alert',
     file: BR,
     // v1.213.0 — re-pointed: the three deferred retries of an attempt go through one call (deferRetry).
-    find: "      if (ownRetry) scheduleBroadcastRetry(level, rung, message, messageEs, reason, kind, episode, generation, named);",
-    to: "      if (ownRetry) scheduleBroadcastRetry(level, rung, message, messageEs, reason, kind, episode, generation, null); /* MUTANT */",
+    find: "      if (ownRetry) scheduleBroadcastRetry(level, rung, message, messageEs, reason, kind, episode, generation, named, replayStale);",
+    to: "      if (ownRetry) scheduleBroadcastRetry(level, rung, message, messageEs, reason, kind, episode, generation, null, replayStale); /* MUTANT */",
     why: 'As W-xvii, for a retry armed by a Music Assistant failure.',
   },
   {
     id: 'W-xxi. ★★ a spoken retry does not pass the alert it names',
     file: BR,
-    find: "            stored ? 'dedicated' : 'condition', stored ? null : conditionNamedFingerprint(level, alerts));",
-    to: "            stored ? 'dedicated' : 'condition', null); /* MUTANT */",
+    find: "            stored ? 'dedicated' : 'condition', stored ? null : conditionNamedFingerprint(level, alerts),",
+    to: "            stored ? 'dedicated' : 'condition', null, /* MUTANT */",
     why: 'A spoken retry the speakers miss is retried as a different alert: the cordless plays the words twice.',
   },
   {
