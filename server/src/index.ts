@@ -8867,8 +8867,10 @@ app.post('/api/night-charge/cancel', { preHandler: requireWriteAuth }, async (re
     reply.code(409);
     return { ok: false, error: r.error };
   }
-  if (announcing != null && r.leg.day != null && priorArmSuperseded(nightActuationMem, r.leg.day)) {
-    stampLegOutcome(nightActuationMem, { arm_disposition: `cancelled by a person, as the ${r.leg.day} plan for the same window was announced` });
+  // Only the arm the cancel would otherwise have been for: same window, never written, not cancelled on its own evening.
+  const prior = nightActuationMem;
+  if (announcing != null && r.leg.day != null && priorArmSuperseded(prior, r.leg.day) && !prior.cancelled && prior.windowStartMs === r.leg.windowStartMs && prior.windowEndMs === r.leg.windowEndMs) {
+    stampLegOutcome(prior, { arm_disposition: `cancelled by a person, as the ${r.leg.day} plan for the same window was announced` });
   }
   persistCycle(announcing != null ? withLiveTrailing(r.cycle, nightActuationMem) : r.cycle);
   const s = r.leg;

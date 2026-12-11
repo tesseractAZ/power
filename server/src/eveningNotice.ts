@@ -173,7 +173,7 @@ export function eveningUndeliveredMessage(o: {
  * The evening job makes tonight's arm, announces it (a push and about a minute of speech), and only then puts it on record. Until then the
  * record is an earlier evening's, and the push already says "cancel before 11 PM". A cancel pressed in that minute was set on that earlier
  * record and answered "cancelled"; the job then put tonight's arm on record over it, and the charge ran. It takes a record a cancel can
- * still land on: on a Sunday evening, Saturday's arm for the window both evenings share.
+ * still land on: on a Sunday evening, say, Saturday's arm for the window both evenings share.
  *
  * From the first attempt to the evening's latch the arm is held here (`ArmAnnouncing`), and the cancel route answers for it: tonight's arm
  * goes on record cancelled. The job reads that back (eveningArmCancelled) after each wait, and arms, pushes and speaks nothing more.
@@ -207,8 +207,8 @@ export function eveningCancelledMessage(o: { farWhen: string | null }): NotifyMe
 }
 
 /** ★★★ v1.213.1 — why the speakers' own replay of the evening notice must not be said (broadcast.announce's `replayStale`), or null: the
- *  charge it announced was cancelled, or is no longer the one on record; or the replay could end after the time it gives to cancel by
- *  (SPOKEN_ATTEMPT_SLACK_MS is the longest one takes). Read when the replay would run, never when it is scheduled: the evening's first
+ *  charge it announced was cancelled, or is no longer the one on record; or less than SPOKEN_ATTEMPT_SLACK_MS is left before the time it
+ *  gives to cancel by (an ordinary play ends inside it; a slow one, or one tried again in-call, may not). Read when the replay would run, never when it is scheduled: the evening's first
  *  attempt is still playing then, and nothing is on record. PURE. */
 export function spokenReplayStale(o: {
   day: string; cancelByMs: number; nowMs: number;

@@ -1304,7 +1304,7 @@ export interface BroadcastMonitor {
     priority: AlarmPriority, message: string, messageEs: string | null,
     // v1.213.0 — `selfRetried`: the caller tries this announcement again itself, so this layer replays none of it (no deferred
     // retry, no spoken render retry): a replay the caller never hears of would speak words it did not stand behind.
-    // v1.213.1 — `replayStale`: why a later replay of it by this layer (30 s to 5 min on) must not be said, or null. Read when a replay
+    // v1.213.1 — `replayStale`: why a later replay of it by this layer (from 30 s on) must not be said, or null. Read when a replay
     // runs, never on the first attempt; one that throws drops nothing.
     opts?: { consentNotice?: boolean; selfRetried?: boolean; replayStale?: () => string | null },
     // v1.213.0 — `verified`: the speakers confirmed it. false = a dispatch that timed out (delivery UNKNOWN), which is still ok.
