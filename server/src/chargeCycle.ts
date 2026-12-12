@@ -59,6 +59,11 @@ export interface ChargeLegFields {
   announcedLevelPct: number | null;
   /** The expected draw the evening announcement named, kWh. */
   announcedExpectedKwh: number | null;
+  /** v1.213.2 — the evening announcement said the window closes before the level it named: the spoken notice's "toward" ("which
+   *  ends before it gets there", nightChargeAdvisor.chargeEndsShortOfLevel). The push words its own "toward" by chargeIsWindowBound,
+   *  which agrees on every night with no line walk, the only nights this is read. The morning summary then states the close without
+   *  calling it a low finish (notify.ts lowFinish). null on a record armed before it, which is judged as before. */
+  announcedWindowBound: boolean | null;
   /** When the morning refresh re-planned this leg (stamped before any push). */
   refreshedAtMs: number | null;
   /** When the missed-apply info push went for this leg (once). */
@@ -83,7 +88,7 @@ export const MAX_PENDING_LEGS = 3;
 /** The name a record armed before the cycle record carries: the overnight cost leg. */
 export const LEGACY_LEG_FIELDS: Readonly<ChargeLegFields> = Object.freeze({
   leg: 'cost', windowKind: 'overnight',
-  announcedLevelPct: null, announcedExpectedKwh: null, refreshedAtMs: null, missedApplyPushedAtMs: null,
+  announcedLevelPct: null, announcedExpectedKwh: null, announcedWindowBound: null, refreshedAtMs: null, missedApplyPushedAtMs: null,
 });
 
 export function emptyLegState(): ChargeLegState {
@@ -106,6 +111,7 @@ export function asChargeLeg(s: NightActuationState & Partial<ChargeLegFields>, f
     windowKind: s.windowKind ?? fields.windowKind ?? LEGACY_LEG_FIELDS.windowKind,
     announcedLevelPct: s.announcedLevelPct !== undefined ? s.announcedLevelPct : fields.announcedLevelPct ?? null,
     announcedExpectedKwh: s.announcedExpectedKwh !== undefined ? s.announcedExpectedKwh : fields.announcedExpectedKwh ?? null,
+    announcedWindowBound: s.announcedWindowBound !== undefined ? s.announcedWindowBound : fields.announcedWindowBound ?? null,
     refreshedAtMs: s.refreshedAtMs !== undefined ? s.refreshedAtMs : fields.refreshedAtMs ?? null,
     missedApplyPushedAtMs: s.missedApplyPushedAtMs !== undefined ? s.missedApplyPushedAtMs : fields.missedApplyPushedAtMs ?? null,
   };
@@ -133,6 +139,7 @@ export function coerceLegState(raw: unknown): ChargeLegState {
     ...base, leg, windowKind,
     announcedLevelPct: num(o.announcedLevelPct),
     announcedExpectedKwh: num(o.announcedExpectedKwh),
+    announcedWindowBound: typeof o.announcedWindowBound === 'boolean' ? o.announcedWindowBound : null,
     refreshedAtMs: num(o.refreshedAtMs),
     missedApplyPushedAtMs: num(o.missedApplyPushedAtMs),
   };
@@ -293,6 +300,7 @@ export interface LegCandidate {
   nextOnPeakStartMs?: number | null;
   announcedLevelPct?: number | null;
   announcedExpectedKwh?: number | null;
+  announcedWindowBound?: boolean | null;
 }
 
 export interface ArmCycleResult {
@@ -364,6 +372,7 @@ export function armCycle(
     legs.push(asChargeLeg(armed, {
       leg: c.role, windowKind: c.kind,
       announcedLevelPct: c.announcedLevelPct ?? null, announcedExpectedKwh: c.announcedExpectedKwh ?? null,
+      announcedWindowBound: c.announcedWindowBound ?? null,
     }));
     carrier = emptyActuationState();
   });

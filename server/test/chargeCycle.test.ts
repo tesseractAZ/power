@@ -233,7 +233,7 @@ test('★★★ ONE LEG: armCycle arms exactly what armFromPlan arms, and refuse
             const want = armFromPlan(prior, '2026-10-13', p, now, live, fc, peak);
             const r = armCycle({ ...emptyCycle(), active: asChargeLeg(prior) }, '2026-10-13', [{
               role: 'cost', kind: 'overnight', plan: p, forceChargeEnabled: fc, nextOnPeakStartMs: peak,
-              announcedLevelPct: 80, announcedExpectedKwh: 34.9,
+              announcedLevelPct: 80, announcedExpectedKwh: 34.9, announcedWindowBound: true,
             }], now, live);
             const why = `${pn} × ${plnName} × live ${live} × fc ${fc} × peak ${peak}`;
             if (want == null) {
@@ -241,7 +241,7 @@ test('★★★ ONE LEG: armCycle arms exactly what armFromPlan arms, and refuse
               assert.deepEqual(r.refused, [{ role: 'cost', reason: armRefusalReason(prior, p, now, live) }], why);
             } else {
               assert.deepEqual(r.refused, [], why);
-              assert.deepEqual(r.cycle, { active: { ...want, leg: 'cost', windowKind: 'overnight', announcedLevelPct: 80, announcedExpectedKwh: 34.9, refreshedAtMs: null, missedApplyPushedAtMs: null }, pendingLegs: [], trailing: null }, why);
+              assert.deepEqual(r.cycle, { active: { ...want, leg: 'cost', windowKind: 'overnight', announcedLevelPct: 80, announcedExpectedKwh: 34.9, announcedWindowBound: true, refreshedAtMs: null, missedApplyPushedAtMs: null }, pendingLegs: [], trailing: null }, why);
               assert.equal(r.trailingFrom, null, why);
             }
             checked++;

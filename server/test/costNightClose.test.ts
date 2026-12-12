@@ -28,8 +28,8 @@ import { overnightSummaryCases } from './fixtures/overnightTextCases.js';
  *  C3 — byte-identity: with `cost` omitted, null or undefined the text is the frozen text of the releases before
  *       (fixtures/lineNightCostTexts.v1199.json, fixtures/overnightTextGolden.json), and omitted equals null on
  *       the shapes no fixture holds.
- *  C4 — `cost` is never read on a night whose record carries a line, on a reserve-only night, on one that ended
- *       early, or with no finite stop on the outcome.
+ *  C4 — no close account is given on a night whose record carries a line, on a reserve-only night, on one that ended
+ *       early, or with no finite stop on the outcome (a reserve-only night's close is lowFinish's and windowBoundClose's).
  *  C5 — unusable input (non-finite figures, an unusable re-issue count, an unknown OFF reason, a close account with
  *       no fields) neither throws nor prints NaN, undefined, null or Infinity.
  *  C6 — the flagged title keeps the restore half in each of its three forms.
@@ -943,11 +943,13 @@ test('★★★ C6 the reserve\'s own words and the expected figure ride the clo
 
 /* ══ C7 — the wiring (index.ts is not importable: its source is checked) ═══════════════════════════════ */
 
-test('★★★ C7 index.ts sendRestoreSummary passes `cost` only where the record carries no line: seven fields, from the record and the live reading', () => {
+test('★★★ C7 index.ts sendRestoreSummary passes `cost` only where the record carries no line: eight fields, from the record and the live reading', () => {
   const restore = sliceOf(INDEX, 'function sendRestoreSummary(');
   assert.ok(restore.includes(
     '      cost: lineNight == null ? {\n'
     + '        announcedLevelPct: state.announcedLevelPct, poolPct: freshPoolSocPct(nowMs), readLate: lineCloseReadingLate(state, nowMs),\n'
+    // v1.213.2 — what the evening notice said of the window, from the record (stamped at the arm).
+    + '        announcedWindowBound: state.announcedWindowBound, // v1.213.2 — a close the evening notice said the window ends short of\n'
     + '        offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOffAtMs, onReissues: state.forceChargeOnRetries,\n'
     // The slots the ON was not sent to, from the record's own field (stamped in the ON's write-ahead persist).
     + '        leftOutSlots: state.forceChargeLeftOutSlots, // v1.209.0 — the slots the ON was not sent to (the pool alarm named their Core out of the pool)\n'
@@ -975,7 +977,8 @@ test('★★★ C7 notify.ts: the builder calls costNightAccount once, only wher
   // One call in the file, one read of the input.
   assert.equal(NOTIFY.split('costNightAccount(').length - 1, 2, 'the declaration and one call');
   assert.equal(builder.split('costNightAccount(').length - 1, 1);
-  assert.equal(NOTIFY.split('o.cost').length - 1, 2, 'and lowFinish (v1.213.0)');
+  assert.equal(NOTIFY.split('o.cost').length - 1, 3, 'and lowFinish (v1.213.0), and windowBoundClose (v1.213.2)');
+  assert.ok(builder.includes('    const wb = windowBoundClose(o.cost);\n'));
   assert.ok(builder.includes('  const low = flagged == null && nightLine == null && ownLine == null ? lowFinish(o.cost) : null;\n'));
   // A night that ended early has returned before it; a reserve-only night never reaches its branch.
   const early = builder.indexOf("  if (o.ended === 'cancelled' || o.ended === 'gridLoss') {\n");

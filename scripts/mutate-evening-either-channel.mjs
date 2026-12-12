@@ -10,6 +10,7 @@
  *   W   the wait to 22:30 (nightChargeAdvisor.eveningBasisDefers, pvRefusalStands)
  *   K   v1.213.1: a cancel pressed while the charge is being announced, or while the panel is being written
  *   P   v1.213.1: the speakers' own replay of a notice whose charge will not run
+ *   V   v1.213.2: a night the evening notice said the window closes short of (notify.ts, index.ts, chargeCycle.ts)
  *
  *   node scripts/mutate-evening-either-channel.mjs
  */
@@ -24,6 +25,7 @@ const NO = resolve(REPO, 'server/src/notify.ts');
 const AC = resolve(REPO, 'server/src/nightChargeActuator.ts');
 const AD = resolve(REPO, 'server/src/nightChargeAdvisor.ts');
 const CT = resolve(REPO, 'web/src/cards/nightChargeText.ts');
+const CC = resolve(REPO, 'server/src/chargeCycle.ts');
 const SUBSET = ['test/eveningNotice.test.ts', 'test/nightCloseFlag.test.ts', 'test/eveningWait.test.ts', 'test/consentNoticeReplay.test.ts', 'test/eveningPushOrder.test.ts', 'test/cancelDuringWrite.test.ts'];
 
 const DUE = 'return !o.spokenUnconfirmed && o.nowMs - o.spokenAtMs >= SPOKEN_NOTICE_RETRY_GAP_MS;';
@@ -35,6 +37,7 @@ const STANDS = 'return o.nowMin < o.cutoffMin && o.armed.day === o.day && !o.arm
 const SPEAK = '      && spokenNoticeDue({ speakersAlone, spokenAtMs: notice.spokenAtMs, spokenUnconfirmed: notice.spokenUnconfirmed, nowMs: Date.now() });';
 const LOW = 'return announced - read > LOW_FINISH_TOLERANCE_PTS ? { read: round1(read), announced: round1(announced) } : null;';
 const LOWIF = 'const low = flagged == null && nightLine == null && ownLine == null ? lowFinish(o.cost) : null;';
+const LOWB = 'if (cost == null || cost.readLate === true || cost.announcedWindowBound === true) return null;';
 const BANNER = '  if (a.revertedAtMs != null && a.closeFlag) {\n'
   + "    const restore = a.revertVerifiedAtMs != null ? `reserve restored to ${prior}%` : `reserve restore to ${prior}% sent`;\n"
   + '    return { text: `Night charge: ${a.closeFlag} — ${restore}.`, settled: false, cancel: null };\n'
@@ -152,7 +155,7 @@ const MUTANTS = [
     why: 'A 50% reserve held at 49% is a failure every night.' },
   { id: 'L3. ★★ a gap of one point is low', file: NO, find: LOW, to: LOW.replace('> LOW', '>= LOW').replace(': null;', ': null; /* MUTANT */'), why: 'See L2.' },
   { id: 'L4. ★★★ a reading hours after the close is the close\'s', file: NO,
-    find: '  if (cost == null || cost.readLate === true) return null;', to: '  if (cost == null) return null; /* MUTANT */',
+    find: LOWB, to: 'if (cost == null || cost.announcedWindowBound === true) return null; /* MUTANT */',
     why: 'A pool read at noon "fell short".' },
   { id: 'L5. ★★★ a low finish overwrites a named failure', file: NO, find: LOWIF, to: LOWIF.replace('flagged == null && ', '/* MUTANT */ '),
     why: 'The slot that refused is no longer named.' },
@@ -405,6 +408,52 @@ const MUTANTS = [
   { id: 'P18. ★★★ the question is asked when the replay is scheduled', file: BR,
     find: 'reason, kind, episode, generation, named, replayStale);', to: 'reason, kind, episode, generation, named, ((s) => () => s)(replayStaleNow(replayStale))); /* MUTANT */',
     why: 'The arm goes on record only after the attempt: every replay of a charge that stands is dropped.' },
+  /* ── V (v1.213.2) — a night the evening notice said the window closes short of ── */
+  { id: 'V1. ★★★ THE DEFECT: a window-bound night is a low finish again', file: NO,
+    find: LOWB, to: 'if (cost == null || cost.readLate === true) return null; /* MUTANT */',
+    why: 'Every Friday whose one-hour window cannot reach the level is called a failure the notice already disclosed.' },
+  { id: 'V2. ★★★ a record armed before the field is window-bound', file: NO,
+    find: LOWB, to: 'if (cost == null || cost.readLate === true || cost.announcedWindowBound !== false) return null; /* MUTANT */',
+    why: 'A night whose notice said nothing of the window loses its low-finish flag.' },
+  { id: 'V3. ★★ the close of a window-bound night is set against the level as if it were promised', file: NO,
+    find: 'const bound = cost.announcedWindowBound === true && announced != null;', to: 'const bound = false; /* MUTANT */',
+    why: '"Against the ~76.3% the evening notice named" on a night the notice said the window ends first.' },
+  { id: 'V4. ★★★ the arm does not stamp what the notices said', file: IX,
+    find: 'announcedWindowBound: chargeEndsShortOfLevel(plan),', to: 'announcedWindowBound: false, /* MUTANT */',
+    why: 'The record never knows: V1 again, live.' },
+  { id: 'V5. ★★ the arm stamps the window bound, not the spoken notice\'s "toward"', file: IX,
+    find: 'announcedWindowBound: chargeEndsShortOfLevel(plan),', to: 'announcedWindowBound: plan.expectedDeliverableBound === true, /* MUTANT */',
+    why: 'A line night whose level is the window\'s reach is not "toward" on the speakers.' },
+  { id: 'V6. ★★★ the morning summary is not told', file: IX,
+    find: 'announcedWindowBound: state.announcedWindowBound,', to: 'announcedWindowBound: null, /* MUTANT */',
+    why: 'See V4.' },
+  { id: 'V7. ★★★ a restart loses it', file: CC,
+    find: "announcedWindowBound: typeof o.announcedWindowBound === 'boolean' ? o.announcedWindowBound : null,", to: 'announcedWindowBound: null, /* MUTANT */',
+    why: 'A deploy between 21:30 and the close flags the window-bound night.' },
+  { id: 'V8. ★★ a damaged record reads as said', file: CC,
+    find: "announcedWindowBound: typeof o.announcedWindowBound === 'boolean' ? o.announcedWindowBound : null,", to: 'announcedWindowBound: o.announcedWindowBound == null ? null : Boolean(o.announcedWindowBound), /* MUTANT */',
+    why: 'Any value in the file silences the flag.' },
+  { id: 'V9. ★★★ the cycle arm drops it', file: CC,
+    find: 'announcedWindowBound: c.announcedWindowBound ?? null,', to: 'announcedWindowBound: null, /* MUTANT */',
+    why: 'See V4.' },
+  { id: 'V10. ★★ the record loses its own value when it is named', file: CC,
+    find: 'announcedWindowBound: s.announcedWindowBound !== undefined ? s.announcedWindowBound : fields.announcedWindowBound ?? null,', to: 'announcedWindowBound: fields.announcedWindowBound ?? null, /* MUTANT */',
+    why: 'Every actuation write spreads the record through asChargeLeg: the stamp is gone by the close.' },
+  { id: 'V11. ★★★ a reserve-only window-bound night says nothing of its close', file: NO,
+    find: '    if (wb != null) night += `The pool read ${wb.read}% at the close;', to: '    if (wb != null && false) night += `The pool read ${wb.read}% at the close; /* MUTANT */',
+    why: 'Before 1.213.2 the low finish gave that night its reading; without the flag it went out with none.' },
+  { id: 'V12. ★★★ a line night gains a second close account', file: NO,
+    find: '  } else if (!closeSaid && nightLine == null && ownLine == null) {', to: '  } else if (!closeSaid) { /* MUTANT */',
+    why: 'A line night has a close account of its own.' },
+  { id: 'V13. ★★ the close is said twice', file: NO,
+    find: '  } else if (!closeSaid && nightLine == null && ownLine == null) {', to: '  } else if (nightLine == null && ownLine == null) { /* MUTANT */',
+    why: 'The Friday shape: the account and this line both state it.' },
+  { id: 'V14. ★★★ a reading hours after the close is set beside the notice', file: NO,
+    find: '  if (cost == null || cost.readLate === true || cost.announcedWindowBound !== true) return null;', to: '  if (cost == null || cost.announcedWindowBound !== true) return null; /* MUTANT */',
+    why: 'The late reading is not the close.' },
+  { id: 'V15. ★★★ every reserve-only night says the window would close before its level', file: NO,
+    find: '  if (cost == null || cost.readLate === true || cost.announcedWindowBound !== true) return null;', to: '  if (cost == null || cost.readLate === true) return null; /* MUTANT */',
+    why: 'A night the notice said "to" is told it said "toward".' },
   /* ── W ── */
   { id: 'W1. ★★★ THE DEFECT: a decided night waits for the Cores', file: AD, find: WAIT, to: '    || plan.cushionOnly?.transient === true /* MUTANT */\n',
     why: 'An hour less to cancel, for data that cannot arrive.' },

@@ -96,7 +96,9 @@ const START = "  const startAnnounced = announced != null && announced === stop;
 const NEVER_GUARD = "  if (fc.kind === 'neverStarted' && !startAnnounced) return null;";
 const POOL_READ = "  const poolRead = cost.poolPct != null && Number.isFinite(cost.poolPct) ? cost.poolPct : null;";
 const READ = "  const read = poolRead != null ? round1(poolRead) : null;";
-const NAMED_AFTER = "  const namedAfter = announced != null ? `; the evening notice named ~${announced}%` : '';";
+// v1.213.2 — the anchor spans the two lines of the new shape (the window-bound wording beside the named level).
+const NAMED_AFTER = "  const namedAfter = announced == null ? ''\n"
+  + "    : bound ? `; the evening notice said the window would close before ~${announced}%` : `; the evening notice named ~${announced}%`;";
 const UNREAD = "  const close = read == null ? `; the pool was not read at the close (no fresh panel reading)${namedAfter}`";
 const LATE = "    : cost.readLate === true ? `; the pool reads ${read}% now, past the window close${namedAfter}`";
 const AT_CLOSE = "      : `; the pool read ${read}% at the close${announced != null ? `, against the ~${announced}% the evening notice named` : ''}`;";
@@ -322,7 +324,7 @@ const MUTANTS = [
     id: 'CNC-C-v. ★★★ an unread or late close names a level the record does not hold',
     file: NOTIFY,
     find: NAMED_AFTER,
-    to: "  const namedAfter = `; the evening notice named ~${announced}%`; /* MUTANT */",
+    to: "  const namedAfter = bound ? `; the evening notice said the window would close before ~${announced}%` : `; the evening notice named ~${announced}%`; /* MUTANT */",
     why: '"; the evening notice named ~null%".',
   },
   {
