@@ -211,8 +211,8 @@ When `NIGHT_CHARGE_MODE` is `supervised` (or `auto`), each charge night runs one
      `cost` (null or omitted), with no finite stop on the outcome, and for a force-charge that
      never started on a night whose evening notice named a level other than the stop (that notice
      expected no start) or whose record holds no announced level (`announcedLevelPct` null or
-     not finite): no close and no flag, whatever the pool read, but a low finish's. On a
-     reserve-only night `cost` is read for a low finish alone; it is not read on a night a cancel
+     not finite): no close and no flag, whatever the pool read, but a low finish's or a window-bound
+     night's (part 4). On a reserve-only night `cost` is read for those alone; not on a night a cancel
      or a grid loss ended, or where the input or the outcome carries a line. The mid-day summary and a
      stood night's close take none.
 

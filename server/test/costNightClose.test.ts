@@ -28,8 +28,8 @@ import { overnightSummaryCases } from './fixtures/overnightTextCases.js';
  *  C3 — byte-identity: with `cost` omitted, null or undefined the text is the frozen text of the releases before
  *       (fixtures/lineNightCostTexts.v1199.json, fixtures/overnightTextGolden.json), and omitted equals null on
  *       the shapes no fixture holds.
- *  C4 — `cost` is never read on a night whose record carries a line, on a reserve-only night, on one that ended
- *       early, or with no finite stop on the outcome.
+ *  C4 — no close account is given on a night whose record carries a line, on a reserve-only night, on one that ended
+ *       early, or with no finite stop on the outcome (a reserve-only night's close is lowFinish's and windowBoundClose's).
  *  C5 — unusable input (non-finite figures, an unusable re-issue count, an unknown OFF reason, a close account with
  *       no fields) neither throws nor prints NaN, undefined, null or Infinity.
  *  C6 — the flagged title keeps the restore half in each of its three forms.

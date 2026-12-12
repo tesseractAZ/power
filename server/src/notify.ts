@@ -991,8 +991,9 @@ export interface NightMorningInput {
   gridLost?: boolean;
   /** ★★★ v1.209.0 — a night with NO outage line whose force-charge rode it: where the pool closed against the level the evening
    *  notice named, what switched the force-charge off, and whether its ON was re-issued (costNightAccount). null/omitted ⇒
-   *  v1.208.0's words, byte for byte; never read on a night whose record carries a line (its own close account stands), on a
-   *  reserve-only night, or on one that ended early. */
+   *  v1.208.0's words, byte for byte; never read on a night whose record carries a line (its own close account stands) or on one
+   *  that ended early. On a reserve-only night, or one whose start the evening notice did not expect, only its close is read:
+   *  lowFinish's flag (v1.213.0) and windowBoundClose's reading beside the level announced (v1.213.2). */
   cost?: NightChargeCostClose | null;
 }
 export function buildNightChargeMorningSummary(o: NightMorningInput): NotifyMessage {
