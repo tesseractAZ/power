@@ -4,8 +4,9 @@
  * backup pool's state of charge only (server/src/mqttDiscovery.ts SENSORS).
  *
  * WHY COMMITTED: Home Assistant reads device_class 'battery' as the charge left in a battery. On the
- * reserve floor (a SETTING of 10-50 %) it listed a low battery that never recharges in the Maintenance
- * dashboard and fed the battery triggers a second battery. One table cell puts it back, and nothing
+ * reserve floor (a SETTING; the add-on writes 10-50 %) it listed a battery that never recharges in the
+ * Maintenance dashboard, counted as a low one on the Home dashboard at 20 % or below, and fed the battery
+ * triggers a second battery. One table cell puts it back, and nothing
  * else in the add-on reads the class.
  *
  *   node scripts/mutate-reserve-device-class.mjs
@@ -30,7 +31,7 @@ const MUTANTS = [
     file: MQ,
     find: FLOOR,
     to: FLOOR.replace("state_class: 'measurement'", "device_class: 'battery', state_class: 'measurement'") + ' /* MUTANT */',
-    why: 'A floor at 20 % or below lists as a low battery in the Maintenance dashboard, and the battery triggers aimed at the Power device read it as a second battery.',
+    why: 'The floor lists in the Maintenance dashboard as a battery (a low one on the Home dashboard at 20 % or below), and the battery triggers aimed at the Power device read it as a second battery.',
   },
   {
     id: 'RF-2. ★★ a target in % is published as a battery level',
@@ -44,7 +45,7 @@ const MUTANTS = [
     file: MQ,
     find: "  { unique_id: 'ecoflow_backup_pool', name: 'Backup Pool', device_class: 'battery',",
     to: "  { unique_id: 'ecoflow_backup_pool', name: 'Backup Pool', /* MUTANT */",
-    why: "The one real state of charge drops out of the Energy dashboard's state-of-charge picker, the Maintenance dashboard and the device page.",
+    why: "The one real state of charge drops out of the Energy dashboard's state-of-charge picker, the Maintenance dashboard and the device page's battery.",
   },
   {
     id: 'RF-4. ★ the floor loses its icon',

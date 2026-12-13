@@ -245,21 +245,23 @@ while that key was honoured keeps the shorter ids; look the switches up by uniqu
 ## Energy Dashboard wiring
 
 Add these under **Settings → Dashboards → Energy**. The energy entities drive the kWh views.
-The power entities feed the **Now** tab: the Power profile graph and the power total. Without a
+The power entities feed the **Now** tab: the Power profile graph and the Power usage badge. Without a
 home meter, Home Assistant computes consumption there from the sources' power sensors, so a
 source without one makes it wrong by that source's flow. With a home meter that has a power
 sensor, consumption is that sensor.
 
 | Section in Home Assistant | Energy entity (unique_id) | Power entity (unique_id) | Also set |
 |---|---|---|---|
-| Solar panels | `ecoflow_pv_lifetime_kwh` | `ecoflow_fleet_pv_watts` | |
 | Electricity grid → Add grid connection: Energy imported from grid | `ecoflow_grid_to_home_lifetime_kwh` | `ecoflow_grid_home_watts`, Type of power measurement Standard (positive is import) | Use an entity with current price: `ecoflow_grid_price_now`. Power publishes no export counter |
-| Home battery storage: Only total in and out | into the battery `ecoflow_battery_charge_lifetime_kwh`, out of the battery `ecoflow_battery_discharge_lifetime_kwh` | `ecoflow_fleet_battery_net_watts`, Standard (positive is discharging) | Battery state of charge sensor: `ecoflow_backup_pool` (Home Assistant 2026.6 and later) |
+| Solar panels | `ecoflow_pv_lifetime_kwh` | `ecoflow_fleet_pv_watts` | |
+| Home consumption (optional, Home Assistant 2026.11 and later) | `ecoflow_load_lifetime_kwh` | `ecoflow_panel_load_watts` | Only when every load in the home is on the panel's circuits: Home Assistant takes this meter as the whole home's consumption, in the Now tab and the kWh views |
+| Home battery storage: Only total in and out | Energy charged into the battery: `ecoflow_battery_charge_lifetime_kwh`; Energy discharged from the battery: `ecoflow_battery_discharge_lifetime_kwh` | `ecoflow_fleet_battery_net_watts`, Standard (positive is discharging) | Battery state of charge sensor: `ecoflow_backup_pool` (Home Assistant 2026.6 and later) |
 | Individual electrical devices | `ecoflow_circuit_<ch>_lifetime_kwh` per circuit | `ecoflow_circuit_<ch>_watts`, the same `<ch>` | |
-| Home consumption (optional, Home Assistant 2026.11 and later) | `ecoflow_load_lifetime_kwh` | `ecoflow_panel_load_watts` | It covers the panel's circuits only |
 
-Choose **Only total in and out** for the battery: Power publishes no per-direction counters,
-and **Separately for grid, solar, and home** does not accept Battery Net. In this mode Home
+Choose **Only total in and out** for the battery. Power publishes only the grid share of the
+charge (Grid to Battery Charge) and no solar-to-battery or battery-to-home counter, so
+**Separately for grid, solar, and home** would leave the solar charge out, and that mode does
+not accept Battery Net. In this mode Home
 Assistant estimates where the battery's energy came from per hour in the day view, and per day
 or month in longer views, so overnight grid charging can show as solar charging in the week,
 month and year views.
@@ -282,9 +284,10 @@ the live counters, at one value per day. They never change the statistics of the
 This import does not need MQTT discovery. Home Assistant 2026.4 and later refuses a price on a
 grid connection whose import meter is one of these series, and makes no cost sensor for it. Only
 an entity tracking total costs is accepted, and Power publishes none, so a grid connection on
-`ecoflow_panel:vendor_grid_energy` tracks no cost. The series hold one value per day, so the
-hourly views and the Now tab get nothing from them, and Home Assistant does not suggest them as
-meters.
+`ecoflow_panel:vendor_grid_energy` tracks no cost. Each day is imported as one hourly value at
+local noon, so in the day view a past day's whole energy shows as one bar at 12:00 and today's
+appears only after the next morning's import. The Now tab gets nothing from them, and Home
+Assistant does not suggest them as meters.
 
 ## Automation hooks
 

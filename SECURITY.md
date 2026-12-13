@@ -57,8 +57,9 @@ outside that boundary needs to reach it.
 - **Write authorization** accepts a request that meets any one of three conditions:
   it arrives through **HA Ingress** (an ingress header, either `X-Forwarded-Prefix`,
   which Home Assistant Core sets since 2026.12, or the deprecated `X-Ingress-Path`,
-  *and* a TCP peer on the Supervisor network, taken from the socket and never from
-  a forwarded header); it carries an **`Origin`** in
+  *and* a TCP peer that is the Supervisor itself, `172.30.32.2`, taken from the socket
+  and never from a forwarded header; another add-on or a reverse proxy on the
+  Supervisor network does not qualify); it carries an **`Origin`** in
   the add-on's same-origin list (plus any `TUI_TRUSTED_ORIGINS`); or it carries the
   **`X-Panel-Write-Token`**, a random token stored at `/data/panel-write-token.txt`
   with mode 0600 and compared in constant time (delete the file and restart to

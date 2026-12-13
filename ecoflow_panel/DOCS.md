@@ -386,7 +386,9 @@ Every entity, its unique_id, meaning and unit:
   storage, Only total in and out: `ecoflow_battery_charge_lifetime_kwh` (in),
   `ecoflow_battery_discharge_lifetime_kwh` (out), `ecoflow_fleet_battery_net_watts` (Standard),
   state of charge `ecoflow_backup_pool`. Give each source its power sensor, or the Now tab's
-  consumption is wrong unless a home meter with a power sensor is set. Each circuit's energy
+  consumption is wrong. Add Home consumption (`ecoflow_load_lifetime_kwh` with
+  `ecoflow_panel_load_watts`) only when every load in the home is on the panel's circuits: Home
+  Assistant takes it as the whole home's consumption. Each circuit's energy
   sensor can be an individual device, with the same circuit's power sensor. Every energy counter
   only rises.
 - **A Core with no reading of its own** (offline in the cloud, or its readings stopped). Its

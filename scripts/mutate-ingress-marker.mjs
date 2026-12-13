@@ -6,7 +6,8 @@
  * WHY COMMITTED: Home Assistant Core sets X-Forwarded-Prefix on every ingress request since
  * 2026.12 and marks X-Ingress-Path deprecated. A gate that reads one header only refuses every write
  * from the sidebar on a Core without it; a gate that drops either half of the pair (an ingress header
- * AND a Supervisor-network source) lets any LAN client write by sending the header.
+ * AND the Supervisor's own address) lets any LAN client write by sending the header, and a pin widened
+ * to the hassio network lets a reverse proxy there (which adds X-Forwarded-Prefix itself) write.
  *
  *   node scripts/mutate-ingress-marker.mjs
  *
@@ -61,6 +62,20 @@ const MUTANTS = [
     find: GATE,
     to: '    if (hasIngressHeader(req.headers) || isSupervisorSource(req.ip)) return done(); /* MUTANT */',
     why: 'A forged header from the LAN writes, and so does any request from the Supervisor network.',
+  },
+  {
+    id: 'IM-6. ★★★ the source pin is the whole hassio network again',
+    file: AU,
+    find: '  return v4 === SUPERVISOR_IPV4;',
+    to: '  return /^172\\.30\\.3[23]\\.\\d{1,3}$/.test(v4); /* MUTANT */',
+    why: 'A reverse proxy running as an add-on or on the host network adds X-Forwarded-Prefix itself: every request it forwards writes with no token, a cross-site simple POST included.',
+  },
+  {
+    id: 'IM-7. ★★ the IPv4-mapped form is not normalized',
+    file: AU,
+    find: "  const v4 = ip.startsWith('::ffff:') ? ip.slice('::ffff:'.length) : ip;",
+    to: '  const v4 = ip; /* MUTANT */',
+    why: 'The add-on listens dual-stack, so the Supervisor arrives as ::ffff:172.30.32.2: every sidebar write is refused.',
   },
 ];
 

@@ -487,7 +487,7 @@ app.addContentTypeParser(
  *
  * NORMAL OPERATION IS UNCHANGED:
  *   - The React dashboard at port 8787 is same-origin → passes.
- *   - HA Ingress requests carry `X-Ingress-Path` → passes.
+ *   - HA Ingress requests carry X-Forwarded-Prefix and/or X-Ingress-Path AND come from the Supervisor itself → pass (auth.ts gate 1).
  *   - Lovelace cards do read-only GETs to /api/snapshot etc. → not gated.
  *   - `/api/alerts/outcome` is intentionally left open (user-feedback).
  */

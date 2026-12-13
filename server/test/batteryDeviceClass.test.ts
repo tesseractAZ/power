@@ -6,12 +6,13 @@ import { SENSORS, BINARY_SENSORS, sensorDiscoveryConfig, auditDiscoveryTables } 
  * The reserve floor is a setting, not a charge level. Home Assistant reads device_class 'battery' as
  * "percentage of battery that is left" (core sensor/const.py SensorDeviceClass.BATTERY, 2026.12.2), and
  * three consumers act on that class alone, diagnostics included:
- *   - the Maintenance dashboard lists every battery-class sensor and counts one at or below 20 % as a
- *     low battery (frontend 20261125.5, maintenance-view-strategy.ts LOW_BATTERY_THRESHOLD);
+ *   - the Maintenance dashboard lists every battery-class sensor, and the Home dashboard's maintenance
+ *     summary counts one at or below 20 % as a low battery (frontend 20261125.5, LOW_BATTERY_THRESHOLD);
  *   - the battery triggers and condition (level_changed, level_crossed_threshold, is_level) take every
  *     battery-class sensor a device, area or label target expands to (core battery/trigger.py,
- *     primary_entities_only=False);
- *   - the device page shows the device's first battery-class sensor as its battery (findBatteryEntity).
+ *     primary_entities_only=False), and one whose target is the floor itself no longer reads it;
+ *   - the device page shows the first battery-class sensor by name as the device's battery
+ *     (findBatteryEntity): Backup Pool sorts first unless it is renamed.
  * So only a state of charge carries the class. Statistics do not depend on it: they follow state_class
  * and unit (mean_type ARITHMETIC, unit_class 'unitless' for '%' with or without the class), so the floor
  * keeps both and its long-term statistics continue.

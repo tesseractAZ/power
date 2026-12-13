@@ -168,12 +168,15 @@ It is also applied on the admin GETs `/api/writes/log`, `/api/admin/addons` and 
 
 1. **HA Ingress** — an ingress header is present (`hasIngressHeader`: `X-Forwarded-Prefix`, set
    by Home Assistant Core since 2026.12, or `X-Ingress-Path`, which Core's code marks
-   deprecated) **AND** `isSupervisorSource(req.ip)` is true. Core 2026.12 and later sets both
-   headers on every ingress request, earlier Core only `X-Ingress-Path`, and the Supervisor
-   passes them on after checking the ingress session; only the header's presence is read, never
-   its value. Either header alone is forgeable from the directly-published `:8787` LAN port, so the
-   TCP peer is additionally pinned to the Supervisor network `172.30.32.0/23`
-   (regex `^172\.30\.3[23]\.\d{1,3}$`, IPv4-mapped-IPv6 normalized). `req.ip` is the raw,
+   deprecated) **AND** `isSupervisorSource(req.ip)` is true. Core 2026.12 sets both headers on
+   every ingress request (`X-Ingress-Path` deprecated), Core before 2026.12 only `X-Ingress-Path`,
+   and the Supervisor passes them on after checking the ingress session; only the header's
+   presence is read, never its value. Either header alone is forgeable from the directly-published
+   `:8787` LAN port, by another add-on, and by any reverse proxy that adds `X-Forwarded-Prefix`
+   itself, so the TCP peer is additionally pinned to the Supervisor's own address `172.30.32.2`
+   (`SUPERVISOR_IPV4`, IPv4-mapped-IPv6 normalized), not the rest of the Supervisor network
+   `172.30.32.0/23`, which holds every add-on and the gateway that host-network processes
+   connect from (before v1.213.4 the whole network was accepted). `req.ip` is the raw,
    unspoofable socket peer because Fastify runs with **trustProxy OFF** — so a client-supplied
    `X-Forwarded-For` cannot fake it. **Both** conditions must hold, closing the LAN-forge bypass.
 2. **Same-origin** — `req.headers.origin` is in the same-origin allow-list built by
@@ -466,7 +469,7 @@ of `2323/tcp` in the add-on's **Network** tab and leave `SSH_PORT` at 2323.
 **Ingress:** with `ingress: true` / `ingress_port: 8787`, the Supervisor reverse-proxies the
 same server into the HA sidebar ("Power"), authenticated by HA's session (visible in the HA
 mobile app). Ingress traffic carries an ingress header (`X-Forwarded-Prefix` from Core 2026.12,
-and the deprecated `X-Ingress-Path`) and originates from `172.30.32.0/23`, so it satisfies
+and the deprecated `X-Ingress-Path`) and originates from the Supervisor at `172.30.32.2`, so it satisfies
 `requireWriteAuth` condition #1 automatically. Direct LAN access on `:8787` still
 works in parallel.
 

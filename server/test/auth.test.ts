@@ -238,6 +238,15 @@ test('requireWriteAuth — REJECT a Supervisor-sourced request with no ingress h
   assert.equal(await writeStatus('case-sup-bare', '172.30.32.2', {}), 401);
   assert.equal(await writeStatus('case-sup-other', '172.30.32.2', { 'x-forwarded-host': 'homeassistant.local:8123' }), 401);
 });
+test('v1.213.4 — an ingress header from elsewhere on the hassio network is refused: a reverse proxy running as an add-on or on the host network adds X-Forwarded-Prefix itself, and another add-on can send either header', async () => {
+  const fwd = { 'x-forwarded-prefix': '/power' };
+  assert.equal(await writeStatus('case-addon-proxy', '172.30.33.7', fwd), 401);
+  assert.equal(await writeStatus('case-addon-proxy-v6', '::ffff:172.30.33.7', fwd), 401);
+  assert.equal(await writeStatus('case-host-proxy', '172.30.32.1', fwd), 401);
+  assert.equal(await writeStatus('case-addon-ingress', '172.30.33.7', { 'x-ingress-path': '/api/hassio_ingress/abc123def456' }), 401);
+  assert.equal(await writeStatus('case-supervisor', '172.30.32.2', fwd), 200);
+});
+
 
 test('hasIngressHeader — either header, never the value', () => {
   assert.equal(hasIngressHeader({ 'x-ingress-path': '/a' }), true);
@@ -250,11 +259,14 @@ test('hasIngressHeader — either header, never the value', () => {
 
 /* ─── isSupervisorSource (ingress-source pin) ───────────────────────── */
 
-test('isSupervisorSource — Supervisor hassio-net addresses (incl. IPv6-mapped)', () => {
+test('isSupervisorSource — the Supervisor\'s own address (incl. IPv6-mapped); v1.213.4: not the rest of the hassio /23', () => {
   assert.equal(isSupervisorSource('172.30.32.2'), true);
   assert.equal(isSupervisorSource('::ffff:172.30.32.2'), true);
-  assert.equal(isSupervisorSource('172.30.33.1'), true); // /23 covers .32 and .33
-  assert.equal(isSupervisorSource('::ffff:172.30.33.250'), true);
+  assert.equal(isSupervisorSource('172.30.33.1'), false); // an add-on
+  assert.equal(isSupervisorSource('::ffff:172.30.33.250'), false);
+  assert.equal(isSupervisorSource('172.30.32.1'), false); // the gateway: host-network processes
+  assert.equal(isSupervisorSource('172.30.32.20'), false);
+  assert.equal(isSupervisorSource('172.30.32.2 '), false);
 });
 
 test('isSupervisorSource — direct-LAN / external / empty are NOT the Supervisor', () => {

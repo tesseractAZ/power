@@ -8,10 +8,12 @@
  *
  *     1. Home Assistant Ingress — an ingress header (`X-Forwarded-Prefix`,
  *        or the deprecated `X-Ingress-Path`) AND a TCP peer that is the
- *        Supervisor. Home Assistant Core sets both headers on every ingress
- *        request and the Supervisor passes them on after checking the ingress
- *        session; the headers alone are forgeable on the published port, so
- *        the source address is what authenticates (see hasIngressHeader).
+ *        Supervisor itself (SUPERVISOR_IPV4, 172.30.32.2). Home Assistant Core
+ *        sets the headers on every ingress request and the Supervisor passes
+ *        them on after checking the ingress session; the headers alone are
+ *        forgeable on the published port, by another add-on, and by any reverse
+ *        proxy that adds X-Forwarded-Prefix itself, so the source address is
+ *        what authenticates (see isSupervisorSource, hasIngressHeader).
  *     2. Same-origin: the `Origin` header matches a dashboard URL we
  *        served (the React UI fetching its own backend).
  *     3. Explicit token: the `X-Panel-Write-Token` header equals the
@@ -108,11 +110,19 @@ export function isAllowedOrigin(origin: string, sameOrigins: Set<string>): boole
 }
 
 /**
- * True when the request's TCP peer is the HA Supervisor (the hassio docker
- * network, 172.30.32.0/23). Genuine Ingress traffic ALWAYS originates from the
- * Supervisor; a request arriving on the directly-published :8787 LAN port
- * presents the real client IP instead (verified live: ingress → 172.30.32.2,
- * direct-LAN → the client's 192.168.x address).
+ * v1.213.4 — the Supervisor's own address on the hassio network: the Supervisor attaches itself at
+ * DOCKER_IPV4_NETWORK_MASK[2] of the fixed 172.30.32.0/23 (supervisor/docker/network.py), and its
+ * ingress proxy connects to the add-on from there (verified live: ingress → 172.30.32.2).
+ */
+export const SUPERVISOR_IPV4 = '172.30.32.2';
+
+/**
+ * True when the request's TCP peer is the HA Supervisor itself (SUPERVISOR_IPV4). Genuine Ingress
+ * traffic ALWAYS originates from the Supervisor; a request arriving on the directly-published :8787
+ * LAN port presents the real client IP instead (direct-LAN → the client's 192.168.x address).
+ * v1.213.4: the address itself, no longer the whole 172.30.32.0/23 — that network also holds every
+ * add-on (172.30.33.0/24) and the gateway 172.30.32.1 that host-network processes connect from, and
+ * a reverse proxy among them adds X-Forwarded-Prefix on its own.
  *
  * Because the Fastify server runs with trustProxy OFF, `req.ip` is the raw,
  * unspoofable socket peer — not a client-supplied X-Forwarded-For. So this lets
@@ -124,8 +134,7 @@ export function isSupervisorSource(ip: string | undefined | null): boolean {
   if (!ip) return false;
   // Node reports IPv4-mapped IPv6 as ::ffff:172.30.32.2 — normalize it.
   const v4 = ip.startsWith('::ffff:') ? ip.slice('::ffff:'.length) : ip;
-  // hassio supervisor network 172.30.32.0/23 → 172.30.32.* and 172.30.33.*
-  return /^172\.30\.3[23]\.\d{1,3}$/.test(v4);
+  return v4 === SUPERVISOR_IPV4;
 }
 
 /**

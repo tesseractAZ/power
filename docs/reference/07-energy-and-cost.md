@@ -945,7 +945,7 @@ match retained HA sensors from the prior run.
 
 The counters above drive the kWh views. The Now tab's **Power profile** graph
 (`hui-power-sources-graph-card`, titled "Power profile" in frontend 20261125.5) and its
-power total badge (`hui-power-total-badge`) are a separate, easily-missed data path: they
+Power usage badge (`hui-power-total-badge`) are a separate, easily-missed data path: they
 read the power statistic named by `stat_rate` on each source. Without a `home` source
 (Home Assistant 2026.11 and later) the usage line is `max(0, Σ plotted series)` and the
 badge is `max(0, grid in + solar + battery out − grid out − battery in)`, each term gated
@@ -965,10 +965,10 @@ Complete mapping (all three sources must be rated unless a home source with a po
 
 | Energy source | `stat_energy_from` / `_to` | `stat_rate` (power) | Basis |
 |---|---|---|---|
-| Solar | `ecoflow_pv_lifetime_kwh` | `ecoflow_fleet_pv_watts` | DC, MPPT input; a dark Core's share from the panel (see below) |
 | Grid | `ecoflow_grid_to_home_lifetime_kwh` | `ecoflow_grid_home_watts` (SHP2 `wattInfo.gridWatt`) | AC, service main |
+| Solar | `ecoflow_pv_lifetime_kwh` | `ecoflow_fleet_pv_watts` | DC, MPPT input; a dark Core's share from the panel (see below) |
+| Home (optional, 2026.11+) | `ecoflow_load_lifetime_kwh` (`stat_energy_to`) | `ecoflow_panel_load_watts` | AC, the panel's circuit CTs. Home Assistant takes it as the whole home's consumption, so only where every load is on the panel's circuits |
 | Battery | out `…discharge…` / in `…charge…` | `ecoflow_fleet_battery_net_watts`; `stat_soc` `ecoflow_backup_pool` | DC, pack terminals; a dark Core's share AC, at its panel slot |
-| Home (optional, 2026.11+) | `ecoflow_load_lifetime_kwh` (`stat_energy_to`) | `ecoflow_panel_load_watts` | AC, the panel's circuit CTs; covers the panel's circuits only |
 
 While a home Core is dark the two rated power sensors add its slot
 (`energyBridge.bridgeFleetFlow`): Battery Net adds `−chW − pv`, Fleet PV adds `pv`, with
@@ -997,7 +997,9 @@ whenever no home Core reported, and the Now view's Power usage read 0 W through 
   sensors". Choose "Only total in and out": "Separately for grid, solar, and home"
   (2026.12) rejects a single Standard sensor (`_validate_battery_measurement`) and
   needs per-direction energy counters, with non-negative per-direction power sensors
-  for its power; Power publishes neither.
+  for its power. Power publishes only the grid share of the charge (Grid to Battery Charge,
+  with AC Import for its power) and no solar-to-battery or battery-to-home counter, so that
+  mode would leave the solar charge out.
 - **Grid must be rated to `grid_home_watts`, not `ac_import_watts`.** The latter is
   DPU `ac_in` — grid energy that AC-*charges the packs* — a diagnostic sub-metric
   that sits near zero on a solar-charged home (§ the `v0.44.0` naming-honesty note
