@@ -2474,7 +2474,7 @@ test('★★★ index.ts: the ON-failure handler says which listed slots are out
   assert.deepEqual([wholeOut.kind === 'onFailed' && outListed(wholeOut.slots, [1]), partOut.kind === 'onFailed' && outListed(partOut.slots, [1]), wholeNone.kind === 'onFailed' && outListed(wholeNone.slots, [])], [[1], [], []]);
 
   // ★ The push: the arguments of the release before, in their order, and outOfPoolSlots: pool.leftOut after them — the last.
-  assert.match(f, /      await sendNotification\(loadNotifyConfig\(\), buildNightForceChargeOnFailure\(\{\n        day: state\.day, slots: action\.slots, ourSlots: state\.forceChargeSlots, retries: state\.forceChargeOnRetries,\n        noRetry: action\.noRetry === true,\n        \.\.\.forceChargeOnFailureNight\(state\),\n        cores: slotCores,\n        outOfPoolSlots: pool\.leftOut,[^\n]*\n      \}\)\);\n/, '★ outOfPoolSlots: pool.leftOut is the last argument');
+  assert.match(f, /      await sendNotification\(loadNotifyConfig\(\), buildNightForceChargeOnFailure\(\{\n        day: state\.day, slots: action\.slots, ourSlots: state\.forceChargeSlots, retries: reissues,\n        noRetry: action\.noRetry === true,\n        \.\.\.forceChargeOnFailureNight\(state\),\n        cores: slotCores,\n        outOfPoolSlots: pool\.leftOut,[^\n]*\n      \}\)\);\n/, '★ outOfPoolSlots: pool.leftOut is the last argument');
   assert.equal(count(TICK, 'outOfPoolSlots:'), 1, 'handed on once');
   assert.equal(count(CODE, 'outOfPoolSlots'), 1, 'and read nowhere else in the integrator');
   assert.equal(count(CODE, 'buildNightForceChargeOnFailure({'), 1, 'the one push of an ON failure');

@@ -794,6 +794,8 @@ test('★★★ W1 (Fix9) an ON verified LATE — its slots first read ON 15 min
     const obs = nfc.lineNightObservations(s, t, o);
     let rec = obs != null ? ({ ...s, ...obs } as S) : s;
     const a = decideForceCharge(rec, t, o);
+    // v1.214.0 — the early re-issue, stamped as index.ts stamps it: it moves neither forceChargeOnLastAttemptMs nor the count.
+    if (a.kind === 'onEarlyRetry') rec = { ...rec, forceChargeOnEarlyRetryAtMs: t, forceChargeOnEarlyRetrySlots: [...a.slots] } as S;
     if (a.kind === 'onRetry') rec = { ...rec, forceChargeOnRetries: rec.forceChargeOnRetries + 1, forceChargeOnLastAttemptMs: t } as S;
     if (a.kind === 'onFailed') rec = { ...rec, forceChargeOnFailedAtMs: t, forceChargeOnFailedSlots: [...a.slots] } as S;
     if (a.kind === 'onVerified') rec = { ...rec, forceChargeOnVerifiedAtMs: t } as S;
