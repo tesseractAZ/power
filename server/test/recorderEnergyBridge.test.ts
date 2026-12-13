@@ -279,6 +279,114 @@ test('★★★ a trusted field that lags the slot meter by ten minutes across a
   } finally { p.close(); }
 });
 
+/* ── v1.213.3: a percent that moves without the energy (the packs' BMS recalibrating near full) ── */
+
+/** sunny(), with the three packs' percent stepping up `jump.perMin` steps a minute over the first `jump.minutes` minutes on top of
+ *  the stored energy (the BMS recalibrating: 2026-12-11, 86 → 99 % in minutes under a steady field), the offset kept after. */
+function sunnyWithJump(
+  p: InstanceType<typeof Plant>, minutes: number, slot: { outW: number; pvW: number; fieldW: number }, stored: { wh: number },
+  bms: { steps: number }, jump: { perMin: number; minutes: number },
+): void {
+  p.sourceWatts = [-slot.outW, -slot.outW, -slot.outW];
+  p.pvW = [slot.fieldW, slot.fieldW, slot.fieldW];
+  p.run(minutes, (_t, m) => {
+    stored.wh += (slot.pvW - slot.outW) / 60;
+    if (m <= jump.minutes) bms.steps += jump.perMin;
+    p.pct = CORES.map(() => 40 + Math.floor(stored.wh / STEP_WH) + bms.steps);
+  });
+}
+const RISE_LINE = /^energy bridge: slot (\d)'s state of charge read (\d+) → (\d+) % over (\d+) min, a rise of ([\d.]+) kWh where its solar can make at most ([\d.]+) kWh — the window is not inferred, the inferred bound restarts from (\d+) % and the PV field check restarts$/;
+
+function trustedJumpDay(): { p: InstanceType<typeof Plant>; stored: { wh: number }; bms: { steps: number } } {
+  const p = sunnyPlant(Date.parse('2026-12-11T10:00:00-07:00'));
+  for (let s = 1; s <= 3; s++) p.putLifetime(bridgePvSeenKey(PANEL, s), 2000, p.clock - 24 * H);
+  p.restart();
+  p.panelSamples(p.clock);
+  const stored = { wh: 0 };
+  // Two honest hours: 2.5 kW of PV per Core, 500 W of it to the house; the field reads the solar. The bound reaches ~5 kWh.
+  sunny(p, 120, { outW: 500, pvW: 2500, fieldW: 2500 }, stored);
+  return { p, stored, bms: { steps: 0 } };
+}
+
+test('★★★ v1.213.3 — 2026-12-11 replayed through the recorder: the packs\' percent jumps 12 steps in 3 minutes under an honest, steady field; the window is refused as a rise the strings cannot make (logged per slot), and the trusted field is NOT revoked — it was, at 12:39 / 13:24 / 14:19', () => {
+  const { p, stored, bms } = trustedJumpDay();
+  try {
+    assert.deepEqual(p.rec.batteryLifetimeDebug().bridge.trustedSlots, [`${PANEL}_1`, `${PANEL}_2`, `${PANEL}_3`]);
+    const before = p.read();
+    const n0 = p.logs.length;
+    // The jump (3.69 kWh of percent in one window), then 90 minutes more of the same sun: the hour a below verdict would hold.
+    sunnyWithJump(p, 95, { outW: 500, pvW: 2500, fieldW: 2500 }, stored, bms, { perMin: 4, minutes: 3 });
+    const after = p.read();
+    const lines = p.logs.slice(n0).filter((l) => l.startsWith('energy bridge: slot ') && l.includes('state of charge read'));
+    assert.equal(lines.length, CORES.length, `one refused window per slot: ${lines.join(' | ')}`);
+    for (const [i, l] of lines.entries()) {
+      const m = RISE_LINE.exec(l);
+      assert.ok(m, l);
+      assert.equal(Number(m[1]), i + 1);
+      const d = Number(m[3]) - Number(m[2]);
+      assert.ok(d === 12 || d === 13, `the 12 steps of the jump, and the step the sun may have made in the window: ${d}`);
+      assert.equal(m[7], m[3], 'the bound restarts from the window\'s end');
+      // The ceiling logged: today's strings (5.6 kW) at 1.25 over the 5-minute window, plus one step of the slot's capacity.
+      near(Number(m[6]) * 1000, 5600 * 1.25 * 5 / 60 + STEP_WH, 6, 'at most');
+      assert.ok(Number(m[5]) > 12 * STEP_WH / 1000, `the rise refused: ${m[5]} kWh`);
+    }
+    assert.ok(!p.logs.some((l) => l.includes('no longer trusted')), 'the honest field is not revoked');
+    const dbg = p.rec.batteryLifetimeDebug().bridge;
+    assert.deepEqual(dbg.trustedSlots, [`${PANEL}_1`, `${PANEL}_2`, `${PANEL}_3`]);
+    assert.equal(dbg.lastRollup?.slots[0].basis, 'measured');
+    assert.notEqual(dbg.pvChecks[0].verdict, 'below');
+    // The field is the solar booked: 95 minutes of 2.5 kW per slot, none of the jump.
+    near(after.pv - before.pv, 3 * 2500 * 95 / 60, 3 * 30, 'PV');
+    const f = p.rec.bridgedFleetFlow({ fleetPv: 0, fleetBatteryNet: 0 }, p.store.get().devices, p.clock);
+    assert.deepEqual([f.ready, f.fleetPv], [true, 7500], 'the power sensors keep publishing');
+  } finally { p.close(); }
+});
+
+test('★★★ v1.213.3 — the ceiling is each slot\'s own strings (PV_STRINGS, read by the recorder, a slot override included): on an array large enough to make the jump, the same day revokes the honest field as v1.213.2 did — the false revocation the ceiling prevents', () => {
+  const saved = process.env.PV_STRINGS;
+  // 200 kW a Core (no window's rise is beyond it), except slot 2: today's 10 + 4 × 400 W.
+  process.env.PV_STRINGS = 'hv=100x2000,lv=0; slot2=hv=10x400,lv=4x400';
+  try {
+    const { p, stored, bms } = trustedJumpDay();
+    try {
+      const n0 = p.logs.length;
+      sunnyWithJump(p, 95, { outW: 500, pvW: 2500, fieldW: 2500 }, stored, bms, { perMin: 4, minutes: 3 });
+      const refused = p.logs.slice(n0).filter((l) => l.includes('state of charge read'));
+      assert.equal(refused.length, 1, refused.join(' | '));
+      assert.match(refused[0], /^energy bridge: slot 2's state of charge read/);
+      const revoked = p.logs.filter((l) => l.includes('the field is no longer trusted (back to the inferred basis)'));
+      assert.deepEqual(revoked.map((l) => /slot (\d)/.exec(l)?.[1]), ['1', '3'], 'the jump revokes the honest fields of the slots it does not exceed');
+      assert.deepEqual(p.rec.batteryLifetimeDebug().bridge.trustedSlots, [`${PANEL}_2`]);
+    } finally { p.close(); }
+  } finally {
+    if (saved === undefined) delete process.env.PV_STRINGS; else process.env.PV_STRINGS = saved;
+  }
+});
+
+test('★★★ v1.213.3 — before the field is trusted, a jump is not booked as solar: the refused window books nothing at the slot and the inferred basis resumes from the new percent', () => {
+  const p = sunnyPlant(Date.parse('2026-12-11T09:00:00-07:00'));
+  try {
+    p.panelSamples(p.clock);
+    const stored = { wh: 0 };
+    const bms = { steps: 0 };
+    sunny(p, 40, { outW: 500, pvW: 2500, fieldW: 2500 }, stored);
+    assert.deepEqual(p.rec.batteryLifetimeDebug().bridge.trustedSlots, [], 'still pending: the inferred basis');
+    const before = p.read();
+    const n0 = p.logs.length;
+    sunnyWithJump(p, 5, { outW: 500, pvW: 2500, fieldW: 2500 }, stored, bms, { perMin: 4, minutes: 3 });
+    const mid = p.read();
+    assert.equal(p.logs.slice(n0).filter((l) => RISE_LINE.test(l)).length, CORES.length);
+    const r = p.rec.batteryLifetimeDebug().bridge.lastRollup;
+    assert.equal(r?.slots[0].basis, 'unbridgeable');
+    assert.equal(r?.slots[0].reason, 'the state of charge rose by more than the slot\'s solar can make (re-anchored)');
+    // v1.213.2 booked the jump: 12 steps (3.7 kWh) of solar a slot. Now the window books none.
+    near(mid.pv - before.pv, 0, 1, 'no solar booked in the refused window');
+    sunnyWithJump(p, 30, { outW: 500, pvW: 2500, fieldW: 2500 }, stored, bms, { perMin: 0, minutes: 0 });
+    const after = p.read();
+    near(after.pv - mid.pv, 3 * 2500 * 30 / 60, 3 * STEP_WH + 30, 'the inferred basis resumes: 30 minutes of 2.5 kW a slot, within a step');
+  } finally { p.close(); }
+});
+
 test('★★★ a night grid charge: battery in rises with the slot inflow, PV production does not; Grid to Battery Charge follows it', () => {
   const p = new Plant(Date.parse('2026-10-15T23:00:00-07:00'));
   try {

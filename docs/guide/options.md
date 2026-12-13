@@ -242,7 +242,7 @@ Setting any `PV_*` key moves the PV model from the reference array onto `FORECAS
 | `PV_ARRAY_KWP` | unset (behaves as the 16.8 kWp reference array) | `float(0.1,500)?` | Array nameplate in kWp. Sizes the clear-sky physics maximum and the solar learner's noise scale. |
 | `PV_TILT_DEG` | unset (behaves as 25°) | `float(0,90)?` | Panel tilt from horizontal, degrees. |
 | `PV_AZIMUTH_DEG` | unset (behaves as 180°, due south) | `float(0,360)?` | Panel azimuth, degrees clockwise from north. |
-| `PV_STRINGS` | unset (behaves as `hv=10x400,lv=4x400` on every Core) | `str?` | Strings per Core, `hv=<panels>x<watts>,lv=<panels>x<watts>`. Override one Core after a semicolon, keyed by panel slot or Core name: `hv=10x400,lv=4x400; slot2=hv=8x450`; a string the override leaves out keeps the first layout, `hv=0` / `lv=0` is no string. Drives the Solar page; an unreadable value falls back to the default and raises a repair item. A boot warning names a layout that disagrees with `PV_ARRAY_KWP`. |
+| `PV_STRINGS` | unset (behaves as `hv=10x400,lv=4x400` on every Core) | `str?` | Strings per Core, `hv=<panels>x<watts>,lv=<panels>x<watts>`. Override one Core after a semicolon, keyed by panel slot or Core name: `hv=10x400,lv=4x400; slot2=hv=8x450`; a string the override leaves out keeps the first layout, `hv=0` / `lv=0` is no string. Drives the Solar page, and caps the solar the energy bridge infers for a dark Core: 1.25 × its strings plus one SoC step per window, a faster SoC rise not booked as solar ([chapter 7](../reference/07-energy-and-cost.md)); an unreadable value falls back to the default and raises a repair item. A boot warning names a layout that disagrees with `PV_ARRAY_KWP`. |
 
 #### EV charging
 

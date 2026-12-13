@@ -69,9 +69,15 @@
  *                 draw), and up to one SoC step (~290 Wh) per Core per anchor either way.
  *                 Energy-only: it has no instantaneous power; the power sensors read the field
  *                 unchecked (above), and withhold when it is absent or found below.
+ *                 v1.213.3 — a window whose envelope would rise by more than the slot's solar can
+ *                 make in it (slotMaxRiseWh: its configured strings at BRIDGE_PV_RISE_HEADROOM,
+ *                 plus one SoC step) is not inferred: the SoC moved without the energy, as the
+ *                 packs' BMS does when it recalibrates near full (2026-12-11: 86→99 % in minutes
+ *                 under a steady 1.7 kW field and no grid input). The envelope re-anchors at the
+ *                 window's end and the field check restarts (inferPvStep).
  *  - 'unbridgeable' no slot row in the window (the recorder writes none while the panel's reading
- *                 is not fresh), or the inferred basis has no SoC reading or a window the slot meter
- *                 did not cover: nothing is booked at the slot. The power sensors withhold both
+ *                 is not fresh), or the inferred basis has no SoC reading, a window the slot meter
+ *                 did not cover, or a rise its solar cannot make: nothing is booked at the slot. The power sensors withhold both
  *                 figures for a slot on an ONLINE panel whose reading is not fresh NOW
  *                 (shp2ReadbackFresh), and leave a slot on a cloud-offline panel out of both
  *                 (bridgeFleetFlow). Never PV that passed through a Core booked as battery out.
@@ -308,6 +314,27 @@ export const BRIDGE_PV_TOLERANCE_FRACTION = 0.15;
  */
 export const BRIDGE_PV_VERDICT_HOLD_MS = 60 * 60 * 1000;
 export const BRIDGE_PV_GENUINE_WH = 2000;
+/**
+ * v1.213.3 — the most the inferred envelope may rise in one window: the slot's solar ceiling over
+ * the window (its configured strings' nameplate × this headroom) plus one SoC step
+ * (slotMaxRiseWh). A rise beyond it is a percent that moved without the energy, and the window is
+ * not inferred (inferPvStep re-anchors it).
+ *
+ * MEASURED 2026-12-11 (one panel, three dark slots, every window from 2026-10-20 to 2026-12-12
+ * replayed through inferPvStep and the field check, which reproduced the bridge ledger's basis on
+ * all 20,274 daylight windows and the log's six trust/revocation lines to the minute). Near full
+ * each pack's percent climbed to 99 % within 10-15 minutes, 4-8 steps in one 5-minute window
+ * (1.18-2.29 kWh, 14-27 kW), while the field read a steady ~1.7 kW and the slot drew nothing from
+ * the grid; the bound rose with the percent and revoked all three honest fields (12:39, 13:24,
+ * 14:19). No other window rose more than 0.64 kWh (2.1 steps, 2026-11-20, also near full); the
+ * highest field reading in those 54 days was 4.5 kW, against the 5.6 kW of each slot's strings.
+ * At 1.25 and one step (the percent is an integer, so a window's rise can exceed the solar by under
+ * one step) a 5-minute window may rise 0.87 kWh: six windows fire, exactly those jumps, and none of
+ * the three revocations happens. 1.25 covers a cold array's gain over its nameplate and a cloud
+ * edge's, averaged over a window. A larger array catches less: on 9 kW strings the 4-step windows
+ * pass (1.22 kWh allowed) and two of the three revocations stand, as before.
+ */
+export const BRIDGE_PV_RISE_HEADROOM = 1.25;
 
 /** `unchecked`: the power sensors only — the field is present and neither trusted nor found below. */
 export type BridgeBasis = 'night' | 'measured' | 'unchecked' | 'inferred' | 'unbridgeable';
@@ -582,11 +609,16 @@ export interface InferState {
  * state, or pvWh null when the window cannot be inferred (re-anchored at `pctEnd`): a window the
  * slot meter did not cover (a restart, a panel gap) must not land the SoC change it spans in one
  * step.
+ *
+ * v1.213.3 — `maxRiseWh` (slotMaxRiseWh; null or absent: no ceiling) is the most the envelope may
+ * rise in this window. A window that would raise it by more is not inferred either: it re-anchors
+ * at `pctEnd` and returns the rise it refused (`refusedRiseWh`). The rise judged is the envelope's,
+ * so a percent that only climbs back to where the envelope already stands is not refused.
  */
 export function inferPvStep(
   state: InferState | undefined,
-  input: { pctStart: number | null; pctEnd: number | null; acNetWh: number; capWh: number; covered: boolean },
-): { state: InferState | undefined; pvWh: number | null } {
+  input: { pctStart: number | null; pctEnd: number | null; acNetWh: number; capWh: number; covered: boolean; maxRiseWh?: number | null },
+): { state: InferState | undefined; pvWh: number | null; refusedRiseWh?: number } {
   const { pctStart, pctEnd, acNetWh, capWh, covered } = input;
   if (pctEnd == null) return { state: undefined, pvWh: null };
   if (!covered || !(capWh > 0)) return { state: { anchorPct: pctEnd, cumAcNetWh: 0, envWh: 0 }, pvWh: null };
@@ -598,7 +630,24 @@ export function inferPvStep(
   const cum = st.cumAcNetWh + acNetWh;
   const f = cum + ((pctEnd - st.anchorPct) / 100) * capWh;
   const env = Math.max(st.envWh, f, 0);
-  return { state: { anchorPct: st.anchorPct, cumAcNetWh: cum, envWh: env }, pvWh: env - st.envWh };
+  const rise = env - st.envWh;
+  const max = input.maxRiseWh;
+  if (max != null && Number.isFinite(max) && rise > max) {
+    return { state: { anchorPct: pctEnd, cumAcNetWh: 0, envWh: 0 }, pvWh: null, refusedRiseWh: rise };
+  }
+  return { state: { anchorPct: st.anchorPct, cumAcNetWh: cum, envWh: env }, pvWh: rise };
+}
+
+/**
+ * v1.213.3 — the most a dark slot's inferred envelope may rise over a window of `windowMs`: the
+ * solar its strings can make in it (`stringsW` × BRIDGE_PV_RISE_HEADROOM) plus one SoC step
+ * (`capWh` / 100: the percent is an integer, so a window's rise can exceed the solar by under one
+ * step). null — no ceiling — without a positive strings figure or capacity. Pure.
+ */
+export function slotMaxRiseWh(stringsW: number | null | undefined, windowMs: number, capWh: number | null | undefined): number | null {
+  if (stringsW == null || !Number.isFinite(stringsW) || !(stringsW > 0)) return null;
+  if (capWh == null || !Number.isFinite(capWh) || !(capWh > 0)) return null;
+  return (stringsW * BRIDGE_PV_RISE_HEADROOM * Math.max(0, windowMs)) / 3_600_000 + capWh / 100;
 }
 
 /**
@@ -993,6 +1042,10 @@ export interface EnergyBridgeDeps {
   coreRatio: (panelSn: string, sn: string, devices: Record<string, DeviceSnapshot>, nowMs: number) => BridgeCoreRatio | null;
   /** The install site for the day/night test (bridgeSite of the configured location), read at each use. */
   site: () => BridgeSite;
+  /** v1.213.3 — the DC nameplate, W, of the strings on the Core `sn` in slot `slot` of panel `panelSn` (the recorder's
+   *  PV_STRINGS layout for it; today's layout when the option is unset), read at each daylight window: the inferred
+   *  envelope's rise ceiling (slotMaxRiseWh). Absent, or null for a slot: no ceiling. */
+  pvStringsW?: (panelSn: string, slot: number, sn: string, devices: Record<string, DeviceSnapshot>) => number | null;
   log: (m: string) => void;
 }
 
@@ -1418,15 +1471,23 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
           const pctPts = deps.query(s.panelSn, `src${s.slot}_pct`, start - INTEGRATE_HEAD_LOOKBACK_MS, nowMs);
           const capWh = slotCapWh;
           const prior = infer.get(inferKey);
+          const pctStart = valueAt(pctPts, start);
+          const pctEnd = valueAt(pctPts, nowMs);
+          // v1.213.3 — the envelope may rise by no more than the slot's strings can make in the window, plus one step.
+          const maxRiseWh = slotMaxRiseWh(deps.pvStringsW?.(s.panelSn, s.slot, s.sn, snap.devices) ?? null, nowMs - start, capWh);
           const step = inferPvStep(prior, {
-            pctStart: valueAt(pctPts, start),
-            pctEnd: valueAt(pctPts, nowMs),
+            pctStart,
+            pctEnd,
             acNetWh: ac.acOutWh - ac.acInWh,
             capWh: capWh ?? 0,
             covered: ac.coverageMs >= BRIDGE_MIN_COVERAGE * (nowMs - start),
+            maxRiseWh,
           });
           if (step.state) infer.set(inferKey, step.state);
           else infer.delete(inferKey);
+          if (step.refusedRiseWh != null && maxRiseWh != null) {
+            deps.log(`energy bridge: ${bridgeSlotLabel(snap.devices, s.panelSn, s.slot)}'s state of charge read ${pctStart ?? '?'} → ${pctEnd ?? '?'} % over ${Math.round((nowMs - start) / 60_000)} min, a rise of ${kWh(step.refusedRiseWh)} kWh where its solar can make at most ${kWh(maxRiseWh)} kWh — the window is not inferred, the inferred bound restarts from ${pctEnd ?? '?'} % and the PV field check restarts`);
+          }
           const pvPts = deps.query(s.panelSn, `src${s.slot}_pv_w`, start - INTEGRATE_HEAD_LOOKBACK_MS, nowMs);
           const field = integrateWh(pvPts, start, nowMs);
           const fieldWh = field.coverageMs >= BRIDGE_MIN_COVERAGE * Math.max(1, ac.coverageMs) ? Math.max(0, field.wh) : null;
@@ -1438,7 +1499,9 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
             win.basis = 'inferred';
             pvWh = step.pvWh;
           } else {
-            win.reason = capWh == null ? 'no capacity for the slot' : 'the window cannot be inferred (re-anchored)';
+            win.reason = capWh == null ? 'no capacity for the slot'
+              : step.refusedRiseWh != null ? 'the state of charge rose by more than the slot\'s solar can make (re-anchored)'
+                : 'the window cannot be inferred (re-anchored)';
           }
         }
         if (pvWh == null) return;

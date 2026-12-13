@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, writeFileSync, readFileSync, unlinkSync, renameSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { config } from './config.js';
-import { siteCoordinates } from './site.js';
+import { siteCoordinates, pvStrings, pvStringsFor, pvStringsNameplateW } from './site.js';
 import { SnapshotStore, FleetSnapshot, type DeviceSnapshot } from './snapshot.js';
 import type { DpuProjection, Shp2Projection, GenericProjection } from './ecoflow/project.js';
 import { integrateWh } from './aggregator.js';
@@ -3295,6 +3295,9 @@ export function createRecorder(
     // The install site for the day/night test, read at each use (FORECAST_LAT / FORECAST_LON, or the
     // saved Home Assistant home with SITE_LOCATION_FROM_HA: site.ts siteCoordinates).
     site: () => bridgeSite(siteCoordinates()),
+    // v1.213.3 — the slot's Core's strings (PV_STRINGS: an override for the Core's name, else for the slot, else the global
+    // layout; today's layout when unset), read at each daylight window: the inferred envelope's rise ceiling.
+    pvStringsW: (_panelSn, slot, sn, devices) => pvStringsNameplateW(pvStringsFor(pvStrings(), { name: devices[sn]?.deviceName, slot })),
     log,
   });
   /** One line per distinct bridge failure: the rollup's other counters must keep advancing. */
