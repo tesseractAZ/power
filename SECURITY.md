@@ -174,8 +174,9 @@ never blocked).
 - **Least-privilege Home Assistant access.** `hassio_role: homeassistant` (not
   `manager`): the only Supervisor call is a read-only add-on listing.
   `homeassistant_api` is used for notifications and announcements, entity state,
-  the statistics export and, on request, setting up the Piper (Wyoming)
-  integration.
+  the statistics export, the Energy settings check (two websocket reads,
+  `energy/get_prefs` and `config/entity_registry/get_entries`; the client sends no
+  other command) and, on request, setting up the Piper (Wyoming) integration.
 - Storage: `/data` (private to the add-on, and the home of the SSH host key and the
   write token) and `/share`, which is written only for the optional database snapshot
   and the backup hook's journal, both in `/share/ecoflow-panel` (the only folder

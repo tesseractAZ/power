@@ -237,6 +237,7 @@ const GRANTED: ReadonlyArray<readonly [path: string, perms: string, why: string]
   ['/data/ecoflow.db-wal', 'rwk', 'WAL'],
   ['/data/ecoflow.db-shm', 'rwk', 'WAL index'],
   ['/data/maintenance-windows.json', 'rw', 'v1.197.0 maintenance windows'],
+  ['/data/energy-settings-check.json', 'rw', "the Energy settings check's ledger"],
   ['/data/ssh_host_ed25519_key', 'rw', 'SSH console host key'],
   ['/data/panel-write-token.txt', 'rw', 'write token (chmod needs w)'],
   ['/data/audio/', 'r', 'static audio root'],
