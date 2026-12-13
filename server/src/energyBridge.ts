@@ -301,25 +301,36 @@ export const BRIDGE_PV_EVIDENCE_STEPS = 8;
  * view lost solar, battery and consumption from 11:15 to dusk. Two steps cover the quantization
  * while the bound is small; 15 % covers the measured 9.6 % with a margin while it is large. A
  * field reading only the battery-charging share (about half the solar while the house runs on
- * the Cores) is still refused at the first verdict: 0.5 × 8 steps against 8 − 2 steps.
+ * the Cores) is still refused at the first verdict: 0.5 × 8 steps against 8 − 2 steps (in a check
+ * begun just after a refused window, BRIDGE_PV_REFUSAL_TOLERANCE_STEPS more: once the bound passes
+ * 10 steps).
  */
 export const BRIDGE_PV_TOLERANCE_STEPS = 2;
 export const BRIDGE_PV_TOLERANCE_FRACTION = 0.15;
 
 /**
- * v1.213.3 — after a window of a slot is refused as a rise its solar cannot make (slotMaxRiseWh), every field check that slot
- * begins for the rest of the day needs the field this many SoC steps further short before it finds it below (pvFieldVerdict's
- * belowMarginWh; the 'consistent' side is unchanged, so between the two no verdict is reached). A refusal restarts the check
- * (checkField), and the climb that follows a BMS jump — a step or two a window, under the ceiling — lands in that restarted
- * check, whose tolerance starts again at the two-step floor: three steps more than the solar after a refused jump revoked an
- * honest trusted field in the recorder (2026-12-12 review: a jump, then three windows a step over the solar), and a jump just
- * over the ceiling on a mature check lost the 15 % tolerance that had absorbed it. Three steps covers every climb after or
- * between the refused windows of 2026-12-11 (at most two, slot 3 at 12:19) with a step to spare. A field reading short by
- * more than that after a jump is still found below (by 0.9 kWh more on a 30 kWh Core); a field reading 0 is found below
- * as soon as the bound has its evidence. The refusal is remembered until night or until the slot is no longer dark (the Core
- * reporting again); an add-on restart forgets it with the checks.
+ * v1.213.3 — a field check a slot begins within BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS of a window of that slot refused as a rise
+ * its solar cannot make (slotMaxRiseWh) needs the field this many SoC steps further short before it finds it below
+ * (pvFieldVerdict's belowMarginWh; the 'consistent' side is unchanged, so between the two no verdict is reached), for as long
+ * as that check runs. A refusal restarts the check (checkField), and the climb that follows a BMS jump — a step or two a
+ * window, under the ceiling — lands in the restarted check and stays in its sums, while its tolerance starts again at the
+ * two-step floor: three steps more than the solar after a refused jump revoked an honest trusted field in the recorder
+ * (2026-12-12 review: a jump, then three windows a step over the solar), and a jump just over the ceiling on a mature check
+ * lost the 15 % tolerance that had absorbed it. Three steps covers every climb after or between the refused windows of
+ * 2026-12-11 (at most two, slot 3 at 12:19) with a step to spare. The cost, in that check only: a field short by up to
+ * three steps more than the tolerance is not found below (a trusted one stays trusted, an untrusted one is published
+ * unchecked). A field reading short by more is still found below (by 0.9 kWh more on a 30 kWh Core); a field reading 0 as
+ * soon as the bound has its evidence. A refusal while a below verdict is in force is not recorded (that check is kept, and
+ * the field is already known short).
  */
 export const BRIDGE_PV_REFUSAL_TOLERANCE_STEPS = 3;
+/**
+ * v1.213.3 — how soon after a refused window a check must begin to carry BRIDGE_PV_REFUSAL_TOLERANCE_STEPS: the BMS lifted the
+ * percent within 10-15 minutes on 2026-12-11, so a check begun later (after a window the panel or the meter did not cover)
+ * holds none of the climb and is judged as on any day. Measured from the refused window's end to the check's start; the
+ * time is kept in memory, so an add-on restart forgets it with the checks.
+ */
+export const BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS = 30 * 60_000;
 /**
  * A verdict takes effect once it has held for one full hour of daylight check windows, or at once
  * when the field differs from the bound by BRIDGE_PV_GENUINE_WH or more in the verdict's direction
@@ -1147,8 +1158,8 @@ interface FieldCheck {
   /** A verdict that differs from the one in force, and when it first appeared: acted on once
    *  pvVerdictHolds (one hour, or a genuine margin); dropped when the windows read otherwise. */
   candidate?: { verdict: 'consistent' | 'below'; sinceMs: number };
-  /** v1.213.3 — begun after a window of the slot was refused today: a below verdict needs BRIDGE_PV_REFUSAL_TOLERANCE_STEPS
-   *  steps more (pvFieldVerdict's belowMarginWh). */
+  /** v1.213.3 — begun within BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS of a refused window of the slot: a below verdict needs
+   *  BRIDGE_PV_REFUSAL_TOLERANCE_STEPS steps more (pvFieldVerdict's belowMarginWh) for the check's life. */
   afterRefusal: boolean;
 }
 
@@ -1254,7 +1265,8 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
   const checks = new Map<string, FieldCheck>();
   /** v1.213.3 — the dark slots (keyed as `checks`) with a window refused today: kept until night or until the slot is no longer
    *  dark (an add-on restart clears it, as it does the checks). */
-  const refusedToday = new Set<string>();
+  // v1.213.3 — the end of each slot's last refused window (checkField), for BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS.
+  const lastRefusalMs = new Map<string, number>();
   /** v1.207.0 — each bridged dark slot's capacity as last resolved, keyed as `infer` is; dropped when the slot leaves the dark
    *  set, so a later dark span logs its capacity line again. */
   const capacity = new Map<string, BridgeSlotCapacity>();
@@ -1278,6 +1290,10 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
 
   const isTrusted = (panelSn: string, slot: number): boolean => trusted.has(bridgePvSeenKey(panelSn, slot));
   const belowMarginWh = (c: FieldCheck): number => (c.afterRefusal ? BRIDGE_PV_REFUSAL_TOLERANCE_STEPS * c.stepWh : 0);
+  const begunAfterRefusal = (key: string, startMs: number): boolean => {
+    const at = lastRefusalMs.get(key);
+    return at != null && startMs - at <= BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS;
+  };
   /** The power sensors' view of a slot's field (FieldTrust): trusted; else 'below' while today's
    *  check has found it short (the verdict in force, not a candidate); else unchecked. */
   const fieldTrust = (panelSn: string, slot: number): FieldTrust => {
@@ -1324,18 +1340,19 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
     // re-anchored bound and the window's field is not added, so the figures it shows go on from where they stood. Nothing else
     // is carried across, a consistent verdict included: the climb before a BMS jump stays under the ceiling and still raises
     // the bound, so sums kept across one can find a field short by less than the check is meant to pass. Replayed on
-    // 2026-12-11 with the check begun at sunrise or restarted between 09:00 and 12:15 and the field read 3-20 % under the
-    // recorded figure: kept, the check revoked it in 32 of 66 runs (none at the recorded figure itself); restarted, in none.
-    // The climb after the jump lands in the restarted check, whose tolerance starts at the two-step floor, so every check the
-    // slot begins after a refusal needs BRIDGE_PV_REFUSAL_TOLERANCE_STEPS more before a below verdict (refusedToday). A
-    // candidate on hold is dropped with the sums.
+    // 2026-12-11 with the check begun at sunrise or restarted between 09:00 and 12:15 and the field read at the recorded
+    // figure or 3-20 % under it: kept, the check revoked it in 32 of 66 runs, every one with the field read under the recorded
+    // figure; restarted, in none. The climb after the jump lands in the restarted check, whose tolerance starts at the two-step
+    // floor, so a check begun within BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS of the refusal needs BRIDGE_PV_REFUSAL_TOLERANCE_STEPS
+    // more before a below verdict (lastRefusalMs). A refusal under a kept below verdict is not recorded. A candidate on hold
+    // is dropped with the sums.
     if (step.refusedRiseWh != null && step.state) {
-      refusedToday.add(key);
       const kept = checks.get(key);
       if (kept?.verdict === 'below') {
         kept.envBaseWh = step.state.envWh - kept.inferredWh;
         return;
       }
+      lastRefusalMs.set(key, nowMs);
     }
     if (step.pvWh == null || !step.state || capWh == null || !(capWh > 0) || fieldWh == null) {
       checks.delete(key);
@@ -1343,7 +1360,7 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
     }
     let c = checks.get(key);
     if (!c) {
-      c = { sinceMs: startMs, envBaseWh: prevEnvWh, fieldWh: 0, inferredWh: 0, stepWh: capWh / 100, verdict: 'pending', afterRefusal: refusedToday.has(key) };
+      c = { sinceMs: startMs, envBaseWh: prevEnvWh, fieldWh: 0, inferredWh: 0, stepWh: capWh / 100, verdict: 'pending', afterRefusal: begunAfterRefusal(key, startMs) };
       checks.set(key, c);
     }
     c.fieldWh += fieldWh;
@@ -1579,9 +1596,9 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
     // later dark span starts both afresh (a stale anchor would land the whole SoC change since).
     for (const k of [...infer.keys()]) if (!live.has(k)) infer.delete(k);
     for (const k of [...checks.keys()]) if (!live.has(k)) checks.delete(k);
-    // v1.213.3 — a refusal is remembered until night or until the slot is no longer dark, across a window its meter or field
-    // does not cover (the climb after a jump can outlast a gap).
-    for (const k of [...refusedToday]) if (!darkKeys.has(k) || !sunUp(nowMs, site)) refusedToday.delete(k);
+    // v1.213.3 — a refusal's time outlives a window the slot's meter or field does not cover (the climb after a jump can outlast
+    // a gap); begunAfterRefusal bounds what it does. Cleared at night.
+    if (!sunUp(nowMs, site)) lastRefusalMs.clear();
     // v1.207.0 — and a slot that is not a bridged dark slot now keeps no capacity entry: its next dark span logs its line again.
     for (const k of [...capacity.keys()]) if (!darkKeys.has(k)) capacity.delete(k);
     // The transitions, logged before the per-Core rows below can be cleared.

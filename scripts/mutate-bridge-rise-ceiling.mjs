@@ -15,9 +15,10 @@
  * (K) THE FIELD CHECK across a refused window (checkField): a below verdict in force kept, its base moved with the re-anchor
  *     and the window's field not added; any other check (a consistent verdict or a candidate on hold) restarted; the log
  *     line saying which.
- * (T) THE MARGIN after a refusal (BRIDGE_PV_REFUSAL_TOLERANCE_STEPS): a check begun after a refused window that day needs
- *     3 steps more before a below verdict, on the below side only; remembered from the refusal across a meter gap, cleared at
- *     night.
+ * (T) THE MARGIN after a refusal (BRIDGE_PV_REFUSAL_TOLERANCE_STEPS): a check begun within 30 minutes of a refused window
+ *     (BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS) needs 3 steps more before a below verdict, on the below side only; the refusal's
+ *     time kept across a meter gap; a later check judged with none; a refusal under a kept below verdict not recorded. (The
+ *     night clear is memory upkeep: the window alone bounds the margin, so no mutant holds it.)
  * (R) THE RECORDER (recorder.ts) and site.ts: the slot's own strings handed to the bridge, a slot override or a Core-name
  *     entry included, both strings counted.
  *
@@ -148,25 +149,35 @@ const MUTANTS = [
     why: 'After a refusal a field short by up to 3 steps more is trusted: the margin meant to spare an honest field from the climb would admit a short one.',
   },
   {
-    id: 'BR-T-iii. ★★ the margin is not cleared at night',
+    id: 'BR-T-iii. ★★★ the margin is not scoped to a check begun just after the refusal',
     file: EB, tests: [T_REC],
-    find: '    for (const k of [...refusedToday]) if (!darkKeys.has(k) || !sunUp(nowMs, site)) refusedToday.delete(k);',
-    to: '    for (const k of [...refusedToday]) if (!darkKeys.has(k)) refusedToday.delete(k); /* MUTANT */',
-    why: 'One refused window widens every later check of the slot for good: a field going short weeks later needs 3 steps more to be found.',
+    find: '    return at != null && startMs - at <= BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS;',
+    to: '    return at != null; /* MUTANT */',
+    why: 'A check restarted hours after a refusal holds none of the climb yet gets the margin: a field reading 80 % stands all afternoon (2026-12-12 round-four review).',
   },
   {
     id: 'BR-T-iv. ★★ the refusal is not remembered',
     file: EB, tests: [T_REC],
-    find: '      refusedToday.add(key);',
+    find: '      lastRefusalMs.set(key, nowMs);',
     to: '      void key; /* MUTANT */',
     why: 'The restarted check carries no margin: the same as no margin at all.',
   },
   {
     id: 'BR-T-v. ★★ the refusal is forgotten at a window the panel does not cover',
     file: EB, tests: [T_REC],
-    find: '    for (const k of [...refusedToday]) if (!darkKeys.has(k) || !sunUp(nowMs, site)) refusedToday.delete(k);',
-    to: '    for (const k of [...refusedToday]) if (!live.has(k)) refusedToday.delete(k); /* MUTANT */',
+    find: '    if (!sunUp(nowMs, site)) lastRefusalMs.clear();',
+    to: '    for (const k of [...lastRefusalMs.keys()]) if (!live.has(k) || !sunUp(nowMs, site)) lastRefusalMs.delete(k); /* MUTANT */',
     why: 'The lifetime of the check itself: a gap in the panel\'s readings just after a jump restarts the check with no margin, and the climb after the gap revokes an honest field.',
+  },
+  {
+    id: 'BR-T-vi. ★★ a refusal under a kept below verdict is recorded',
+    file: EB, tests: [T_REC],
+    find: `      const kept = checks.get(key);
+      if (kept?.verdict === 'below') {`,
+    to: `      lastRefusalMs.set(key, nowMs); /* MUTANT */
+      const kept = checks.get(key);
+      if (kept?.verdict === 'below') {`,
+    why: 'The field is already known short; recording the refusal hands the margin to the check begun after a gap just past the jump, and a short field is published unchecked again.',
   },
   /* ── M: the ceiling ── */
   {

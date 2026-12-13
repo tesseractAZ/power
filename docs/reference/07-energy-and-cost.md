@@ -494,7 +494,9 @@ the field's integral is summed over the same windows. Once the envelope has rise
 `BRIDGE_PV_EVIDENCE_STEPS` SoC steps (8; one step = 1 % of `capWh`, 0.28-0.30 kWh on the
 live Cores), the field is **consistent** if it reads at least the bound less a tolerance of
 max(`BRIDGE_PV_TOLERANCE_STEPS` steps, `BRIDGE_PV_TOLERANCE_FRACTION` of the bound) — two
-steps or 15 %, `pvFieldTolerance` — and **below** otherwise: it reads less PV than the Core
+steps or 15 %, `pvFieldTolerance` — and **below** otherwise (in a check begun just after a
+refused window, below only past the tolerance and 3 steps more; see "A rise the slot's solar
+cannot make"): it reads less PV than the Core
 demonstrably took in, by more than the bound's own error. That error is one step of SoC
 quantization at each end (the percent is an integer) plus the capacity error of `capWh`.
 Measured on 2026-10-18 (one panel, three dark slots; the field replayed from the recorded
@@ -522,7 +524,8 @@ row deleted). Until the revocation acts, a trusted field found short is still bo
 `measured` basis: the shortfall against the bound has first to exceed the tolerance (two
 steps, or 15 % of the day's bound so far), and the verdict then holds for an hour unless the
 shortfall reaches 2 kWh — so a slot whose trusted field freezes low books up to about the
-larger of the tolerance and 2 kWh of solar short of the bound, plus a window's rise and a
+larger of the tolerance and 2 kWh of solar short of the bound (in a check begun just after a
+refused window, of the tolerance and 3 steps, and 2 kWh), plus a window's rise and a
 step of quantization, before the field is revoked, and its battery in and out carry the same
 error the other way (the slot meter is preserved); the one-step rule's exposure was about one
 step. In time that is an hour or more after the freeze, longer when the day's bound is large
@@ -569,17 +572,22 @@ check cannot reach its evidence before dusk. Nothing else is carried across a re
 consistent verdict included. The windows on either side of a jump rise under the ceiling (12-11,
 slot 3: a step each at 12:04 and 12:09, two at 12:19 between its refused windows, one at 12:34),
 and sums kept across it would hold the climb before it: replayed with the check begun at sunrise
-or restarted between 09:00 and 12:15 and the field read 3-20 % under the recorded figure (mostly
-within the tolerance the check is meant to pass), a kept check revoked the field in 32 of 66
-runs, none of them at the recorded figure itself; a restarted one, in none. The climb after a
-jump lands in the restarted check, whose tolerance starts again at the two-step floor, and three
-steps over the solar there would revoke an honest field. So once a window of a slot is refused,
-every check the slot begins needs the field 3 steps further short before it finds it below
-(`BRIDGE_PV_REFUSAL_TOLERANCE_STEPS`, shown in `pvChecks` as `belowMarginWh`); the consistent
-side is unchanged, so a field in between reaches no verdict. The refusal is remembered until night
-or until the Core reports again, across a window the panel does not cover; an add-on restart
-forgets it. A field short by more than the tolerance and the 3 steps is still found below, and
-its log line names the margin. A candidate verdict on hold is dropped with the sums, so a field
+or restarted between 09:00 and 12:15 and the field read at the recorded figure or 3-20 % under it
+(mostly within the tolerance the check is meant to pass), a kept check revoked the field in 32 of
+66 runs, every one with the field read under the recorded figure; a restarted one, in none. The
+climb after a jump lands in the restarted check and stays in its sums, while its tolerance starts
+again at the two-step floor, and three steps over the solar there would revoke an honest field.
+So a check the slot begins within 30 minutes of a refused window
+(`BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS`, from the window's end to the check's start, across a window
+the panel does not cover) needs the field 3 steps further short before it finds it below, for as
+long as it runs (`BRIDGE_PV_REFUSAL_TOLERANCE_STEPS`, shown in `pvChecks` as `belowMarginWh`); the
+consistent side is unchanged, so a field in between reaches no verdict. In that check a field
+short by up to the tolerance and 3 steps is not found below: a trusted one stays trusted, an
+untrusted one is published `unchecked`. A check begun later holds none of the climb and is judged
+with no margin. A refusal while a below verdict is in force is not recorded (that check is kept,
+and the field is already known short). An add-on restart forgets the refusal with the checks. A
+field short by more than the tolerance and the 3 steps is still found below, and its log line
+names the margin. A candidate verdict on hold is dropped with the sums, so a field
 that goes bad shortly before a jump is found only when a check next reaches its evidence. The
 rise judged
 is the envelope's, so a percent climbing back to where the envelope already stands is not
