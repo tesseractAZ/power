@@ -148,20 +148,88 @@ test('E13 ON writes that took minutes: the early window runs from their finish, 
   assert.deepEqual(decideForceCharge(slowOn, fin + FORCE_CHARGE_ON_VERIFY_AFTER_MS, opts()), { kind: 'onRetry', slots: [3] });
 });
 
-test('E14 does a second re-issue still fit: the 15-min check before the window\'s last 20 minutes, as the record stands', () => {
-  assert.equal(forceChargeOnSecondReissueFits(onNight()), true, 'ON 100 min before the end');
-  const at = (fin: number) => onNight({ forceChargeOnAtMs: fin - 2_000, forceChargeOnLastAttemptMs: fin });
-  const edge = WIN_END - FORCE_CHARGE_ON_RETRY_CUTOFF_MS - FORCE_CHARGE_ON_VERIFY_AFTER_MS;
-  assert.equal(forceChargeOnSecondReissueFits(at(edge - 1)), true);
-  assert.equal(forceChargeOnSecondReissueFits(at(edge)), false, 'its check at the cutoff: none');
-  assert.equal(forceChargeOnSecondReissueFits(at(WIN_END - 30 * MIN)), false, 'a short charge: the 15-min check falls inside the last 20 min');
-  assert.equal(forceChargeOnSecondReissueFits(lateSpent(onNight())), false, 'spent');
-  assert.equal(forceChargeOnSecondReissueFits(onNight({ windowEndMs: null })), false);
-  assert.equal(forceChargeOnSecondReissueFits(emptyActuationState()), false);
-  // The decision agrees: the ON 30 min before the end re-issues early, then fails at its 15-min check with noRetry.
-  const short = at(WIN_END - 30 * MIN);
-  assert.deepEqual(decideForceCharge(short, WIN_END - 30 * MIN + FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS, opts()), { kind: 'onEarlyRetry', slots: [3] });
-  assert.deepEqual(decideForceCharge({ ...short, forceChargeOnEarlyRetryAtMs: WIN_END - 24 * MIN, forceChargeOnEarlyRetrySlots: [3] }, WIN_END - 15 * MIN, opts()), { kind: 'onFailed', slots: [3], noRetry: true });
+test('E14 does a second re-issue still fit: the 15-min check on the 60-s tick, after the early writes\' cooldown, before the write window\'s last 20 minutes, as the record stands after the early writes', () => {
+  const CUT = WIN_END - FORCE_CHARGE_ON_RETRY_CUTOFF_MS;
+  // The record after an early re-issue on the tick at `e`: the ON went on the tick 7 min before it, its writes finished `d`
+  // after that, and the early writes `w` after `e` (null: handed back, every write rate-limited).
+  const after = (e: number, w: number | null, d = 2_000, over: Partial<NightActuationState> = {}): NightActuationState => onNight({
+    forceChargeOnAtMs: e - 7 * MIN, forceChargeOnLastAttemptMs: e - 7 * MIN + d,
+    forceChargeOnEarlyRetryAtMs: w == null ? null : e + w, forceChargeOnEarlyRetrySlots: w == null ? null : [3], ...over,
+  });
+  const fits = (e: number, w: number | null, d = 2_000, over: Partial<NightActuationState> = {}) => forceChargeOnSecondReissueFits(after(e, w, d, over), e);
+  assert.equal(forceChargeOnSecondReissueFits(earlySpent(), EARLY), 'fits', 'ON 100 min before the end');
+  // Due 8m02s after `e` (the ON's writes + 15 min), checked on the 9th tick from `e`: it fits with a whole tick to spare.
+  assert.equal(fits(CUT - 10 * MIN - 1, 2_000), 'fits');
+  assert.equal(fits(CUT - 10 * MIN, 2_000), 'may', 'its tick a tick before the cutoff: one read early or lost, and the next is past it');
+  assert.equal(fits(CUT - 9 * MIN - 30_000, 2_000), 'may', 'its tick 30 s before the cutoff');
+  assert.equal(fits(CUT - 8 * MIN - 2_001, 2_000), 'may', 'its tick past the cutoff, the instant before it: a tick read late sends it');
+  assert.equal(fits(CUT - 8 * MIN - 2_000, 2_000), 'none', 'due at the cutoff: no tick can send it');
+  assert.equal(fits(WIN_END - 23 * MIN, 2_000), 'none', 'a short charge (the ON 30 min before the close): the 15-min check falls inside the last 20 min');
+  // The early writes' cooldown: the check waits it out from when they finished (verifyForceChargeOn), so slow ones move it.
+  assert.equal(fits(CUT - 10 * MIN - 30_000, 2_000), 'fits');
+  assert.equal(fits(CUT - 10 * MIN - 30_000, 4.5 * MIN), 'may', 'early writes 4.5 min long: due 9.5 min after `e`, on its 10th tick');
+  assert.equal(fits(CUT - 9 * MIN - 30_000, 5 * MIN), 'none', 'early writes 5 min long: due past the cutoff');
+  assert.equal(fits(CUT - 9 * MIN - 30_000, null), 'may', 'handed back: no cooldown of its own to wait out');
+  // The on-peak guard ends the write window first: the cutoff runs from writeWindowEndMs, as verifyForceChargeOn's.
+  const guard = { nextOnPeakStartMs: WIN_END - H };
+  const G = onPeakGuardStartMs(guard)! - FORCE_CHARGE_ON_RETRY_CUTOFF_MS;
+  assert.ok(G < CUT - H);
+  assert.equal(fits(G - 10 * MIN - 1, 2_000, 2_000, guard), 'fits');
+  assert.equal(fits(G - 8 * MIN - 2_000, 2_000, 2_000, guard), 'none', 'the on-peak guard ends the write window first');
+  assert.equal(fits(G - 8 * MIN - 2_000, 2_000), 'fits', 'the same record with no on-peak stamp');
+  assert.equal(fits(G - 10 * MIN - 1, 2_000, 2_000, { ...guard, windowEndMs: null }), 'none', 'no window end: verifyForceChargeOn re-issues nothing');
+  assert.equal(forceChargeOnSecondReissueFits(lateSpent(earlySpent()), DUE + 2_000), 'none', 'spent');
+  assert.equal(forceChargeOnSecondReissueFits(onNight({ windowEndMs: null }), EARLY), 'none');
+  assert.equal(forceChargeOnSecondReissueFits(emptyActuationState(), EARLY), 'none');
+
+  // The decision agrees, tick by tick (the first action after the early re-issue that is not 'none'). The 2026-12-13 review's
+  // night: the ON on a tick 35m30s before the close, its writes 2 s, the early re-issue on the tick 7 min on. Due 28 s before
+  // the cutoff, it is checked on the cadence 30 s past it and fails with no re-issue; a tick read 2 s late sends it. 'may'.
+  type Act = { a: ForceChargeAction; t: number } | null;
+  const first = (s: NightActuationState, ticks: number[]): Act => {
+    for (const t of ticks) { const a = decideForceCharge(s, t, opts()); if (a.kind !== 'none') return { a, t }; }
+    return null;
+  };
+  // The ticks after `e` on its cadence shifted by `j`, none while the early writes ran (the in-flight lock), `lost` lost.
+  const cadence = (e: number, w: number, j = 0, lost: number | null = null): number[] => {
+    const out: number[] = [];
+    for (let k = 1; k <= 40; k++) { const t = e + k * MIN + j; if (t >= e + w && t !== lost) out.push(t); }
+    return out;
+  };
+  const t0 = WIN_END - 35 * MIN - 30_000;
+  const night = after(t0 + 7 * MIN, 2_000);
+  assert.deepEqual(decideForceCharge(onNight({ forceChargeOnAtMs: t0, forceChargeOnLastAttemptMs: t0 + 2_000 }), t0 + 7 * MIN, opts()), { kind: 'onEarlyRetry', slots: [3] });
+  assert.equal(forceChargeOnSecondReissueFits(night, t0 + 7 * MIN), 'may');
+  assert.deepEqual(first(night, cadence(t0 + 7 * MIN, 2_000)), { a: { kind: 'onFailed', slots: [3], noRetry: true }, t: t0 + 16 * MIN });
+  assert.deepEqual(decideForceCharge(night, t0 + 15 * MIN + 2_000, opts()), { kind: 'onRetry', slots: [3] });
+  // Over ONs 50 to 25 min before the close: 'fits' sends the re-issue on any cadence and with the tick that brings it lost;
+  // 'may' has a tick that sends it and a schedule (on the cadence, or that tick lost) that fails with none; 'none' has no tick.
+  const seen = { fits: 0, may: 0, none: 0, mayFailsOnCadence: 0 };
+  for (let on = WIN_END - 50 * MIN; on < WIN_END - 25 * MIN; on += 7_000) {
+    for (const d of [2_000, 45_000]) for (const w of [2_000, 4.5 * MIN, 5 * MIN]) {
+      const e = on + 7 * MIN;
+      if (decideForceCharge(onNight({ forceChargeOnAtMs: on, forceChargeOnLastAttemptMs: on + d }), e, opts()).kind !== 'onEarlyRetry') continue;
+      const s = after(e, w, d);
+      const v = forceChargeOnSecondReissueFits(s, e);
+      seen[v]++;
+      const due = Math.max(on + d + FORCE_CHARGE_ON_VERIFY_AFTER_MS, e + w + FORCE_CHARGE_ON_WRITE_COOLDOWN_MS);
+      const onCad = first(s, cadence(e, w));
+      assert.ok(onCad != null, `${v} ON at ${(WIN_END - on) / 1000}s before the close`);
+      const lostOne = first(s, cadence(e, w, 0, onCad.t));
+      const where = `${v}: ON ${(WIN_END - on) / 1000}s before the close, writes ${d / 1000}s, early writes ${w / 1000}s`;
+      if (v === 'fits') {
+        for (const r of [onCad, lostOne, first(s, cadence(e, w, -59_000)), first(s, cadence(e, w, 59_000))]) assert.equal(r?.a.kind, 'onRetry', where);
+      } else if (v === 'may') {
+        assert.deepEqual(decideForceCharge(s, due, opts()), { kind: 'onRetry', slots: [3] }, `${where}: a tick read late`);
+        assert.ok([onCad, lostOne].some((r) => r?.a.kind === 'onFailed' && r.a.noRetry === true), where);
+        if (onCad.a.kind === 'onFailed') seen.mayFailsOnCadence++;
+      } else {
+        for (let t = e + w; t < WIN_END; t += 10_000) assert.notEqual(decideForceCharge(s, t, opts()).kind, 'onRetry', `${where}: at ${(t - e) / 1000}s`);
+        assert.deepEqual(onCad.a, { kind: 'onFailed', slots: [3], noRetry: true }, where);
+      }
+    }
+  }
+  assert.ok(seen.fits > 50 && seen.may > 10 && seen.none > 50 && seen.mayFailsOnCadence > 0, JSON.stringify(seen));
 });
 
 test('E8 the 15-min re-issue waits out the cooldown of a slow early re-issue, measured from when its writes finished', () => {
@@ -231,11 +299,31 @@ test('E12 index.ts: the early re-issue is spent before its writes, never touches
   const cleared = b.indexOf('      ? { ...nightActuationMem, forceChargeOnEarlyRetryAtMs: null, forceChargeOnEarlyRetrySlots: null }');
   const fate = b.indexOf("stampForceChargeOnFate(state, nightActuationMem, 'omit');");
   assert.ok(spend > 0 && write > spend && back > write && cleared > back && restamp > cleared && fate > restamp, 'in that order');
+  // (review) The write block refuses it before anything is spent or written, as it refuses the ON and the 15-min re-issue
+  // (ledgerOnFate.test.ts): with two panels and none pinned the write could go to the wrong one.
+  const refused = b.indexOf('    if (blocked) { app.log.warn(`night-charge: force-charge ON early re-issue refused — ${blocked}`); return; }');
+  assert.ok(refused > 0 && refused < spend, 'a refused early re-issue writes nothing and spends nothing');
+  // (review) A rate-limited write is counted, in the loop: one rate-limited on every slot never reached the panel and is
+  // handed back, not counted as made (the warning, the push, the ledger).
+  const limited = b.indexOf('      if (r.rateLimited === true) limited++;');
+  assert.ok(b.indexOf('    let limited = 0;') > spend && limited > write && limited < back, 'a wholly rate-limited early re-issue is handed back');
   assert.ok(!b.includes('forceChargeOnLastAttemptMs:') && !b.includes('forceChargeOnRetries'), 'the 15-min check stays timed from the ON, with its own budget');
   assert.ok(!b.includes('sendNotification') && !b.includes('judgeLineNight'), 'no push, and nothing judged on an unverified ON');
   assert.equal(b.split('app.log.info(`night-charge: force-charge ON not yet applied — slot(s) ').length - 1, 1, 'the re-issue is logged at info');
   assert.equal(b.split('app.log.warn(').length - 1, 1, 'the only warning is the write block\'s refusal: the warning comes after the last re-issue the window allows');
-  assert.ok(b.includes('const next = forceChargeOnSecondReissueFits(state)'), 'whether a second re-issue follows is said from the record');
+  // Whether a second re-issue follows is said from the LIVE record after the writes and their hand-back (the check waits out
+  // their cooldown), on this tick's cadence (forceChargeOnSecondReissueFits, E14), in three answers, word for word.
+  const second = b.indexOf('    const second = forceChargeOnSecondReissueFits(nightActuationMem, nowMs);');
+  assert.ok(second > restamp, 'whether a second re-issue follows is said from the record as it stands after the early writes');
+  assert.ok(b.includes('    const cutMin = Math.round(FORCE_CHARGE_ON_RETRY_CUTOFF_MS / 60_000);'));
+  assert.ok(b.includes([
+    "    const next = second === 'fits'",
+    '      ? `the ${verifyMin}-min check re-issues once more to a slot still reading OFF where the grid and the host allow`',
+    "      : second === 'may'",
+    '        ? `the ${verifyMin}-min check may re-issue once more to a slot still reading OFF, if it comes before the last ${cutMin} min of the window and the grid and the host allow`',
+    '        : `no second re-issue: the ${verifyMin}-min check falls inside the last ${cutMin} min of the window`;',
+  ].join('\n')), 'within a tick of the cutoff the line says "may", never "once more"');
+  assert.ok(b.includes("re-issuing ON early (${next}): ${results.join(', ')}.`);"));
   const r = branch('onRetry');
   assert.ok(r.indexOf('forceChargeOnRetrySlots: [...action.slots],') > 0 && r.indexOf('forceChargeOnRetrySlots: [...action.slots],') < r.indexOf('await setChannelForceCharge('));
   assert.ok(r.includes('      ...(unspent ? { forceChargeOnRetrySlots: null } : {}),'));
