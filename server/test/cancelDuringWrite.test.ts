@@ -64,7 +64,7 @@ test('★★★ W1 a restore the panel took: the cancel is kept on the record it
 });
 
 /** Each loop that switches Charge Now on, slot by slot. */
-const LOOPS = ['night-force-charge', 'night-force-charge-retry', 'night-force-charge-line-reon'].map((ua) => {
+const LOOPS = ['night-force-charge', 'night-force-charge-retry', 'night-force-charge-retry-early', 'night-force-charge-line-reon'].map((ua) => {
   const call = `on: true, source: { ua: '${ua}' } });`;
   const at = INDEX.indexOf(call);
   assert.ok(at > 0 && INDEX.indexOf(call, at + 1) < 0, ua);

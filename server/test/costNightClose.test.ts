@@ -950,7 +950,7 @@ test('★★★ C7 index.ts sendRestoreSummary passes `cost` only where the reco
     + '        announcedLevelPct: state.announcedLevelPct, poolPct: freshPoolSocPct(nowMs), readLate: lineCloseReadingLate(state, nowMs),\n'
     // v1.213.2 — what the evening notice said of the window, from the record (stamped at the arm).
     + '        announcedWindowBound: state.announcedWindowBound, // v1.213.2 — a close the evening notice said the window ends short of\n'
-    + '        offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOffAtMs, onReissues: state.forceChargeOnRetries,\n'
+    + '        offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOffAtMs, onReissues: forceChargeOnReissuesMade(state),\n'
     // The slots the ON was not sent to, from the record's own field (stamped in the ON's write-ahead persist).
     + '        leftOutSlots: state.forceChargeLeftOutSlots, // v1.209.0 — the slots the ON was not sent to (the pool alarm named their Core out of the pool)\n'
     + '      } : null,\n'), restore);

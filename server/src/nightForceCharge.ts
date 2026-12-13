@@ -373,6 +373,22 @@ export const FORCE_CHARGE_ON_MAX_RETRIES = 1;
  *  can never sit in front of the window-end OFF on the same slot, and its PUT (undici's
  *  300 s default) can never hold the actuation lock across the window end. */
 export const FORCE_CHARGE_ON_RETRY_CUTOFF_MS = FORCE_CHARGE_MIN_RUN_MS;
+/** v1.214.0 — the per-slot write cooldown (FORCE_CHARGE_COOLDOWN_MS, ecoflow/commands.ts), mirrored here because this
+ *  module imports no I/O module; forceChargeOnEarly.test.ts E1 pins the two equal. A Charge Now write to a slot inside it comes
+ *  back rate-limited: it never reaches the panel. */
+export const FORCE_CHARGE_ON_WRITE_COOLDOWN_MS = 5 * 60_000;
+/** v1.214.0 — the EARLY re-issue: this long after the ON's writes finished, a slot of ours still reading OFF is sent the ON
+ *  again, once, before the re-issue at FORCE_CHARGE_ON_VERIFY_AFTER_MS (which stays). 21 nights to 2026-12-11: on 10 of 20
+ *  force-charged nights a slot missed the first ON; a slot that takes it reads ON within 1-2 min; the 15-min re-issue
+ *  recovered 12 of 13. It MUST exceed the cooldown by a tick (the actuation tick's 60 s, FORCE_CHARGE_TICK_MS), so the
+ *  early write is never rate-limited by the ON's own (each slot's cooldown starts when its ON write goes out, before the
+ *  finish this is measured from). Pinned in forceChargeOnEarly.test.ts E1. */
+export const FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS = 6 * 60_000;
+/** v1.214.0 — the early re-issue goes only while less than this has passed since the ON's writes finished: the re-issue
+ *  FORCE_CHARGE_ON_VERIFY_AFTER_MS after them then starts at least FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS after the early
+ *  one, past its cooldown by a tick. A tick that comes later (a stale readback, the grid unknown, red vitals, the write
+ *  block) sends no early re-issue: the 15-min one is then the only one. */
+export const FORCE_CHARGE_ON_EARLY_RETRY_LATEST_MS = FORCE_CHARGE_ON_VERIFY_AFTER_MS - FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS;
 /** After the escalation the OFF keeps being re-issued on this cadence for as long
  *  as a live readback shows one of our slots ON. Escalation changes how LOUDLY we
  *  report, never WHETHER we keep switching it off — the 2026-08-04 buy ran for hours. */
@@ -497,6 +513,9 @@ export type ForceChargeAction =
   | { kind: 'onVerified'; atCeiling: number[]; outOfPool?: number[] }
   /** v1.186.0 — slots still reading OFF past the ON grace: re-issue ON to them, once. */
   | { kind: 'onRetry'; slots: number[] }
+  /** v1.214.0 — slots still reading OFF FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS after the ON's writes: re-issue ON to them
+   *  early, once (forceChargeOnEarlyRetryDue). Not counted against FORCE_CHARGE_ON_MAX_RETRIES; never a failure. */
+  | { kind: 'onEarlyRetry'; slots: number[] }
   /** v1.200.0 (review) — a LINE night after a verified ON: these slots of ours read OFF (the panel switches
    *  a slot off by itself at its ceiling, and it stays off) and the pool has fallen back under the start
    *  target. Switch them back ON (at most FORCE_CHARGE_LINE_REON_MAX a night; lineReOnDue). */
@@ -1495,6 +1514,30 @@ function panelStopCeilingPct(s: NightActuationState, o: ForceChargeOpts): number
 }
 
 /**
+ * v1.214.0 — PURE. The EARLY re-issue of the ON: `pending` (verifyForceChargeOn's slots of ours in the pool still reading
+ * OFF under the ceiling) is sent the ON again once, FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS after the ON's writes finished
+ * (`since`, measured as the 15-min check measures it), under the re-issue's own gates: the grid KNOWN present, the host
+ * healthy, and not inside FORCE_CHARGE_ON_RETRY_CUTOFF_MS of the write window's end. Only inside its window: from
+ * FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS to FORCE_CHARGE_ON_EARLY_RETRY_LATEST_MS after the ON's writes, and only before a
+ * re-issue of the 15-min check is on the record (forceChargeOnRetries; after one, `since` runs from it and an early
+ * re-issue is the first ON's alone). The window and that test read the record's own phase, never the ON's write-ahead
+ * stamp: ON writes that took minutes (a PUT has no timeout of its own) move the window with their finish. A gate that
+ * holds it past its window skips it. It never decides a failure: null when not due, and the 15-min check that follows is
+ * unchanged. `notOn` only: with every slot of ours reading OFF at the ceiling and none ON (verifyForceChargeOn's
+ * all-exempt doubt, where the 15-min check re-issues to all of them), the early re-issue waits for that check.
+ */
+function forceChargeOnEarlyRetryDue(
+  s: NightActuationState, nowMs: number, o: ForceChargeOpts, notOn: readonly number[], since: number,
+): Extract<ForceChargeAction, { kind: 'onEarlyRetry' }> | null {
+  if (s.forceChargeOnEarlyRetryAtMs != null || notOn.length === 0) return null;
+  if (since < FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS || since >= FORCE_CHARGE_ON_EARLY_RETRY_LATEST_MS) return null;
+  if (s.forceChargeOnRetries !== 0) return null;
+  if (s.windowEndMs == null || nowMs >= writeWindowEndMs(s)! - FORCE_CHARGE_ON_RETRY_CUTOFF_MS) return null;
+  if (o.gridPresent !== true || o.vitalsRed) return null;
+  return { kind: 'onEarlyRetry', slots: [...notOn] };
+}
+
+/**
  * v1.186.0 — section 2b: is the ON we issued actually applied? One check shortly after
  * the ON (and one after the re-issue), NOT a watch over the whole run: the panel switches
  * each slot OFF by itself as its Core reaches the ceiling (2026-09-23: ch1 at 04:19, ch3 at
@@ -1557,6 +1600,9 @@ function verifyForceChargeOn(
   if (failed.length === 0) return { kind: 'none' };
   if (s.forceChargeOnFailedAtMs != null) return { kind: 'none' };
   const since = nowMs - (s.forceChargeOnLastAttemptMs ?? s.forceChargeOnAtMs!);
+  // v1.214.0 — the early re-issue, inside the grace; past it the 15-min check below runs as before.
+  const early = forceChargeOnEarlyRetryDue(s, nowMs, o, notOn, since);
+  if (early != null) return early;
   if (since < FORCE_CHARGE_ON_VERIFY_AFTER_MS) return { kind: 'none' };
   // v1.209.0 — every slot of ours is out of the pool and none reads ON: nothing a re-issue may be sent to.
   if (pending.length === 0) return { kind: 'onFailed', slots: failed };
@@ -1572,6 +1618,9 @@ function verifyForceChargeOn(
     // The re-issue starts a grid charge on those slots: the grid must be KNOWN present and
     // the host healthy, exactly as for the start. Otherwise wait — it is not yet a failure.
     if (o.gridPresent !== true || o.vitalsRed) return { kind: 'none' };
+    // v1.214.0 — and never inside the cooldown of the early re-issue's writes (measured from when they finished): a slow
+    // early write (a PUT has no timeout of its own) would otherwise leave this one rate-limited on that slot.
+    if (s.forceChargeOnEarlyRetryAtMs != null && nowMs - s.forceChargeOnEarlyRetryAtMs < FORCE_CHARGE_ON_WRITE_COOLDOWN_MS) return { kind: 'none' };
     return { kind: 'onRetry', slots: pending };
   }
   return { kind: 'onFailed', slots: failed };
@@ -2308,6 +2357,62 @@ export function forceChargeOnReadbackStatus(
   if (s.forceChargeOnVerifiedAtMs != null) return 'verified';
   if (s.forceChargeOnFailedAtMs != null) return 'failed';
   return 'unverified';
+}
+
+/** v1.214.0 — PURE. The ON re-issues made: the early one (forceChargeOnEarlyRetryAtMs, one at most) and those of the
+ *  15-min check (forceChargeOnRetries). Every text that counts re-issues counts this; the record keeps the two apart, so
+ *  the 15-min check's budget (FORCE_CHARGE_ON_MAX_RETRIES) is unchanged and a release before this one reads its own.
+ *  NaN where the record's count is not a count (not a non-negative integer): the morning account then says nothing of
+ *  the re-issues (notify.ts costNightAccount), as it did before this count was summed. */
+export function forceChargeOnReissuesMade(
+  s: Pick<NightActuationState, 'forceChargeOnEarlyRetryAtMs' | 'forceChargeOnRetries'>,
+): number {
+  const late = s.forceChargeOnRetries;
+  if (!(typeof late === 'number' && Number.isInteger(late) && late >= 0)) return Number.NaN;
+  return (s.forceChargeOnEarlyRetryAtMs != null ? 1 : 0) + late;
+}
+
+/** v1.214.0 — PURE. Does the 15-min check's re-issue still fit the window, as the record stands: its check falls
+ *  FORCE_CHARGE_ON_VERIFY_AFTER_MS after the ON's writes (forceChargeOnLastAttemptMs, else the ON's stamp) and goes only
+ *  before the last FORCE_CHARGE_ON_RETRY_CUTOFF_MS of the write window (verifyForceChargeOn). False with no window end
+ *  or no ON, or once a re-issue of that check is on the record. The early re-issue's log line says from this whether a
+ *  second may follow; whether it is sent is still the check's to decide (the grid known present, the host healthy). */
+export function forceChargeOnSecondReissueFits(
+  s: Pick<NightActuationState, 'forceChargeOnAtMs' | 'forceChargeOnLastAttemptMs' | 'forceChargeOnRetries' | 'windowEndMs' | 'nextOnPeakStartMs'>,
+): boolean {
+  const anchor = s.forceChargeOnLastAttemptMs ?? s.forceChargeOnAtMs;
+  const end = writeWindowEndMs(s);
+  if (anchor == null || end == null || s.forceChargeOnRetries >= FORCE_CHARGE_ON_MAX_RETRIES) return false;
+  return anchor + FORCE_CHARGE_ON_VERIFY_AFTER_MS < end - FORCE_CHARGE_ON_RETRY_CUTOFF_MS;
+}
+
+/** v1.214.0 — the ledger's three columns for the ON's re-issues (recorder.ts NightLedgerRow holds the same names and types). */
+export interface ForceChargeOnReissueColumns {
+  force_charge_on_early_retry_at_ms: number | null;
+  force_charge_on_early_retry_slots: string | null;
+  force_charge_on_retry_slots: string | null;
+}
+
+/**
+ * v1.214.0 — PURE. WHICH SLOTS NEEDED A RE-ISSUE, as the ledger keeps it: the early re-issue's time and slots, and the
+ * slots of the re-issue at the 15-min check, raw stamps of the record's fields beside the fate columns (the same stamps
+ * write them: index.ts stampForceChargeOnFate). `{}` on a record with no ON. 'write' (at the ON) returns all three,
+ * NULLs included; 'omit' leaves out every NULL, so a later stamp never erases what the row holds. Slot numbers only
+ * (slotColumnText): the status route serves ledger rows without authentication.
+ */
+export function forceChargeOnReissueColumns(
+  s: Pick<NightActuationState, 'forceChargeOnAtMs' | 'forceChargeOnEarlyRetryAtMs' | 'forceChargeOnEarlyRetrySlots' | 'forceChargeOnRetrySlots'>,
+  nulls: 'write' | 'omit' = 'write',
+): Partial<ForceChargeOnReissueColumns> {
+  if (s.forceChargeOnAtMs == null) return {};
+  const earlyAt = typeof s.forceChargeOnEarlyRetryAtMs === 'number' && Number.isFinite(s.forceChargeOnEarlyRetryAtMs) ? s.forceChargeOnEarlyRetryAtMs : null;
+  const all: ForceChargeOnReissueColumns = {
+    force_charge_on_early_retry_at_ms: earlyAt,
+    force_charge_on_early_retry_slots: earlyAt != null ? slotColumnText(s.forceChargeOnEarlyRetrySlots) : null,
+    force_charge_on_retry_slots: slotColumnText(s.forceChargeOnRetrySlots),
+  };
+  if (nulls !== 'omit') return all;
+  return Object.fromEntries(Object.entries(all).filter(([, v]) => v != null)) as Partial<ForceChargeOnReissueColumns>;
 }
 
 /** v1.209.0 — the ledger's six columns for the ON's fate (recorder.ts NightLedgerRow holds the same names and types;

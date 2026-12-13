@@ -1,3 +1,17 @@
+## 1.214.0
+
+### A slot that misses the force-charge switch-on is sent it again after about 6 minutes
+
+- **What happened.** Over 21 nights to 2026-12-11, a slot did not take the first force-charge ON on 10 of the 20 nights that force-charged. A slot that takes it reads ON within a minute or two. The only repeat came 15 minutes after the ON, so a slot that missed it charged nothing for those 15 minutes. That repeat recovered 12 of 13 such slots.
+- **The change.** A slot that still reads off 6 minutes after the ON's writes is sent the ON again once. This is logged at info and sends no push. The repeat at the 15-minute check stays, for a slot still reading off then. So a slot that does not read ON is sent the ON again up to twice, about 6 and about 15 minutes after it, where the window leaves room (none in its last 20 minutes). The warning and its push come after the last repeat the window allows, and count both ("after 2 re-issue(s)"). Each repeat goes on the first 60-second check after its delay, so a charge that needs under about 13 minutes has room for neither repeat, and one under about 22 for only the early one.
+- **The spacing is an assumption.** The 15-minute repeat's 12 of 13 were measured when it came about 15 minutes after the ON. After an early repeat it comes 6 to 9 minutes after that one. Earlier repeats at about that spacing (about 7 minutes after the ON) recovered 3 of 6. The change holds if the time since the ON, not the time since the slot's last write, decides whether a repeat takes. The 21 nights cannot tell those two apart. The ledger now records which repeat each slot needed, in three new columns: `force_charge_on_early_retry_at_ms`, `force_charge_on_early_retry_slots` and `force_charge_on_retry_slots`. Read with `force_charge_on_verified_at_ms`, they show which repeat a slot took, and that is how the spacing is judged.
+- **What does not change.** The 15-minute check and its one repeat, when the ON is judged failed, the start rule, the switch-off, a line night's re-ON, and the options.
+- **Detail.** Chapter 15 part 2 of the reference, "The ON's readback, and its two re-issues"; part 3, "Which slots needed a re-issue" (the columns) and "Which re-issue a slot took" (a query that lists them per night).
+
+### Verification
+
+7,501 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed. `forceChargeOnEarly.test.ts` (14 tests) holds the timing against the constants and the clock: the early repeat goes at +6 and never after +9, never inside the window's last 20 minutes, only to slots in the pool reading off under the ceiling, once per ON, and never after a 15-minute repeat that reached the panel. The 15-minute repeat waits out the early one's write cooldown, a restart keeps the record, the warning and its push count both repeats, and the ledger holds slot numbers only; `costNightClose.test.ts` holds the morning summary to the same count. `mutate-force-charge-on-early.mjs` (39 mutants) breaks each rule in turn and requires a test to fail. `mutate-on-fate.mjs`, `mutate-cost-night-close.mjs` and `mutate-evening-either-channel.mjs` gain mutants for the new columns, the count and the early repeat's write source.
+
 ## 1.213.4
 
 ### Home Assistant: the reserve floor is no longer a battery level, sidebar writes follow the new ingress header from the Supervisor alone, and the Energy dashboard guide is current

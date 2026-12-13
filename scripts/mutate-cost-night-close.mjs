@@ -161,7 +161,8 @@ const FLAG_LEDGER = "        + \"Delivery vs plan scores in the ledger at tomorr
 /* sendRestoreSummary (index.ts). */
 const COST_GUARD = "      cost: lineNight == null ? {";
 const COST_L1 = "        announcedLevelPct: state.announcedLevelPct, poolPct: freshPoolSocPct(nowMs), readLate: lineCloseReadingLate(state, nowMs),";
-const COST_L2 = "        offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOffAtMs, onReissues: state.forceChargeOnRetries,";
+// v1.214.0 — the re-issues made, the early one included (forceChargeOnReissuesMade).
+const COST_L2 = "        offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOffAtMs, onReissues: forceChargeOnReissuesMade(state),";
 
 /* Fragments of the lines above that more than one mutant moves. */
 const CLOCK_OPT = "${offClock != null ? ` at ${offClock}` : ''}";
@@ -1879,28 +1880,28 @@ const MUTANTS = [
     id: 'CNC-X-x. ★★★ no OFF reason is passed',
     file: INDEX,
     find: COST_L2,
-    to: "        offReason: null, offAtMs: state.forceChargeOffAtMs, onReissues: state.forceChargeOnRetries, /* MUTANT */",
+    to: "        offReason: null, offAtMs: state.forceChargeOffAtMs, onReissues: forceChargeOnReissuesMade(state), /* MUTANT */",
     why: 'Every verified night says "ran toward ~S%": a target OFF is never "reached", an early OFF names no cause.',
   },
   {
     id: 'CNC-X-xi. ★★★ the OFF reason is the force-charge mode',
     file: INDEX,
     find: COST_L2,
-    to: "        offReason: state.forceChargeMode, offAtMs: state.forceChargeOffAtMs, onReissues: state.forceChargeOnRetries, /* MUTANT */",
+    to: "        offReason: state.forceChargeMode, offAtMs: state.forceChargeOffAtMs, onReissues: forceChargeOnReissuesMade(state), /* MUTANT */",
     why: '"ran toward ~56.7% and was switched off at 3:12am (cost)".',
   },
   {
     id: 'CNC-X-xii. ★★★ no OFF time is passed',
     file: INDEX,
     find: COST_L2,
-    to: "        offReason: state.forceChargeOffReason, offAtMs: null, onReissues: state.forceChargeOnRetries, /* MUTANT */",
+    to: "        offReason: state.forceChargeOffReason, offAtMs: null, onReissues: forceChargeOnReissuesMade(state), /* MUTANT */",
     why: 'A target OFF is never "reached ~S% at <clock>"; an early OFF says "before the window close".',
   },
   {
     id: 'CNC-X-xiii. ★★★ the OFF time is the ON\'s',
     file: INDEX,
     find: COST_L2,
-    to: "        offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOnAtMs, onReissues: state.forceChargeOnRetries, /* MUTANT */",
+    to: "        offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOnAtMs, onReissues: forceChargeOnReissuesMade(state), /* MUTANT */",
     why: '"reached ~56.7% at <the clock the ON was written>" for a stop read hours later.',
   },
   {
@@ -1916,6 +1917,13 @@ const MUTANTS = [
     find: COST_L2,
     to: "        offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOffAtMs, onReissues: state.forceChargeOffRetries, /* MUTANT */",
     why: 'A retried OFF is told as "after one re-issue of the ON".',
+  },
+  {
+    id: 'CNC-X-xvi. ★★★ the re-issues are the 15-min check\'s only',
+    file: INDEX,
+    find: COST_L2,
+    to: "        offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOffAtMs, onReissues: state.forceChargeOnRetries, /* MUTANT */",
+    why: 'v1.214.0: on a night the early re-issue went, the morning account says "with no re-issue of the ON", or one where two went.',
   },
 ];
 

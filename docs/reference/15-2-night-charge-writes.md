@@ -139,41 +139,9 @@ When `NIGHT_CHARGE_MODE` is `supervised` (or `auto`), each charge night runs one
      toward ~56.7%". OFF reason `windowEnd`: "ran toward ~56.7% until the window close". An early
      OFF: "ran toward ~56.7% and was switched off at 2:30am (the run backstop)", or "… and was
      switched off before the window close (the run backstop)" with no clock.
-   - **A re-issue of the ON, and the expected figure.** A re-issue is a comma clause, never a
-     bracket: ", after one re-issue of the ON" (", after 2 re-issues of the ON" for a larger
-     count; the add-on makes at most one, `FORCE_CHARGE_ON_MAX_RETRIES`). The count is read only
-     where it is a non-negative integer. The expected figure stays beside the charge's own
-     phrase, ahead of the close: "reached ~56.7% at 3:12am and was switched off there, after one
-     re-issue of the ON (~6.4 kWh expected)". On an early OFF the figure comes before the OFF and
-     the re-issue after it: "ran toward ~56.7% (~6.4 kWh expected) and was switched off at 2:30am
-     (the run backstop), after one re-issue of the ON".
-   - **An ON that failed.** "was switched ON but did not take effect", with "on slot(s) 2, 3 (the
-     buy above the reserve did not happen on those slot(s))" where the failure covered only some
-     of the ON's slots (the outcome's `partialSlots`, from `partialForceChargeOnFailureSlots`:
-     the record's failed slots where they are fewer than the ON's slots; a failed list as long
-     as the ON's slots, an empty one, none, or a record with no slot list is every slot). A
-     failure declared with no in-pool slot of
-     ours reading ON lists the slots out of the pool with the rest ("What a failure names",
-     below), so it is told here as a failure on every slot unless an in-pool slot was excused
-     at the panel's ceiling. On every slot and at its stop the opening words
-     are instead "was switched ON and its readback check failed": the pool read its stop, which
-     it does not do overnight with no force-charge at all, and a slot that applied late leaves
-     the same record, so the body says what is on record and not that the charge did not happen.
-     Then ", after one re-issue of the ON" or ", with no re-issue of the ON", and neither where
-     the count is not usable. Then what switched the
-     force-charge off: at its stop, "; the pool read ~56.7% at 12:20am and the force-charge was
-     switched off there"; on an early OFF, "; it was switched off at 2:30am (the run backstop)",
-     or "; it was switched off before the window close (the run backstop)" with no clock; nothing
-     for a `windowEnd` OFF or none.
-   - **An ON never confirmed.** At its stop: "force-charge reached ~56.7% at 12:20am and was
-     switched off there, with no readback showing every slot ON", then the re-issue clause where
-     one was made, under the normal lead and title: a short top-up reads its stop before every
-     slot has read ON and before the check's failure verdict, which comes 15 minutes after the
-     ON (a readback showing every slot ON verifies the ON on any tick, with no wait). The words
-     say what was read, the pool at its stop, and that no readback showed every slot ON; they
-     do not say which slots charged. Otherwise: "was switched ON but the panel never
-     confirmed it", then the re-issue clause, then "; it was switched off at 2:30am (the run
-     backstop)" on an early OFF.
+   - **A re-issue of the ON, and the expected figure.** A re-issue is a comma clause, never a bracket: ", after one re-issue of the ON" (", after 2 re-issues of the ON" for a larger count; the add-on makes at most two, `forceChargeOnReissuesMade`). The count is read only where the record's is a non-negative integer. The expected figure stays beside the charge's own phrase, ahead of the close: "reached ~56.7% at 3:12am and was switched off there, after one re-issue of the ON (~6.4 kWh expected)". On an early OFF the figure comes before the OFF and the re-issue after it: "ran toward ~56.7% (~6.4 kWh expected) and was switched off at 2:30am (the run backstop), after one re-issue of the ON".
+   - **An ON that failed.** "was switched ON but did not take effect", with "on slot(s) 2, 3 (the buy above the reserve did not happen on those slot(s))" where the failure covered only some of the ON's slots (the outcome's `partialSlots`, from `partialForceChargeOnFailureSlots`: the record's failed slots where they are fewer than the ON's slots; a failed list as long as the ON's slots, an empty one, none, or a record with no slot list is every slot). A failure declared with no in-pool slot of ours reading ON lists the slots out of the pool with the rest ("What a failure names", below), so it is told here as a failure on every slot unless an in-pool slot was excused at the panel's ceiling. On every slot and at its stop the opening words are instead "was switched ON and its readback check failed": the pool read its stop, which it does not do overnight with no force-charge at all, and a slot that applied late leaves the same record, so the body says what is on record and not that the charge did not happen. Then ", after one re-issue of the ON" (", after 2 re-issues of the ON"), or ", with no re-issue of the ON", and neither where the count is not usable. Then what switched the force-charge off: at its stop, "; the pool read ~56.7% at 12:20am and the force-charge was switched off there"; on an early OFF, "; it was switched off at 2:30am (the run backstop)", or "; it was switched off before the window close (the run backstop)" with no clock; nothing for a `windowEnd` OFF or none.
+   - **An ON never confirmed.** At its stop: "force-charge reached ~56.7% at 12:20am and was switched off there, with no readback showing every slot ON", then the re-issue clause where one was made, under the normal lead and title: a short top-up reads its stop before every slot has read ON and before the check's failure verdict, which comes no sooner than 15 minutes after the ON's writes (the early re-issue does not move it) (a readback showing every slot ON verifies the ON on any tick, with no wait). The words say what was read, the pool at its stop, and that no readback showed every slot ON; they do not say which slots charged. Otherwise: "was switched ON but the panel never confirmed it", then the re-issue clause, then "; it was switched off at 2:30am (the run backstop)" on an early OFF.
    - **A force-charge that never started.** It keeps "force-charge toward ~56.7% never started",
      with " (the grid read as lost)" where the night read the grid lost.
    - **A slot the ON was not sent to.** Where `leftOutSlots` holds slot numbers (positive
@@ -236,7 +204,7 @@ When `NIGHT_CHARGE_MODE` is `supervised` (or `auto`), each charge night runs one
    **On-peak guard.** A raise left standing into the on-peak period is the expensive end
    state, so every raise stops, and every restore falls due, `ON_PEAK_RAISE_GUARD_MS` (60 min)
    before the stamped on-peak start. The restore falls due at `revertDueMs` = min(window close,
-   that moment); the force-charge ceiling sync, ON and ON re-issue stop, and its OFF falls due,
+   that moment); the force-charge ceiling sync, ON and both ON re-issues stop, and its OFF falls due,
    at `writeWindowEndMs`, the same min (OFF reason `onPeakGuard` when the guard binds). The
    overnight window closes at 05:00, eleven hours before the 16:00 on-peak start, so on a night
    that goes to plan none of this moves: `onPeakGuard.test.ts` replays a year of overnight
@@ -424,6 +392,8 @@ Three properties an operator needs before setting these:
    Setting `ARB_COST_MAX_SOC_PCT` to 50 disables the **cost** force-charge. Since v1.200.0 it does
    not stop the line force-charge (below); `NIGHT_CHARGE_MODE: advisory` or the night's cancel does.
 
+   **The ON's readback, and its two re-issues.** The ON is read back each tick (`verifyForceChargeOn`); a slot of ours in the pool still reading OFF under the ceiling 6 minutes after the ON's writes finished (`FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS`) is sent the ON again once, logged at info (`onEarlyRetry`), until 9 minutes after them (`FORCE_CHARGE_ON_EARLY_RETRY_LATEST_MS`) and under the re-issue's gates (the grid known present, healthy vitals, writes not blocked, not in the last 20 minutes before `writeWindowEndMs`). None goes with every slot of ours OFF at the ceiling and none ON, or once a re-issue at the 15-minute check is on the record (one handed back is not). Slow ON writes move its window with their finish; it falls a tick past the 5-minute per-slot write cooldown, and one rate-limited on every slot is handed back. It moves neither the 15-minute check (`FORCE_CHARGE_ON_VERIFY_AFTER_MS`, from the ON's writes) nor its one re-issue (`FORCE_CHARGE_ON_MAX_RETRIES`), which waits out the early writes' cooldown. So a slot that does not read ON is sent the ON again up to twice, about 6 and about 15 minutes after it, where the window leaves room (none in its last 20 minutes); the warning comes after the last re-issue the window allows, and counts both (`forceChargeOnReissuesMade`). A cost force-charge needing under about 22 minutes of charge switches ON too late for the re-issue at the check, under about 13 for either (each on the first 60-s tick after its delay), and under about 5 not at all: it starts the charge time plus 15 minutes before the close (`FORCE_CHARGE_JIT_BUFFER_MS`), never in the last 20 minutes (`FORCE_CHARGE_MIN_RUN_MS`, "not worth starting"), and no re-issue goes in them (`FORCE_CHARGE_ON_RETRY_CUTOFF_MS`). Over 21 nights to 2026-12-11 a slot missed the first ON on 10 of 20 force-charged nights; the 15-minute re-issue recovered 12 of 13, coming about 15 minutes after the ON. **The spacing is an assumption:** after an early re-issue it comes 6 to 9 minutes after that one, a spacing at which earlier re-issues, at about +7, recovered 3 of 6; it holds if the time since the ON, not since the slot's last write, decides. The ledger's re-issue columns (part 3) show which re-issue each slot took: the spacing is judged from them.
+
    **Only the Cores in the panel's backup pool are counted for the rate and switched ON**
    (v1.209.0, in both modes). A Core out of the pool takes no charge. Each tick
    (`runForceChargeTick`) reads the standing pool alarm's verdict on the panel (`shp2-pool-out`,
@@ -439,201 +409,21 @@ Three properties an operator needs before setting these:
    logged, and the tick still counts every connected slot and sends it ON): "pool-out: the
    standing alarm's slots could not be read for the force-charge (…) — every connected slot is
    counted for its rate and sent ON."
-   - **The verdict** (`PoolOutRead`). `named` (the slots in the alarm's title) and `count` (the
-     slots out, named or not) are built from the episode's latched fields alone, the two the
-     title is built from, never from one reading or a streak before its raise. What stands
-     against the latch is reported beside it. `countAtMost` and `contested` read the episode's
-     pending streaks, and the raise itself can seed one from the streak that raised it: a
-     larger count still on its way to a dwell, or a set its readings agree on and have not yet
-     named for a dwell. `countAtMost`: the largest of `count`, the count of the streak on its
-     way through a dwell against the latch (`episode.change`) and every larger count chained
-     under that streak (`more`, read through eight streaks at most); never under `count`.
-     `returning`: the capacity reads whole again and the clear dwell is running. `contested` is true on any
-     of three things. Readings that count fewer slots short than the latch are on their way
-     through a dwell (`episode.less`, since the raise). Readings that count more slots short
-     than the latch, or name at its count a set other than the latched one (any set where the
-     latch names none), are (`episode.change`, since the raise or carried into it, so a
-     verdict can be contested from the moment of its raise). Or the newest usable reading
-     shows every slot carrying its share (its flow verdict reads healthy): a named slot is seen carrying, which is doubt at
-     once, with no dwell. `asOfMs` is the data time of the newest counted reading of the
-     standing episode (`episode.lastFault`), null with no episode. A reading is counted when
-     the capacity reads short and either a slot's percent is at fault or the flow does not
-     show every slot carrying its share. It is not the newest usable reading, and not the
-     newest judged capacity (`lastCapMs`, the time the alarm's Home Assistant sensor is judged
-     fresh on, `poolOutSensorState`). A reading whose capacity cannot be judged, a reading
-     held as a contradiction (capacity short while every slot carries its share) and a
-     reading whose capacity reads whole do not keep the verdict young.
-   - **Two rules that fail safe in opposite directions.** A start timed for fewer Cores
-     suffices for more, since the plant then charges at least as fast as the one the start
-     was timed for, so the rate counts a doubtful slot **out**. That start is usually the
-     earlier one. With a predicted EV it can be the later one, because `evDisplacedPackKwh`
-     models the EV as taking less from fewer Cores; it still covers the need. A withheld ON costs a Core its charge
-     for the night. An ON sent to a Core that is out costs a write and, where that slot does
-     not read ON, the re-issue of the ON (where one can still be sent) and then an ON-failure
-     warning and push that name it: the verify judges a slot kept in for doubt as any other
-     slot of ours, and reading ON it counts as proof that the ON took. So the ON targets keep
-     a doubtful slot **in**.
-   - **The rate.** `outCount` is the named slots that are connected, whatever the verdict's age
-     and whether or not a dwell runs against it, plus the slots counted short and not named (the
-     larger of `count` and `countAtMost`, less the names), and at most one fewer than the
-     connected slots. `rateCount` is the connected slots
-     less `outCount`, so never under one while a slot is connected: a count of 0 reads as
-     unknown downstream and lifts the bound, the fastest rate and the latest start. With no slot
-     connected it stays 0. The live rate is bounded by `rateCount` × the per-Core rate
-     (`forceChargeRateKw`).
-   - **The ON targets.** A connected slot is left out only when the alarm names it, no return
-     dwell is running, nothing contests the latch, and the verdict's data time (`asOfMs`, the
-     newest counted reading) is at most 15 minutes old (`POOL_OUT_SENSOR_FRESH_MS`) and not
-     ahead of the tick's clock. The alarm stands through a stale shadow, an offline panel, a
-     capacity that cannot be judged and a restart, and age ends no alarm; an ON is not withheld
-     on a verdict that old, or on one with no data time. Each flag must read false: a verdict
-     missing either one leaves nothing out. So a slot counted short and not named, a named slot
-     whose return dwell is running or whose latch is contested, and a named slot on an old
-     verdict are each counted out of the rate, down to its floor of one, and still sent ON. A
-     named slot stops being left out as soon as the newest usable reading shows every slot
-     carrying its share, and once 15 minutes have passed with no counted reading, whatever
-     other readings arrive in that time.
-   - **The decision** (`decideForceCharge`). The tick passes the targets as `connectedSlots`
-     while a slot is left out (the connected list itself otherwise), `leftOut` as `poolOutSlots`
-     and `rateCount` as `rateSlotCount`. The slots reading ON and the per-slot percents are not
-     filtered: Charge Now reading ON on a slot left out still declines the start. No slot in
-     `poolOutSlots` is a candidate for the ON, whatever list is passed. With every connected
-     slot left out the start is declined under a blocker class of its own, `noPoolSlots`, "every
-     connected battery slot is left out: the pool alarm names its Core out of the panel's backup
-     pool"; with none connected the words stay `noSlots`, "no battery slots are connected".
-     `rateSlotCount` bounds the count the start's fallback rate takes (`planRateFallbackKw`,
-     used with no live rate; it reads a count only where `FORCE_CHARGE_KW_PER_CORE` is set): the
-     lower of the ON's slots and `rateSlotCount`, or the ON's own slot count where that is
-     absent, null or not a whole number of 1 or more.
-   - **The verify** (`verifyForceChargeOn`). A slot the ON went to that the tick's verdict
-     leaves out (a slot of ours in `poolOutSlots`: named since the ON, or named before it on a
-     verdict the ON did not act on) is out of the pool for the check. Reading OFF, it is
-     not by itself a failure of the ON, as with a slot at the panel's ceiling, and it is in no
-     re-issue. Every other slot of ours is in the pool for the check, a slot counted out of
-     the rate and still sent ON too. The exemption is the tick's own: the slots left out are
-     judged again on every tick, from that tick's verdict and only among the slots still
-     reading connected. So while the ON is neither verified nor failed, a slot out of the pool
-     on one tick is judged like any other slot of ours once the verdict is over 15 minutes
-     old, contested or returning, or the slot no longer reads connected, and can then draw the
-     re-issue or be named in a failure.
-   - **What proves the ON took.** Only a slot in the pool reading ON. A slot of ours that is
-     out of the pool and reads Charge Now ON proves nothing, because its Core takes no charge:
-     it neither verifies the ON nor makes a failure one on some slots. A verified ON needs
-     every in-pool slot of ours reading ON or at the panel's ceiling, and at least one of them
-     reading ON. It reports the in-pool slots that read OFF as at the ceiling (`atCeiling`)
-     and every slot of ours out of the pool as `outOfPool`, whatever its Charge Now reads,
-     never as at the ceiling. A re-issue goes to in-pool slots only.
-   - **What a failure names.** A failure with no in-pool slot of ours reading ON names every
-     slot of ours out of the pool too, reading ON or OFF, in the order of the ON's slots:
-     every reader takes a failed list shorter than the ON's slots as an ON that took on the
-     others (`partialForceChargeOnFailureSlots`, `lineRunGone`, the push, the morning
-     summary), and this ON took on no Core that can take a charge. That failure is whole
-     unless an in-pool slot of ours is exempt at the panel's ceiling while another reads OFF
-     under it: the slot at the ceiling stays out of the list as before, and the shorter list
-     is still read as a failure on some slots. With an in-pool slot of ours reading ON the failure names only the
-     in-pool slots that read OFF under the ceiling, and the slots out of the pool stay out of
-     its list. With every slot of ours out of the pool there is no slot a re-issue may go to:
-     the failure is declared 15 minutes after the last attempt
-     (`FORCE_CHARGE_ON_VERIFY_AFTER_MS`), names every slot of ours, and comes with no re-issue
-     and without `noRetry`. A slot at the panel's ceiling is treated as before, and with no
-     slot out of the pool every verdict is the one given before.
-   - **The OFF side is unchanged.** Every slot the ON was sent to is switched OFF, and its OFF
-     verified, whatever the alarm says by then: the record's slots, or all three where the
-     record has lost its list. A slot left out at the ON gets no OFF of ours while the record
-     keeps its list.
-   - **The log.** On a tick of a live night (the reserve write applied, or a standing reserve
-     ready to ride; not reverted, not cancelled) that declines the start with a reason, before
-     the ON, while the verdict counts a slot out of the rate (`outCount` above 0) or leaves
-     one out of the ON, one line is written for each distinct combination of rate count, count
-     out and slots left out, once a night in one process: "night-charge: force-charge for", the
-     night's day, and then for example ": the pool alarm stands for this panel — its charge
-     rate counts 2 of the 3 connected Core(s), and an ON is not sent to slot(s) 1 (the alarm
-     names their Core out of the backup pool)."; the clause from ", and an ON" is printed only
-     with a slot left out. A tick that declines before the reserve write is applied, or on a
-     cancelled or reverted night, writes no such line, and an ON on the first live tick is
-     preceded by none. The ON line names the slots left out after its write results,
-     "; slot(s) 1 left out: the pool alarm names its Core out of the backup
-     pool", and with a slot counted out its rate note, where it names a Core count, reads "2
-     Core(s) counted in the pool" where it otherwise reads "3 connected Core(s)". The ON
-     VERIFIED line lists every slot of ours out of the pool, whatever its Charge Now reads,
-     after the slots at the ceiling: "; slot(s) 1 out of the panel's backup pool (the pool
-     alarm names it)". Such a slot is not among the slots the line says "read
-     FORCE_CHARGE_ON".
-   - **The ON-failure warning.** Its log line (on a night with a line ask "has NOT taken
-     effect", otherwise "ON NEVER TOOK EFFECT") and its push are as before, and one line and
-     one sentence are added where a listed slot is one the tick's verdict leaves out, which
-     is the case only when no in-pool slot read ON. The added warning line: "night-charge: of
-     those, slot(s) 1 are listed because the pool alarm names their Core out of the panel's
-     backup pool (a Core out of the pool takes no charge, whatever its Charge Now and its
-     percent read): no slot in the pool took the ON." The push
-     (`buildNightForceChargeOnFailure`, which takes the tick's left-out slots as
-     `outOfPoolSlots`) ends with: "Slot(s) 1 are listed because the pool alarm names their
-     Core out of the backup pool: a Core out of the pool takes no charge, whatever its Charge
-     Now reads." The push names those slots ascending, each once. With no such slot among
-     the listed ones the log and the push read as before, to the letter.
-   - **The record.** The ON's write-ahead persist stamps `forceChargeLeftOutSlots`: the
-     connected slots the ON was not sent to, null with none, never an empty list, and not
-     carried to the next night. `GET /api/night-charge/status` serves it with the rest of the
-     record (`actuation`), and the morning summary's close account takes it as `leftOutSlots`
-     (item 2 of the nightly flow), on a night whose record carries no outage line only.
-   - **A night with no outage line.** A start held by `noPoolSlots` sends no push there: the
-     declined-start push applies only to a record with a line ask (`lineDeclinedPushTick`). The
-     hold is in the add-on log alone, once a night each: the "force-charge NOT starting" line
-     with the blocker's words, and the pool line above. Where the hold lasts to the close no ON
-     is stamped, so `forceChargeLeftOutSlots` stays null, and the morning summary says "never
-     started" with no cause and no slot left out.
-   - **The planner** (`recomputeNightChargePlan`) reads the verdict for its own list of
-     connected slots, once for each plan it computes, and caps its charge with that `rateCount`
-     (`planChargeCapKw`, where `ARB_CHARGE_CAP_KW` is 0): a plan and a tick that read the same
-     connected slots and the same verdict count the same Cores. The tick reads the verdict
-     again each time, so a plan computed before the alarm raised or cleared counts what stood
-     then. With
-     `ARB_CHARGE_CAP_KW` above 0 the plan's cap is the option, whatever the alarm counts out.
-     No capacity or standby figure is changed.
-   - **Limits.** A loss the alarm has not raised yet is not counted: both rules read the
-     standing alarm, which raises only once its own rule is met (a dwell of readings, or the
-     flap rule's third confirmed loss step inside its window). With no live rate (no
-     grid-input cap, or no live house load) and `FORCE_CHARGE_KW_PER_CORE` unset, the start is
-     timed at the fixed 10 kW plan rate (`FORCE_CHARGE_PLAN_RATE_KW`) whatever `rateCount` is:
-     a pool of one Core, counted at 5.5 kW in the live rate
-     (`FORCE_CHARGE_PROVEN_KW_PER_SLOT`), is timed at 10 kW and starts later than its own rate
-     would time it. A slot left out at the ON is not
-     switched on later that night when its Core returns to the pool: the ON is made once a
-     night, and its re-issue and a line night's re-ON go only to the slots the ON was sent to.
-     On a record that has lost its slot list every slot counts as the ON's (`decideForceCharge`,
-     `oursOf`): the verify, the re-issue and a line night's re-ON then reach a slot left out at
-     the ON too, once no verdict leaves it out.
-     A slot out of the pool at a verified ON gets no re-issue afterwards either; on a line
-     night the re-ON can still switch it back on, under the re-ON's own conditions, once no
-     verdict leaves it out. A slot the verdict leaves out after the ON is recorded nowhere on
-     the night's record or its ledger row as out of the pool: a verified ON names it in its
-     log line only; a failure with no in-pool slot of ours reading ON names it as a failed
-     slot on the record and the row, and only the added warning line and push sentence say
-     why it is listed; a failure with an in-pool slot of ours reading ON names it nowhere, the
-     log included. The
-     unchanged lines of that warning and the first sentence of its push say of every listed
-     slot that it still reads OFF (the log adds that its Core does not read at the panel's
-     ceiling), a slot listed for the pool alarm included, whatever it reads; on a night with
-     a line ask the push also says, ahead of the added sentence, that Charge Now switched on
-     for the listed slots can still lift the pool, that slot among them. The record and the
-     ledger row name as left out only the slots left out at the ON. The morning summary
-     names those only in the close account of a night with no outage line (`costNightAccount`):
-     the account of a night whose record carries a line, a stood night's close and the mid-day
-     summary take no such input, so a line night with a slot left out of its ON can read "ran
-     to the window close for the 55.6% outage line" and name no slot. On a line night the
-     flat-pool hold of the line-at-risk push (`lineFlatPushHeld`) and the slot bound of the clock a
-     declined-start push quotes (`lineDeclinedLatestStartMs`) count the connected slots less
-     those left out of the ON, not `rateCount` (with every slot left out that is 0, read as an
-     unknown count: the 10 kW plan rate); the live rate beside that bound, where there is one,
-     carries `rateCount`. The line-at-risk push does not name a slot left out for the pool
-     alarm as reading OFF, and the re-ON's readback check does not exempt one ("The panel's own
-     stop, and the re-ON" and "The line at risk", below). A cost force-charge that needs under
-     about 22 minutes of charge switches ON too late for a re-issue of its ON, and one that
-     needs under about 5 never switches ON: the start is the charge time plus 15 minutes before
-     the close (`FORCE_CHARGE_JIT_BUFFER_MS`), no start is made in the last 20 minutes
-     (`FORCE_CHARGE_MIN_RUN_MS`, "not worth starting"), the check comes 15 minutes after the
-     ON's writes, and no re-issue is sent in the last 20 minutes
-     (`FORCE_CHARGE_ON_RETRY_CUTOFF_MS`). The start rule is as before.
+   - **The verdict** (`PoolOutRead`). `named` (the slots in the alarm's title) and `count` (the slots out, named or not) are built from the episode's latched fields alone, the two the title is built from, never from one reading or a streak before its raise. What stands against the latch is reported beside it. `countAtMost` and `contested` read the episode's pending streaks, and the raise itself can seed one from the streak that raised it: a larger count still on its way to a dwell, or a set its readings agree on and have not yet named for a dwell. `countAtMost`: the largest of `count`, the count of the streak on its way through a dwell against the latch (`episode.change`) and every larger count chained under that streak (`more`, read through eight streaks at most); never under `count`. `returning`: the capacity reads whole again and the clear dwell is running. `contested` is true on any of three things. Readings that count fewer slots short than the latch are on their way through a dwell (`episode.less`, since the raise). Readings that count more slots short than the latch, or name at its count a set other than the latched one (any set where the latch names none), are (`episode.change`, since the raise or carried into it, so a verdict can be contested from the moment of its raise). Or the newest usable reading shows every slot carrying its share (its flow verdict reads healthy): a named slot is seen carrying, which is doubt at once, with no dwell. `asOfMs` is the data time of the newest counted reading of the standing episode (`episode.lastFault`), null with no episode. A reading is counted when the capacity reads short and either a slot's percent is at fault or the flow does not show every slot carrying its share. It is not the newest usable reading, and not the newest judged capacity (`lastCapMs`, the time the alarm's Home Assistant sensor is judged fresh on, `poolOutSensorState`). A reading whose capacity cannot be judged, a reading held as a contradiction (capacity short while every slot carries its share) and a reading whose capacity reads whole do not keep the verdict young.
+   - **Two rules that fail safe in opposite directions.** A start timed for fewer Cores suffices for more, since the plant then charges at least as fast as the one the start was timed for, so the rate counts a doubtful slot **out**. That start is usually the earlier one. With a predicted EV it can be the later one, because `evDisplacedPackKwh` models the EV as taking less from fewer Cores; it still covers the need. A withheld ON costs a Core its charge for the night. An ON sent to a Core that is out costs a write and, where that slot does not read ON, the re-issues of the ON (where they can still be sent) and then an ON-failure warning and push that name it: the verify judges a slot kept in for doubt as any other slot of ours, and reading ON it counts as proof that the ON took. So the ON targets keep a doubtful slot **in**.
+   - **The rate.** `outCount` is the named slots that are connected, whatever the verdict's age and whether or not a dwell runs against it, plus the slots counted short and not named (the larger of `count` and `countAtMost`, less the names), and at most one fewer than the connected slots. `rateCount` is the connected slots less `outCount`, so never under one while a slot is connected: a count of 0 reads as unknown downstream and lifts the bound, the fastest rate and the latest start. With no slot connected it stays 0. The live rate is bounded by `rateCount` × the per-Core rate (`forceChargeRateKw`).
+   - **The ON targets.** A connected slot is left out only when the alarm names it, no return dwell is running, nothing contests the latch, and the verdict's data time (`asOfMs`, the newest counted reading) is at most 15 minutes old (`POOL_OUT_SENSOR_FRESH_MS`) and not ahead of the tick's clock. The alarm stands through a stale shadow, an offline panel, a capacity that cannot be judged and a restart, and age ends no alarm; an ON is not withheld on a verdict that old, or on one with no data time. Each flag must read false: a verdict missing either one leaves nothing out. So a slot counted short and not named, a named slot whose return dwell is running or whose latch is contested, and a named slot on an old verdict are each counted out of the rate, down to its floor of one, and still sent ON. A named slot stops being left out as soon as the newest usable reading shows every slot carrying its share, and once 15 minutes have passed with no counted reading, whatever other readings arrive in that time.
+   - **The decision** (`decideForceCharge`). The tick passes the targets as `connectedSlots` while a slot is left out (the connected list itself otherwise), `leftOut` as `poolOutSlots` and `rateCount` as `rateSlotCount`. The slots reading ON and the per-slot percents are not filtered: Charge Now reading ON on a slot left out still declines the start. No slot in `poolOutSlots` is a candidate for the ON, whatever list is passed. With every connected slot left out the start is declined under a blocker class of its own, `noPoolSlots`, "every connected battery slot is left out: the pool alarm names its Core out of the panel's backup pool"; with none connected the words stay `noSlots`, "no battery slots are connected". `rateSlotCount` bounds the count the start's fallback rate takes (`planRateFallbackKw`, used with no live rate; it reads a count only where `FORCE_CHARGE_KW_PER_CORE` is set): the lower of the ON's slots and `rateSlotCount`, or the ON's own slot count where that is absent, null or not a whole number of 1 or more.
+   - **The verify** (`verifyForceChargeOn`). A slot the ON went to that the tick's verdict leaves out (a slot of ours in `poolOutSlots`: named since the ON, or named before it on a verdict the ON did not act on) is out of the pool for the check. Reading OFF, it is not by itself a failure of the ON, as with a slot at the panel's ceiling, and it is in no re-issue. Every other slot of ours is in the pool for the check, a slot counted out of the rate and still sent ON too. The exemption is the tick's own: the slots left out are judged again on every tick, from that tick's verdict and only among the slots still reading connected. So while the ON is neither verified nor failed, a slot out of the pool on one tick is judged like any other slot of ours once the verdict is over 15 minutes old, contested or returning, or the slot no longer reads connected, and can then draw a re-issue or be named in a failure.
+   - **What proves the ON took.** Only a slot in the pool reading ON. A slot of ours that is out of the pool and reads Charge Now ON proves nothing, because its Core takes no charge: it neither verifies the ON nor makes a failure one on some slots. A verified ON needs every in-pool slot of ours reading ON or at the panel's ceiling, and at least one of them reading ON. It reports the in-pool slots that read OFF as at the ceiling (`atCeiling`) and every slot of ours out of the pool as `outOfPool`, whatever its Charge Now reads, never as at the ceiling. A re-issue goes to in-pool slots only.
+   - **What a failure names.** A failure with no in-pool slot of ours reading ON names every slot of ours out of the pool too, reading ON or OFF, in the order of the ON's slots: every reader takes a failed list shorter than the ON's slots as an ON that took on the others (`partialForceChargeOnFailureSlots`, `lineRunGone`, the push, the morning summary), and this ON took on no Core that can take a charge. That failure is whole unless an in-pool slot of ours is exempt at the panel's ceiling while another reads OFF under it: the slot at the ceiling stays out of the list as before, and the shorter list is still read as a failure on some slots. With an in-pool slot of ours reading ON the failure names only the in-pool slots that read OFF under the ceiling, and the slots out of the pool stay out of its list. With every slot of ours out of the pool there is no slot a re-issue may go to: the failure is declared 15 minutes after the last attempt (`FORCE_CHARGE_ON_VERIFY_AFTER_MS`), names every slot of ours, and comes with no re-issue, early or at the check, and without `noRetry`. A slot at the panel's ceiling is treated as before, and with no slot out of the pool every verdict is the one given before.
+   - **The OFF side is unchanged.** Every slot the ON was sent to is switched OFF, and its OFF verified, whatever the alarm says by then: the record's slots, or all three where the record has lost its list. A slot left out at the ON gets no OFF of ours while the record keeps its list.
+   - **The log.** On a tick of a live night (the reserve write applied, or a standing reserve ready to ride; not reverted, not cancelled) that declines the start with a reason, before the ON, while the verdict counts a slot out of the rate (`outCount` above 0) or leaves one out of the ON, one line is written for each distinct combination of rate count, count out and slots left out, once a night in one process: "night-charge: force-charge for", the night's day, and then for example ": the pool alarm stands for this panel — its charge rate counts 2 of the 3 connected Core(s), and an ON is not sent to slot(s) 1 (the alarm names their Core out of the backup pool)."; the clause from ", and an ON" is printed only with a slot left out. A tick that declines before the reserve write is applied, or on a cancelled or reverted night, writes no such line, and an ON on the first live tick is preceded by none. The ON line names the slots left out after its write results, "; slot(s) 1 left out: the pool alarm names its Core out of the backup pool", and with a slot counted out its rate note, where it names a Core count, reads "2 Core(s) counted in the pool" where it otherwise reads "3 connected Core(s)". The ON VERIFIED line lists every slot of ours out of the pool, whatever its Charge Now reads, after the slots at the ceiling: "; slot(s) 1 out of the panel's backup pool (the pool alarm names it)". Such a slot is not among the slots the line says "read FORCE_CHARGE_ON".
+   - **The ON-failure warning.** Its log line (on a night with a line ask "has NOT taken effect", otherwise "ON NEVER TOOK EFFECT") and its push are as before, and one line and one sentence are added where a listed slot is one the tick's verdict leaves out, which is the case only when no in-pool slot read ON. The added warning line: "night-charge: of those, slot(s) 1 are listed because the pool alarm names their Core out of the panel's backup pool (a Core out of the pool takes no charge, whatever its Charge Now and its percent read): no slot in the pool took the ON." The push (`buildNightForceChargeOnFailure`, which takes the tick's left-out slots as `outOfPoolSlots`) ends with: "Slot(s) 1 are listed because the pool alarm names their Core out of the backup pool: a Core out of the pool takes no charge, whatever its Charge Now reads." The push names those slots ascending, each once. With no such slot among the listed ones the log and the push read as before, to the letter.
+   - **The record.** The ON's write-ahead persist stamps `forceChargeLeftOutSlots`: the connected slots the ON was not sent to, null with none, never an empty list, and not carried to the next night. `GET /api/night-charge/status` serves it with the rest of the record (`actuation`), and the morning summary's close account takes it as `leftOutSlots` (item 2 of the nightly flow), on a night whose record carries no outage line only.
+   - **A night with no outage line.** A start held by `noPoolSlots` sends no push there: the declined-start push applies only to a record with a line ask (`lineDeclinedPushTick`). The hold is in the add-on log alone, once a night each: the "force-charge NOT starting" line with the blocker's words, and the pool line above. Where the hold lasts to the close no ON is stamped, so `forceChargeLeftOutSlots` stays null, and the morning summary says "never started" with no cause and no slot left out.
+   - **The planner** (`recomputeNightChargePlan`) reads the verdict for its own list of connected slots, once for each plan it computes, and caps its charge with that `rateCount` (`planChargeCapKw`, where `ARB_CHARGE_CAP_KW` is 0): a plan and a tick that read the same connected slots and the same verdict count the same Cores. The tick reads the verdict again each time, so a plan computed before the alarm raised or cleared counts what stood then. With `ARB_CHARGE_CAP_KW` above 0 the plan's cap is the option, whatever the alarm counts out. No capacity or standby figure is changed.
+   - **Limits.** A loss the alarm has not raised yet is not counted: both rules read the standing alarm, which raises only once its own rule is met (a dwell of readings, or the flap rule's third confirmed loss step inside its window). With no live rate (no grid-input cap, or no live house load) and `FORCE_CHARGE_KW_PER_CORE` unset, the start is timed at the fixed 10 kW plan rate (`FORCE_CHARGE_PLAN_RATE_KW`) whatever `rateCount` is: a pool of one Core, counted at 5.5 kW in the live rate (`FORCE_CHARGE_PROVEN_KW_PER_SLOT`), is timed at 10 kW and starts later than its own rate would time it. A slot left out at the ON is not switched on later that night when its Core returns to the pool: the ON is made once a night, and its re-issues and a line night's re-ON go only to the slots the ON was sent to. On a record that has lost its slot list every slot counts as the ON's (`decideForceCharge`, `oursOf`): the verify, the re-issues and a line night's re-ON then reach a slot left out at the ON too, once no verdict leaves it out. A slot out of the pool at a verified ON gets no re-issue afterwards either; on a line night the re-ON can still switch it back on, under the re-ON's own conditions, once no verdict leaves it out. What names a slot the verdict leaves out after the ON (the record, the row, the log, the morning summary) is in part 3 ("What the verdict covers"). The unchanged lines of the ON-failure warning and the first sentence of its push say of every listed slot that it still reads OFF (the log adds that its Core does not read at the panel's ceiling), a slot listed for the pool alarm included, whatever it reads; on a night with a line ask the push also says, ahead of the added sentence, that Charge Now switched on for the listed slots can still lift the pool, that slot among them. On a line night the flat-pool hold of the line-at-risk push (`lineFlatPushHeld`) and the slot bound of the clock a declined-start push quotes (`lineDeclinedLatestStartMs`) count the connected slots less those left out of the ON, not `rateCount` (with every slot left out that is 0, read as an unknown count: the 10 kW plan rate); the live rate beside that bound, where there is one, carries `rateCount`. The line-at-risk push does not name a slot left out for the pool alarm as reading OFF, and the re-ON's readback check does not exempt one ("The panel's own stop, and the re-ON" and "The line at risk", below). The start rule is as before.
 
 2. **Cost mode is rate-blind.** `costModeTargetKwh` reads no tariff. "Cost" here means *fill
    further*, on the premise that overnight energy is the cheapest the day will offer — not
@@ -696,9 +486,9 @@ written.
   (`lineReOnDue`), under the start's own gates (the grid known present, healthy vitals, a coherent pool reading, a live slot readback and a live panel ceiling the pool is
   under), at most twice a night (`FORCE_CHARGE_LINE_REON_MAX`), 15 minutes apart, and never in the last
   20 minutes (a re-ON shares each slot's command cooldown with the close's OFF). The budget is counted
-  write-ahead (`forceChargeLineReOns`). Each re-ON is read back 15 minutes after it, as the ON is
+  write-ahead (`forceChargeLineReOns`). Each re-ON is read back 15 minutes after it, as the ON is, with no early re-issue
   (`lineReOnCheckDue`): slots still reading OFF, their Cores under the ceiling, are counted not applied (`forceChargeLineReOnsNotApplied`), and the budget's next re-ON is the retry. Unlike the ON's verify, this check has no exemption for the pool alarm: a slot the re-ON switched that is left out for the alarm by the time of the check, still reading OFF with its Core under the ceiling, is counted not applied, and no further re-ON is sent to it while it stays left out; one that reads ON counts there as a slot that took the re-ON, in the pool or not. A
-  slot switched off in the app reads the same and is switched back on within that budget. The expected walk models both.
+  slot switched off in the app reads the same and is switched back on within that budget. The expected walk models both. The ON's early re-issue ("The ON's readback, and its two re-issues", above) is no ON of ours to `lineTrendReference`, `lineNightObservations` or `onVerifiedLateAtMs`, which take the last ON from `forceChargeOnLastAttemptMs`: a trend reference can be a reading 6 to 9 minutes after an early write, and an ON first reading ON after one, 15 minutes or more after the ON's writes, counts as verified late. Both are benign: such a reference follows the import of a slot that took it, and a late verify only delays the line-at-risk push.
 - **The panel ceiling** is `desiredForceChargeCeilingPct(max(target, ⌈L⌉ + 10))`: 80 for any ask up to
   70, then ask + 10, at most 100. The value written is kept (`forceChargeCeilingSyncedPct`) for the ON verify's
   at-the-ceiling exemption and the settings-drift own-write list. The ON stamps the mode's
@@ -739,9 +529,9 @@ written.
   a strike, fail-closed, under it (a run-time refusal, an ON that never took, a slow pack, a late load taking
   the grid cap, below). A row with `cushion_shortfall` = 1 (disclosed, or carried with its caps note) is
   exempt unless it is armed, actuated and never switched on (`force_charge_on_at_ms` NULL) with a close
-  under min(line, 100): a strike, an owner's cancel after the apply too (no cancel column). An ON that never took leaves it exempt: the ledger records the ON's fate (`force_charge_on_verified_at_ms` and the columns beside it; chapter 15 part 3, "The learning ledger"), and the gate does not read those columns. "It ran" is still `force_charge_on_at_ms`: the ON as the night's record holds it, and the record takes the ON before the first ON command is sent. `forceChargeStateAt` and the mid-day hour mask (`middayChargeHourEpochs`) read no fate column either: `forceChargeStateAt` still serves an hour of a night whose ON never took as a force-charge that was on. Every fate stamp writes the ON time to the row again, so after one all three read as switched on a night on which the add-on restarted after the record took the ON and before any ON command went out. A write that never held it (`actuated` 0, a missed apply) is graded as actuated (`lineWriteNeverHeld`). A verify after `applyFailed` stamps `actuated` 1. `lineForceChargeStrikes` counts the strikes with an ask in the window. The ledger
+  under min(line, 100): a strike, an owner's cancel after the apply too (no cancel column). An ON that never took leaves it exempt: "it ran" is still `force_charge_on_at_ms`, the ON as the night's record holds it (taken before the first ON command is sent), and no fate column is read by the gate, `forceChargeStateAt` or the mid-day hour mask (chapter 15 part 3, "The fate of the force-charge ON"). A write that never held it (`actuated` 0, a missed apply) is graded as actuated (`lineWriteNeverHeld`). A verify after `applyFailed` stamps `actuated` 1. `lineForceChargeStrikes` counts the strikes with an ask in the window. The ledger
   records `cushion_line_force_charge_pct` (the ask armed), `cushion_envelope_shortfall` (1/0) and, at the ON, `force_charge_mode` ('cost' or
-  'line') and the six fate columns. `force_charge_mode` and `force_charge_on_at_ms` are written again, from the record, beside every fate stamp (`forceChargeOnStampColumns` in `stampForceChargeOnFate`: the ON, the verify, a re-issue, the failure, the first OFF), so a first ON stamp lost to a restart is repaired at the next one. The first OFF's stamp is the last: it is made once, after the OFF's device writes (from the tick's own copy of the leg when the record has moved on), so a restart during those writes leaves a stamp that was already lost, lost. `CURRENT_ALGO_VERSION` stays 3: no scored column's formula or sign moved.
+  'line'), the six fate columns and the three re-issue columns; when each is stamped, with `force_charge_mode` and `force_charge_on_at_ms` written again beside it (a first ON stamp lost to a restart repaired), is in part 3. `CURRENT_ALGO_VERSION` stays 3: no scored column's formula or sign moved.
 - **The exposure.** On a line night in a write mode, Charge Now is ON from the timed start
   to the close or the panel's own stop, whatever `ARB_OBJECTIVE` says: new to a resilience-objective
   plant. Emulated over the year's line shapes

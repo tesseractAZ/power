@@ -1361,10 +1361,12 @@ test('★★★ U7 the finding\'s walk, on the real chain: a night whose ON is w
     const a = decideForceCharge(s, at, fo({ ceilingReadbackPct: 81, poolSocPct: 50, slotsOn: [] }));
     if (a.kind === 'none') continue;
     seen.push(a.kind);
+    // v1.214.0 — the early re-issue, stamped as index.ts stamps it (once per ON, never moving the 15-min check's anchor).
+    if (a.kind === 'onEarlyRetry') s = { ...s, forceChargeOnEarlyRetryAtMs: at, forceChargeOnEarlyRetrySlots: [...a.slots] };
     if (a.kind === 'onRetry') s = { ...s, forceChargeOnRetries: s.forceChargeOnRetries + 1, forceChargeOnLastAttemptMs: at };
     if (a.kind === 'onFailed') s = { ...s, forceChargeOnFailedAtMs: at, forceChargeOnFailedSlots: [...a.slots] };
   }
-  assert.deepEqual(seen, ['onRetry', 'onFailed'], 'and nothing after it to the close');
+  assert.deepEqual(seen, ['onEarlyRetry', 'onRetry', 'onFailed'], 'and nothing after it to the close');
   const closure = closedRec(s, s.forceChargeOnFailedAtMs! + M);
   assert.equal(closure?.why, 'notTaken');
   const p = planAt(45, { closed: { ...closure!, windowStartMs: open } as never });
@@ -1765,6 +1767,7 @@ const partialChain = (p0: number, refused: number[], { kw = 14 / 3, house = 0.9,
     if (a.kind !== 'none') seen.push(a.kind);
     if (a.kind === 'syncCeiling') s = { ...s, forceChargeCeilingPriorPct: a.prior, forceChargeCeilingAttemptedAtMs: t, forceChargeCeilingSyncedPct: a.pct };
     else if (a.kind === 'on') { s = { ...s, ...nfc.forceChargeOnStamp(s, t, a.slots, GATES), forceChargeOnLastAttemptMs: t }; onAt = t; }
+    else if (a.kind === 'onEarlyRetry') s = { ...s, forceChargeOnEarlyRetryAtMs: t, forceChargeOnEarlyRetrySlots: [...a.slots] }; // v1.214.0
     else if (a.kind === 'onRetry') s = { ...s, forceChargeOnRetries: s.forceChargeOnRetries + 1, forceChargeOnLastAttemptMs: t };
     else if (a.kind === 'onFailed') s = { ...s, forceChargeOnFailedAtMs: t, forceChargeOnFailedSlots: [...a.slots] };
     else if (a.kind === 'onVerified') s = { ...s, forceChargeOnVerifiedAtMs: t };
@@ -1812,7 +1815,7 @@ test('★★★ U9 the finding, on the real chain: at T-60, T-45 and T-15, from 
   const status = (cycle as unknown as { lineStartClosedStatus: (s: NightActuationState, t: number, g: { cost: boolean; line: boolean }) => Record<string, unknown> }).lineStartClosedStatus;
   for (const p0 of [46, 48, 60, 62]) for (const refused of [[2], [2, 3]]) {
     const night = partialChain(p0, refused);
-    assert.deepEqual(night.seen.filter((k) => k !== 'syncCeiling'), ['on', 'onRetry', 'onFailed'], 'and nothing after it to the close');
+    assert.deepEqual(night.seen.filter((k) => k !== 'syncCeiling'), ['on', 'onEarlyRetry', 'onRetry', 'onFailed'], 'and nothing after it to the close');
     for (const left of [60, 45, 15]) {
       const { s, t, pool } = night.at(left);
       const name = `pool ${p0}, ${refused.join('+')} refused, T-${left}, reading ${pool}`;

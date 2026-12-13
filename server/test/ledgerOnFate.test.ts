@@ -91,7 +91,7 @@ const { legLedgerFields, legRoleOf } = await import('../src/chargeCycle.js');
 const { emptyActuationState, coerceActuationState } = await import('../src/nightChargeActuator.js');
 const {
   decideForceCharge, forceChargeOnStamp, forceChargeOnReadbackStatus, forceChargeOnFateColumns, forceChargeOnFateOf,
-  forceChargeOnStampColumns,
+  forceChargeOnStampColumns, forceChargeOnReissueColumns,
   FORCE_CHARGE_ON_VERIFY_AFTER_MS, FORCE_CHARGE_ON_MAX_RETRIES, FORCE_CHARGE_ON_RETRY_CUTOFF_MS,
 } = await import('../src/nightForceCharge.js');
 const { computeNightChargeReadiness, CURRENT_ALGO_VERSION, phoenixYmd } = await import('../src/nightChargeGate.js');
@@ -109,6 +109,8 @@ const FATE_SCHEMA: ReadonlyArray<readonly [string, 'INTEGER' | 'TEXT']> = [
   ['force_charge_on_verified_at_ms', 'INTEGER'],
 ];
 const FATE_COLUMNS = FATE_SCHEMA.map(([c]) => c);
+/** v1.214.0 — which slots needed a re-issue (forceChargeOnReissueColumns): stamped beside the fate, after it. */
+const REISSUE_COLUMNS = ['force_charge_on_early_retry_at_ms', 'force_charge_on_early_retry_slots', 'force_charge_on_retry_slots'];
 const FATE_NAME = /\bforce_charge_on_(?:failed_at_ms|failed_slots|left_out|retries|slots|verified_at_ms)\b/;
 /** The ON's own two columns, which every fate stamp writes again from the record (forceChargeOnStampColumns). */
 const ON_STAMP_COLUMNS = ['force_charge_on_at_ms', 'force_charge_mode'];
@@ -231,7 +233,7 @@ interface SourceStampers {
 const fromIndex = <T>(params: string, heads: string[], result: string): T =>
   new Function(`${transformSync(`function __make(${params}) {\n${heads.map((h) => fnText(INDEX, h)).join('\n')}\nreturn ${result};\n}`, { loader: 'ts' }).code}\nreturn __make;`)() as T;
 const makeSourceStampers = fromIndex<(...deps: unknown[]) => SourceStampers>(
-  'recorder, app, legLedgerFields, legRoleOf, forceChargeOnStampColumns, forceChargeOnFateColumns',
+  'recorder, app, legLedgerFields, legRoleOf, forceChargeOnStampColumns, forceChargeOnFateColumns, forceChargeOnReissueColumns',
   ['function stampLegOutcome(', 'function stampForceChargeOnFate('], '{ stampLegOutcome, stampForceChargeOnFate }');
 /**
  * index.ts's stampLegOutcome and stampForceChargeOnFate THEMSELVES, over the recorder and the log handed in: nothing
@@ -239,7 +241,7 @@ const makeSourceStampers = fromIndex<(...deps: unknown[]) => SourceStampers>(
  */
 function sourceStampers(recorder: { recordNightOutcome: (day: string, cols: Row) => void }, log: StampLog = { warn: [], debug: [] }): SourceStampers {
   const app = { log: { warn: (m: string): void => { log.warn.push(m); }, debug: (m: string): void => { log.debug.push(m); } } };
-  return makeSourceStampers(recorder, app, legLedgerFields, legRoleOf, forceChargeOnStampColumns, forceChargeOnFateColumns);
+  return makeSourceStampers(recorder, app, legLedgerFields, legRoleOf, forceChargeOnStampColumns, forceChargeOnFateColumns, forceChargeOnReissueColumns);
 }
 /** The same, over a real recorder, keeping every upsert it makes (`writes`: the row's day and the columns named, in the order named). */
 function recordingStampers(rec: Rec) {
@@ -810,7 +812,7 @@ test('★★★ the four nights of the specification, through the decision, the 
     const SET_FATE = ['force_charge_on_retries', 'force_charge_on_slots', 'force_charge_on_verified_at_ms'];
     assert.deepEqual(first.writes.map((w) => Object.keys(w.cols)), [
       ON_STAMP_COLUMNS,
-      [...ON_STAMP_COLUMNS, ...FATE_COLUMNS],
+      [...ON_STAMP_COLUMNS, ...FATE_COLUMNS, ...REISSUE_COLUMNS],
       [...ON_STAMP_COLUMNS, ...SET_FATE],
       ['force_charge_off_at_ms', 'force_charge_off_reason'],
       [...ON_STAMP_COLUMNS, ...SET_FATE],
@@ -1166,7 +1168,7 @@ test('★★★ the helper as index.ts has it, run: the live record while it hol
     // 'write' names all six, NULLs included, after the ON's two columns; 'omit' named only what is set (above).
     s.writes.length = 0;
     s.stampForceChargeOnFate(leg, onRecord({ day }), 'write');
-    assert.deepEqual(Object.keys(s.writes[0].cols), [...ON_STAMP_COLUMNS, ...FATE_COLUMNS]);
+    assert.deepEqual(Object.keys(s.writes[0].cols), [...ON_STAMP_COLUMNS, ...FATE_COLUMNS, ...REISSUE_COLUMNS]);
     assert.deepEqual(fateOfRow(rowOf(rec, day)), forceChargeOnFateColumns(onRecord()));
 
     // A leg with no night names no row; nothing is written and nothing is logged.
@@ -1307,7 +1309,7 @@ test('★★★ index.ts: one helper stamps the fate and the ON\'s two columns, 
   assert.ok(helper.includes('    if (leg.day == null) return;\n    const held = live.day === leg.day && live.windowStartMs === leg.windowStartMs;\n    if (!held && !final) {\n'));
   // `from`: the live record while it holds the leg, else the leg's own copy. One write, stampLegOutcome's (the leg's
   // own row and columns), of the ON's two columns FIRST and the fate after them, both from the same record.
-  assert.ok(helper.includes('      return;\n    }\n    const from = held ? live : leg;\n    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, nulls) });\n  } catch (e: any) {\n'));
+  assert.ok(helper.includes('      return;\n    }\n    const from = held ? live : leg;\n    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, nulls), ...forceChargeOnReissueColumns(from, nulls) });\n  } catch (e: any) {\n'));
   assert.equal(count(helper, 'stampLegOutcome('), 1, 'one write');
   assert.equal(count(helper, 'return;'), 2, 'two ways out before it: no night, and a record that moved on at a stamp that is not final');
   assert.equal(count(helper, 'final'), 2, 'the argument and the one test of it');
@@ -1323,11 +1325,12 @@ test('★★★ index.ts: one helper stamps the fate and the ON\'s two columns, 
   assert.equal(count(helper, 'forceChargeOnFateColumns('), 1);
   assert.equal(count(helper, 'forceChargeOnStampColumns('), 1);
   assert.ok(INDEX.includes("\n  forceChargeOnFateColumns,\n  forceChargeOnStampColumns,\n} from './nightForceCharge.js';"));
-  // Six call sites, in the order of the night: the ON ('write'); the verify, the re-issue and the failure ('omit', no
-  // fourth argument); the two first OFFs ('omit', final).
-  assert.equal(count(INDEX, 'stampForceChargeOnFate('), 7, 'the helper and six calls');
+  // Seven call sites, in the order of the night: the ON ('write'); the verify, the 15-min re-issue, the early re-issue
+  // (v1.214.0) and the failure ('omit', no fourth argument); the two first OFFs ('omit', final).
+  assert.equal(count(INDEX, 'stampForceChargeOnFate('), 8, 'the helper and seven calls');
   assert.deepEqual(INDEX.split('\n').filter((l) => l.includes('stampForceChargeOnFate(') && !l.startsWith('function ')).map((l) => l.trim()), [
     "stampForceChargeOnFate(state, nightActuationMem, 'write');",
+    "stampForceChargeOnFate(state, nightActuationMem, 'omit');",
     "stampForceChargeOnFate(state, nightActuationMem, 'omit');",
     "stampForceChargeOnFate(state, nightActuationMem, 'omit');",
     "stampForceChargeOnFate(state, nightActuationMem, 'omit');",
@@ -1336,7 +1339,7 @@ test('★★★ index.ts: one helper stamps the fate and the ON\'s two columns, 
   ]);
   assert.equal(count(INDEX, "'omit', true);"), 2, 'final at the two first OFFs and nowhere else');
   assert.equal(count(INDEX, "'write', true"), 0);
-  assert.equal(count(TICK, 'stampForceChargeOnFate('), 5);
+  assert.equal(count(TICK, 'stampForceChargeOnFate('), 6, 'v1.214.0: the early re-issue is the sixth');
   assert.equal(count(TRAILING, 'stampForceChargeOnFate('), 1);
   assert.equal(count(fnText(INDEX, 'async function runNightActuationTickInner('), 'stampForceChargeOnFate('), 0, 'the reserve tick stamps no fate');
   // The replay runs this helper and stampLegOutcome as written here (sourceStampers): what it closes over is what is handed in.
@@ -1382,7 +1385,7 @@ test('★★★ index.ts: the verify and the failure stamp directly after the re
 
 test('★★★ index.ts: the re-issue stamps the live record\'s count AFTER the hand-back', () => {
   const b = branch("if (action.kind === 'onRetry') {");
-  assert.match(b, /\n {6}\.\.\.\(unspent \? \{ forceChargeOnRetries: Math\.max\(0, nightActuationMem\.forceChargeOnRetries - 1\) \} : \{\}\),\n {4}\}\);\n {4}stampForceChargeOnFate\(state, nightActuationMem, 'omit'\);\n/);
+  assert.match(b, /\n {6}\.\.\.\(unspent \? \{ forceChargeOnRetries: Math\.max\(0, nightActuationMem\.forceChargeOnRetries - 1\) \} : \{\}\),\n {6}\.\.\.\(unspent \? \{ forceChargeOnRetrySlots: null \} : \{\}\),[^\n]*\n {4}\}\);\n {4}stampForceChargeOnFate\(state, nightActuationMem, 'omit'\);\n/);
   assert.equal(count(b, 'stampForceChargeOnFate('), 1);
   const spend = b.indexOf('forceChargeOnRetries: nightActuationMem.forceChargeOnRetries + 1,');
   const lastWrite = b.lastIndexOf('await setChannelForceCharge(');
@@ -1681,7 +1684,7 @@ test('★★★ the status route serves ledger rows without authentication: only
     const leg = { ...hostile, day, forceChargeMode: SERIAL } as unknown as NightActuationState;
     const s = recordingStampers(rec);
     s.stampForceChargeOnFate(leg, leg, 'write');
-    assert.deepEqual(s.writes.map((w) => [w.day, Object.keys(w.cols)]), [[day, ['force_charge_on_at_ms', ...FATE_COLUMNS]]]);
+    assert.deepEqual(s.writes.map((w) => [w.day, Object.keys(w.cols)]), [[day, ['force_charge_on_at_ms', ...FATE_COLUMNS, ...REISSUE_COLUMNS]]]);
     assert.deepEqual(s.log, { warn: [], debug: [] });
     const served = rec.readNightLedger(7).find((r) => r.plan_date === day) as unknown as Row;
     assert.ok(served != null, 'the row is among those the route serves');

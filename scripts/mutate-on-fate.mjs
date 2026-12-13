@@ -25,7 +25,8 @@
  * (H) THE HELPER (index.ts stampForceChargeOnFate): the record is this leg's only with the same night AND the same window;
  *     a record that moved on is skipped, except at a final stamp, where the leg's own copy is stamped; the live record while
  *     it holds the leg; the ON's two columns and the fate both from that one record, to the leg's own row; `nulls` handed
- *     on; nothing thrown into the tick, and a failure said. And the two rules of stampLegOutcome the helper leans on: a
+ *     on; nothing thrown into the tick, and a failure said. v1.214.0 — and the three re-issue columns
+ *     (forceChargeOnReissueColumns) after the fate, from the same record, with the same `nulls` (OFT-H-R1 to R3). And the two rules of stampLegOutcome the helper leans on: a
  *     stamp with no column never reaches the recorder (a bare upsert makes a row), and a leg stamps its own role's columns
  *     (a backup leg has none of these).
  * (X) THE SIX CALL SITES (index.ts runForceChargeTick, runTrailingLegTick): each present; 'write' at the ON and 'omit' at the
@@ -100,7 +101,9 @@ const SLOT_VALID = '  const valid = slots.filter((n) => Number.isInteger(n) && n
 const SLOT_TEXT = "  const text = [...new Set(valid)].sort((a, b) => a - b).join(',');";
 const SLOT_NONE = '  return text.length > 0 ? text : null;';
 // nightForceCharge.ts forceChargeOnFateColumns
-const FATE_NO_ON = '  if (s.forceChargeOnAtMs == null) return {};';
+// v1.214.0 — the fate function's signature tail before it: forceChargeOnReissueColumns has the same first line.
+const FATE_HEAD = '): Partial<ForceChargeOnFateColumns> {\n';
+const FATE_NO_ON = '): Partial<ForceChargeOnFateColumns> {\n' + '  if (s.forceChargeOnAtMs == null) return {};';
 const FATE_TIME = "  const at = (v: number | null | undefined): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);";
 const FATE_FAILED_AT = '  const failedAtMs = at(s.forceChargeOnFailedAtMs);';
 const FATE_FAILED_SLOTS = '    force_charge_on_failed_slots: failedAtMs != null ? slotColumnText(s.forceChargeOnFailedSlots) : null,';
@@ -109,6 +112,11 @@ const FATE_RETRIES = "    force_charge_on_retries: typeof retries === 'number' &
 const FATE_SLOTS = '    force_charge_on_slots: slotColumnText(s.forceChargeSlots),';
 const FATE_VERIFIED_AT = '    force_charge_on_verified_at_ms: at(s.forceChargeOnVerifiedAtMs),';
 const FATE_OMIT = '  return Object.fromEntries(Object.entries(all).filter(([, v]) => v != null)) as Partial<ForceChargeOnFateColumns>;';
+// v1.214.0 — the 'omit' test and the default, each with a line of the fate function's own (forceChargeOnReissueColumns
+// has the same two lines).
+const FATE_OMIT_TEST = "  if (nulls !== 'omit') return all;\n" +
+  '  return Object.fromEntries(Object.entries(all).filter(([, v]) => v != null)) as Partial<ForceChargeOnFateColumns>;';
+const FATE_DEFAULT = "  nulls: 'write' | 'omit' = 'write',\n" + '): Partial<ForceChargeOnFateColumns> {';
 // nightForceCharge.ts forceChargeOnStampColumns
 const STAMP_FINITE = "  if (typeof at !== 'number' || !Number.isFinite(at)) return {};";
 const STAMP_MODE_TEST = "  return s.forceChargeMode === 'cost' || s.forceChargeMode === 'line'";
@@ -135,7 +143,8 @@ const SCHEMA_VERIFIED_AT = "['force_charge_on_verified_at_ms', 'INTEGER'],";
 const HELPER_HELD = '    const held = live.day === leg.day && live.windowStartMs === leg.windowStartMs;';
 const HELPER_SKIP = '    if (!held && !final) {';
 const HELPER_FROM = '    const from = held ? live : leg;';
-const HELPER_WRITE = '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, nulls) });';
+// v1.214.0 — and the three re-issue columns after the fate, from the same record (forceChargeOnReissueColumns).
+const HELPER_WRITE = '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, nulls), ...forceChargeOnReissueColumns(from, nulls) });';
 const HELPER_CATCH = "  } catch (e: any) {\n" +
   "    app.log.warn(`night-charge: ledger stamp of the force-charge ON's fate failed for ${leg.day} (${e?.message ?? e})`);";
 // index.ts runForceChargeTick, the ON
@@ -156,6 +165,7 @@ const RETRY_HANDBACK = '    persistNightActuation({\n' +
   '      ...nightActuationMem,\n' +
   '      forceChargeOnLastAttemptMs: Date.now(),\n' +
   '      ...(unspent ? { forceChargeOnRetries: Math.max(0, nightActuationMem.forceChargeOnRetries - 1) } : {}),\n' +
+  '      ...(unspent ? { forceChargeOnRetrySlots: null } : {}), // v1.214.0 — it never reached the panel: no slot was re-issued\n' +
   '    });\n';
 const RETRY_NOTE = "    // v1.209.0 — the ledger's re-issue count, AFTER the hand-back above: the record's own figure as it now stands (this\n" +
   '    // handler can run again, and its count goes down as well as up), never an increment and never the count the tick read\n';
@@ -271,21 +281,21 @@ const MUTANTS = [
     id: 'OFT-C-i. ★★★ a record with no ON has a fate',
     file: NFC,
     find: FATE_NO_ON,
-    to: '  /* MUTANT */',
+    to: `${FATE_HEAD}  /* MUTANT */`,
     why: 'A night whose force-charge never started is stamped with a count of 0 and reads "unconfirmed": an ON that was never sent reads as one sent and not confirmed.',
   },
   {
     id: 'OFT-C-ii. ★★ the no-ON test misses a record from before the field',
     file: NFC,
     find: FATE_NO_ON,
-    to: '  if (s.forceChargeOnAtMs === null) return {}; /* MUTANT */',
+    to: `${FATE_HEAD}  if (s.forceChargeOnAtMs === null) return {}; /* MUTANT */`,
     why: 'A record with no ON-time field at all is stamped with a fate: the row reads "unconfirmed" for a night with no ON.',
   },
   {
     id: 'OFT-C-ii(b). ★★ an ON time of 0 is no ON',
     file: NFC,
     find: FATE_NO_ON,
-    to: '  if (!s.forceChargeOnAtMs) return {}; /* MUTANT */',
+    to: `${FATE_HEAD}  if (!s.forceChargeOnAtMs) return {}; /* MUTANT */`,
     why: 'A record whose ON time is 0 gets no fate while its ON time is restored: "set" means not NULL in one derivation and truthy in the other, and the row reads "not recorded".',
   },
   {
@@ -452,15 +462,15 @@ const MUTANTS = [
   {
     id: "OFT-C-xxiii. ★★★ 'omit' and 'write' are exchanged",
     file: NFC,
-    find: "  if (nulls !== 'omit') return all;",
-    to: "  if (nulls === 'omit') return all; /* MUTANT */",
+    find: FATE_OMIT_TEST,
+    to: `  if (nulls === 'omit') return all; /* MUTANT */\n${FATE_OMIT}`,
     why: 'Every later stamp writes its NULLs over what the row holds, and the stamp at the ON names no NULL: a verification the row heard is erased by a record that lost it.',
   },
   {
     id: "OFT-C-xxiv. ★★★ the default is 'omit'",
     file: NFC,
-    find: "  nulls: 'write' | 'omit' = 'write',",
-    to: "  nulls: 'write' | 'omit' = 'omit', /* MUTANT */",
+    find: FATE_DEFAULT,
+    to: `  nulls: 'write' | 'omit' = 'omit', /* MUTANT */\n${FATE_HEAD.slice(0, -1)}`,
     why: 'A caller that names no form gets the fate less its NULLs: a fresh ON no longer starts the row\'s fate again.',
   },
   {
@@ -888,64 +898,86 @@ const MUTANTS = [
     id: 'OFT-H-xi. ★★★ the ON\'s own two columns are not written again',
     file: IDX,
     find: HELPER_WRITE,
-    to: '    stampLegOutcome(leg, { ...forceChargeOnFateColumns(from, nulls) }); /* MUTANT */',
+    to: '    stampLegOutcome(leg, { ...forceChargeOnFateColumns(from, nulls), ...forceChargeOnReissueColumns(from, nulls) }); /* MUTANT */',
     why: 'A row whose ON stamp was lost to a restart keeps no ON time: the readiness gate, the status and the hour mask read a night that was switched on as one that never was.',
   },
   {
     id: 'OFT-H-xii. ★★★ the ON\'s two columns come from the tick\'s copy',
     file: IDX,
     find: HELPER_WRITE,
-    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(leg), ...forceChargeOnFateColumns(from, nulls) }); /* MUTANT */',
+    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(leg), ...forceChargeOnFateColumns(from, nulls), ...forceChargeOnReissueColumns(from, nulls) }); /* MUTANT */',
     why: 'The ON time and the mode written are not the live record\'s: a record that no longer holds an ON still writes one to the row.',
   },
   {
     id: 'OFT-H-xiii. ★★★ the ON\'s two columns come from the record in memory',
     file: IDX,
     find: HELPER_WRITE,
-    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(live), ...forceChargeOnFateColumns(from, nulls) }); /* MUTANT */',
+    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(live), ...forceChargeOnFateColumns(from, nulls), ...forceChargeOnReissueColumns(from, nulls) }); /* MUTANT */',
     why: 'At the first OFF of a leg whose record moved on, this night\'s row takes the other night\'s ON time and mode: the hours the force-charge ran are read a day out.',
   },
   {
     id: 'OFT-H-xiv. ★★★ the fate comes from the record in memory',
     file: IDX,
     find: HELPER_WRITE,
-    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(live, nulls) }); /* MUTANT */',
+    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(live, nulls), ...forceChargeOnReissueColumns(from, nulls) }); /* MUTANT */',
     why: 'At the first OFF of a leg whose record moved on, this night\'s row takes the other night\'s fate: a night never confirmed reads "verified".',
   },
   {
     id: 'OFT-H-xv. ★★★ the fate comes from the tick\'s copy',
     file: IDX,
     find: HELPER_WRITE,
-    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(leg, nulls) }); /* MUTANT */',
+    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(leg, nulls), ...forceChargeOnReissueColumns(from, nulls) }); /* MUTANT */',
     why: 'The verify and the failure stamp the fate as the tick read it, before the handler recorded them: the row reads "unconfirmed" until the first OFF.',
   },
   {
     id: "OFT-H-xvi. ★★★ every stamp is a 'write'",
     file: IDX,
     find: HELPER_WRITE,
-    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from) }); /* MUTANT */',
+    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from), ...forceChargeOnReissueColumns(from, nulls) }); /* MUTANT */',
     why: 'Every later stamp writes its NULLs: a verification the row heard is erased by a record that lost it to a restart.',
   },
   {
     id: "OFT-H-xvii. ★★★ every stamp is an 'omit'",
     file: IDX,
     find: HELPER_WRITE,
-    to: "    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, 'omit') }); /* MUTANT */",
+    to: "    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, 'omit'), ...forceChargeOnReissueColumns(from, nulls) }); /* MUTANT */",
     why: 'The ON\'s stamp names no NULL: a second ON on the row keeps the first one\'s verified time and reads "verified" before any readback.',
   },
   {
     id: 'OFT-H-xviii. ★★★ the fate is not written',
     file: IDX,
     find: HELPER_WRITE,
-    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from) }); /* MUTANT */',
+    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnReissueColumns(from, nulls) }); /* MUTANT */',
     why: 'No fate column is ever stamped: every ON reads "not recorded".',
   },
   {
     id: 'OFT-H-xix. ★★★ the row stamped is the row of the record in memory',
     file: IDX,
     find: HELPER_WRITE,
-    to: '    stampLegOutcome(live, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, nulls) }); /* MUTANT */',
+    to: '    stampLegOutcome(live, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, nulls), ...forceChargeOnReissueColumns(from, nulls) }); /* MUTANT */',
     why: 'At the first OFF of a leg whose record moved on, this leg\'s fate is written to the other night\'s row, and this night\'s row gets nothing.',
+  },
+  // v1.214.0 — the three re-issue columns (forceChargeOnReissueColumns), stamped by the same write beside the fate.
+  {
+    id: 'OFT-H-R1. ★★★ the re-issue columns come from the tick\'s copy',
+    file: IDX,
+    find: HELPER_WRITE,
+    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, nulls), ...forceChargeOnReissueColumns(leg, nulls) }); /* MUTANT */',
+    why: 'The early re-issue\'s stamp writes the record as the tick read it, before the handler recorded the re-issue: the ledger says no slot needed one.',
+  },
+  {
+    id: "OFT-H-R2. ★★★ the re-issue columns are always a 'write'",
+    file: IDX,
+    find: HELPER_WRITE,
+    to: "    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, nulls), ...forceChargeOnReissueColumns(from, 'write') }); /* MUTANT */",
+    why: 'Every later stamp writes its NULLs over the row: a re-issue the record lost to a restart is erased from the ledger.',
+  },
+  {
+    id: 'OFT-H-R3. ★★★ the re-issue columns are not written',
+    file: IDX,
+    find: HELPER_WRITE,
+    to: '    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, nulls) }); /* MUTANT */',
+    why: 'The ledger never says which slot needed a re-issue, or which re-issue it took: the spacing of the two re-issues cannot be judged.',
   },
   {
     id: 'OFT-H-xx. ★★★ a failed stamp throws into the tick',

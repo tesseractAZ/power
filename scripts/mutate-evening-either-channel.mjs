@@ -361,6 +361,9 @@ const MUTANTS = [
   { id: 'K24. ★★★ Charge Now (night-force-charge-line-reon) goes on switching slots on after a cancel', file: IX,
     find: "      if (nightActuationMem.cancelled) { results.push(`ch${slot} not sent (cancelled)`); continue; } // v1.213.1 — between two slots\n      const r = await setChannelForceCharge({ sn: shp2.sn, slot, on: true, source: { ua: 'night-force-charge-line-reon' } });",
     to: "      /* MUTANT */\n      const r = await setChannelForceCharge({ sn: shp2.sn, slot, on: true, source: { ua: 'night-force-charge-line-reon' } });", why: 'A Core charges from the grid after the cancel.' },
+  { id: 'K28. ★★★ Charge Now (night-force-charge-retry-early) goes on switching slots on after a cancel', file: IX,
+    find: "      if (nightActuationMem.cancelled) { results.push(`ch${slot} not sent (cancelled)`); continue; } // v1.213.1 — between two slots\n      const r = await setChannelForceCharge({ sn: shp2.sn, slot, on: true, source: { ua: 'night-force-charge-retry-early' } });",
+    to: "      /* MUTANT */\n      const r = await setChannelForceCharge({ sn: shp2.sn, slot, on: true, source: { ua: 'night-force-charge-retry-early' } });", why: 'A Core charges from the grid after the cancel (v1.214.0: the early re-issue of the ON).' },
   /* ── P: the speakers' own replay of the notice (v1.213.1) ── */
   { id: 'P1. ★★★ THE DEFECT: a deferred replay runs unasked', file: BR,
     find: '() => staleAtRun() ?? supersededAtRun() ?? replayStaleNow(replayStale), episode, generation, true, replayStale);', to: '() => staleAtRun() ?? supersededAtRun(), episode, generation, true, replayStale); /* MUTANT */',

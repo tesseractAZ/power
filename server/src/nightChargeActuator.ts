@@ -555,6 +555,18 @@ export interface NightActuationState {
    *  not the cloud accepted the re-issue, so a cloud that keeps refusing still ends in
    *  the warning instead of retrying in silence. */
   forceChargeOnRetries: number;
+  /** v1.214.0 — the EARLY re-issue of the ON (nightForceCharge.forceChargeOnEarlyRetryDue): when its writes FINISHED
+   *  (write-ahead: the tick's time before them, re-stamped after them, as forceChargeOnLastAttemptMs is for the ON). One
+   *  per ON: non-null = spent. It never moves forceChargeOnLastAttemptMs and is not counted in forceChargeOnRetries, so
+   *  the re-issue FORCE_CHARGE_ON_VERIFY_AFTER_MS after the ON's writes, and its budget, stand as before. One whose every
+   *  write came back rate-limited never reached the panel and is handed back (null, with its slots). null = none sent,
+   *  or a record from before the field. */
+  forceChargeOnEarlyRetryAtMs: number | null;
+  /** v1.214.0 — the slots that early re-issue was sent to: slot numbers 1-3, never an empty list. */
+  forceChargeOnEarlyRetrySlots: number[] | null;
+  /** v1.214.0 — the slots the re-issue at FORCE_CHARGE_ON_VERIFY_AFTER_MS was sent to (write-ahead, with the count);
+   *  null on a re-issue handed back (rate-limited on every slot), and before one. */
+  forceChargeOnRetrySlots: number[] | null;
   /** v1.186.0 — the FAILURE marker: when the "tonight's buy above the reserve did not
    *  take effect" warning went (once per night). A restart must not repeat it. */
   forceChargeOnFailedAtMs: number | null;
@@ -754,6 +766,7 @@ export function emptyActuationState(): NightActuationState {
     forceChargeOnAtMs: null, forceChargeSlots: null,
     forceChargeOnVerifiedAtMs: null, forceChargeOnLastAttemptMs: null, forceChargeOnRetries: 0,
     forceChargeOnFailedAtMs: null, forceChargeOnFailedSlots: null,
+    forceChargeOnEarlyRetryAtMs: null, forceChargeOnEarlyRetrySlots: null, forceChargeOnRetrySlots: null,
     forceChargeLeftOutSlots: null,
     forceChargeOffAtMs: null,
     forceChargeOffReason: null, forceChargeOffLastAttemptMs: null, forceChargeOffRetries: 0,
@@ -842,6 +855,10 @@ export function coerceActuationState(raw: unknown): NightActuationState {
     // v1.209.0 — as the slots above (1-3 integers, else dropped, never guessed); a list with none left is null,
     // as the ON stamps it: the field never holds an empty list.
     forceChargeLeftOutSlots: nonEmptySlotList(o.forceChargeLeftOutSlots),
+    // v1.214.0 — the early re-issue's time and slots, and the slots of the re-issue at the 15-min check: as the slots above.
+    forceChargeOnEarlyRetryAtMs: num(o.forceChargeOnEarlyRetryAtMs),
+    forceChargeOnEarlyRetrySlots: nonEmptySlotList(o.forceChargeOnEarlyRetrySlots),
+    forceChargeOnRetrySlots: nonEmptySlotList(o.forceChargeOnRetrySlots),
     forceChargeOffAtMs: num(o.forceChargeOffAtMs),
     forceChargeOffReason: str(o.forceChargeOffReason),
     forceChargeOffLastAttemptMs: num(o.forceChargeOffLastAttemptMs),

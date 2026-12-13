@@ -58,7 +58,9 @@ test('★★★ an old-schema ledger gains every charge-cycle column with its ty
     // v1.200.0 — 27: force_charge_mode (the mode the force-charge was switched ON in).
     // v1.209.0 — 33: the ON's fate, six columns (force_charge_on_failed_at_ms, _failed_slots, _left_out, _retries, _slots,
     // _verified_at_ms): whether the ON took.
-    assert.equal(CHARGE_CYCLE_LEDGER_SCHEMA.length, 33);
+    // v1.214.0 — 36: which slots needed a re-issue of the ON, three columns (force_charge_on_early_retry_at_ms,
+    // _early_retry_slots, force_charge_on_retry_slots).
+    assert.equal(CHARGE_CYCLE_LEDGER_SCHEMA.length, 36);
     for (const [c, t] of CHARGE_CYCLE_LEDGER_SCHEMA) assert.equal(types.get(c), t, `${c} ${t} added by the migration`);
     const at = (d: string) => rec.readNightLedger(3650).find((r) => r.plan_date === d) as unknown as Record<string, unknown>;
     assert.equal(at('2026-09-01').buy_kwh, 30.5, 'kept as recorded');

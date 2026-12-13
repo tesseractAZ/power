@@ -281,7 +281,7 @@ test('★★★ index.ts: the failure is persisted once, logged as a warning and
   // v1.196.0 — with each slot's Core and its own settings (forceChargeFailedCore.test.ts).
   // v1.200.0 — on a line night it names the line, not a stop (lineForceCharge.test.ts T9); (review 2) on every night
   // whose RECORD carries a line ask, a cost-dominant one too (forceChargeOnFailureNight; lineForceChargeAtRisk.test.ts W5).
-  assert.match(b, /await sendNotification\(loadNotifyConfig\(\), buildNightForceChargeOnFailure\(\{\n\s+day: state\.day, slots: action\.slots, ourSlots: state\.forceChargeSlots, retries: state\.forceChargeOnRetries,\n\s+noRetry: action\.noRetry === true,\n(\s+\/\/[^\n]*\n)*\s+\.\.\.forceChargeOnFailureNight\(state\),\n\s+cores: slotCores,\n\s+outOfPoolSlots: pool\.leftOut,[^\n]*\n\s+\}\)\);/);
+  assert.match(b, /await sendNotification\(loadNotifyConfig\(\), buildNightForceChargeOnFailure\(\{\n\s+day: state\.day, slots: action\.slots, ourSlots: state\.forceChargeSlots, retries: reissues,\n\s+noRetry: action\.noRetry === true,\n(\s+\/\/[^\n]*\n)*\s+\.\.\.forceChargeOnFailureNight\(state\),\n\s+cores: slotCores,\n\s+outOfPoolSlots: pool\.leftOut,[^\n]*\n\s+\}\)\);/);
   assert.ok(!b.includes('setChannelForceCharge'), 'the warning writes nothing');
   const v = branch('onVerified');
   assert.ok(v.includes('persistNightActuation({ ...nightActuationMem, forceChargeOnVerifiedAtMs: nowMs });'));
@@ -293,16 +293,18 @@ test('★★ index.ts: /api/night-charge/status serves the verdict beside forceC
   assert.ok(route.includes('forceChargeOnVerify: forceChargeOnReadbackStatus(nightActuationMem),'));
 });
 
-test('★★★ v1.187.12: a slot still reading OFF at +7 and +14 min is NOT re-issued or failed — its readback can lag (10-05, 10-06)', () => {
-  // On 2026-10-06 slot 3 was re-issued at +7 min and given up at +14 min, yet the pool reached the
-  // night's target 19 min ahead of a plan sized for all three slots: slot 3 was charging and only
-  // its readback lagged. The grace is 15 min from the ON, and again from the re-issue.
+test('★★★ v1.187.12 / v1.214.0: the give-up never comes before the 15-min re-issue has had its own grace; the early re-issue at +6 is the only write before +15', () => {
+  // On 2026-10-06 slot 3 was re-issued at +7 min and GIVEN UP at +14 min; the recorder later showed its ON had not taken.
+  // The defect was the give-up, not the +7 write: the grace stays 15 min from the ON and again from the 15-min re-issue,
+  // and v1.214.0 adds one write inside it (FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS) that decides nothing.
   assert.equal(FORCE_CHARGE_ON_VERIFY_AFTER_MS, 15 * MIN);
   const lagging = opts({ slotsOn: [1, 2] });
-  assert.deepEqual(decideForceCharge(onNight(), ON_AT + 7 * MIN, lagging), { kind: 'none' }, 'no re-issue at +7 min');
-  assert.deepEqual(decideForceCharge(onNight(), ON_AT + 14 * MIN, lagging), { kind: 'none' }, 'no re-issue at +14 min');
-  assert.deepEqual(decideForceCharge(onNight(), ON_AT + 15 * MIN, lagging), { kind: 'onRetry', slots: [3] }, 're-issued at +15 min');
-  const retried = onNight({ forceChargeOnRetries: 1, forceChargeOnLastAttemptMs: ON_AT + 15 * MIN });
+  assert.deepEqual(decideForceCharge(onNight(), ON_AT + 5 * MIN, lagging), { kind: 'none' }, 'nothing at +5 min');
+  assert.deepEqual(decideForceCharge(onNight(), ON_AT + 7 * MIN, lagging), { kind: 'onEarlyRetry', slots: [3] }, 'the early re-issue at +7 min');
+  const early = onNight({ forceChargeOnEarlyRetryAtMs: ON_AT + 7 * MIN, forceChargeOnEarlyRetrySlots: [3] });
+  assert.deepEqual(decideForceCharge(early, ON_AT + 14 * MIN, lagging), { kind: 'none' }, 'not failed at +14 min');
+  assert.deepEqual(decideForceCharge(early, ON_AT + 15 * MIN, lagging), { kind: 'onRetry', slots: [3] }, 're-issued again at +15 min');
+  const retried = { ...early, forceChargeOnRetries: 1, forceChargeOnLastAttemptMs: ON_AT + 15 * MIN };
   assert.deepEqual(decideForceCharge(retried, ON_AT + 29 * MIN, lagging), { kind: 'none' }, 'not failed before +30 min');
   assert.deepEqual(decideForceCharge(retried, ON_AT + 30 * MIN, lagging), { kind: 'onFailed', slots: [3] }, 'failed at +30 min');
   assert.deepEqual(decideForceCharge(retried, ON_AT + 20 * MIN, opts()), { kind: 'onVerified', atCeiling: [] }, 'a late ON still verifies');
