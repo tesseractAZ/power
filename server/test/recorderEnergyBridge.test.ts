@@ -295,7 +295,7 @@ function sunnyWithJump(
     p.pct = CORES.map(() => 40 + Math.floor(stored.wh / STEP_WH) + bms.steps);
   });
 }
-const RISE_LINE = /^energy bridge: slot (\d)'s state of charge read (\d+) → (\d+) % over (\d+) min, a rise of ([\d.]+) kWh where its solar can make at most ([\d.]+) kWh — the window is not counted: the inferred bound restarts from (\d+) % and the PV field check leaves the window out$/;
+const RISE_LINE = /^energy bridge: slot (\d)'s state of charge read (\d+) → (\d+) % over (\d+) min, a rise of ([\d.]+) kWh where its solar can make at most ([\d.]+) kWh — the window is not inferred: the inferred bound restarts from (\d+) % and the PV field check (restarts|keeps its below verdict)$/;
 
 function trustedJumpDay(): { p: InstanceType<typeof Plant>; stored: { wh: number }; bms: { steps: number } } {
   const p = sunnyPlant(Date.parse('2026-12-11T10:00:00-07:00'));
@@ -387,7 +387,7 @@ test('★★★ v1.213.3 — before the field is trusted, a jump is not booked a
   } finally { p.close(); }
 });
 
-test('★★★ v1.213.3 — a refused window leaves the field check standing: a field already found below stays withheld across the jump (the first build published it unchecked from the jump on), and both sums carry on without the window', () => {
+test('★★★ v1.213.3 — a field already found below stays withheld across a refused jump: the verdict in force stands (the first build published it unchecked from the jump on), and its sums go on past the window', () => {
   const p = sunnyPlant(Date.parse('2026-12-11T09:00:00-07:00'));
   try {
     p.panelSamples(p.clock);
@@ -399,7 +399,9 @@ test('★★★ v1.213.3 — a refused window leaves the field check standing: a
     assert.deepEqual(held.map((c) => c.verdict), ['below', 'below', 'below']);
     const n0 = p.logs.length;
     sunnyWithJump(p, 5, { outW: 500, pvW: 2500, fieldW: 1250 }, stored, bms, { perMin: 4, minutes: 3 });
-    assert.equal(p.logs.slice(n0).filter((l) => RISE_LINE.test(l)).length, CORES.length, 'the jump is refused at each slot');
+    const lines = p.logs.slice(n0).filter((l) => RISE_LINE.test(l));
+    assert.equal(lines.length, CORES.length, 'the jump is refused at each slot');
+    assert.deepEqual(lines.map((l) => RISE_LINE.exec(l)?.[8]), ['keeps its below verdict', 'keeps its below verdict', 'keeps its below verdict']);
     const kept = p.rec.batteryLifetimeDebug().bridge.pvChecks;
     assert.deepEqual(kept.map((c) => c.verdict), ['below', 'below', 'below'], 'the verdict in force stands');
     for (let i = 0; i < kept.length; i++) {
@@ -418,6 +420,49 @@ test('★★★ v1.213.3 — a refused window leaves the field check standing: a
       near(on[i].inferredWh - kept[i].inferredWh, 2500 * 30 / 60, STEP_WH + 30, 'the bound counts on from its kept rise');
       assert.equal(on[i].verdict, 'below');
     }
+  } finally { p.close(); }
+});
+
+/** Five minutes of an honest day with `steps` BMS steps added in its first minute (0: none). */
+function window5(p: InstanceType<typeof Plant>, stored: { wh: number }, bms: { steps: number }, steps: number): void {
+  sunnyWithJump(p, 5, { outW: 500, pvW: 2500, fieldW: 2500 }, stored, bms, { perMin: steps, minutes: steps > 0 ? 1 : 0 });
+}
+
+test('★★★ v1.213.3 — a check begun shortly before a jump does not carry the climb around it: the windows on either side of a BMS jump rise under the ceiling, and the check restarts at each refusal, so an honest trusted field is not revoked (carried across, it was: the review\'s 2026-12-11 replay)', () => {
+  const { p, stored, bms } = trustedJumpDay();
+  try {
+    // An add-on restart: trust is persisted, the check is not — it begins again 45 minutes before the jump.
+    p.restart();
+    p.panelSamples(p.clock);
+    sunnyWithJump(p, 45, { outW: 500, pvW: 2500, fieldW: 2500 }, stored, bms, { perMin: 0, minutes: 0 });
+    const n0 = p.logs.length;
+    // 12-11's shape at slot 3: a step over the solar in each of two windows, under the ceiling; the jump (refused); a step more
+    // under it; a second jump (refused); a step more in each of two windows. Five steps over the solar that the ceiling passes.
+    for (const steps of [1, 1, 8, 1, 4, 1, 1]) window5(p, stored, bms, steps);
+    const lines = p.logs.slice(n0).filter((l) => RISE_LINE.test(l));
+    assert.equal(lines.length, 2 * CORES.length, lines.join(' | '));
+    assert.ok(lines.every((l) => RISE_LINE.exec(l)?.[8] === 'restarts'), 'no below verdict was in force');
+    sunnyWithJump(p, 120, { outW: 500, pvW: 2500, fieldW: 2500 }, stored, bms, { perMin: 0, minutes: 0 });
+    assert.deepEqual(p.logs.filter((l) => l.includes('the field is no longer trusted')), [], 'no honest field revoked');
+    assert.deepEqual(p.rec.batteryLifetimeDebug().bridge.trustedSlots, CORES.map((_, i) => `${PANEL}_${i + 1}`));
+  } finally { p.close(); }
+});
+
+test('★★ v1.213.3 — a below candidate not yet acted on is dropped with the sums at a refused window: the check restarts, and only a verdict in force is kept', () => {
+  const p = sunnyPlant(Date.parse('2026-12-11T09:00:00-07:00'));
+  try {
+    p.panelSamples(p.clock);
+    const stored = { wh: 0 };
+    const bms = { steps: 0 };
+    // A field reading 60 % of the solar: below the bound, the shortfall under the genuine margin, so it waits its hour.
+    sunny(p, 135, { outW: 600, pvW: 1500, fieldW: 900 }, stored);
+    const before = p.rec.batteryLifetimeDebug().bridge.pvChecks;
+    assert.deepEqual(before.map((c) => [c.verdict, c.candidate]), CORES.map(() => ['pending', 'below']), JSON.stringify(before));
+    const n0 = p.logs.length;
+    sunnyWithJump(p, 5, { outW: 600, pvW: 1500, fieldW: 900 }, stored, bms, { perMin: 4, minutes: 3 });
+    const lines = p.logs.slice(n0).filter((l) => RISE_LINE.test(l));
+    assert.deepEqual(lines.map((l) => RISE_LINE.exec(l)?.[8]), CORES.map(() => 'restarts'));
+    assert.deepEqual(p.rec.batteryLifetimeDebug().bridge.pvChecks, [], 'the checks restart at the refused window');
   } finally { p.close(); }
 });
 

@@ -538,9 +538,9 @@ first appeared (`energy bridge: panel … slot … PV field read X kWh since …
 inferred lower bound Y kWh (one SoC step Z kWh, tolerance T kWh) — … since …`), so the
 first sunny day of an outage can be checked from the log; the debug block's `pvChecks`
 carry a candidate verdict not yet acted on. The check restarts at night, when the field or
-the slot meter does not cover a window, and when a dark span begins; a window whose rise is
-refused (below) is left out of both its sums and the check goes on. A below verdict holds
-until the check restarts, so there is no trust/revoke churn within a day. A field that reads a
+the slot meter does not cover a window, when a window's rise is refused (below), and when a
+dark span begins. A below verdict holds until the check restarts, and a refused window does not
+end it, so there is no trust/revoke churn within a day. A field that reads a
 fraction r of the solar passes the first verdict only when r ≥ 0.75 (as before), and at a
 large bound only when r ≥ 0.85. A field reading high is not caught: the bound is a lower
 one.
@@ -559,20 +559,28 @@ option is unset; the recorder's `pvStringsW`) at `BRIDGE_PV_RISE_HEADROOM` (1.25
 SoC step — the percent is an integer, so a window's rise can exceed the solar by under one
 step. On today's strings a 5-minute window of a 28.9 kWh Core may rise 0.87 kWh. A window that
 would raise the envelope by more is not inferred: it re-anchors at the window's end, as an
-uncovered window does, so nothing of the jump is booked from the percent. The field check, unlike
-after an uncovered window, goes on: the refused window is left out of both its sums (its base
-moves with the re-anchor, so the bound's rise so far is kept), and a verdict in force stands. A
-below verdict deleted there would publish a field already found short as `unchecked`, and near
-full a restarted check cannot reach its evidence before dusk. The rise judged
+uncovered window does, so nothing of the jump is booked from the percent, and the field check
+restarts with it, except a below verdict in force: that verdict reads no sums and is final for the
+day, so it stands (its base moves with the re-anchor and the window's field is not added, so the
+figures `pvChecks` shows go on from where they stood). Deleted, it would publish a field already
+found short as `unchecked`, and near full a restarted check cannot reach its evidence before dusk.
+Nothing else is carried across a refusal. The windows on either side of a jump rise under the
+ceiling (12-11, slot 3: a step each at 12:04 and 12:09, two at 12:19 between its refused windows,
+one at 12:34), and sums kept across it would hold that climb: replayed with the check begun at
+sunrise or restarted between 09:00 and 12:15 and the field read up to 20 % low, a kept check
+revoked an honest field in 32 of 66 runs, a restarted one in none. A candidate verdict on hold is
+dropped with the sums, so a field that goes bad shortly before a jump is found only when a check
+next reaches its evidence. The rise judged
 is the envelope's, so a percent climbing back to where the envelope already stands is not
 refused. Each refusal logs one line (`energy bridge: slot 2's state of charge read 91 → 99 %
 over 5 min, a rise of 2.29 kWh where its solar can make at most 0.87 kWh — the window is not
-counted: the inferred bound restarts from 99 % and the PV field check leaves the window out`;
+inferred: the inferred bound restarts from 99 % and the PV field check restarts`, or `keeps its
+below verdict`;
 with more than one panel the line names the panel, never a serial). The rollup's reason for the
 window (the debug block's `lastRollup`) says the state of charge rose by more than the slot's
 solar can make; its ledger row is `unbridgeable` with nothing booked. A trusted field books the
-window as before. Replayed on every daylight window from 2026-10-20 to 2026-12-12 (20,274;
-the replay reproduced the ledger's basis on each and the log's six trust and revocation lines
+window as before. Replayed through `inferPvStep` and a copy of the field check on every daylight
+window from 2026-10-20 to 2026-12-12 (20,274; the replay reproduced the ledger's basis on each and the log's six trust and revocation lines
 to the minute): exactly the six jump windows of 12-11 are refused and none of the three
 revocations happens; no other window rose more than 0.64 kWh (2.1 steps, 11-20, also near
 full), and the highest field reading in those 54 days was 4.5 kW. A climb under the ceiling still

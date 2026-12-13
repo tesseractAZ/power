@@ -477,7 +477,7 @@ test('★★★ 2026-12-11 replayed on the step: near full the percent jumps 91 
   assert.ok(before.pvWh != null && before.refusedRiseWh === undefined, 'an ordinary window passes');
   const jump = inferPvStep(before.state, { pctStart: 91, pctEnd: 99, acNetWh: 150, capWh: cap, covered: true, maxRiseWh: max });
   assert.equal(jump.pvWh, null, 'the 8 steps are not solar');
-  assert.deepEqual(jump.state, { anchorPct: 99, cumAcNetWh: 0, envWh: 0 }, 're-anchored at the window\'s end, as an uncovered window is');
+  assert.deepEqual(jump.state, { anchorPct: 99, cumAcNetWh: 0, envWh: 0 }, 're-anchored at the window\'s end, as an uncovered window is (a representation pin: keeping the envelope instead behaves the same)');
   const expectedRise = (before.state as { cumAcNetWh: number }).cumAcNetWh + 150 + ((99 - 80) / 100) * cap - (before.state as { envWh: number }).envWh;
   assert.ok(Math.abs((jump.refusedRiseWh as number) - expectedRise) < 1e-6 && (jump.refusedRiseWh as number) > max, `refused ${jump.refusedRiseWh}`);
   // Without the ceiling the same window books the jump as solar (the shipped v1.213.2 behaviour).

@@ -2,17 +2,20 @@
 /**
  * mutate-bridge-rise-ceiling.mjs — committed harness for v1.213.3: the energy bridge's ceiling on the inferred envelope's rise.
  *
- * On 2026-12-11 the packs' BMS lifted each percent to 99 % within minutes under a steady 1.7 kW field and no grid input; the
+ * On 2026-12-11 the packs' BMS lifted each percent to 99 % within minutes under steady ~1.3, ~1.7 and ~2.2 kW fields (slots
+ * 1, 2, 3) and no grid input; the
  * inferred bound rose with the percent and revoked all three honest PV fields. A window whose envelope would rise by more
  * than the slot's strings can make in it (slotMaxRiseWh: PV_STRINGS × BRIDGE_PV_RISE_HEADROOM over the window, plus one SoC
- * step) is now not inferred: inferPvStep re-anchors it and the field check restarts.
+ * step) is now not inferred: inferPvStep re-anchors it, and the field check restarts unless a below verdict is in force.
  *
  * (S) THE STEP (energyBridge.ts inferPvStep): the ceiling applied; strictly above it; the ENVELOPE's rise judged, not the
  *     figure; a refused window re-anchored at its end, booking nothing; no ceiling when none is given or it is not finite.
  * (M) THE CEILING (slotMaxRiseWh): the headroom, the one step, the window's length, no ceiling without strings or capacity.
  * (C) THE CALLER (the rollup): the ceiling handed to the step; the refusal logged; the window's reason.
- * (R) THE RECORDER (recorder.ts) and site.ts: the slot's own strings handed to the bridge, a slot override included, both
- *     strings counted.
+ * (K) THE FIELD CHECK across a refused window (checkField): a below verdict in force kept, its base moved with the re-anchor
+ *     and the window's field not added; any other check (a candidate on hold included) restarted; the log line saying which.
+ * (R) THE RECORDER (recorder.ts) and site.ts: the slot's own strings handed to the bridge, a slot override or a Core-name
+ *     entry included, both strings counted.
  *
  *   node scripts/mutate-bridge-rise-ceiling.mjs [--only <id prefix>]
  *
@@ -34,7 +37,8 @@ const T_REC = 'test/recorderEnergyBridge.test.ts';
 const CHECK = '  if (max != null && Number.isFinite(max) && rise > max) {';
 const REANCHOR = '    return { state: { anchorPct: pctEnd, cumAcNetWh: 0, envWh: 0 }, pvWh: null, refusedRiseWh: rise };';
 const CEILING = '  return (stringsW * BRIDGE_PV_RISE_HEADROOM * Math.max(0, windowMs)) / 3_600_000 + capWh / 100;';
-const KEEP = '      if (kept) kept.envBaseWh = step.state.envWh - kept.inferredWh;';
+const KEEP = '        kept.envBaseWh = step.state.envWh - kept.inferredWh;';
+const KEEP_IF = "      if (kept?.verdict === 'below') {";
 const WIRING = "    pvStringsW: (_panelSn, slot, sn, devices) => pvStringsNameplateW(pvStringsFor(pvStrings(), { name: devices[sn]?.deviceName, slot })),";
 
 const MUTANTS = [
@@ -58,7 +62,7 @@ const MUTANTS = [
     file: EB, tests: [T_EB],
     find: CHECK,
     to: '  if (max != null && Number.isFinite(max) && f > max) { /* MUTANT */',
-    why: 'The day\'s figure is judged where its rise was meant: a refusal recurs each time the figure since the last anchor passes one window\'s ceiling (about every third step in sun), so the bound stays short of its evidence and a field is not checked while the sun lasts.',
+    why: 'The day\'s figure is judged where its rise was meant: a refusal recurs each time the figure since the last anchor passes one window\'s ceiling (about every third step in sun): each refused window\'s solar goes unbooked while the field is untrusted, and the check restarts each time short of its evidence, so a field is not checked while the sun lasts.',
   },
   {
     id: 'BR-S-iv. ★★ a ceiling of −∞ refuses every window',
@@ -68,11 +72,11 @@ const MUTANTS = [
     why: 'A ceiling that is not a finite number is no ceiling: −∞ would refuse every window, including one that rises by nothing.',
   },
   {
-    id: 'BR-S-v. ★★★ a refused window keeps the jump in the envelope (no re-anchor)',
+    id: 'BR-S-v. ★ a refused window keeps its envelope instead of re-anchoring (a representation pin)',
     file: EB, tests: [T_EB],
     find: REANCHOR,
     to: '    return { state: { anchorPct: st.anchorPct, cumAcNetWh: cum, envWh: env }, pvWh: null, refusedRiseWh: rise }; /* MUTANT */',
-    why: 'The jump stays in the envelope: the next window is measured from a figure the strings never made, as an uncovered window must not be.',
+    why: 'Equivalent in effect (at a refusal the envelope equals the figure, so every later rise and the check\'s relative sums are the same): it pins the documented re-anchor state the step returns, which the test asserts literally.',
   },
   {
     id: 'BR-S-vi. ★★★ a refused window is still booked as solar',
@@ -83,25 +87,39 @@ const MUTANTS = [
   },
   /* ── K: the field check across a refused window ── */
   {
-    id: 'BR-K-i. ★★★ a refused window deletes the field check (the first v1.213.3 build)',
+    id: 'BR-K-i. ★★★ a refused window ends a below verdict in force (the first v1.213.3 build)',
     file: EB, tests: [T_REC],
-    find: '    if (step.refusedRiseWh != null && step.state && fieldWh != null) {',
-    to: '    if (step.refusedRiseWh != null && step.state && fieldWh != null && capWh === -1) { /* MUTANT */',
+    find: KEEP_IF,
+    to: "      if (kept?.verdict === 'below' && capWh === -1) { /* MUTANT */",
     why: 'A field already found below is published again as unchecked from the jump on: near full the restarted check cannot reach its evidence before dusk.',
   },
   {
-    id: 'BR-K-ii. ★★★ the check is kept but its base is not moved with the re-anchor',
+    id: 'BR-K-iv. ★★★ every check is kept across a refused window (the round-two build)',
     file: EB, tests: [T_REC],
-    find: KEEP,
-    to: '      if (kept) void kept; /* MUTANT */',
-    why: 'The bound restarts at 0 while the base stays at the old envelope: the check\'s inferred rise goes negative and a field can no longer be found below for the rest of the day.',
+    find: KEEP_IF,
+    to: '      if (kept) { /* MUTANT */',
+    why: 'The climb on either side of a BMS jump passes the ceiling and stays in the sums: a check begun shortly before the jump finds an honest field below and revokes it (2026-12-11 replayed: 32 of 66 runs), and a stale candidate keeps its clock.',
   },
   {
-    id: 'BR-K-iii. ★★ the refused window\'s field is counted',
+    id: 'BR-K-v. ★★ the refusal line always says the check restarts',
+    file: EB, tests: [T_REC],
+    find: "${checks.get(inferKey)?.verdict === 'below' ? 'keeps its below verdict' : 'restarts'}",
+    to: 'restarts /* MUTANT */',
+    why: 'The log says a below verdict was dropped when it stands: the power sensors keep withholding a field the line says is being checked again.',
+  },
+  {
+    id: 'BR-K-ii. ★ a kept below verdict\'s base is not moved with the re-anchor',
     file: EB, tests: [T_REC],
     find: KEEP,
-    to: '      if (kept) { kept.envBaseWh = step.state.envWh - kept.inferredWh; kept.fieldWh += fieldWh; } /* MUTANT */',
-    why: 'The window is left out of the bound but not of the field: each refusal adds a window of solar to one side of the comparison only.',
+    to: '        void kept; /* MUTANT */',
+    why: 'Display only (a below verdict reads no sums): the debug block shows the verdict\'s bound falling back by everything it had counted before the jump, negative for a check begun mid-day, while its field keeps its sum.',
+  },
+  {
+    id: 'BR-K-iii. ★ the refused window\'s field is added to a kept below verdict',
+    file: EB, tests: [T_REC],
+    find: KEEP,
+    to: '        kept.envBaseWh = step.state.envWh - kept.inferredWh; kept.fieldWh += fieldWh ?? 0; /* MUTANT */',
+    why: 'Display only: the field and the bound shown for the verdict no longer cover the same windows.',
   },
   /* ── M: the ceiling ── */
   {
@@ -109,7 +127,7 @@ const MUTANTS = [
     file: EB, tests: [T_EB, T_REC],
     find: CEILING,
     to: '  return (stringsW * Math.max(0, windowMs)) / 3_600_000 + capWh / 100; /* MUTANT */',
-    why: 'A cold array or a cloud edge over its nameplate for a window is refused as a jump, and the field check restarts on a sunny window.',
+    why: 'A cold array or a cloud edge over its nameplate for a window is refused as a jump: its solar is not booked while the field is untrusted, and the field check restarts on a sunny window.',
   },
   {
     id: 'BR-M-ii. ★★★ the one step of quantization is not allowed',
@@ -144,7 +162,7 @@ const MUTANTS = [
     file: EB, tests: [T_EB],
     find: '  if (capWh == null || !Number.isFinite(capWh) || !(capWh > 0)) return null;',
     to: '  if (capWh == null) return null; /* MUTANT */',
-    why: 'No capacity is no step: the ceiling would be NaN or negative.',
+    why: 'No capacity is no step: the ceiling becomes the strings\' solar alone (NaN for a NaN capacity). It pins the pure function\'s contract; in the rollup inferPvStep re-anchors first for any capacity that is not positive.',
   },
   /* ── C: the caller ── */
   {
@@ -166,7 +184,7 @@ const MUTANTS = [
     file: EB, tests: [T_REC],
     find: "              : step.refusedRiseWh != null ? 'the state of charge rose by more than the slot\\'s solar can make (re-anchored)'",
     to: "              : false ? '' /* MUTANT */",
-    why: 'The ledger row says the meter did not cover the window when it did: the Today card and the debug block blame the panel.',
+    why: 'The debug block\'s last rollup (lastRollup.slots[].reason) gives the generic re-anchor, read as a meter or reading gap, for a window the meter covered. The ledger row and the Today card are unchanged.',
   },
   /* ── R: the recorder and the strings ── */
   {
