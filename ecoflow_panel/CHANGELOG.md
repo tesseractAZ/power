@@ -10,7 +10,7 @@
 
 ### Verification
 
-N server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed. `forceChargeOnEarly.test.ts` (14 tests) holds the timing against the constants and the clock: the early repeat goes at +6 and never after +9, never inside the window's last 20 minutes, only to slots in the pool reading off under the ceiling, once per ON, and never after a 15-minute repeat that reached the panel. The 15-minute repeat waits out the early one's write cooldown, a restart keeps the record, the morning summary counts both repeats, and the ledger holds slot numbers only. `mutate-force-charge-on-early.mjs` (39 mutants) breaks each rule in turn and requires a test to fail. `mutate-on-fate.mjs`, `mutate-cost-night-close.mjs` and `mutate-evening-either-channel.mjs` gain mutants for the new columns, the count and the early repeat's write source.
+7,501 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed. `forceChargeOnEarly.test.ts` (14 tests) holds the timing against the constants and the clock: the early repeat goes at +6 and never after +9, never inside the window's last 20 minutes, only to slots in the pool reading off under the ceiling, once per ON, and never after a 15-minute repeat that reached the panel. The 15-minute repeat waits out the early one's write cooldown, a restart keeps the record, the morning summary counts both repeats, and the ledger holds slot numbers only. `mutate-force-charge-on-early.mjs` (39 mutants) breaks each rule in turn and requires a test to fail. `mutate-on-fate.mjs`, `mutate-cost-night-close.mjs` and `mutate-evening-either-channel.mjs` gain mutants for the new columns, the count and the early repeat's write source.
 
 ## 1.213.4
 
