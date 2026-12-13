@@ -366,8 +366,9 @@ const MUTANTS = [
   {
     id: 'B-xxx. ★★★ the panel PV field is trusted on its first daylight reading',
     file: EB,
-    find: '    const v = pvFieldVerdict(c.fieldWh, c.inferredWh, c.stepWh);',
-    to: "    const v = c.fieldWh > 0 ? 'consistent' as const : pvFieldVerdict(c.fieldWh, c.inferredWh, c.stepWh); /* MUTANT */",
+    // v1.213.3 — repointed: the verdict now takes the below margin after a refused window (belowMarginWh).
+    find: '    const v = pvFieldVerdict(c.fieldWh, c.inferredWh, c.stepWh, belowMarginWh(c));',
+    to: "    const v = c.fieldWh > 0 ? 'consistent' as const : pvFieldVerdict(c.fieldWh, c.inferredWh, c.stepWh, belowMarginWh(c)); /* MUTANT */",
     why: 'The review defect: a field reading only part of the solar is trusted for good; pass-through PV books as battery out.',
   },
   {
@@ -387,8 +388,9 @@ const MUTANTS = [
   {
     id: 'B-xxxiii. ★★★ the field verdict\'s tolerance is one SoC step',
     file: EB,
-    find: "  return fieldWh >= inferredWh - pvFieldTolerance(inferredWh, stepWh) ? 'consistent' : 'below';",
-    to: "  return fieldWh >= inferredWh - stepWh ? 'consistent' : 'below'; /* MUTANT */",
+    // v1.213.3 — repointed: the tolerance is computed once (the below margin reads it too).
+    find: '  const tol = pvFieldTolerance(inferredWh, stepWh);',
+    to: '  const tol = stepWh; /* MUTANT */',
     why: 'The 2026-10-18 rule: the bound carries a step of quantization at each end, so an honest field one step short (2.67 vs 2.99 kWh) is revoked and the Now view blanks until dusk.',
   },
   {
