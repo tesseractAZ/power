@@ -39,11 +39,11 @@ The pool is the backup pool the panel reports. The reserve is the panel's own ba
 
 | entity_id (fresh install) | unique_id | Meaning | Unit |
 |---|---|---|---|
-| `sensor.power_backup_pool` | `ecoflow_backup_pool` | Backup pool charge | % |
+| `sensor.power_backup_pool` | `ecoflow_backup_pool` | Backup pool charge; the battery's state of charge sensor in the Energy dashboard (Home Assistant 2026.6 and later), and the one battery-class sensor | % |
 | `sensor.power_backup_remaining` | `ecoflow_backup_remaining_kwh` | Energy left in the backup pool | kWh |
 | `sensor.power_backup_capacity` | `ecoflow_backup_full_capacity_kwh` | Full capacity the panel reports for the pool (the packs' nameplate sum) | kWh |
 | `binary_sensor.power_core_out_of_backup_pool` | `ecoflow_pool_core_out` | On while the panel's pool capacity is one Core or more short of the sum of its source slots (the "Core out of the backup pool" alarm stands). Off only on a capacity reading at most 15 minutes old; unknown before the first usable reading, while the panel's reading is stale, after a restart with no reading, while the capacity reads short with no whole reading in the 15 minutes before it, and, after a start at which the alarm's saved state could not be restored, while a slot of the panel is outside what its capacity is counted against. Unknown is not off | on / off |
-| `sensor.power_backup_reserve_floor` | `ecoflow_backup_reserve_percent` | The panel's backup-reserve setting, read live; while a night-charge write holds the reserve up it shows the raised value (diagnostic) | % |
+| `sensor.power_backup_reserve_floor` | `ecoflow_backup_reserve_percent` | The panel's backup-reserve setting, read live; while a night-charge write holds the reserve up it shows the raised value. A setting, not a charge level and not a state of charge, so it carries no battery device class (diagnostic) | % |
 | `sensor.power_solar_backup_reserve` | `ecoflow_solar_backup_reserve_percent` | The panel's solar backup reserve setting (diagnostic) | % |
 | `sensor.power_backup_reserve_enabled` | `ecoflow_backup_reserve_enabled` | Whether the panel's backup reserve is on; unknown while the panel's settings are unavailable (diagnostic) | on / off |
 | `sensor.power_smart_backup_mode_code` | `ecoflow_smart_backup_mode_code` | The panel's smart-backup mode, as its raw code (diagnostic) | code |
@@ -245,15 +245,33 @@ while that key was honoured keeps the shorter ids; look the switches up by uniqu
 ## Energy Dashboard wiring
 
 Add these under **Settings → Dashboards → Energy**. The energy entities drive the kWh views.
-The power entities are the "power" (`stat_rate`) of each source, which the dashboard's **Now**
-view needs: without one on every source, its consumption line is wrong by the battery's flow.
+The power entities feed the **Now** tab: the Power profile graph and the Power usage badge. Without a
+home meter, Home Assistant computes consumption there from the sources' power sensors, so a
+source without one makes it wrong by that source's flow. With a home meter that has a power
+sensor, consumption is that sensor.
 
-| Energy source | Energy entity (unique_id) | Power entity (unique_id) |
-|---|---|---|
-| Solar production | `ecoflow_pv_lifetime_kwh` | `ecoflow_fleet_pv_watts` |
-| Grid consumption | `ecoflow_grid_to_home_lifetime_kwh` | `ecoflow_grid_home_watts` |
-| Battery | in `ecoflow_battery_charge_lifetime_kwh`, out `ecoflow_battery_discharge_lifetime_kwh` | `ecoflow_fleet_battery_net_watts` (positive is discharging) |
-| Individual devices | `ecoflow_circuit_<ch>_lifetime_kwh` per circuit | `ecoflow_circuit_<ch>_watts` |
+| Section in Home Assistant | Energy entity (unique_id) | Power entity (unique_id) | Also set |
+|---|---|---|---|
+| Electricity grid → Add grid connection: Energy imported from grid | `ecoflow_grid_to_home_lifetime_kwh` | `ecoflow_grid_home_watts`, Type of power measurement Standard (positive is import) | Use an entity with current price: `ecoflow_grid_price_now`. Power publishes no export counter |
+| Solar panels | `ecoflow_pv_lifetime_kwh` | `ecoflow_fleet_pv_watts` | |
+| Home consumption (optional, Home Assistant 2026.11 and later) | `ecoflow_load_lifetime_kwh` | `ecoflow_panel_load_watts` | Only when every load in the home is on the panel's circuits: Home Assistant takes this meter as the whole home's consumption, in the Now tab and the kWh views |
+| Home battery storage: Only total in and out | Energy charged into the battery: `ecoflow_battery_charge_lifetime_kwh`; Energy discharged from the battery: `ecoflow_battery_discharge_lifetime_kwh` | `ecoflow_fleet_battery_net_watts`, Standard (positive is discharging) | Battery state of charge sensor: `ecoflow_backup_pool` (Home Assistant 2026.6 and later) |
+| Individual electrical devices | `ecoflow_circuit_<ch>_lifetime_kwh` per circuit | `ecoflow_circuit_<ch>_watts`, the same `<ch>` | |
+
+Choose **Only total in and out** for the battery. Power publishes only the grid share of the
+charge (Grid to Battery Charge) and no solar-to-battery or battery-to-home counter, so
+**Separately for grid, solar, and home** would leave the solar charge out, and that mode does
+not accept Battery Net. In this mode Home
+Assistant estimates where the battery's energy came from per hour in the day view, and per day
+or month in longer views, so overnight grid charging can show as solar charging in the week,
+month and year views.
+
+**Suggested meters.** Home Assistant 2026.12 and later lists energy counters not yet on the
+dashboard at the top of the energy settings' Electricity tab, for example Home Consumption,
+Grid to Battery Charge, PV Clipped Today, PV Curtailed Today or a circuit counter left out.
+Grid to Battery Charge counts only the grid energy into the Cores' AC inputs, so do not add it
+as a grid connection. PV Clipped Today and PV Curtailed Today are daily estimates, not meters.
+Dismiss a suggestion that does not belong; a dismissal applies only to the user who makes it.
 
 **Gap-free daily history.** Once a day, in the morning (site time), Power fetches the
 panel's own daily energy record from EcoFlow and imports it into Home Assistant's long-term
@@ -263,7 +281,13 @@ statistics as five external series: "Home load", "Solar production", "Grid impor
 `ecoflow_panel:vendor_grid_energy`, `ecoflow_panel:vendor_battery_in_energy` and
 `ecoflow_panel:vendor_battery_out_energy`. These have none of the gaps that restarts leave in
 the live counters, at one value per day. They never change the statistics of the sensors above.
-This import does not need MQTT discovery.
+This import does not need MQTT discovery. Home Assistant 2026.4 and later refuses a price on a
+grid connection whose import meter is one of these series, and makes no cost sensor for it. Only
+an entity tracking total costs is accepted, and Power publishes none, so a grid connection on
+`ecoflow_panel:vendor_grid_energy` tracks no cost. Each day is imported as one hourly value at
+local noon, so in the day view a past day's whole energy shows as one bar at 12:00 and today's
+appears only after the next morning's import. The Now tab gets nothing from them, and Home
+Assistant does not suggest them as meters.
 
 ## Automation hooks
 

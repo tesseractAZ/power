@@ -242,6 +242,7 @@ test('★★★ the hook routes answer loopback peers only — never the LAN :87
       { remoteAddress: '192.168.1.20' },
       { remoteAddress: '::ffff:192.168.1.20' },
       { remoteAddress: '::ffff:172.30.32.2', headers: { 'x-ingress-path': '/api/hassio_ingress/abc' } },
+      { remoteAddress: '::ffff:172.30.32.2', headers: { 'x-forwarded-prefix': '/api/hassio_ingress/abc' } },
       { remoteAddress: '::ffff:192.168.1.20', headers: { 'x-forwarded-for': '127.0.0.1', 'x-real-ip': '::1' } },
       { remoteAddress: '::ffff:192.168.1.20', headers: { origin: 'http://127.0.0.1:8787' } },
       { remoteAddress: 'fe80::1' },

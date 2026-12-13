@@ -44,7 +44,7 @@ runs the container.
 | `map` | `data:rw`, `share:rw` | `/data` read-write (persistence). `/share` read-write (v1.107.0) so the SQLite snapshot (`POST /api/db-export`, §12g) is published where other add-ons can read it; the add-on writes only that snapshot and the backup hook's journal (`ecoflow-panel/backup-window.jsonl`) there. |
 | `backup` | `hot` | Home Assistant backs the add-on up while it runs (v1.187.20): a cold backup would stop the alarm engine for the whole copy. |
 | `backup_pre` / `backup_post` | `/usr/bin/ecoflow-panel-backup-hook pre` / `post` | Run by the Supervisor inside the container around the copy of `/data`: `pre` empties the SQLite WAL and holds checkpoints still, `post` restores them (`backupWindow.ts`, over the loopback-only routes below; a 10-minute dead-man restores them if `post` never comes). The hook always exits 0, since a non-zero exit drops the add-on from the backup. |
-| `homeassistant_api` | `true` | Grants `SUPERVISOR_TOKEN` access to Core `/core/api/*` — needed for `media_player.play_media` broadcasts and entity-state reads. Without it, broadcasts fail with "SUPERVISOR_TOKEN missing or HA unreachable". |
+| `homeassistant_api` | `true` | Grants `SUPERVISOR_TOKEN` access to Core's REST proxy (`/core/api/*`) and websocket proxy (`ws://supervisor/core/websocket`, used by the statistics import). Through the proxy the add-on calls Core as the Supervisor's user, an administrator. Needed for `media_player.play_media` broadcasts and entity-state reads; without it, broadcasts fail with "SUPERVISOR_TOKEN missing or HA unreachable". |
 | `hassio_api` | `true` | Grants Supervisor API access (read-only survey of installed add-ons for Piper/speaker visibility). |
 | `hassio_role` | `homeassistant` | **Least-privilege (v1.7.0, CWE-250).** Downgraded from `manager`. `homeassistant` keeps Core API + the read it needs but drops add-on start/stop/reconfigure that `manager` would grant a compromised process. Bump back to `manager` only if a feature needs true add-on management. |
 
@@ -166,10 +166,17 @@ through Ingress or same-origin, like every other dashboard write.
 
 It is also applied on the admin GETs `/api/writes/log`, `/api/admin/addons` and `/api/broadcast/discover`. A request is accepted if **any** of three conditions hold:
 
-1. **HA Ingress** — `req.headers['x-ingress-path']` is present **AND** `isSupervisorSource(req.ip)`
-   is true. The header alone is forgeable from the directly-published `:8787` LAN port, so the
-   TCP peer is additionally pinned to the Supervisor network `172.30.32.0/23`
-   (regex `^172\.30\.3[23]\.\d{1,3}$`, IPv4-mapped-IPv6 normalized). `req.ip` is the raw,
+1. **HA Ingress** — an ingress header is present (`hasIngressHeader`: `X-Forwarded-Prefix`, set
+   by Home Assistant Core since 2026.12, or `X-Ingress-Path`, which Core's code marks
+   deprecated) **AND** `isSupervisorSource(req.ip)` is true. Core 2026.12 sets both headers on
+   every ingress request (`X-Ingress-Path` deprecated), Core before 2026.12 only `X-Ingress-Path`,
+   and the Supervisor passes them on after checking the ingress session; only the header's
+   presence is read, never its value. Either header alone is forgeable from the directly-published
+   `:8787` LAN port, by another add-on, and by any reverse proxy that adds `X-Forwarded-Prefix`
+   itself, so the TCP peer is additionally pinned to the Supervisor's own address `172.30.32.2`
+   (`SUPERVISOR_IPV4`, IPv4-mapped-IPv6 normalized), not the rest of the Supervisor network
+   `172.30.32.0/23`, which holds every add-on and the gateway that host-network processes
+   connect from (before v1.213.4 the whole network was accepted). `req.ip` is the raw,
    unspoofable socket peer because Fastify runs with **trustProxy OFF** — so a client-supplied
    `X-Forwarded-For` cannot fake it. **Both** conditions must hold, closing the LAN-forge bypass.
 2. **Same-origin** — `req.headers.origin` is in the same-origin allow-list built by
@@ -461,8 +468,9 @@ of `2323/tcp` in the add-on's **Network** tab and leave `SSH_PORT` at 2323.
 
 **Ingress:** with `ingress: true` / `ingress_port: 8787`, the Supervisor reverse-proxies the
 same server into the HA sidebar ("Power"), authenticated by HA's session (visible in the HA
-mobile app). Ingress traffic carries `X-Ingress-Path` and originates from `172.30.32.0/23`, so
-it satisfies `requireWriteAuth` condition #1 automatically. Direct LAN access on `:8787` still
+mobile app). Ingress traffic carries an ingress header (`X-Forwarded-Prefix` from Core 2026.12,
+and the deprecated `X-Ingress-Path`) and originates from the Supervisor at `172.30.32.2`, so it satisfies
+`requireWriteAuth` condition #1 automatically. Direct LAN access on `:8787` still
 works in parallel.
 
 ---
@@ -907,7 +915,7 @@ One hourly row per ledger day at 12:00 site time, floored to the UTC hour (19:00
 reference plant, whose zone has no DST); `sum` cumulative in day order; null days skipped. Full idempotent
 re-import after each morning job + `POST /api/energy-history/export-ha`.
 Never writes `sensor.*` statistics — dashboard healing is by selecting the
-ledger series. Failures log and retry the next morning; a missing
+ledger series (a grid connection on the ledger series tracks no cost). Failures log and retry the next morning; a missing
 SUPERVISOR_TOKEN fails all series without throwing.
 
 **B2 (same release):** `computeTotals` exposes `fleet.batteryChargeWh` /

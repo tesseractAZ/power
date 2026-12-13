@@ -487,7 +487,7 @@ app.addContentTypeParser(
  *
  * NORMAL OPERATION IS UNCHANGED:
  *   - The React dashboard at port 8787 is same-origin → passes.
- *   - HA Ingress requests carry `X-Ingress-Path` → passes.
+ *   - HA Ingress requests carry X-Forwarded-Prefix and/or X-Ingress-Path AND come from the Supervisor itself → pass (auth.ts gate 1).
  *   - Lovelace cards do read-only GETs to /api/snapshot etc. → not gated.
  *   - `/api/alerts/outcome` is intentionally left open (user-feedback).
  */
@@ -6959,7 +6959,7 @@ async function runVendorEnergyJob(): Promise<void> {
     // statistics (idempotent full re-import; failures retry tomorrow).
     try {
       const exp = await exportVendorStatistics(Object.values(all.days), (m) => app.log.warn(m));
-      if (exp.exported.length) app.log.info(`ha-stats: exported ${exp.exported.length} vendor series to Home Assistant statistics (${Object.keys(all.days).length} days each; pick the "EcoFlow ledger" series in the Energy dashboard for gap-free history).`);
+      if (exp.exported.length) app.log.info(`ha-stats: exported ${exp.exported.length} vendor series to Home Assistant statistics (${Object.keys(all.days).length} days each; pick the "EcoFlow ledger" series in the Energy dashboard for gap-free history; Home Assistant takes no price entity or fixed price on them, so they track no cost unless a cost statistic is set beside them).`);
     } catch (e: any) {
       app.log.warn(`ha-stats: export failed (${e?.message ?? e}) — retries tomorrow`);
     }

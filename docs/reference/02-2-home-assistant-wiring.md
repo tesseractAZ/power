@@ -148,7 +148,10 @@ Maintenance button (v1.197.0) and two dynamic sensors per SHP2 circuit (energy a
 (never substituted with 0). `backup_reserve_enabled` uses
 `{{ "unknown" if … is none else … }}` so a cloud-offline SHP2 never reads a fabricated
 "reserve OFF". `off_grid` deliberately carries **no** `device_class connectivity` (that
-class means ON=connected, which would invert the meaning).
+class means ON=connected, which would invert the meaning). Likewise `backup_reserve_percent`
+(Backup Reserve Floor) carries **no** `device_class battery`, which Home Assistant reads as
+the charge left: the floor is a setting, not a charge level, and `backup_pool` (Backup Pool)
+is the one battery-class sensor.
 
 #### Energy Dashboard (`total_increasing` counters)
 
@@ -156,7 +159,8 @@ Monotonic lifetime kWh counters HA accumulates into long-term statistics:
 `pv_lifetime_kwh`, `load_lifetime_kwh`, `grid_import_lifetime_kwh` (DPU `ac_in` — grid
 that *charged the batteries*; a **diagnostic** sub-metric, near-zero on a solar home),
 `grid_to_home_lifetime_kwh` (SHP2-main `gridWatt` — the **true** whole-home grid import,
-the sensor to wire into HA Energy → Grid consumption), `battery_charge_lifetime_kwh`,
+the sensor for Energy → Electricity grid → a grid connection's "Energy imported from grid"
+(one object per connection since Home Assistant 2026.3)), `battery_charge_lifetime_kwh`,
 `battery_discharge_lifetime_kwh`. The two lifetime CO2 counters (`carbon_lifetime_kg`,
 `carbon_lifetime_miles`) are also `total_increasing`. The tariff readouts are `measurement`
 (waived USD readouts; see Table invariants), and the per-circuit lifetime counters are
@@ -287,7 +291,10 @@ statistic. Rules enforced over the whole table:
 `USD/kWh` is deliberately **not** treated as a currency: that is a *price*, not an
 amount of money, and `monetary` does not apply to it. `ecoflow_grid_price_now`
 ships exactly that shape, and HA mints its own `monetary`/`total` cost entity
-from it.
+from it when the connection's import meter is an entity. On an external statistic (the
+EcoFlow ledger series), Home Assistant 2026.4 and later refuses an entity or static price
+and creates no cost entity. While the rate reads unknown (rates unconfirmed) the cost entity
+books nothing, and the whole gap is priced at the next known rate.
 
 The money units follow `TARIFF_CURRENCY` (v1.191.0; USD while unset, else EUR, GBP, CAD or
 AUD, the codes `money.ts` `CURRENCIES` accepts). The tables are written in USD, and

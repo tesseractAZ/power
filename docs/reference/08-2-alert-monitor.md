@@ -207,7 +207,7 @@ vi–viii).
 
 ### 7. Repair issues — `repairIssues.ts`
 
-**WHAT.** A curated ACTIONABLE subset of alerts — only conditions the operator can physically fix — surfaced as REST + an MQTT-discoverable `binary_sensor` per repair. `computeRepairIssues(ctx)` builds them with a persistent first-seen map (`REPAIR_FIRST_SEEN_PATH`) so "active for N hours" survives restarts.
+**WHAT.** A curated ACTIONABLE subset of alerts — only conditions the operator can physically fix — served at `/api/repair-issues` only; no MQTT entity or UI renders them. `computeRepairIssues(ctx)` builds them with a persistent first-seen map (`REPAIR_FIRST_SEEN_PATH`) so "active for N hours" survives restarts.
 
 Issues emitted:
 
