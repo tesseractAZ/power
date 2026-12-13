@@ -261,8 +261,10 @@ is the guard against a write. One 20 s timer covers each session.
 - **wrong-entity.** Each judged key has a role (`SLOTS`): the entities of Power's it accepts, or
   none, with the sentence a finding adds. Where Home Assistant's own validate checks the device
   class and the entity's class is not one it accepts, the key is not judged: Home Assistant
-  reports it. A battery measured per direction accepts nothing of Power's (Power counts the grid
-  share of the charge but no solar charge). A device entry accepts a circuit energy counter, and
+  reports it, and the OFF reason names it (`classSkippedClause`, at most five) instead of counting
+  it among the placements found in place. A battery measured per direction accepts nothing of
+  Power's (Power counts the grid share of the charge but no solar charge). A device entry accepts
+  a circuit energy counter, and
   Home Consumption or its ledger series only as the upstream device of another entry (whose
   `included_in_stat` names it). A device's power sensor is judged only beside one of Power's
   counters: the same circuit's `ecoflow_circuit_<ch>_watts`, or Panel Load on the upstream
@@ -647,10 +649,11 @@ are cached (~30 min) on the worker.
   last-known roster, with the bench-spare list only as a floor (a DPU it does not name is never
   a spare): `BENCH_SPARE_SNS` when set, else the `SPARE_DPU_SNS` literal. A literal goes stale
   when a plant is rewired, so it is never consulted alone.
-- **Energy settings check:** OFF only on a fresh check that judged every placement of Power's
-  entities; a failed read, an id the registry did not report, an unknown setting or statistic, an
-  older Home Assistant and a run outside the add-on read unknown, and a removal from the registry
-  of an entity an open problem names is not taken as its fix.
+- **Energy settings check:** OFF only on a fresh check that left no placement of Power's entities
+  unjudged, and a placement left to Home Assistant's own device-class check is named in the
+  reason, not counted as checked; a failed read, an id the registry did not report, an unknown
+  setting or statistic, an older Home Assistant and a run outside the add-on read unknown, and a
+  removal from the registry of an entity an open problem names is not taken as its fix.
 - **Honest nulls everywhere:** null numeric fields emit `null` → HA `unknown`, never a
   fabricated 0/OFF; `gridSta` null stays null; `backup_reserve_enabled` reads `unknown`
   when the strategy object is absent.

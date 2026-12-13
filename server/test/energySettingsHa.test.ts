@@ -165,6 +165,30 @@ test('★★★ a finding raises the card once, saves the ledger, and the sensor
   rmSync(h.dir, { recursive: true, force: true });
 });
 
+test('★★★ a run whose only change is a verified fix saves the ledger: after a restart the fix stands', BOUNDED, async () => {
+  // two problems on one card; the floor is then fixed and the mispaired circuit is not, so the card stays and the
+  // fix is the run's only change
+  const reg = { ...floorReg, 'sensor.pool': P('ecoflow_backup_pool'), 'sensor.c1e': P('ecoflow_circuit_1_lifetime_kwh'), 'sensor.c2p': P('ecoflow_circuit_2_watts') };
+  const prefs = (soc: string) => ({ energy_sources: [{ ...floorPrefs.energy_sources[0]!, stat_soc: soc }], device_consumption: [{ stat_consumption: 'sensor.c1e', stat_rate: 'sensor.c2p' }] });
+  const script: ConstructorParameters<typeof FakeWs>[0] = { prefs: prefs('sensor.floor'), registry: reg };
+  const h = harness({ script });
+  assert.equal((await h.check.runNow()).open_problems, 2);
+  assert.deepEqual(h.calls.map((c) => c.service), ['create']);
+  const floorFp = 'w|battery.stat_soc|ecoflow_backup_reserve_percent';
+  assert.equal(JSON.parse(readFileSync(h.dataPath, 'utf8')).fps[floorFp].fixedAtMs, null);
+  script.prefs = prefs('sensor.pool');
+  h.tick(60_000);
+  const rep = await h.check.runNow();
+  assert.deepEqual([rep.energy_settings_problem, rep.open_problems, rep.open_cards], ['ON', 1, 1]);
+  assert.deepEqual(h.calls.map((c) => c.service), ['create'], 'nothing created or dismissed: the fix is the only change');
+  assert.equal(JSON.parse(readFileSync(h.dataPath, 'utf8')).fps[floorFp].fixedAtMs, 1_060_000, 'the fix is on disk');
+  // a restart reads the fix back: one problem open, not two
+  const again = createEnergySettingsCheck({ log: () => {}, dataPath: h.dataPath, now: () => 2_000_000, schedule: () => ({ cancel() {} }), supervised: () => true,
+    callService: async () => ({ ok: true }), openSession: () => openHaWs({ token: 't', factory: fakeWs(script).factory }) });
+  assert.equal(again.report().open_problems, 1);
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
 test('★★ the live settings: OFF, nothing created, nothing saved', BOUNDED, async () => {
   const h = harness({ script: live() });
   const rep = await h.check.runNow();

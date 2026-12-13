@@ -115,6 +115,8 @@ test('★★★ a partial fix keeps the card; it is dismissed on the run its las
   const partial = await apply(L, PARTIAL, 2, r);
   assert.deepEqual([partial.plan.fixFps, partial.dismissed], [['w|battery.stat_soc|ecoflow_backup_reserve_percent'], []]);
   assert.equal(partial.created, null);
+  assert.equal(partial.changed, true, 'a verified fix alone is a change: the runner saves the ledger on it');
+  assert.equal(L.fps['w|battery.stat_soc|ecoflow_backup_reserve_percent']!.fixedAtMs, 2);
   const clean = await apply(L, CLEAN, 3, r);
   assert.deepEqual(clean.dismissed, [card], 'dismissed in the same run as the last fix');
   assert.deepEqual(r.calls.at(-1), { service: 'dismiss', data: { notification_id: card } });

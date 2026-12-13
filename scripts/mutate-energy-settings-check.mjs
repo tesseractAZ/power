@@ -111,10 +111,11 @@ const MUTANTS = [
 
   /* ── ES3 wrong-entity ──────────────────────────────────────────────────────────────────────────── */
   { id: 'ES3a Home Assistant\'s class check is repeated', file: CHECK, tests: [T_CHECK],
-    find: "    if (r.entity && slot.ha && !slot.ha.includes(r.cls ?? '')) return { kind: 'outside' };", to: '    /* MUTANT */',
+    find: "    if (r.entity && slot.ha && !slot.ha.includes(r.cls ?? '')) {\n      classSkipped.push({ ref: r.ref, path, where: `${where}, ${slot.label} (${name(r)})` });\n      return { kind: 'outside' };\n    }\n",
+    to: '    /* MUTANT */\n',
     why: 'A wrong class Home Assistant already reports would be reported twice.' },
   { id: 'ES3b the class skip covers a ledger series', file: CHECK, tests: [T_CHECK],
-    find: "    if (r.entity && slot.ha && !slot.ha.includes(r.cls ?? '')) return { kind: 'outside' };", to: "    if (slot.ha && !slot.ha.includes(r.cls ?? '')) return { kind: 'outside' }; /* MUTANT */",
+    find: "    if (r.entity && slot.ha && !slot.ha.includes(r.cls ?? '')) {", to: "    if (slot.ha && !slot.ha.includes(r.cls ?? '')) { /* MUTANT */",
     why: 'A ledger series (no registry class) in a class-checked setting would never be judged.' },
   { id: 'ES3c placements are not counted', file: CHECK, tests: [T_CHECK, T_HA],
     find: '    judged += 1;', to: '    /* MUTANT */',
@@ -162,6 +163,13 @@ const MUTANTS = [
   { id: 'ES3p the gas device list is not read', file: CHECK, tests: [T_CHECK],
     find: "['device_consumption_gas', 'device_gas'], ", to: '/* MUTANT */ ',
     why: 'Power\'s entities on gas devices would pass silently.' },
+  { id: 'ES3q an unknown key in a device entry is not swept', file: CHECK, tests: [T_CHECK],
+    find: '        } else if (NOT_JUDGED.has(key)) sweepKnownSkip(v, `${base}.${k}`);\n        else sweepUnknown(v, `${base}.${k}`);',
+    to: '        } else if (NOT_JUDGED.has(key)) sweepKnownSkip(v, `${base}.${k}`); /* MUTANT */',
+    why: 'A Power entity under a per-device key this version does not know (an individual, gas or water device) would pass unjudged, and the sensor would read OFF.' },
+  { id: 'ES3r a placement left to Home Assistant\'s class check is not recorded', file: CHECK, tests: [T_CHECK],
+    find: '      classSkipped.push({ ref: r.ref, path, where: `${where}, ${slot.label} (${name(r)})` });\n', to: '      /* MUTANT */\n',
+    why: 'Backup Pool as solar production would go unnamed: OFF would say none of Power\'s placements is in the wrong place.' },
 
   /* ── ES4 the individual devices ────────────────────────────────────────────────────────────────── */
   { id: 'ES4a no upstream device is valid', file: CHECK, tests: [T_CHECK],
@@ -256,6 +264,9 @@ const MUTANTS = [
   { id: 'ES6r a corrupt ledger is overwritten', file: HA, tests: [T_NOTICES],
     find: '  try { renameSync(path, `${path}.bad`); } catch { /* best effort */ }', to: '  /* MUTANT */',
     why: 'The evidence of a corrupt ledger would be lost.' },
+  { id: 'ES6s a run whose only change is a verified fix is not saved', file: HA, tests: [T_NOTICES, T_HA],
+    find: 'for (const fp of plan.fixFps) { ledger.fps[fp]!.fixedAtMs = nowMs; changed = true; }', to: 'for (const fp of plan.fixFps) { ledger.fps[fp]!.fixedAtMs = nowMs; } /* MUTANT */',
+    why: 'After a restart a problem verified fixed would read open again, and its entities would be watched again.' },
 
   /* ── ES7 the sensor ────────────────────────────────────────────────────────────────────────────── */
   { id: 'ES7a a failed attempt clears ON', file: CHECK, tests: [T_CHECK],
@@ -271,7 +282,7 @@ const MUTANTS = [
     find: 'export const STALE_MAX_MS = 13 * 3600_000;', to: 'export const STALE_MAX_MS = 12 * 3600_000; /* MUTANT */',
     why: 'One late 6-hour check would turn the sensor unknown.' },
   { id: 'ES7e the judged-0 reason is lost', file: CHECK, tests: [T_CHECK],
-    find: "        : s!.out.judged === 0 ? 'Power", to: "        : s!.out.judged < 0 /* MUTANT */ ? 'Power",
+    find: '        : s!.out.judged === 0 ? `Power', to: '        : s!.out.judged < 0 /* MUTANT */ ? `Power',
     why: 'OFF would claim "0 placements checked; none is in the wrong place".' },
   { id: 'ES7f the Supervisor reason is lost', file: CHECK, tests: [T_CHECK, T_HA],
     find: "  let reason = view?.blocked ?? view?.lastAttempt?.failure ?? 'Not checked since the add-on started';", to: "  let reason = view?.lastAttempt?.failure ?? 'Not checked since the add-on started'; /* MUTANT */",
@@ -291,6 +302,16 @@ const MUTANTS = [
   { id: 'ES7k buildState reads no view', file: MQTT, tests: [T_MQTT, T_DISC],
     find: '      ...energySettingsStateFields(extra?.energySettings?.() ?? null, Date.now()),', to: '      ...energySettingsStateFields(null, Date.now()), /* MUTANT */',
     why: 'The sensor would read unknown forever.' },
+  { id: 'ES7l the OFF reason counts a class-skipped placement as in place', file: CHECK, tests: [T_CHECK],
+    find: "checked; none ${skipped.length ? 'of those ' : ''}is in the wrong place or counted twice${classSkippedClause(skipped)}`;",
+    to: 'checked; none is in the wrong place or counted twice`; /* MUTANT */',
+    why: 'Backup Pool as solar production beside four placements in place would read "4 placements checked; none is in the wrong place".' },
+  { id: 'ES7m the judged-0 reason does not name what was left to Home Assistant', file: CHECK, tests: [T_CHECK],
+    find: 'does not judge${classSkippedClause(skipped)}`', to: 'does not judge` /* MUTANT */',
+    why: 'The reason would not say which of Power\'s placements Home Assistant\'s class check is left to report.' },
+  { id: 'ES7n every class-skipped placement is named', file: CHECK, tests: [T_CHECK],
+    find: 'export const CLASS_SKIPPED_NAMED_MAX = 5;', to: 'export const CLASS_SKIPPED_NAMED_MAX = 50; /* MUTANT */',
+    why: 'A settings page of wrong classes would fill the reason attribute instead of being counted.' },
 
   /* ── ES8 the runner ────────────────────────────────────────────────────────────────────────────── */
   { id: 'ES8a runs without Supervisor access', file: HA, tests: [T_HA],
@@ -373,6 +394,30 @@ const MUTANTS = [
   { id: 'ES10e shutdown leaves the check running', file: INDEX, tests: [T_MQTT],
     find: '  energySettings.stop();', to: '  /* MUTANT */',
     why: 'A pending check would outlive the shutdown.' },
+
+  /* ── ES11 the design's named mutants (its critique resolutions name each as killed) ────────────── */
+  { id: 'ES11a (design ES13) one finding per fingerprint in judge', file: CHECK, tests: [T_CHECK, T_NOTICES],
+    find: "      findings.push({\n        fp: fpWrong(slotKey, r.uid, partner?.uid), code: 'wrong-entity',",
+    to: "      if (!findings.some((x) => x.fp === fpWrong(slotKey, r.uid, partner?.uid))) findings.push({ /* MUTANT */\n        fp: fpWrong(slotKey, r.uid, partner?.uid), code: 'wrong-entity',",
+    why: 'Two batteries with the floor as state of charge would be named once: the card and the sensor would drop an instance.' },
+  { id: 'ES11b (design ES14) the entity_id in the fingerprint', file: CHECK, tests: [T_CHECK, T_NOTICES],
+    find: 'fp: fpWrong(slotKey, r.uid, partner?.uid), code', to: 'fp: fpWrong(slotKey, r.ref /* MUTANT */, partner?.uid), code',
+    why: 'Renaming an entity would announce the same mistake again.' },
+  { id: 'ES11c (design ES16) any circuit\'s power sensor is accepted on a circuit', file: CHECK, tests: [T_CHECK],
+    find: 'm ? [`ecoflow_circuit_${m[1]}_watts`] : [U.homeP]', to: 'm ? [...inp.catalog.uids].filter((u) => CIRCUIT_P.test(u)) /* MUTANT */ : [U.homeP]',
+    why: 'One circuit\'s power sensor paired with another circuit would pass.' },
+  { id: 'ES11d (design ES18) a renamed rule code is carded again', file: CHECK, tests: [T_NOTICES, T_HA],
+    find: '  const newFindings = out.findings.filter((f) => !open(f.fp));', to: '  const newFindings = out.findings.filter((f) => !open(f.fp) || ledger.fps[f.fp]!.code !== f.code); /* MUTANT */',
+    why: 'A later release that renames a rule code would announce every open problem again.' },
+  { id: 'ES11e (design ES20) the card names one line per fingerprint', file: CHECK, tests: [T_NOTICES],
+    find: '  const lines = newFindings.map((f) => `- ${f.text}`);', to: '  const lines = [...new Map(newFindings.map((f) => [f.fp, `- ${f.text}`] as [string, string])).values()]; /* MUTANT */',
+    why: 'Several instances under one fingerprint would be named once on the one-time card.' },
+  { id: 'ES11f (design ES26) 25 hours is still fresh', file: CHECK, tests: [T_CHECK],
+    find: 'export const STALE_MAX_MS = 13 * 3600_000;', to: 'export const STALE_MAX_MS = 25 * 3600_000; /* MUTANT */',
+    why: 'A verdict more than two missed 6-hour checks old would still read ON or OFF.' },
+  { id: 'ES11g (design ES33) the card waits for NOTIFY_CHANNEL ha', file: HA, tests: [T_NOTICES, T_HA],
+    find: '  if (plan.cardId) {\n', to: "  if (plan.cardId && (process.env.NOTIFY_CHANNEL ?? 'none') === 'ha') { /* MUTANT */\n",
+    why: 'With the shipped default, none, the one-time card would never be created.' },
 ];
 
 await runMutantsParallel({

@@ -168,6 +168,9 @@ export interface Finding {
 }
 export type UnjudgedWhy = 'unrecognised' | 'unknown-statistic' | 'unknown-setting' | 'registry-missing' | 'gone';
 export interface Unjudged { why: UnjudgedWhy; ref: string; path: string }
+/** A placement of Power's entity left to Home Assistant's own check: its device class is not one Home Assistant's
+ *  validate takes in that setting, which Home Assistant reports. Not judged, not a hold; the OFF reason names it. */
+export interface ClassSkipped { ref: string; path: string; where: string }
 export interface CheckOutput {
   status: 'ok' | 'unsupported';
   configured: boolean;
@@ -175,6 +178,8 @@ export interface CheckOutput {
   unjudged: Unjudged[];
   /** placements of Power's entities judged */
   judged: number;
+  /** placements of Power's entities not judged for their device class (Home Assistant's own report) */
+  classSkipped: ClassSkipped[];
   usesPower: boolean;
 }
 
@@ -227,8 +232,9 @@ export function checkEnergyPrefs(inp: {
 }): CheckOutput {
   const findings: Finding[] = [];
   const unjudged: Unjudged[] = [];
-  if (!haVersionAtLeast(inp.haVersion, MIN_HA.major, MIN_HA.minor)) return { status: 'unsupported', configured: false, findings, unjudged, judged: 0, usesPower: false };
-  if (inp.prefs == null) return { status: 'ok', configured: false, findings, unjudged, judged: 0, usesPower: false };
+  const classSkipped: ClassSkipped[] = [];
+  if (!haVersionAtLeast(inp.haVersion, MIN_HA.major, MIN_HA.minor)) return { status: 'unsupported', configured: false, findings, unjudged, judged: 0, classSkipped, usesPower: false };
+  if (inp.prefs == null) return { status: 'ok', configured: false, findings, unjudged, judged: 0, classSkipped, usesPower: false };
   const prefs = obj(inp.prefs);
   const watch = inp.watchRefs ?? new Set<string>();
   let judged = 0;
@@ -283,8 +289,12 @@ export function checkEnergyPrefs(inp: {
     const r = resolve(stat);
     if (r.kind !== 'power') { hold(r, path); return r; }
     usesPower = true;
-    // Home Assistant's own validate already reports a device-class mismatch in the settings it checks: not repeated.
-    if (r.entity && slot.ha && !slot.ha.includes(r.cls ?? '')) return { kind: 'outside' };
+    // Home Assistant's own validate already reports a device-class mismatch in the settings it checks: not repeated,
+    // and not counted as judged; the OFF reason names it.
+    if (r.entity && slot.ha && !slot.ha.includes(r.cls ?? '')) {
+      classSkipped.push({ ref: r.ref, path, where: `${where}, ${slot.label} (${name(r)})` });
+      return { kind: 'outside' };
+    }
     judged += 1;
     const ok = accepted ?? slot.accepted;
     if (!ok.includes(r.uid)) {
@@ -378,7 +388,7 @@ export function checkEnergyPrefs(inp: {
       });
     }
   }
-  return { status: 'ok', configured: true, findings, unjudged, judged, usesPower };
+  return { status: 'ok', configured: true, findings, unjudged, judged, classSkipped, usesPower };
 }
 function obj(p: unknown): Record<string, unknown> { return p && typeof p === 'object' ? p as Record<string, unknown> : {}; }
 
@@ -453,8 +463,19 @@ function unjudgedReason(u: Unjudged): string {
     default: return `Home Assistant did not report ${u.ref}`;
   }
 }
+/** At most this many placements left to Home Assistant's class check are named in the OFF reason; the rest are counted. */
+export const CLASS_SKIPPED_NAMED_MAX = 5;
+/** The OFF reason's last sentence when a placement of Power's entity was left to Home Assistant's own class check: it
+ *  was not judged, so the reason says which, instead of counting it among the placements found in place. */
+export function classSkippedClause(skipped: readonly ClassSkipped[]): string {
+  if (skipped.length === 0) return '';
+  const named = skipped.slice(0, CLASS_SKIPPED_NAMED_MAX).map((c) => c.where);
+  const rest = skipped.length - named.length;
+  return `. Left to Home Assistant's own check, which reports a device class it does not take there: ${named.join('; ')}${rest > 0 ? `; and ${rest} more` : ''}`;
+}
 /** ON while a fresh check found problems (a later failed attempt does not clear them); OFF only when a fresh check,
- *  the latest attempt, ran on a supported Home Assistant and judged everything; otherwise null (unknown). */
+ *  the latest attempt, ran on a supported Home Assistant and left nothing unjudged (a placement left to Home
+ *  Assistant's class check is named in the reason); otherwise null (unknown). */
 export function energySettingsStateFields(view: View | null, nowMs: number) {
   const s = view?.lastSuccess ?? null;
   const fresh = s != null && nowMs - s.atMs <= STALE_MAX_MS;
@@ -466,10 +487,11 @@ export function energySettingsStateFields(view: View | null, nowMs: number) {
     reason = `${s!.out.findings.length} problem${s!.out.findings.length === 1 ? '' : 's'} with Power's entities in Home Assistant's Energy settings`;
   } else if (fresh && latestOk && s!.out.status === 'ok' && s!.out.unjudged.length === 0) {
     state = 'OFF';
+    const skipped = s!.out.classSkipped;
     reason = !s!.out.configured ? 'Home Assistant\'s Energy settings are not set up'
       : !s!.out.usesPower ? 'Home Assistant\'s Energy settings use none of Power\'s entities'
-        : s!.out.judged === 0 ? 'Power\'s entities are only in settings Home Assistant checks itself or this check does not judge'
-          : `${s!.out.judged} placement${s!.out.judged === 1 ? '' : 's'} of Power's entities checked; none is in the wrong place or counted twice`;
+        : s!.out.judged === 0 ? `Power's entities are only in settings Home Assistant checks itself or this check does not judge${classSkippedClause(skipped)}`
+          : `${s!.out.judged} placement${s!.out.judged === 1 ? '' : 's'} of Power's entities checked; none ${skipped.length ? 'of those ' : ''}is in the wrong place or counted twice${classSkippedClause(skipped)}`;
   } else if (fresh && latestOk && s!.out.status === 'unsupported') {
     reason = 'This Home Assistant version is older than 2026.3, the first one this check reads';
   } else if (fresh && latestOk) {

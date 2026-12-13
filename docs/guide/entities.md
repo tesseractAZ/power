@@ -276,13 +276,15 @@ per direction), and one meter counted twice, a live counter beside its (EcoFlow 
 included. Home Consumption under Individual devices is in place only as the upstream device of
 the circuits, each circuit's **Upstream device** set to it. Other integrations' entities, prices,
 the battery capacity and the solar forecast are not judged, nor a wrong device class, which Home
-Assistant's own check reports. New problems are named once in a notification, "Power: Energy
-settings", whatever `NOTIFY_CHANNEL` is set to. Home Assistant keeps a notification only until it
-restarts, and Power does not create it again: Energy Settings Problem lists what is still open.
-A problem counts as fixed only on a check that judged every placement; once all on a
-notification are fixed, Power dismisses it. The check changes no setting: its connection to
-Home Assistant sends only the two reads `energy/get_prefs` and
-`config/entity_registry/get_entries`. `GET /api/energy-settings-check` shows the last result.
+Assistant's own check reports; the sensor's reason then names that placement as left to Home
+Assistant's check. New problems are named once in a notification, "Power: Energy settings",
+whatever `NOTIFY_CHANNEL` is set to. Home Assistant keeps a notification only until it restarts,
+and Power does not create it again: Energy Settings Problem lists what is still open. A problem
+counts as fixed only on a check that could judge every placement it reads (a wrong device class,
+Home Assistant's own report, aside); once all on a notification are fixed, Power dismisses it.
+The check changes no setting: its connection to Home Assistant sends only the two reads
+`energy/get_prefs` and `config/entity_registry/get_entries`. `GET /api/energy-settings-check`
+shows the last result.
 
 **Suggested meters.** Home Assistant 2026.12 and later lists energy counters not yet on the
 dashboard at the top of the energy settings' Electricity tab, for example Home Consumption,

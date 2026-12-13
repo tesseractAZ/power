@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  SLOTS, NOT_IN_ENERGY, LEDGER, LEDGER_TWIN, PER_DIRECTION, GET_ENTRIES_CHUNK, PROBLEMS_ATTR_MAX, STALE_MAX_MS, MIN_HA,
+  SLOTS, NOT_IN_ENERGY, LEDGER, LEDGER_TWIN, PER_DIRECTION, GET_ENTRIES_CHUNK, PROBLEMS_ATTR_MAX, STALE_MAX_MS, MIN_HA, CLASS_SKIPPED_NAMED_MAX,
   haVersionAtLeast, collectStatIds, chunkIds, fpWrong, fpDouble, energySettingsStateFields, type CheckOutput, type RegEntry,
 } from '../src/energySettingsCheck.js';
 import { SENSORS, discoveryUniqueIds } from '../src/mqttDiscovery.js';
@@ -47,6 +47,7 @@ test('★★★ the live Energy settings pass: every placement judged, nothing w
   assert.deepEqual(o.findings, []);
   assert.deepEqual(o.unjudged, []);
   assert.equal(o.judged, 32, '4 battery + 2 solar + 2 grid + 12 circuits × 2 (the price and the mirrored stat_rate are not judged)');
+  assert.deepEqual(o.classSkipped, [], 'nothing is left to Home Assistant\'s class check');
   assert.equal(o.usesPower, true);
   const st = stateOf(o);
   assert.equal(st.energy_settings_problem, 'OFF');
@@ -259,11 +260,35 @@ test('★★★ Home Assistant\'s own class check is not repeated; a ledger seri
   assert.deepEqual(ovr.findings, []);
   // a ledger series has no registry class and is judged in a class-checked setting
   assert.deepEqual(fps(run({ energy_sources: [{ type: 'grid', stat_energy_from: LEDGER.solar }] }, REG)), ['w|grid.stat_energy_from|ecoflow_panel:vendor_solar_energy']);
-  // only class-skipped Power entities: OFF, and the reason says where they are
+  // only class-skipped Power entities: OFF, and the reason says where they are and names them
   const only = run({ energy_sources: [{ type: 'grid', stat_energy_from: 'sensor.pool' }] }, REG);
   assert.deepEqual([only.judged, only.usesPower], [0, true]);
+  assert.deepEqual(only.classSkipped, [{ ref: 'sensor.pool', path: 'energy_sources[0].stat_energy_from', where: 'Electricity grid, energy imported from the grid (Backup Pool (sensor.pool))' }]);
   assert.equal(stateOf(only).energy_settings_problem, 'OFF');
-  assert.equal(stateOf(only).energy_settings_reason, 'Power\'s entities are only in settings Home Assistant checks itself or this check does not judge');
+  assert.equal(stateOf(only).energy_settings_reason, 'Power\'s entities are only in settings Home Assistant checks itself or this check does not judge. Left to Home Assistant\'s own check, which reports a device class it does not take there: Electricity grid, energy imported from the grid (Backup Pool (sensor.pool))');
+});
+
+test('★★★ a placement left to Home Assistant\'s class check is named in the OFF reason, not counted among those checked and in place', () => {
+  // Backup Pool (a % sensor) as solar production, beside four placements that are in place
+  const mixed = run({ energy_sources: [
+    { type: 'grid', stat_energy_from: 'sensor.gi', power_config: { stat_rate: 'sensor.gp' }, stat_rate: 'sensor.gp' },
+    { type: 'solar', stat_energy_from: 'sensor.pool' },
+    { type: 'battery', stat_energy_to: 'sensor.bin', stat_energy_from: 'sensor.bout' },
+  ] }, REG);
+  assert.deepEqual([mixed.findings.length, mixed.unjudged.length, mixed.judged], [0, 0, 4]);
+  assert.deepEqual(mixed.classSkipped, [{ ref: 'sensor.pool', path: 'energy_sources[1].stat_energy_from', where: 'Solar panels, solar production (Backup Pool (sensor.pool))' }]);
+  const st = stateOf(mixed);
+  assert.equal(st.energy_settings_problem, 'OFF');
+  assert.equal(st.energy_settings_reason, '4 placements of Power\'s entities checked; none of those is in the wrong place or counted twice. Left to Home Assistant\'s own check, which reports a device class it does not take there: Solar panels, solar production (Backup Pool (sensor.pool))');
+  // at most five are named; the rest are counted
+  const skippedIds = ['sensor.c1p', 'sensor.c2p', 'sensor.c3p', 'sensor.c4p', 'sensor.gp', 'sensor.pvp', 'sensor.bn'];
+  const many = run({ device_consumption: [{ stat_consumption: 'sensor.c1e' }, { stat_consumption: 'sensor.c2e' }, ...skippedIds.map((id) => ({ stat_consumption: id }))] }, REG);
+  assert.deepEqual([many.findings.length, many.unjudged.length, many.judged], [0, 0, 2]);
+  assert.deepEqual(many.classSkipped.map((c) => c.ref), skippedIds);
+  assert.equal(CLASS_SKIPPED_NAMED_MAX, 5);
+  assert.equal(stateOf(many).energy_settings_reason, '2 placements of Power\'s entities checked; none of those is in the wrong place or counted twice. Left to Home Assistant\'s own check, which reports a device class it does not take there: '
+    + 'Individual devices, device energy (circuit 1 power (sensor.c1p)); Individual devices, device energy (circuit 2 power (sensor.c2p)); Individual devices, device energy (circuit 3 power (sensor.c3p)); '
+    + 'Individual devices, device energy (circuit 4 power (sensor.c4p)); Individual devices, device energy (Grid Power (Home) (sensor.gp)); and 2 more');
 });
 
 test('★★ unknown settings hold; prices and capacity are not judged', () => {
@@ -278,6 +303,14 @@ test('★★ unknown settings hold; prices and capacity are not judged', () => {
   assert.deepEqual(pc.unjudged, [{ why: 'unknown-setting', ref: 'sensor.bout', path: 'energy_sources[0].power_config.stat_rate_future' }]);
   const top = run({ energy_sources: [battery()], future_section: ['sensor.pv'] }, REG);
   assert.deepEqual(top.unjudged.map((u) => u.path), ['future_section[0]']);
+  // a key this version does not know inside an individual, gas or water device entry holds too (beside a meter not
+  // Power's, so the hold alone keeps the state from reading OFF)
+  for (const list of ['device_consumption', 'device_consumption_gas', 'device_consumption_water']) {
+    const dev = run({ [list]: [{ stat_consumption: 'sensor.plug_e', stat_future: 'sensor.bout' }] }, REG);
+    assert.deepEqual(dev.unjudged, [{ why: 'unknown-setting', ref: 'sensor.bout', path: `${list}[0].stat_future` }], list);
+    assert.deepEqual([stateOf(dev).energy_settings_problem, stateOf(dev).energy_settings_reason],
+      [null, `Power's sensor.bout is in an Energy setting this check does not know (${list}[0].stat_future)`], list);
+  }
   const price = run({ energy_sources: [{ type: 'grid', stat_energy_from: 'sensor.plug_e', entity_energy_price: 'sensor.rate', stat_cost: 'sensor.bin' }, { type: 'battery', stat_energy_to: 'sensor.plug_e', stat_energy_from: 'sensor.plug_e', entity_capacity: 'sensor.rem' }] }, REG);
   assert.deepEqual([price.findings.length, price.unjudged.length, price.judged, price.usesPower], [0, 0, 0, true]);
   // an unknown entity in a not-judged key still holds
