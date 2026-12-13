@@ -78,11 +78,11 @@ The runway is an hour-by-hour projection of the pool with the house islanded. Wh
 
 | entity_id (fresh install) | unique_id | Meaning | Unit |
 |---|---|---|---|
-| `sensor.power_pv_clipped_today` | `ecoflow_pv_clipped_kwh_today` | Solar energy clipped today (a daily total that restarts each day) | kWh |
+| `sensor.power_pv_clipped_today` | `ecoflow_pv_clipped_kwh_today` | Estimated solar energy clipped today (a daily total that restarts each day; an estimate, not a meter, so no device class) | kWh |
 | `sensor.power_pv_array_peak` | `ecoflow_pv_array_peak_watts` | Highest hourly solar power observed: the ceiling clipping is judged against (diagnostic) | W |
 | `binary_sensor.power_pv_curtailment_active` | `ecoflow_pv_curtailment_active` | On while solar is being curtailed because the batteries are full | on / off |
 | `sensor.power_pv_curtailment_surplus` | `ecoflow_pv_curtailment_surplus_watts` | Solar power going unharvested now | W |
-| `sensor.power_pv_curtailed_today` | `ecoflow_pv_curtailment_kwh_today` | Solar energy curtailed today (a daily total that restarts each day) | kWh |
+| `sensor.power_pv_curtailed_today` | `ecoflow_pv_curtailment_kwh_today` | Estimated solar energy curtailed today (a daily total that restarts each day; an estimate, not a meter, so no device class) | kWh |
 | `sensor.power_pv_curtailed_7d` | `ecoflow_pv_curtailment_kwh_7d` | Solar energy curtailed over the last 7 days | kWh |
 | `sensor.power_charge_ceiling` | `ecoflow_charge_ceiling` | The Cores' configured maximum charge level, averaged: curtailment is judged against it (diagnostic) | % |
 | `sensor.power_solar_soiling` | `ecoflow_soiling_drop_percent` | Estimated output loss from panel soiling | % |
@@ -268,9 +268,13 @@ month and year views.
 
 **Suggested meters.** Home Assistant 2026.12 and later lists energy counters not yet on the
 dashboard at the top of the energy settings' Electricity tab, for example Home Consumption,
-Grid to Battery Charge, PV Clipped Today, PV Curtailed Today or a circuit counter left out.
+Grid to Battery Charge or a circuit counter left out. It lists a sensor there only when the
+sensor has the energy device class. PV Clipped Today and PV Curtailed Today are daily
+estimates, not meters, so they carry none and are not listed; they keep their kWh unit and
+their long-term statistics. If either is added to the dashboard by hand, Home Assistant's
+energy check reports an unexpected device class for it.
 Grid to Battery Charge counts only the grid energy into the Cores' AC inputs, so do not add it
-as a grid connection. PV Clipped Today and PV Curtailed Today are daily estimates, not meters.
+as a grid connection.
 Dismiss a suggestion that does not belong; a dismissal applies only to the user who makes it.
 
 **Gap-free daily history.** Once a day, in the morning (site time), Power fetches the

@@ -2580,6 +2580,9 @@ test('★★★ T24 (Fix8) the line texts at their edges: every text on the line
 /** (Fix8 review 2) v1.199.1's failure log lines, word for word: a night with no line ask keeps them. v1.214.0 — the ON
  *  failure's count is the re-issues made, the early one included (`reissues`), and its cut-off note says whether one went. */
 const COST_ON_FAILED_LOG = "app.log.warn(`night-charge: force-charge ON NEVER TOOK EFFECT for ${state.day} — slot(s) ${failedSlots.text} still read FORCE_CHARGE_OFF after ${reissues} re-issue(s)${cutNote}, and their Cores do not read at the panel's ceiling. Tonight's buy above the ${RESERVE_WRITE_MAX_PCT}% reserve is forfeited${all ? '' : ' on those slot(s)'}; the reserve charge is unaffected, and the OFF at the window close still runs.`);";
+/** (v1.214.0 review) …and the cut-off note both ON-failure lines carry, word for word: only on a failure the window end cut
+ *  off (noRetry), saying whether a re-issue had gone, and why none more was sent. */
+const ON_FAILED_CUT_NOTE = "    const cutNote = !action.noRetry ? ''\n      : ` (${reissues > 0 ? 'no second one' : 'none sent'}: under ${Math.round(FORCE_CHARGE_ON_RETRY_CUTOFF_MS / 60_000)} min of the window left, so the window-end OFF is never held behind one)`;\n";
 const COST_APPLY_FAILED_LOG = "app.log.error(`night-charge: write NEVER TOOK EFFECT — the cloud ACK'd backupReserveSoc ${state.targetPct}% but the device still reads ${currentReservePct ?? 'unknown'}% after ${state.applyRetries} retries. Tonight's charge (${buyFiguresLogText(expectedKwh, state.buyKwh)}) is forfeited; ledger corrected to actuated:0.`);";
 const COST_APPLY_UNLANDED_LOG = "app.log.info(`night-charge: the ${state.day} write never took effect — after its re-issues the panel still reads the ${state.attemptBaselinePct}% it read before the write; its restore is a no-op and nothing of ours holds the reserve.`);";
 const COST_ATTEMPT_UNLANDED_LOG = "app.log.info(`night-charge: the ${state.day} write attempt never landed — after its apply window the panel still reads the ${state.attemptBaselinePct}% it read before the attempt; nothing of ours holds the reserve.`);";
@@ -2607,6 +2610,8 @@ test('★★★ T24 (Fix8 review 2) the line-night failure LOG lines say only wh
   const final = /NEVER TOOK EFFECT|forfeited|will not happen|did not take effect/;
   const on = branch(block('onFailed'), 'warn');
   assert.equal(on.cost, COST_ON_FAILED_LOG);
+  assert.ok(block('onFailed').includes(ON_FAILED_CUT_NOTE), 'the cut-off note, word for word');
+  assert.equal(block('onFailed').split('const cutNote = ').length - 1, 1);
   assert.doesNotMatch(on.line, final);
   assert.ok(on.line.includes("force-charge ON for ${state.day}'s ${lineLogPct(state)}% outage line has NOT taken effect — slot(s) ${failedSlots.text} still read FORCE_CHARGE_OFF after ${reissues} re-issue(s)${cutNote}"), on.line);
   assert.ok(on.line.includes("Unless it applies late (a late apply is still verified), the add-on adds nothing above the ${RESERVE_WRITE_MAX_PCT}% reserve${all ? '' : ' on those slot(s)'}; the reserve charge is unaffected, and the OFF at the window close still runs."), on.line);

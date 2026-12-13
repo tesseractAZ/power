@@ -7499,10 +7499,16 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     // Not a warning: a slot missed the first ON on 10 of 20 nights and a re-issue took it; the warning and the push come
     // after the last re-issue the window allows (onFailed). Whether a second may follow is said from the record
     // (forceChargeOnSecondReissueFits): on a short charge the 15-min check falls inside the window's last 20 minutes.
+    // (review) From the LIVE record, after these writes and their hand-back: the check waits out their cooldown, from
+    // when they finished. Judged on this tick's cadence: within a tick of the cutoff the line says "may", not "once more".
     const verifyMin = Math.round(FORCE_CHARGE_ON_VERIFY_AFTER_MS / 60_000);
-    const next = forceChargeOnSecondReissueFits(state)
+    const cutMin = Math.round(FORCE_CHARGE_ON_RETRY_CUTOFF_MS / 60_000);
+    const second = forceChargeOnSecondReissueFits(nightActuationMem, nowMs);
+    const next = second === 'fits'
       ? `the ${verifyMin}-min check re-issues once more to a slot still reading OFF where the grid and the host allow`
-      : `no second re-issue: the ${verifyMin}-min check falls inside the last ${Math.round(FORCE_CHARGE_ON_RETRY_CUTOFF_MS / 60_000)} min of the window`;
+      : second === 'may'
+        ? `the ${verifyMin}-min check may re-issue once more to a slot still reading OFF, if it comes before the last ${cutMin} min of the window and the grid and the host allow`
+        : `no second re-issue: the ${verifyMin}-min check falls inside the last ${cutMin} min of the window`;
     app.log.info(`night-charge: force-charge ON not yet applied — slot(s) ${action.slots.join(',')} still read FORCE_CHARGE_OFF ${Math.round((nowMs - (state.forceChargeOnLastAttemptMs ?? state.forceChargeOnAtMs ?? nowMs)) / 60_000)}m after the ON; re-issuing ON early (${next}): ${results.join(', ')}.`);
     return;
   }

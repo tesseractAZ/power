@@ -28,12 +28,19 @@
  * (H) THE HANDLER (index.ts runForceChargeTick, onEarlyRetry; and the slots onRetry records): spent before its writes,
  *     re-stamped when they finished, handed back when every write was rate-limited; it never touches the 15-minute
  *     check's anchor or budget; logged at info; the 15-minute re-issue's slots recorded, and cleared on its hand-back.
- * (F) WHETHER A SECOND RE-ISSUE FITS (forceChargeOnSecondReissueFits) and the early line that says so.
+ * (F) WHETHER A SECOND RE-ISSUE FITS (forceChargeOnSecondReissueFits) and the early line that says so: (review) the 15-min
+ *     check predicted on the 60-s tick, after the early writes' cooldown, from the write window's end (the on-peak guard
+ *     included; none with no window end); 'fits' only with a whole tick to spare before the cutoff, 'may' within a tick of
+ *     it, 'none' where no tick can send it; judged on the live record after the early writes, and worded each way.
+ * (V) THE v1.214.0 REVIEW's other holds: the write block refuses the early re-issue before anything is spent or written; a
+ *     rate-limited early write is counted (one rate-limited on every slot is handed back); the ON-failure log's cut-off
+ *     note, word for word (lineForceCharge.test.ts T24).
  *
  * FCE-i … FCE-xxvii are the design's E-i … E-xxvii, each anchored on the code as it shipped: the early re-issue goes to
  * `notOn` (not `pending`), the test that a 15-minute re-issue is on the record is `forceChargeOnRetries !== 0` (the
  * design's `nowMs - forceChargeOnAtMs >= VERIFY` is gone), and the failure handler reads the count through `made`.
- * FCE-xxviii onward hold the rules the shipped code added.
+ * FCE-xxviii onward hold the rules the shipped code added; FCE-xl onward, the rules the v1.214.0 review found unheld
+ * (FCE-xxxv … FCE-xxxix re-anchored on the review's forceChargeOnSecondReissueFits).
  *
  *   node scripts/mutate-force-charge-on-early.mjs [--only <id prefix>]
  *
@@ -42,7 +49,7 @@
  *   MUTATE_CONCURRENCY=4, on a GREEN tree.
  *
  * index.ts starts a server when imported, so no test can import it: the handler (H) and the failure's count are held by the
- * source checks of test/forceChargeOnEarly.test.ts E12.
+ * source checks of test/forceChargeOnEarly.test.ts E12, and the failure's cut-off note by test/lineForceCharge.test.ts T24.
  */
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -56,6 +63,7 @@ const NT = resolve(REPO, 'server/src/notify.ts');
 const T_EARLY = 'test/forceChargeOnEarly.test.ts';
 const T_ON = 'test/forceChargeOn.test.ts';
 const T_EDGES = 'test/edges.test.ts';
+const T_LINE = 'test/lineForceCharge.test.ts';
 const TESTS = [T_EARLY, T_ON, T_EDGES];
 
 // ── anchors more than one mutant changes ──
@@ -65,7 +73,9 @@ const CALL = '  const early = forceChargeOnEarlyRetryDue(s, nowMs, o, notOn, sin
 const RESTAMP = '      : { ...nightActuationMem, forceChargeOnEarlyRetryAtMs: Date.now() });';
 const COUNT_GUARD = "  if (!(typeof late === 'number' && Number.isInteger(late) && late >= 0)) return Number.NaN;";
 const FAILED_COUNT = '    const reissues = Number.isNaN(made) ? state.forceChargeOnRetries : made;';
-const FITS = '  return anchor + FORCE_CHARGE_ON_VERIFY_AFTER_MS < end - FORCE_CHARGE_ON_RETRY_CUTOFF_MS;';
+const FITS = "  return checkAtMs + FORCE_CHARGE_TICK_MS < cutoffAtMs ? 'fits' : 'may';";
+const FITS_GUARD = "  if (anchor == null || s.windowEndMs == null || s.forceChargeOnRetries >= FORCE_CHARGE_ON_MAX_RETRIES) return 'none';";
+const CHECK_AT = '  const checkAtMs = nowMs + Math.ceil((dueAtMs - nowMs) / FORCE_CHARGE_TICK_MS) * FORCE_CHARGE_TICK_MS;';
 
 const MUTANTS = [
   /* ── W: the window ── */
@@ -320,36 +330,129 @@ const MUTANTS = [
     id: 'FCE-xxxv. ★★ a second re-issue always fits',
     file: NFC, tests: TESTS,
     find: FITS,
-    to: '  return true; /* MUTANT */',
-    why: 'On a short charge the early line promises a 15-min re-issue that falls inside the last 20 min of the window, and the warning 9 min later says "no second one".',
+    to: "  return 'fits'; /* MUTANT */",
+    why: 'Within a tick of the cutoff the early line promises a 15-min re-issue that a tick read early, or lost, leaves to fall inside the last 20 min of the window: the warning minutes later says "no second one".',
   },
   {
     id: 'FCE-xxxvi. ★★ a second re-issue never fits',
     file: NFC, tests: TESTS,
     find: FITS,
-    to: '  return false; /* MUTANT */',
+    to: "  return 'none'; /* MUTANT */",
     why: 'Every early line says no second re-issue follows, on nights the 15-min check sends one.',
   },
   {
-    id: 'FCE-xxxvii. ★★ a 15-min check AT the cutoff still fits',
+    id: 'FCE-xxxvii. ★★ a 15-min check due AT the cutoff may still go',
     file: NFC, tests: TESTS,
-    find: FITS,
-    to: '  return anchor + FORCE_CHARGE_ON_VERIFY_AFTER_MS <= end - FORCE_CHARGE_ON_RETRY_CUTOFF_MS; /* MUTANT */',
-    why: 'verifyForceChargeOn declares the failure (noRetry) at the cutoff itself: the line would promise a re-issue the check does not send.',
+    find: "  if (dueAtMs >= cutoffAtMs) return 'none';",
+    to: "  if (dueAtMs > cutoffAtMs) return 'none'; /* MUTANT */",
+    why: 'verifyForceChargeOn declares the failure (noRetry) at the cutoff itself: the line would say a re-issue may follow where no tick can send one.',
   },
   {
     id: 'FCE-xxxviii. ★★ a second re-issue fits after the 15-min one is spent',
     file: NFC, tests: TESTS,
-    find: '  if (anchor == null || end == null || s.forceChargeOnRetries >= FORCE_CHARGE_ON_MAX_RETRIES) return false;',
-    to: '  if (anchor == null || end == null) return false; /* MUTANT */',
+    find: FITS_GUARD,
+    to: "  if (anchor == null || s.windowEndMs == null) return 'none'; /* MUTANT */",
     why: 'The record\'s answer ignores the budget: a re-issue promised where none can be sent.',
   },
   {
     id: 'FCE-xxxix. ★★ the early line always promises the second re-issue',
     file: IDX, tests: TESTS,
-    find: '    const next = forceChargeOnSecondReissueFits(state)',
+    find: "    const next = second === 'fits'",
     to: '    const next = nowMs >= 0 /* MUTANT */',
     why: 'See FCE-xxxv, in the log line itself.',
+  },
+  /* ── F (review): the check on its tick, after the early writes' cooldown ── */
+  {
+    id: 'FCE-xl. ★★★ the 15-min check is predicted at its instant, not on a tick',
+    file: NFC, tests: TESTS,
+    find: CHECK_AT,
+    to: '  const checkAtMs = dueAtMs; /* MUTANT */',
+    why: 'The review\'s night: an ON 35m30s before the close, its check due 28 s before the cutoff, comes on the 60-s tick 30 s past it and fails with no re-issue, after a line that promised one.',
+  },
+  {
+    id: 'FCE-xli. ★★ the check is counted to the tick before it is due',
+    file: NFC, tests: TESTS,
+    find: CHECK_AT,
+    to: '  const checkAtMs = nowMs + Math.floor((dueAtMs - nowMs) / FORCE_CHARGE_TICK_MS) * FORCE_CHARGE_TICK_MS; /* MUTANT */',
+    why: 'See FCE-xl: a tick before the check is due sends nothing, and the one that does is a tick later than the line counted.',
+  },
+  {
+    id: 'FCE-xlii. ★★★ no tick of margin before the cutoff',
+    file: NFC, tests: TESTS,
+    find: FITS,
+    to: "  return checkAtMs < cutoffAtMs ? 'fits' : 'may'; /* MUTANT */",
+    why: 'A check whose tick is under a tick before the cutoff is promised: that tick read a few seconds early (or lost to the in-flight lock) falls short of the check, and the next is inside the last 20 min.',
+  },
+  {
+    id: 'FCE-xliii. ★★ the margin\'s tick AT the cutoff still fits',
+    file: NFC, tests: TESTS,
+    find: FITS,
+    to: "  return checkAtMs + FORCE_CHARGE_TICK_MS <= cutoffAtMs ? 'fits' : 'may'; /* MUTANT */",
+    why: 'See FCE-xlii: the tick after the check\'s, at the cutoff itself, re-issues nothing (verifyForceChargeOn).',
+  },
+  {
+    id: 'FCE-xliv. ★★★ the check does not wait out the early writes\' cooldown',
+    file: NFC, tests: TESTS,
+    find: '  const dueAtMs = Math.max(anchor + FORCE_CHARGE_ON_VERIFY_AFTER_MS, earlyAt != null ? earlyAt + FORCE_CHARGE_ON_WRITE_COOLDOWN_MS : anchor);',
+    to: '  const dueAtMs = anchor + FORCE_CHARGE_ON_VERIFY_AFTER_MS; /* MUTANT */',
+    why: 'Early writes that took minutes hold the 15-min re-issue until their cooldown has run (verifyForceChargeOn): the line promises one that then falls inside the last 20 min.',
+  },
+  {
+    id: 'FCE-xlv. ★★★ the line is judged on the record the tick read, before the early writes',
+    file: IDX, tests: TESTS,
+    find: '    const second = forceChargeOnSecondReissueFits(nightActuationMem, nowMs);',
+    to: '    const second = forceChargeOnSecondReissueFits(state, nowMs); /* MUTANT */',
+    why: 'That record holds no early re-issue yet: the cooldown of the writes just made is not waited out (see FCE-xliv).',
+  },
+  {
+    id: 'FCE-xlvi. ★★ a check within a tick of the cutoff is said to send none',
+    file: IDX, tests: TESTS,
+    find: "      : second === 'may'",
+    to: '      : nowMs < 0 /* MUTANT */',
+    why: 'The line says "no second re-issue" where a tick read late sends one, and the warning later counts it.',
+  },
+  {
+    id: 'FCE-xlvii. ★★★ the cutoff runs from the window close, not the write window\'s end (the on-peak guard lost)',
+    file: NFC, tests: TESTS,
+    find: '  const cutoffAtMs = writeWindowEndMs(s)! - FORCE_CHARGE_ON_RETRY_CUTOFF_MS;',
+    to: '  const cutoffAtMs = s.windowEndMs - FORCE_CHARGE_ON_RETRY_CUTOFF_MS; /* MUTANT */',
+    why: 'On a night whose on-peak guard ends the write window first, the line promises a re-issue that verifyForceChargeOn refuses (noRetry), and the warning says "no second one".',
+  },
+  {
+    id: 'FCE-xlviii. ★★ with no window end the on-peak guard stands in',
+    file: NFC, tests: TESTS,
+    find: FITS_GUARD,
+    to: "  if (anchor == null || s.forceChargeOnRetries >= FORCE_CHARGE_ON_MAX_RETRIES) return 'none'; /* MUTANT */",
+    why: 'verifyForceChargeOn sends no re-issue on a record with no window end; the line would promise one from the guard alone.',
+  },
+  /* ── V: the review's other holds ── */
+  {
+    id: 'FCE-xlix. ★★★ the write block does not stop the early re-issue',
+    file: IDX, tests: TESTS,
+    find: 'early re-issue refused — ${blocked}`); return; }',
+    to: 'early re-issue refused — ${blocked}`); /* MUTANT */ }',
+    why: 'With two panels visible and none pinned (or the pinned one gone), the early re-issue logs "refused" and still writes Charge Now to a panel that may not be the house\'s, and is spent.',
+  },
+  {
+    id: 'FCE-l. ★★★ a rate-limited early write is not counted',
+    file: IDX, tests: TESTS,
+    find: "source: { ua: 'night-force-charge-retry-early' } });\n      if (r.rateLimited === true) limited++;",
+    to: "source: { ua: 'night-force-charge-retry-early' } });\n      /* MUTANT */",
+    why: 'An early re-issue rate-limited on every slot never reached the panel but stays on the record and the ledger as made: the warning and the push count it, and no other early one may follow.',
+  },
+  {
+    id: 'FCE-li. ★★ the ON-failure\'s cut-off note on the wrong failures',
+    file: IDX, tests: [T_LINE],
+    find: "    const cutNote = !action.noRetry ? ''",
+    to: "    const cutNote = action.noRetry ? '' /* MUTANT */",
+    why: 'The warning says "under 20 min of the window left" after a 15-min re-issue that went, and nothing on a failure the window end did cut off.',
+  },
+  {
+    id: 'FCE-lii. ★★ the ON-failure\'s cut-off note loses its reason',
+    file: IDX, tests: [T_LINE],
+    find: ': under ${Math.round(FORCE_CHARGE_ON_RETRY_CUTOFF_MS / 60_000)} min of the window left, so the window-end OFF is never held behind one)',
+    to: ') /* MUTANT */',
+    why: 'The warning says "(none sent)" with no reason: a forfeit cut off by the window end reads as a re-issue that was skipped.',
   },
 ];
 

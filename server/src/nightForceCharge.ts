@@ -2372,18 +2372,37 @@ export function forceChargeOnReissuesMade(
   return (s.forceChargeOnEarlyRetryAtMs != null ? 1 : 0) + late;
 }
 
-/** v1.214.0 — PURE. Does the 15-min check's re-issue still fit the window, as the record stands: its check falls
- *  FORCE_CHARGE_ON_VERIFY_AFTER_MS after the ON's writes (forceChargeOnLastAttemptMs, else the ON's stamp) and goes only
- *  before the last FORCE_CHARGE_ON_RETRY_CUTOFF_MS of the write window (verifyForceChargeOn). False with no window end
- *  or no ON, or once a re-issue of that check is on the record. The early re-issue's log line says from this whether a
- *  second may follow; whether it is sent is still the check's to decide (the grid known present, the host healthy). */
+/** v1.214.0 (review) — what the early re-issue's log line says of the 15-min check's re-issue: it goes on this tick's
+ *  cadence ('fits'), a tick read early, late or lost decides it ('may'), or no tick can send it ('none'). */
+export type ForceChargeOnSecondReissue = 'fits' | 'may' | 'none';
+
+/** v1.214.0 — PURE. Does the 15-min check's re-issue still fit the window, as the record stands after the early
+ *  re-issue's writes, judged on the tick at `nowMs`. verifyForceChargeOn re-issues on the first tick that is both
+ *  FORCE_CHARGE_ON_VERIFY_AFTER_MS after the ON's writes (forceChargeOnLastAttemptMs, else the ON's stamp) and
+ *  FORCE_CHARGE_ON_WRITE_COOLDOWN_MS after the early writes finished (forceChargeOnEarlyRetryAtMs: none to wait out on a
+ *  record that handed them back), and only before the last FORCE_CHARGE_ON_RETRY_CUTOFF_MS of the write window
+ *  (writeWindowEndMs; no window end is no re-issue). That instant (`dueAtMs`) at or past the cutoff: no tick can send it,
+ *  'none'. (review) The check comes on a TICK, not at that instant: on this tick's cadence (the actuation tick,
+ *  FORCE_CHARGE_TICK_MS) the first one at or past it (`checkAtMs`), as lineAtRiskPushDue counts the re-ON's retry
+ *  (review 6). A tick reads within a tick of that either way (a tick read late reaches the instant a tick sooner; one
+ *  read early falls short of it, or one lost to the in-flight lock, and the next brings it), so 'fits' only with a FULL
+ *  tick of margin before the cutoff (lineAtRiskPushDue review 8): then the tick after it still sends the re-issue.
+ *  Inside that margin a tick decides: 'may' (2026-12-13 review: an ON 35m30s before the close, its 15-min check due
+ *  28 s before the cutoff and on the cadence 30 s past it, read "re-issues once more" and failed with no re-issue).
+ *  'none' with no ON, or once a re-issue of that check is on the record. Only the early re-issue's log line reads this;
+ *  whether a re-issue is sent is still the check's to decide (the grid known present, the host healthy). */
 export function forceChargeOnSecondReissueFits(
-  s: Pick<NightActuationState, 'forceChargeOnAtMs' | 'forceChargeOnLastAttemptMs' | 'forceChargeOnRetries' | 'windowEndMs' | 'nextOnPeakStartMs'>,
-): boolean {
+  s: Pick<NightActuationState, 'forceChargeOnAtMs' | 'forceChargeOnLastAttemptMs' | 'forceChargeOnRetries' | 'forceChargeOnEarlyRetryAtMs' | 'windowEndMs' | 'nextOnPeakStartMs'>,
+  nowMs: number,
+): ForceChargeOnSecondReissue {
   const anchor = s.forceChargeOnLastAttemptMs ?? s.forceChargeOnAtMs;
-  const end = writeWindowEndMs(s);
-  if (anchor == null || end == null || s.forceChargeOnRetries >= FORCE_CHARGE_ON_MAX_RETRIES) return false;
-  return anchor + FORCE_CHARGE_ON_VERIFY_AFTER_MS < end - FORCE_CHARGE_ON_RETRY_CUTOFF_MS;
+  if (anchor == null || s.windowEndMs == null || s.forceChargeOnRetries >= FORCE_CHARGE_ON_MAX_RETRIES) return 'none';
+  const cutoffAtMs = writeWindowEndMs(s)! - FORCE_CHARGE_ON_RETRY_CUTOFF_MS;
+  const earlyAt = s.forceChargeOnEarlyRetryAtMs;
+  const dueAtMs = Math.max(anchor + FORCE_CHARGE_ON_VERIFY_AFTER_MS, earlyAt != null ? earlyAt + FORCE_CHARGE_ON_WRITE_COOLDOWN_MS : anchor);
+  if (dueAtMs >= cutoffAtMs) return 'none';
+  const checkAtMs = nowMs + Math.ceil((dueAtMs - nowMs) / FORCE_CHARGE_TICK_MS) * FORCE_CHARGE_TICK_MS;
+  return checkAtMs + FORCE_CHARGE_TICK_MS < cutoffAtMs ? 'fits' : 'may';
 }
 
 /** v1.214.0 — the ledger's three columns for the ON's re-issues (recorder.ts NightLedgerRow holds the same names and types). */

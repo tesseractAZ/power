@@ -122,7 +122,7 @@ const MUTANTS = [
     file: READY,
     find: '    curtailment: !!i.curtailment && i.curtailment.basisComplete === true,',
     to: '    curtailment: !!i.curtailment, /* MUTANT */',
-    why: 'pv_curtailment_kwh_today (total_increasing) dips to 0 at boot: Home Assistant books a reset and counts the day again.',
+    why: 'pv_curtailment_kwh_today publishes a false 0 kWh at boot (while it was total_increasing, before v1.187.10, Home Assistant booked the dip as a reset and counted the day again).',
   },
   {
     id: 'vi-b. \u2605\u2605\u2605 a weather-cold curtailment report claims a complete basis',
