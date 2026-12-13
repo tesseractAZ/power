@@ -785,8 +785,8 @@ Home Assistant 2026.12's home battery can be measured per direction (`BatterySou
 `stat_energy_from_grid`, `stat_energy_from_solar`, `stat_energy_to_home`, `stat_energy_to_grid`).
 Two lifetime rows give the charge by source, `fleet_battery_from_grid_wh` and
 `fleet_battery_from_solar_wh` (`battery_from_grid_lifetime_kwh`, `battery_from_solar_lifetime_kwh`;
-energy, `total_increasing`, kWh). In those fields' terms they are the battery's energy from the grid
-and from solar; Battery Energy Out is its energy to the home, and nothing is its energy to the grid.
+energy, `total_increasing`, kWh): its energy from the grid and from solar. Battery Energy Out is its
+energy to the home; nothing is its energy to the grid.
 This release publishes no power sensor per direction, which that mode requires for the battery's
 power (`_validate_battery_measurement` refuses a `stat_rate` without `power_config`), so the
 guidance stays "Only total in and out" (the power wiring in 2.7 below).
@@ -820,20 +820,21 @@ solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   ove
 ```
 
 - `grid` keeps its own watermark (`battery_sources_reporting_grid_wh`'s `ts`), moved only at a
-  rollup at which Grid Import (Home) and the bridge both advanced: a held one holds it, and the
-  merged window books once. A slot's window runs from the later of it and the end of the bridge's
-  last window for the slot (`bridge_ledger`, read back at start) to the Core's cut
-  (`ownEnergyUntil`), so each instant of a slot's intake is booked once, by one path. One listing
-  per Core (`connectedSourceListings`).
+  rollup at which Grid Import (Home) and the bridge both advanced (so never past the bridge's): a
+  held one holds it, and the merged window books once. From it each slot books the parts its
+  bridge windows leave (`spansOutside` of all its windows, own-meter ones included;
+  `bridge_ledger` read back at start): the two partition the span wherever a window starts, so
+  each instant of a slot's intake is booked once, by one path. Lost at a restart: own-meter
+  windows (no slot reading) and a window whose ledger write failed (booked twice if the watermark
+  lags).
 - `solar` uses the Core's own meters only (one device, one clock): `pv_total`, `ac_out`
   (`outAc5p8Pwr`) and `total_out` (`wattsOutSum`), step-wise on the union of their row instants
-  (`pvIntoPackWh`), each held less than `SOURCES_MAX_HOLD_MS` (10 min), fetched from
-  `since − LIFETIME_ROLLUP_LOOKBACK_MS` so a heartbeat-spaced row before the window is in force at
-  its start. A span with PV and no output reading books nothing (`noOutMs`). 0 when the sun is
-  down at both ends (`bridgeSite`). Booked for every Core PV Production counted, listed at a slot
-  or not. A Core inside the bridge's dwell (no
-  reading of its own, not yet metered at its slot) is cut at its last reading
-  (`offlineSinceMs`), though PV Production still counts its held value.
+  (`pvIntoPackWh`), each held less than `SOURCES_MAX_HOLD_MS` (10 min), fetched from before the
+  window (`LIFETIME_ROLLUP_LOOKBACK_MS`) so a heartbeat-spaced row is in force at its start. A
+  span with PV and no output reading books nothing (`noOutMs`). 0 when the sun is down at both
+  ends (`bridgeSite`). Booked for every Core PV Production counted, listed at a slot
+  or not. A Core inside the bridge's dwell is cut at its last reading (`offlineSinceMs`), though
+  PV Production still counts its held value.
 
 **The cap, per panel per rollup** (`capPanelGrid`): the slots' grid together never exceeds the
 panel main's import over the span (`grid_home_w` from the earliest window start to now). Intake
@@ -857,7 +858,7 @@ isolated the same way, after every other counter has advanced.
   the cut, and `grid ≤` Grid to Battery Charge (the bridge adds `acIn` there).
 - While a Core reports, both are measured at the Core's AC and PV terminals, so their sum exceeds
   Battery Energy In (pack DC) by the Core's charger, converter and self-use losses, and from Grid
-  can exceed Battery Energy In. Neither is a bound on the other.
+  can exceed Battery Energy In.
 - Never steps back, as every lifetime counter (2.4 below): after a database restore only while the
   `.emit-highwater.json` file beside the database is not restored with it.
 - A period an older release ran is not booked on return: the windows start at the other counters'

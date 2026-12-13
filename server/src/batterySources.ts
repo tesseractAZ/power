@@ -22,10 +22,12 @@
  *     grid  = ∫ max(0, src<slot>_w)                      the panel slot's gross AC intake (the slot meter)
  *     solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))
  *
- * Each instant of a slot's intake is booked once, by the bridge or by the reporting path, whatever either watermark does:
- * the reporting grid keeps its own watermark (BATTERY_SOURCES_REPORTING_KEY's ts) and advances it only at a rollup where
- * both windows it must not cross advanced (Grid Import (Home)'s and the bridge's), a slot's reporting window never starts
- * before the end of the bridge's last window for that slot, and a Core the bridge meters ends at its dark instant.
+ * Each instant of a slot's intake is booked once, by the bridge or by the reporting path, whatever either watermark does.
+ * The reporting grid keeps its own watermark (BATTERY_SOURCES_REPORTING_KEY's ts) and advances it only at a rollup where
+ * both windows it must not cross advanced (Grid Import (Home)'s and the bridge's), so it never passes the bridge's. Over
+ * [its watermark, now] each slot is booked on exactly the parts the bridge's windows for that slot leave (spansOutside of
+ * the windows as recorded, addSpan): the two together partition the span, however far the reporting watermark lags and
+ * wherever a bridge window starts (at the bridge's watermark, or at a Core's dark instant inside the span).
  *
  * pv_total, ac_out (the Core's AC output to the panel) and total_out (every output of the Core, its own outlets
  * included) are the Core's own meters, one device and one clock, joined step-wise on their row instants; a span with
@@ -145,6 +147,42 @@ export function capPanelGrid(gridWh: readonly number[], panelGridWh: number | nu
   return { booked: g.map((x) => (sum > 0 ? (x * room) / sum : 0)), cutWh: sum - room, skipped: false };
 }
 
+/** A span of time [start, end], ms. */
+export type SourcesSpan = readonly [number, number];
+
+/**
+ * `spans` (ascending, none overlapping or touching another: what this returns) with [startMs, endMs] added, merged into
+ * any span it overlaps or touches. An empty span adds nothing. PURE: `spans` is not changed.
+ */
+export function addSpan(spans: ReadonlyArray<SourcesSpan>, startMs: number, endMs: number): Array<[number, number]> {
+  const all: Array<[number, number]> = spans.map(([a, b]) => [a, b]);
+  if (endMs > startMs) all.push([startMs, endMs]);
+  all.sort((x, y) => x[0] - y[0]);
+  const out: Array<[number, number]> = [];
+  for (const [a, b] of all) {
+    const prev = out[out.length - 1];
+    if (prev && a <= prev[1]) prev[1] = Math.max(prev[1], b);
+    else out.push([a, b]);
+  }
+  return out;
+}
+
+/**
+ * The parts of [sinceMs, untilMs] that no span of `covered` (addSpan's form) covers, in order. With the covered parts they
+ * partition the window: what is booked over these is booked over no covered instant, and misses no uncovered one. PURE.
+ */
+export function spansOutside(covered: ReadonlyArray<SourcesSpan>, sinceMs: number, untilMs: number): Array<[number, number]> {
+  const out: Array<[number, number]> = [];
+  let a = sinceMs;
+  for (const [s, e] of covered) {
+    if (a >= untilMs) break;
+    if (s > a) out.push([a, Math.min(s, untilMs)]);
+    a = Math.max(a, e);
+  }
+  if (a < untilMs) out.push([a, untilMs]);
+  return out;
+}
+
 /** One slot's grid share over a span starting at `sinceMs`, for its panel's cap. `pvOutWh` (dark windows): the slot's AC
  *  output that PV served, min(acOut, pv): the most a cut on the panel could be PV crossing its bus from this slot.
  *  `reporting`: a reporting Core's slot (its booked share is the reporting row's). */
@@ -254,7 +292,8 @@ export interface BatterySourcesDebug {
   /** The dark slots' windows (the energy bridge): Battery Energy In, and the part booked as neither. null: the bridge held
    *  its window or failed (nothing booked for dark slots). */
   dark: { inWh: number; gridWh: number; solarWh: number; unattributedWh: number } | null;
-  /** The reporting Cores: the slots' AC intake before the cap, from `gridSinceMs` (the reporting grid's watermark) — both
+  /** The reporting Cores: the slots' AC intake before the cap, from `gridSinceMs` (the reporting grid's watermark) over the
+   *  parts of the window each slot's bridge windows leave — both
    *  null when it held (Grid Import (Home) or the energy bridge held its window, or the bridge failed: the merged window is
    *  booked once both advance) — and the solar booked from their own meters (null: PV Production did not advance). */
   reporting: { gridWh: number | null; gridSinceMs: number | null; solarWh: number | null };

@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   darkSlotSources, pvIntoPackWh, reportingCoreSolar, capPanelGrid, darkWindowSources, createSourcesEpisodes, sourcesPanelLabel,
-  SOURCES_EPS_WH, SOURCES_MAX_HOLD_MS,
+  addSpan, spansOutside, SOURCES_EPS_WH, SOURCES_MAX_HOLD_MS,
 } from '../src/batterySources.js';
 import { windowSplit, type BridgeBasis, type BridgeRollupResult, type BridgeSlotWindow } from '../src/energyBridge.js';
 
@@ -190,6 +190,65 @@ test('darkWindowSources: a held rollup books nothing; unbridgeable windows are r
   assert.equal(d.inWh, 0);
   assert.deepEqual(d.unmetered.map((u) => [u.slot, u.reason]), [[1, 'the window cannot be inferred (re-anchored)']]);
   assert.deepEqual(d.own.map((o) => [o.slot, o.inWh]), [[2, 250]]);
+});
+
+/** A small deterministic generator (mulberry32), so a failing case can be replayed. */
+const rng = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+};
+const inSpans = (spans: ReadonlyArray<readonly [number, number]>, t: number): boolean => spans.some(([a, b]) => a <= t && t < b);
+
+test('T15 spans: addSpan keeps the bridge\'s windows ascending, merging what overlaps or touches, and covers exactly what was added', () => {
+  const r = rng(1254);
+  for (let n = 0; n < 400; n++) {
+    let spans: Array<[number, number]> = [];
+    const added: Array<[number, number]> = [];
+    for (let i = 0, k = 1 + Math.floor(r() * 6); i < k; i++) {
+      const a = Math.floor(r() * 60);
+      const b = a + Math.floor(r() * 20);
+      added.push([a, b]);
+      spans = addSpan(spans, a, b);
+    }
+    for (let i = 0; i < spans.length; i++) {
+      assert.ok(spans[i][0] < spans[i][1], `case ${n}: an empty span kept ${JSON.stringify(spans)}`);
+      if (i > 0) assert.ok(spans[i - 1][1] < spans[i][0], `case ${n}: not ascending and apart ${JSON.stringify(spans)}`);
+    }
+    for (let t = -0.5; t < 81; t += 0.5) assert.equal(inSpans(spans, t), inSpans(added, t), `case ${n} at ${t}: ${JSON.stringify(added)} → ${JSON.stringify(spans)}`);
+  }
+  assert.deepEqual(addSpan([[0, 5]], 5, 10), [[0, 10]], 'a window that starts where the last ended merges into it');
+  assert.deepEqual(addSpan([[0, 10]], 2, 4), [[0, 10]], 'a span inside another leaves it whole');
+  assert.deepEqual(addSpan([[0, 5]], 7, 7), [[0, 5]], 'an empty window adds nothing');
+});
+
+test('T16 spans: spansOutside and the bridge\'s windows partition any reporting window, wherever the windows start (re-review N1/N1b)', () => {
+  const r = rng(4339);
+  for (let n = 0; n < 400; n++) {
+    let covered: Array<[number, number]> = [];
+    for (let i = 0, k = Math.floor(r() * 5); i < k; i++) {
+      const a = Math.floor(r() * 60) - 10;
+      covered = addSpan(covered, a, a + Math.floor(r() * 25));
+    }
+    const since = Math.floor(r() * 40);
+    const until = since + Math.floor(r() * 40);
+    const parts = spansOutside(covered, since, until);
+    for (let i = 0; i < parts.length; i++) {
+      assert.ok(since <= parts[i][0] && parts[i][0] < parts[i][1] && parts[i][1] <= until, `case ${n}: ${JSON.stringify(parts)} outside [${since}, ${until}]`);
+      if (i > 0) assert.ok(parts[i - 1][1] <= parts[i][0], `case ${n}: not ascending ${JSON.stringify(parts)}`);
+    }
+    for (let t = since + 0.25; t < until; t += 0.5) {
+      assert.notEqual(inSpans(parts, t), inSpans(covered, t), `case ${n} at ${t}: each instant once, by one of the two (${JSON.stringify(covered)} → ${JSON.stringify(parts)} over [${since}, ${until}])`);
+    }
+  }
+  // The reporting window [0, 10] (its watermark lags the bridge's by the held window [0, 5]):
+  assert.deepEqual(spansOutside([[2, 10]], 0, 10), [[0, 2]], 'N1: the bridge took the Core over at its dark instant (2): the span before it');
+  assert.deepEqual(spansOutside([[5, 10]], 0, 10), [[0, 5]], 'N1b: the bridge\'s window starts at its watermark (5), after the dark instant: the dwell span too');
+  assert.deepEqual(spansOutside([[-5, 5]], 0, 10), [[5, 10]], 'back from dark at 5: from the bridge\'s last window on');
+  assert.deepEqual(spansOutside([[1, 2], [4, 6]], 0, 10), [[0, 1], [2, 4], [6, 10]], 'between windows');
+  assert.deepEqual(spansOutside([[-5, 15]], 0, 10), [], 'the bridge\'s throughout: nothing');
+  assert.deepEqual(spansOutside([], 0, 10), [[0, 10]], 'no window: the whole span');
 });
 
 test('createSourcesEpisodes: one line when a condition starts, one when the caller saw it end; nothing else closes it', () => {

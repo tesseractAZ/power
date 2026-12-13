@@ -39,7 +39,7 @@ import {
 import {
   BATTERY_FROM_GRID_KEY, BATTERY_FROM_SOLAR_KEY, BATTERY_SOURCES_REPORTING_KEY, SOURCES_CUT_LOG_WH,
   darkWindowSources, pvIntoPackWh, reportingCoreSolar, capPanelGrid, createSourcesEpisodes, sourcesPanelLabel, sourcesKwh,
-  type SourcesGridEntry, type BatterySourcesDebug,
+  addSpan, spansOutside, type SourcesGridEntry, type BatterySourcesDebug,
 } from './batterySources.js';
 // v1.207.0 — the energy bridge's capacity input: per-Core capacity ratios from a tracker of this thread's own.
 import { PoolEnergyBasisTracker, defaultPoolEnergyBasisPath, type CoreRatio } from './poolEnergyBasis.js';
@@ -4133,8 +4133,9 @@ export function createRecorder(
   // windows (darkWindowSources) and PV Production's contributor windows (a reporting Core's solar, from its own meters).
   // A reporting Core's grid (its panel slot's AC intake) has a window of its own (BATTERY_SOURCES_REPORTING_KEY's ts) that
   // advances only at a rollup where both Grid Import (Home) and the bridge advanced: a panel gap or a held or failed bridge
-  // window holds it, and the merged window is booked once. Each instant of a slot's intake is booked once, by the bridge or
-  // by the reporting path, whatever either watermark does.
+  // window holds it, and the merged window is booked once. Over that window each slot is booked on the parts the bridge's
+  // windows for it leave (bridgedSpans), so each instant of a slot's intake is booked once, by the bridge or by the
+  // reporting path, whatever either watermark does.
   const sourcesEpisodes = createSourcesEpisodes(log);
   let lastSourcesError: string | null = null;
   let lastSourcesDebug: BatterySourcesDebug | null = null;
@@ -4144,16 +4145,25 @@ export function createRecorder(
     atMs, state: 'not-created', gridWh: 0, solarWh: 0, dark: null, reporting: { gridWh: null, gridSinceMs: null, solarWh: null }, panels: [], episodes: [],
     sinceBootWh: sourcesSinceBoot, lastError: lastSourcesError,
   });
-  /** Per slot (`panel#slot`), the end of the energy bridge's last window for it, booked or not (that span was the bridge's):
-   *  a reporting Core's grid at the slot never starts before it. Seeded from bridge_ledger (the windows an earlier process
-   *  booked), then moved by every bridge rollup that advanced. */
-  const bridgedUntil = new Map<string, number>();
+  /** Per slot (`panel#slot`), the spans the energy bridge metered it over: each of its windows, booked or not, own-meter
+   *  windows included (each such span is the bridge's), merged and in order (addSpan). A reporting slot's grid is booked
+   *  over exactly the parts of its window these leave (spansOutside), so where a bridge window starts (the bridge's
+   *  watermark, or a Core's dark instant) and how far the reporting watermark lags decide nothing. Seeded from bridge_ledger
+   *  with the windows that end after the reporting watermark (an earlier process's; own-meter windows are not in it), then
+   *  added to by every bridge rollup that advanced; a span is dropped once the reporting window starts at or after its end. */
+  const bridgedSpans = new Map<string, Array<[number, number]>>();
+  const noteBridgedSpan = (k: string, startMs: number, endMs: number): void => {
+    bridgedSpans.set(k, addSpan(bridgedSpans.get(k) ?? [], startMs, endMs));
+  };
   try {
-    for (const r of db.prepare('SELECT panel_sn, slot, MAX(until_ts) AS until_ts FROM bridge_ledger GROUP BY panel_sn, slot').all() as Array<{ panel_sn: string; slot: number; until_ts: number }>) {
-      bridgedUntil.set(`${r.panel_sn}#${r.slot}`, Number(r.until_ts));
+    // The reporting window starts at its watermark, or at Grid Import (Home)'s where these rows fell behind it.
+    const marks = [readLifetime(BATTERY_SOURCES_REPORTING_KEY).ts, readLifetime('fleet_grid_home_wh').ts].filter((t) => t > 0);
+    const from = marks.length > 0 ? Math.min(...marks) : Date.now() - 60_000;
+    for (const r of db.prepare('SELECT panel_sn, slot, since_ts, until_ts FROM bridge_ledger WHERE until_ts > ? ORDER BY since_ts').all(from) as Array<{ panel_sn: string; slot: number; since_ts: number; until_ts: number }>) {
+      noteBridgedSpan(`${r.panel_sn}#${r.slot}`, Number(r.since_ts), Number(r.until_ts));
     }
   } catch (e: any) {
-    log(`battery sources: the energy bridge's earlier windows could not be read (${String(e?.message ?? e)}) — a reporting slot's grid starts at its own watermark only`);
+    log(`battery sources: the energy bridge's earlier windows could not be read (${String(e?.message ?? e)}) — a reporting slot's grid leaves out only the bridge's windows from this start on`);
   }
   type SourcesRollup = {
     snap: FleetSnapshot;
@@ -4169,16 +4179,12 @@ export function createRecorder(
   const bookBatterySources = (x: SourcesRollup): void => {
     const { snap, now, br } = x;
     const devices = snap.devices;
-    // The bridge's windows this rollup, booked or not: those spans of those slots are the bridge's. Recorded first, so
-    // neither a failure below nor rows not yet created let a later reporting window start inside one; this rollup's
-    // reporting windows read the earlier ones (`bridgedBefore`): a window the bridge begins now, at a Core's dark instant,
-    // is where that Core's reporting window ends (cutAt).
-    const bridgedBefore = new Map(bridgedUntil);
+    // The bridge's windows this rollup, booked or not, own-meter windows included: those spans of those slots are the
+    // bridge's. Recorded first, so neither a failure below nor rows not yet created let a reporting window cover one.
     if (br != null && br.held !== true) {
       for (const w of br.slots) {
         if (!(w.sinceMs < br.untilMs)) continue;
-        const k = `${w.panelSn}#${w.slot}`;
-        bridgedUntil.set(k, Math.max(bridgedUntil.get(k) ?? 0, br.untilMs));
+        noteBridgedSpan(`${w.panelSn}#${w.slot}`, w.sinceMs, br.untilMs);
       }
     }
     const pvAfter = readLifetime('fleet_pv_wh');
@@ -4304,21 +4310,18 @@ export function createRecorder(
     }
 
     const offline = energyBridge.offlineHomeCores(devices, now);
-    /** buildContributors' cut for a Core: up to its dark instant once the bridge meters it, unless its own meters count
-     *  instead (ownInstead). The same rule as the watt loop, so a reporting window ends where the bridge's begins. */
-    const cutAt = (sn: string, since: number): number => {
-      const u = x.ownInstead.has(sn) ? undefined : ownEnergyUntil(offline.get(sn), 'rollup');
-      return u === undefined ? now : u === null ? since : Math.min(now, u);
-    };
     const listings = connectedSourceListings(devices, now);
     const listingOf = new Map(listings.map((l) => [l.src.sn as string, l]));
 
-    // REPORTING CORES, GRID: each listed slot's gross AC intake over the reporting grid's own window. It books only at a
-    // rollup where both windows it must not cross advanced: Grid Import (Home)'s (in a panel gap the slots have no row, and
-    // its merged window is booked once) and the bridge's (a held or failed bridge window comes back merged from the bridge's
-    // watermark, and any slot's dark instant inside it starts a bridge window there). Then each slot starts no earlier than
-    // the end of the bridge's last window for it, and a Core the bridge meters now ends at its dark instant, where the
-    // bridge's window begins. One listing per Core (connectedSourceListings), as the bridge meters it.
+    // REPORTING CORES, GRID: each listed slot's gross AC intake over the reporting grid's own window, less the spans the
+    // bridge metered the slot over. It books only at a rollup where both windows it must not cross advanced: Grid Import
+    // (Home)'s (in a panel gap the slots have no row, and its merged window is booked once) and the bridge's (a held or failed
+    // bridge window comes back merged from the bridge's watermark, and any slot's dark instant inside it starts a bridge
+    // window there), so the reporting watermark never passes the bridge's and no later bridge window reaches back into a
+    // span booked here. Within the window, each slot is booked over exactly the parts its bridge windows leave
+    // (spansOutside): a Core that went dark inside it up to the bridge's window, a Core inside the dwell to the bridge's
+    // watermark, a Core back from dark from the bridge's last window on. One listing per Core (connectedSourceListings), as
+    // the bridge meters it.
     const reportingBooks = ghAdvanced && dark != null;
     let reportingBookedWh = 0;
     if (reportingBooks) {
@@ -4326,22 +4329,33 @@ export function createRecorder(
       // release ran, or a write failed): that span is not booked, as for every part of the two counters.
       const since = reportingRow.ts > 0 && gridRow.ts >= x.ghBefore.ts ? reportingRow.ts : x.ghBefore.ts === 0 ? Math.max(now - 60_000, 0) : x.ghBefore.ts;
       debug.reporting.gridSinceMs = since;
+      // The bridge's spans that end at or before the window are past: the reporting window never starts earlier again.
+      for (const [k, spans] of bridgedSpans) {
+        const kept = spans.filter(([, e]) => e > since);
+        if (kept.length > 0) bridgedSpans.set(k, kept);
+        else bridgedSpans.delete(k);
+      }
       let intakeWh = 0;
       /** The slots with a reporting window this rollup: every listing was evaluated, so a slot not among them has none. */
       const reportingNow = new Set<string>();
       for (const { panel, src } of listings) {
         const sn = src.sn as string;
-        // A Core whose own meters count instead (no slot reading in the bridge's window): its intake is not metered, and a
-        // slot value held across the window is not a reading (reported above, 'own-grid').
-        if (devices[sn] == null || x.ownInstead.has(sn)) continue;
+        if (devices[sn] == null) continue;
         if (members.size > 0 && !members.has(sn)) continue;
         const k = `${panel.sn}#${src.slot}`;
-        const start = Math.max(since, bridgedBefore.get(k) ?? since);
-        const until = cutAt(sn, start);
-        if (until <= start) continue;
+        // The window's parts the bridge did not meter the slot over: with the bridge's windows they partition the window. An
+        // own-meter window is among the bridge's (its slot has no reading there, and no grid is booked for it: 'own-grid').
+        const parts = spansOutside(bridgedSpans.get(k) ?? [], since, now);
+        if (parts.length === 0) continue;
         reportingNow.add(k);
-        const ac = slotAcEnergy(energyPoints(panel.sn, `src${src.slot}_w`, start - LIFETIME_ROLLUP_LOOKBACK_MS, now), start, until);
-        gridEntries.push({ panelSn: panel.sn, slot: src.slot, gridWh: ac.acInWh, sinceMs: start, reporting: true });
+        const pts = energyPoints(panel.sn, `src${src.slot}_w`, parts[0][0] - LIFETIME_ROLLUP_LOOKBACK_MS, now);
+        const ac = { acInWh: 0, coverageMs: 0 };
+        for (const [a, b] of parts) {
+          const part = slotAcEnergy(pts, a, b);
+          ac.acInWh += part.acInWh;
+          ac.coverageMs += part.coverageMs;
+        }
+        gridEntries.push({ panelSn: panel.sn, slot: src.slot, gridWh: ac.acInWh, sinceMs: parts[0][0], reporting: true });
         intakeWh += ac.acInWh;
         const label = bridgeSlotLabel(devices, panel.sn, src.slot);
         if (ac.coverageMs <= 0) {
