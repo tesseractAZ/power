@@ -12,7 +12,7 @@
  * restart (fleet PV, battery net, panel load, five alarm counts, the speaker count, CO2 7 d,
  * tariff today/7 d, curtailment 7 d, array peak, forecast PV). Measurement sensors took a
  * false minimum of 0 into every restart hour, and the Energy dashboard's solar/battery rate
- * notched to 0. `pv_curtailment_kwh_today` is total_increasing: its 5.44 → 0 → 5.44 kWh boot
+ * notched to 0. `pv_curtailment_kwh_today` was then total_increasing (a total with a midnight last_reset since v1.187.10): its 5.44 → 0 → 5.44 kWh boot
  * dip read as a meter reset and the day's curtailment was counted again (8 times since 09-01).
  *
  * Each group names the fields that share one readiness condition; a field is nulled only

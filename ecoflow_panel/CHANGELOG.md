@@ -14,7 +14,7 @@
 - **The change.** The line now reads the record as it stands after the early writes, counts the early writes' cooldown, and places the check on the 60-second tick. Where the check comes a whole tick before the window's last 20 minutes, the line is as before: "re-issues once more". Where it comes within a tick of them, so that one late, early or skipped tick decides, the line says the check "may re-issue once more … if it comes before the last 20 min of the window". Where it falls inside them, the line says "no second re-issue", as before.
 - **Three rules now held by tests.** No test held these three rules, though the code already kept them. An early re-issue refused by the multi-panel write block writes nothing and is not counted. An early write that comes back rate-limited is counted, so an early re-issue rate-limited on every slot is handed back. The ON-failure warning's cut-off note is checked word for word again.
 - **What does not change.** Every write and when it goes, the warning and its push, the ledger, and the options.
-- **Detail.** Chapter 15 part 2 of the reference, "The ON's readback, and its two re-issues".
+- **Detail.** Chapter 15 part 2 of the reference, "The ON's readback, and its two re-issues", gives the timing of both re-issues that the line reads; the line's three wordings are described here.
 
 ### Verification
 

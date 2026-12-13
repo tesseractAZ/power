@@ -81,6 +81,16 @@ test('★★ B3: device_class energy on anything but a counter that only rises i
     ['device-class-state-class', 'energy-class-needs-total-increasing'],
     'the rule stands on its own, beside the state-class table',
   );
+  assert.deepEqual(
+    rulesFired({ ...base, device_class: 'energy', unit_of_measurement: 'kWh' }),
+    ['device-class-state-class', 'unit-without-state-class', 'energy-class-needs-total-increasing'],
+    'no state class: the rule fires on its own as well',
+  );
+  assert.deepEqual(
+    rulesFired({ ...base, device_class: 'energy', state_class: 'total' }),
+    ['device-class-unit', 'energy-class-needs-total-increasing'],
+    'no unit: the rule does not lean on the unit',
+  );
   assert.deepEqual(rulesFired(est), [], 'the same total with no class is coherent: its statistics follow the unit and the state class');
   assert.deepEqual(rulesFired({ ...base, device_class: 'energy', state_class: 'total_increasing', unit_of_measurement: 'kWh' }), [], 'a meter');
   const waived = { probe: { rule: 'energy-class-needs-total-increasing', reason: 'a net meter Home Assistant may see reset' } };
