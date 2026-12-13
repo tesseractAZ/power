@@ -1,0 +1,240 @@
+/**
+ * The Energy-settings check at run time (server/src/energySettingsHa.ts): what it sends to Home Assistant, the cadence,
+ * the Supervisor gate, and the view the sensor reads. Home Assistant is the fake websocket of the shared fixtures,
+ * which answers every command type; the tests read the frames it was sent.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { openHaWs } from '../src/haCoreWs.js';
+import {
+  readAndCheck, createEnergySettingsCheck, nextDelayMs, FIRST_RUN_MS, EVERY_MS, BACKOFF_MS, NO_SUPERVISOR, type Schedule, type CallService,
+} from '../src/energySettingsHa.js';
+import { energySettingsStateFields, GET_ENTRIES_CHUNK } from '../src/energySettingsCheck.js';
+import { fakeWs, catalog, liveFixture, P, FakeWs } from './helpers/energySettingsFixtures.js';
+
+/** Every test ends within 10 s: a call that is never answered fails its test instead of holding the run. */
+const BOUNDED = { timeout: 10_000 };
+
+const tmp = () => mkdtempSync(join(tmpdir(), 'esh-'));
+const session = (script: ConstructorParameters<typeof FakeWs>[0]) => { const { w, factory } = fakeWs(script); return { w, open: () => openHaWs({ token: 't', factory }) }; };
+
+test('★★★ an older Home Assistant gets the auth frame and nothing else', BOUNDED, async () => {
+  const { w, open } = session({ version: '2026.2.9' });
+  const s = await open();
+  const out = await readAndCheck(s, catalog);
+  assert.equal(out.status, 'unsupported');
+  assert.deepEqual(w.sent.map((m) => m.type), ['auth']);
+  s.close();
+});
+
+test('★★★ the live settings over the wire: get_prefs, one get_entries with the 33 ids, OFF', BOUNDED, async () => {
+  const L = liveFixture();
+  const { w, open } = session({ prefs: L.prefs, registry: L.registry });
+  const s = await open();
+  const out = await readAndCheck(s, catalog);
+  assert.deepEqual([out.status, out.findings.length, out.unjudged.length, out.judged], ['ok', 0, 0, 32]);
+  assert.deepEqual(w.sent.map((m) => m.type), ['auth', 'energy/get_prefs', 'config/entity_registry/get_entries']);
+  assert.equal(w.sent[2]!.entity_ids.length, 33);
+  s.close();
+});
+
+test('★★ no Energy settings (not_found) is not set up; any other error fails the check', BOUNDED, async () => {
+  const a = session({ prefsErr: 'not_found' });
+  const s = await a.open();
+  const out = await readAndCheck(s, catalog);
+  assert.deepEqual([out.status, out.configured], ['ok', false]);
+  assert.deepEqual(a.w.sent.map((m) => m.type), ['auth', 'energy/get_prefs'], 'no ids, no registry read');
+  s.close();
+  const b = session({ prefsErr: 'unauthorized' });
+  const s2 = await b.open();
+  await assert.rejects(readAndCheck(s2, catalog), /energy\/get_prefs failed: unauthorized/);
+  s2.close();
+  const c = session({ prefs: { energy_sources: [{ type: 'grid', stat_energy_from: 'sensor.a' }] }, entriesErr: 'unknown_command' });
+  const s3 = await c.open();
+  await assert.rejects(readAndCheck(s3, catalog), /get_entries failed: unknown_command/);
+  s3.close();
+});
+
+test('★★ more than 300 ids are asked in parts; every part is at most 300', BOUNDED, async () => {
+  const ids = Array.from({ length: 640 }, (_, i) => `sensor.d${String(i).padStart(3, '0')}`);
+  const prefs = { device_consumption: ids.map((id) => ({ stat_consumption: id })) };
+  const registry = Object.fromEntries(ids.map((id) => [id, P('ecoflow_circuit_1_lifetime_kwh', id, 'dev-x')]));
+  const { w, open } = session({ prefs, registry });
+  const s = await open();
+  const out = await readAndCheck(s, catalog);
+  const parts = w.sent.filter((m) => m.type === 'config/entity_registry/get_entries').map((m) => m.entity_ids.length);
+  assert.deepEqual(parts, [300, 300, 40]);
+  assert.ok(parts.every((n) => n <= GET_ENTRIES_CHUNK));
+  assert.deepEqual(out.unjudged, [], 'every id answered');
+  s.close();
+});
+
+/* ── the runner ─────────────────────────────────────────────────────────────────────────────────── */
+function harness(o: { script?: ConstructorParameters<typeof FakeWs>[0]; supervised?: boolean; failOpen?: number; failOn?: number[]; sensorPublished?: boolean; call?: CallService } = {}) {
+  const dir = tmp();
+  const dataPath = join(dir, 'energy-settings-check.json');
+  const timers: Array<{ ms: number; fn: () => void; cancelled: boolean }> = [];
+  const schedule: Schedule = (fn, ms) => { const t = { ms, fn, cancelled: false }; timers.push(t); return { cancel: () => { t.cancelled = true; } }; };
+  const logs: string[] = [];
+  const calls: Array<{ service: string; data: Record<string, unknown> }> = [];
+  let clock = 1_000_000;
+  let opens = 0;
+  let fails = o.failOpen ?? 0;
+  const sockets: FakeWs[] = [];
+  const check = createEnergySettingsCheck({
+    log: (m) => logs.push(m), dataPath, now: () => clock, schedule, supervised: () => o.supervised ?? true, sensorPublished: o.sensorPublished ?? true,
+    callService: o.call ?? (async (_d, service, data) => { calls.push({ service, data }); return { ok: true }; }),
+    openSession: async () => {
+      opens++;
+      if (fails > 0 || o.failOn?.includes(opens)) { fails = Math.max(0, fails - 1); throw new Error('connect ECONNREFUSED'); }
+      const { w, factory } = fakeWs(o.script ?? { prefs: liveFixture().prefs, registry: liveFixture().registry });
+      sockets.push(w);
+      return openHaWs({ token: 't', factory });
+    },
+  });
+  // Fires the armed timer and waits for the run to end: the runner arms its next timer as its last step.
+  const fire = async () => {
+    const t = timers.filter((x) => !x.cancelled).at(-1)!;
+    const before = timers.length;
+    t.cancelled = true;
+    t.fn();
+    for (let i = 0; i < 1000 && timers.length === before; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.ok(timers.length > before, 'the run ended and armed the next check');
+  };
+  return { check, timers, logs, calls, dataPath, dir, fire, sockets, get opens() { return opens; }, tick: (ms: number) => { clock += ms; } };
+}
+const live = () => ({ prefs: liveFixture().prefs, registry: liveFixture().registry });
+const floorPrefs = { energy_sources: [{ type: 'battery', stat_energy_to: 'sensor.bin', stat_energy_from: 'sensor.bout', stat_soc: 'sensor.floor' }] };
+const floorReg = { 'sensor.bin': P('ecoflow_battery_charge_lifetime_kwh'), 'sensor.bout': P('ecoflow_battery_discharge_lifetime_kwh'), 'sensor.floor': P('ecoflow_backup_reserve_percent') };
+
+test('★★★ cadence: 90 s after start, then every 6 h; after failures 5, 15, 45 min, then 6 h', BOUNDED, async () => {
+  assert.deepEqual([FIRST_RUN_MS, EVERY_MS, [...BACKOFF_MS]], [90_000, 6 * 3600_000, [300_000, 900_000, 2_700_000]]);
+  assert.deepEqual([0, 1, 2, 3, 4, 9].map(nextDelayMs), [EVERY_MS, 300_000, 900_000, 2_700_000, EVERY_MS, EVERY_MS]);
+  const h = harness({ failOpen: 4 });
+  h.check.start();
+  assert.deepEqual(h.timers.map((t) => t.ms), [FIRST_RUN_MS]);
+  for (let i = 0; i < 5; i++) await h.fire();
+  assert.deepEqual(h.timers.map((t) => t.ms), [FIRST_RUN_MS, 300_000, 900_000, 2_700_000, EVERY_MS, EVERY_MS]);
+  assert.equal(h.opens, 5);
+  assert.equal(h.logs.filter((m) => m.includes('could not read Home Assistant')).length, 2, 'the failure once, then its state line once');
+  assert.equal(h.check.view().lastAttempt?.ok, true);
+  h.check.stop();
+  assert.ok(h.timers.every((t) => t.cancelled));
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test('★★★ without the Supervisor token the check never runs, and the sensor says why (unknown, not OFF)', BOUNDED, async () => {
+  const h = harness({ supervised: false });
+  h.check.start();
+  assert.deepEqual(h.timers, []);
+  assert.equal(h.check.view().blocked, NO_SUPERVISOR);
+  const st = energySettingsStateFields(h.check.view(), 0);
+  assert.deepEqual([st.energy_settings_problem, st.energy_settings_reason], [null, 'This check needs the add-on\'s Supervisor access']);
+  const rep = await h.check.runNow();
+  assert.equal(h.opens, 0, 'runNow does not run it either');
+  assert.equal(rep.energy_settings_reason, NO_SUPERVISOR);
+  assert.ok(h.logs.some((m) => m.startsWith('energy-settings: not running')));
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test('★★★ a finding raises the card once, saves the ledger, and the sensor reads ON; a restart reads the ledger back', BOUNDED, async () => {
+  const h = harness({ script: { prefs: floorPrefs, registry: floorReg } });
+  h.check.start();
+  await h.fire();
+  assert.equal(energySettingsStateFields(h.check.view(), 1_000_000).energy_settings_problem, 'ON');
+  assert.deepEqual(h.calls.map((c) => c.service), ['create']);
+  assert.ok(existsSync(h.dataPath));
+  const saved = JSON.parse(readFileSync(h.dataPath, 'utf8'));
+  assert.deepEqual(Object.keys(saved.fps), ['w|battery.stat_soc|ecoflow_backup_reserve_percent']);
+  await h.fire();
+  assert.deepEqual(h.calls.map((c) => c.service), ['create'], 'not carded again');
+  for (const s of h.sockets) assert.ok(s.closed, 'every session is closed');
+  const rep = h.check.report();
+  assert.deepEqual([rep.open_problems, rep.open_cards, rep.judged], [1, 1, 3]);
+  assert.ok(h.logs.some((m) => m.startsWith('energy-settings: a Home Assistant notification names 1 new problem (ecoflow_panel_energy_settings_')));
+  assert.ok(h.logs.some((m) => m === 'energy-settings: ON — 1 problem with Power\'s entities in Home Assistant\'s Energy settings'));
+  // the ledger is read back after a restart: no second card
+  const again = createEnergySettingsCheck({ log: () => {}, dataPath: h.dataPath, now: () => 2_000_000, schedule: () => ({ cancel() {} }), supervised: () => true,
+    callService: async (_d, s) => { h.calls.push({ service: `restart:${s}`, data: {} }); return { ok: true }; },
+    openSession: () => openHaWs({ token: 't', factory: fakeWs({ prefs: floorPrefs, registry: floorReg }).factory }) });
+  await again.runNow();
+  assert.deepEqual(h.calls.map((c) => c.service), ['create']);
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test('★★ the live settings: OFF, nothing created, nothing saved', BOUNDED, async () => {
+  const h = harness({ script: live() });
+  const rep = await h.check.runNow();
+  assert.deepEqual([rep.energy_settings_problem, rep.judged, rep.uses_power], ['OFF', 32, true]);
+  assert.deepEqual(h.calls, []);
+  assert.equal(existsSync(h.dataPath), false, 'an unchanged ledger is not written');
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test('★★ runs with MQTT discovery off; the card then points to the API', BOUNDED, async () => {
+  const h = harness({ script: { prefs: floorPrefs, registry: floorReg }, sensorPublished: false });
+  await h.check.runNow();
+  assert.ok(String(h.calls[0]!.data.message).endsWith('The add-on\'s /api/energy-settings-check lists what is still open.'));
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test('★★ one check at a time: a manual run during a scheduled one shares it', BOUNDED, async () => {
+  const h = harness({ script: live() });
+  h.check.start();
+  const t = h.timers[0]!;
+  t.fn();
+  const rep = await h.check.runNow();
+  assert.equal(h.opens, 1, 'shared, not a second session');
+  assert.equal(rep.energy_settings_problem, 'OFF');
+  h.check.stop();
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test('★★ a failure after a clean check reads unknown, never OFF; the reason names the failure', BOUNDED, async () => {
+  const h = harness({ script: live(), failOn: [2] });
+  await h.check.runNow();
+  assert.equal(h.check.report().energy_settings_problem, 'OFF');
+  const rep = await h.check.runNow();
+  assert.deepEqual([rep.energy_settings_problem, rep.energy_settings_reason], [null, 'The last check could not read Home Assistant (connect ECONNREFUSED)']);
+  assert.equal(rep.judged, 32, 'the last completed check is still reported');
+  assert.ok(h.logs.includes('energy-settings: unknown — The last check could not read Home Assistant (connect ECONNREFUSED)'));
+  assert.equal((await h.check.runNow()).energy_settings_problem, 'OFF');
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test('★★★ the runner watches the ids of open problems: an entity that leaves the registry holds the check, nothing is dismissed', BOUNDED, async () => {
+  let registry: Record<string, any> = floorReg;
+  const dir = tmp();
+  const calls: string[] = [];
+  const check = createEnergySettingsCheck({
+    log: () => {}, dataPath: join(dir, 'l.json'), now: () => 5_000, schedule: () => ({ cancel() {} }), supervised: () => true,
+    callService: async (_d, s) => { calls.push(s); return { ok: true }; },
+    openSession: () => openHaWs({ token: 't', factory: fakeWs({ prefs: floorPrefs, registry }).factory }),
+  });
+  assert.equal((await check.runNow()).energy_settings_problem, 'ON');
+  registry = { ...floorReg, 'sensor.floor': null };
+  const rep = await check.runNow();
+  assert.deepEqual([rep.energy_settings_problem, rep.energy_settings_reason], [null, 'sensor.floor, named in an open problem, is not in Home Assistant\'s entity registry now']);
+  assert.deepEqual(calls, ['create'], 'not dismissed');
+  assert.equal(rep.open_problems, 1);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('★★ without Supervisor access runNow does nothing, even before start()', BOUNDED, async () => {
+  const h = harness({ supervised: false });
+  await h.check.runNow();
+  assert.equal(h.opens, 0);
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test('★★ a success resets the backoff: fail, fail, succeed, fail waits 5 minutes again', BOUNDED, async () => {
+  const h = harness({ script: live(), failOn: [1, 2, 4] });
+  h.check.start();
+  for (let i = 0; i < 4; i++) await h.fire();
+  assert.deepEqual(h.timers.map((t) => t.ms), [FIRST_RUN_MS, 300_000, 900_000, EVERY_MS, 300_000]);
+  h.check.stop();
+  rmSync(h.dir, { recursive: true, force: true });
+});

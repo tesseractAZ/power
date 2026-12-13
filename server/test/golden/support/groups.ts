@@ -55,7 +55,7 @@ import { projectByProduct } from '../../../src/ecoflow/project.js';
 import { dpuNum as mathDpuNum } from '../../../src/analytics/mathHelpers.js';
 import { coreNumberFromName } from '../../../src/topology.js';
 import {
-  SENSORS, BINARY_SENSORS, DEVICE_INFO, sensorDiscoveryConfig, planCircuitDiscovery, discoveryUniqueIds,
+  SENSORS, BINARY_SENSORS, DEVICE_INFO, sensorDiscoveryConfig, binaryDiscoveryConfig, planCircuitDiscovery, discoveryUniqueIds,
   legacyUniqueIdsFor, alertSwitchStateTopic, alertSwitchCommandTopic,
 } from '../../../src/mqttDiscovery.js';
 import { ALARM_PRIORITY_ORDER, ALARM_PRIORITY_META } from '../../../src/alertPriority.js';
@@ -531,11 +531,9 @@ export async function G7(): Promise<unknown> {
     src('mqttDiscovery.ts'), ['STATE_TOPIC', 'AVAILABILITY_TOPIC', 'AVAILABILITY_BASE', 'EXPIRE_AFTER_S', 'SWITCH_ON', 'SWITCH_OFF']);
   const prefix = 'homeassistant';
   const sensors = SENSORS.map((s) => ({ topic: `${prefix}/sensor/${s.unique_id}/config`, cfg: sensorDiscoveryConfig(s) }));
-  // mqttDiscovery.ts publishDiscovery: the binary-sensor and switch configs, mirrored field for field.
-  const binaries = BINARY_SENSORS.map((s) => ({
-    topic: `${prefix}/binary_sensor/${s.unique_id}/config`,
-    cfg: { ...s, state_topic: mq.STATE_TOPIC, ...mq.AVAILABILITY_BASE, expire_after: s.expire_after ?? mq.EXPIRE_AFTER_S, device: DEVICE_INFO },
-  }));
+  // mqttDiscovery.ts publishDiscovery: the binary-sensor configs as published (binaryDiscoveryConfig, as the sensors use
+  // sensorDiscoveryConfig); the switch configs mirrored field for field.
+  const binaries = BINARY_SENSORS.map((s) => ({ topic: `${prefix}/binary_sensor/${s.unique_id}/config`, cfg: binaryDiscoveryConfig(s) }));
   const switches = ALARM_PRIORITY_ORDER.map((p) => {
     const meta = ALARM_PRIORITY_META[p];
     const uniqueId = `ecoflow_alerts_${p}`;

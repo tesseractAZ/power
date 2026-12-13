@@ -58,7 +58,8 @@ With two panels and none pinned as the house panel, Power will not raise the res
 force charge on, set the ceiling, answer Charge Now or set the reserve floor; restoring a raised
 reserve and switching force charge off still run. The dashboard offers the pin.
 
-Power also writes to Home Assistant: notifications (when `NOTIFY_CHANNEL` is `ha`), speaker
+Power also writes to Home Assistant: notifications (when `NOTIFY_CHANNEL` is `ha`; the Energy
+settings check's one-time notification whatever it is set to), speaker
 announcements (when `BROADCAST_ENABLED` is on), retained MQTT discovery and state messages (when
 `MQTT_DISCOVERY_ENABLED` is on), and once a day five external long-term statistics series from
 EcoFlow's own daily energy record. The night-charge writes in full:
@@ -172,6 +173,8 @@ service in `NOTIFY_HA_PUSH_TARGETS`. Leave the targets empty for drawer cards on
 push carries the companion app's critical payload, so it sounds through Do Not Disturb and the
 silent switch (turn that off with `NOTIFY_CRITICAL_BYPASS_DND`); warnings arrive as ordinary
 pushes. `NOTIFY_RESOLVED` also pushes when an alert clears. Serial numbers are shortened in pushes.
+The Energy settings check's notification is not an alert and goes to the drawer whatever
+`NOTIFY_CHANNEL` is set to.
 
 The alert families you are most likely to see:
 
@@ -391,6 +394,11 @@ Every entity, its unique_id, meaning and unit:
   Assistant takes it as the whole home's consumption. Each circuit's energy
   sensor can be an individual device, with the same circuit's power sensor. Every energy counter
   only rises.
+- **Settings check.** Every 6 hours Power reads the Energy settings (Home Assistant 2026.3 and
+  later) and names, once, in a notification, any of its entities in the wrong place or counted
+  twice. Energy Settings Problem (`ecoflow_energy_settings_problem`) lists what is still open,
+  and reads unknown when the check could not read or judge everything. It changes no setting
+  ([what it checks](https://github.com/tesseractAZ/power/blob/main/docs/guide/entities.md#energy-dashboard-wiring)).
 - **A Core with no reading of its own** (offline in the cloud, or its readings stopped). Its
   battery and solar energy, and its share of Fleet PV and Battery Net, are counted from the
   panel's meter on its slot, so the counters keep rising (the Today card marks it "via panel").
@@ -402,7 +410,8 @@ Every entity, its unique_id, meaning and unit:
   Assistant would book the step as a negative hour, a meter reset or energy ([why](https://github.com/tesseractAZ/power/blob/main/docs/reference/07-energy-and-cost.md#22-the-two-accumulation-paths)).
 - **Gap-free history.** Each morning Power imports EcoFlow's own daily energy record into Home
   Assistant's statistics as series named "(EcoFlow ledger)"; pick those for history without the
-  gaps restarts leave. Home Assistant takes no price entity or fixed price on them, and Power
+  gaps restarts leave, each in place of the live counter of the same flow, never beside it
+  (Battery grid-charge replaces none). Home Assistant takes no price entity or fixed price on them, and Power
   publishes no cost series, so they track no cost.
 - **Automations.** `ecoflow_night_charge_recommended`, `ecoflow_load_shed_recommended`,
   `ecoflow_off_grid` and `ecoflow_lighting_posture` are the usual hooks.

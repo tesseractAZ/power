@@ -465,6 +465,15 @@ test('mqtt-discovery: every value_json key a sensor references is emitted by bui
   assert.ok(poStart > 0, 'could not locate poolCoreOutStateFields return block');
   for (const m of src.slice(poStart, src.indexOf('};', poStart)).matchAll(/^\s+([a-z][a-z0-9_]*):/gm)) emitted.add(m[1]);
   assert.ok(src.includes('      ...poolCoreOutStateFields(typeof store.poolOutSensorStates'), 'buildState spreads the pool-out field');
+  // … plus energySettingsStateFields() (energySettingsCheck.ts): the Energy-settings check, spread into buildState and
+  // /api/ha-state alike.
+  const esSrc = readFileSync(resolve(__dir, '../src/energySettingsCheck.ts'), 'utf8');
+  const esStart = esSrc.indexOf('return {', esSrc.indexOf('export function energySettingsStateFields'));
+  assert.ok(esStart > 0, 'could not locate energySettingsStateFields return block');
+  const esKeys = [...esSrc.slice(esStart, esSrc.indexOf('};', esStart)).matchAll(/^\s+([a-z][a-z0-9_]*):/gm)].map((m) => m[1]);
+  assert.deepEqual(esKeys, ['energy_settings_problem', 'energy_settings_reason', 'energy_settings_problems', 'energy_settings_problem_count', 'energy_settings_checked_at']);
+  for (const k of esKeys) emitted.add(k);
+  assert.ok(src.includes('      ...energySettingsStateFields(extra?.energySettings?.() ?? null, Date.now()),'), 'buildState spreads the Energy-settings fields');
 
   const missing = referenced.filter((k) => !emitted.has(k)).sort();
   assert.deepEqual(missing, [], `Sensors reference value_json keys buildState never emits: ${missing.join(', ')}`);

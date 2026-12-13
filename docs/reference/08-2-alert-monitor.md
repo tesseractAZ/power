@@ -120,7 +120,9 @@ A maintenance window holds one Core's OWN alerts for a set time while it is work
 ### 5. Notification delivery, dedupe, digest — `notify.ts`
 
 **Channels** (`NOTIFY_CHANNEL`, default `none`): `ha` or `none`. Home Assistant owns the
-delivery; the add-on does not run a second push stack. A stored value from before
+delivery; the add-on does not run a second push stack. The Energy settings check's one-time
+notification ([chapter 2](02-2-home-assistant-wiring.md#energy-settings-check-energysettingscheckts-energysettingshats-hacorewsts))
+is not an alert and does not pass through here: it is created whatever this is set to. A stored value from before
 v1.124.0 (`ntfy` / `pushover` / `webhook`) fails **safe to `none`** rather than pretending
 to deliver.
 

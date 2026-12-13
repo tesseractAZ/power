@@ -162,7 +162,9 @@ import { startSshServer, loadOrCreateHostKey } from './console/server.js';
 import { authFromEnv, authConfigProblems, describeSshAuth } from './console/session.js';
 import { createTuiDataProvider } from './console/dataProvider.js';
 import { registerWsConsole } from './console/wsConsole.js';
-import { startMqttDiscovery, maintenanceStateFields, poolCoreOutStateFields } from './mqttDiscovery.js';
+import { startMqttDiscovery, maintenanceStateFields, poolCoreOutStateFields, isMqttDiscoveryEnabled } from './mqttDiscovery.js';
+import { createEnergySettingsCheck } from './energySettingsHa.js';
+import { energySettingsStateFields } from './energySettingsCheck.js';
 import { buildCalendarIcs } from './calendar.js';
 import { computeRepairIssues } from './repairIssues.js';
 import { getWeather, createGhiTickLogger } from './weather.js';
@@ -552,6 +554,17 @@ const latchWriteRateLimit = makeRateLimiter(10, 60 * 60_000);
 // v1.107.0 — a full VACUUM INTO is real disk I/O; a handful an hour is ample
 // for a human pointing a viewer at the snapshot.
 const dbExportRateLimit = makeRateLimiter(6, 60 * 60_000);
+// A manual Energy-settings check reads Home Assistant twice over the websocket; a handful an hour is ample.
+const energySettingsRunRateLimit = makeRateLimiter(6, 60 * 60_000);
+
+/** The Energy-settings check (energySettingsHa.ts): reads Home Assistant's Energy settings, finds Power's entities in
+ *  the wrong place or counted twice, raises a one-time card and feeds the Energy Settings Problem sensor. Started after
+ *  MQTT discovery; its ledger of announced problems is /data/energy-settings-check.json. */
+const energySettings = createEnergySettingsCheck({
+  log: (m) => app.log.info(m),
+  dataPath: config.dataFile('energy-settings-check.json'),
+  sensorPublished: isMqttDiscoveryEnabled(),
+});
 
 await app.register(cors, {
   // Callback form: same-origin requests (no Origin header) get echoed
@@ -1109,6 +1122,12 @@ app.post('/api/energy-history/export-ha', { preHandler: [requireWriteAuth, expor
   const exp = await exportVendorStatistics(Object.values(state.days), (m) => app.log.warn(m));
   return { exported: exp.exported, failed: exp.failed, days: Object.keys(state.days).length };
 });
+
+/** The Energy-settings check's last result: the sensor's fields, every finding and every placement it could not judge. */
+app.get('/api/energy-settings-check', async () => energySettings.report());
+/** Runs the Energy-settings check now (sharing one in flight). Write-gated: it may create or dismiss a Home Assistant
+ *  notification. */
+app.post('/api/energy-settings-check/run', { preHandler: [requireWriteAuth, energySettingsRunRateLimit] }, async () => energySettings.runNow());
 
 /** v1.85.0 — manual bounded backfill trigger (runs in the background). */
 // v1.187.16 — write-gated like every other write route (it starts vendor fetches and writes the ledger).
@@ -1913,6 +1932,8 @@ app.get('/api/ha-state', async (req, reply) => {
     ...maintenanceStateFields(maintenance.active(Date.now()), fmtSiteHm),
     // v1.208.0 — whether a Core is out of a panel's backup pool (as the MQTT state publishes it).
     ...poolCoreOutStateFields(store.poolOutSensorStatesSafe(Date.now())),
+    // The Energy-settings check (as the MQTT state publishes it).
+    ...energySettingsStateFields(energySettings.view(), Date.now()),
 
     // Runway — live off-grid projection (v0.5.0). v0.15.11 — null hours on a
     // net-charging horizon publish a sentinel (not bare null → HA 'unknown') so
@@ -2717,11 +2738,13 @@ try {
     active: () => maintenance.active(Date.now()),
     endAll: () => maintenance.endAll('ha', store.get().alerts ?? []),
     fmtClock: fmtSiteHm,
-  });
+  }, { energySettings: () => energySettings.view() });
   stopMqttDiscovery = discoveryHandle.stop;
 } catch (e: any) {
   app.log.error(`mqtt-discovery: failed to start: ${e?.message ?? e}`);
 }
+// The Energy-settings check runs whether or not MQTT discovery is on (its card does not need the broker).
+energySettings.start();
 
 // v0.9.5 — cache pre-warmer. Runs the heavy /api/ha-state computations
 // every 4 min so request-path callers always hit warm caches (was: every
@@ -9931,6 +9954,7 @@ const shutdown = async () => {
   stopSsh?.();
   stopTuiData(); // shared TUI refresh timers (SSH + /console)
   stopMqttDiscovery?.();
+  energySettings.stop();
   analytics.stop();
   broadcast.stop();
   backupWindow.stop();

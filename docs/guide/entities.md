@@ -147,6 +147,7 @@ Counts are of alerts active now.
 | `sensor.power_fleet_devices_online` | `ecoflow_fleet_devices_online` | EcoFlow devices online | count |
 | `sensor.power_cloud_wedged_devices` | `ecoflow_cloud_wedge_count` | Devices the cloud reports offline but the LAN can reach; 0 unless `ECOFLOW_DEVICE_REACHABILITY` is set (diagnostic) | count |
 | `sensor.power_poll_health` | `ecoflow_poll_health` | `ok`, or why the last poll could not observe the alarm path (diagnostic) | text |
+| `binary_sensor.power_energy_settings_problem` | `ecoflow_energy_settings_problem` | On while Power's entities are in the wrong place or counted twice in Home Assistant's Energy settings ([settings check](#energy-dashboard-wiring)); unknown before the first check, when Home Assistant cannot be read or a placement cannot be judged, and outside the add-on. Attributes `reason`, `problems` (at most 25, each a `code` and a `text`), `problem_count`, `checked_at` (diagnostic) | on / off |
 | `sensor.power_shp2_payload_frozen` | `ecoflow_shp2_content_frozen_s` | Seconds the panel's reading has repeated unchanged; 0 when it is live (diagnostic) | s |
 | `sensor.power_system_outage_24h` | `ecoflow_system_outage_24h` | On if any data gap or outage occurred in the last 24 hours (diagnostic) | on / off |
 | `sensor.power_system_outages_24h` | `ecoflow_system_outage_count_24h` | Data gaps and outages in the last 24 hours, all causes (diagnostic) | count |
@@ -266,6 +267,23 @@ Assistant estimates where the battery's energy came from per hour in the day vie
 or month in longer views, so overnight grid charging can show as solar charging in the week,
 month and year views.
 
+**Settings check.** On Home Assistant 2026.3 and later, Power reads these settings 90 seconds
+after the add-on starts and every 6 hours, with the entity registry entries they name, and
+checks its own entities against the table above. It finds an entity of Power's in a place
+another belongs (Grid to Battery Charge as the grid's import, Backup Reserve Floor as the
+battery's state of charge, one circuit's power sensor on another circuit, a battery measured
+per direction), and one meter counted twice, a live counter beside its (EcoFlow ledger) series
+included. Home Consumption under Individual devices is in place only as the upstream device of
+the circuits, each circuit's **Upstream device** set to it. Other integrations' entities, prices,
+the battery capacity and the solar forecast are not judged, nor a wrong device class, which Home
+Assistant's own check reports. New problems are named once in a notification, "Power: Energy
+settings", whatever `NOTIFY_CHANNEL` is set to. Home Assistant keeps a notification only until it
+restarts, and Power does not create it again: Energy Settings Problem lists what is still open.
+A problem counts as fixed only on a check that judged every placement; once all on a
+notification are fixed, Power dismisses it. The check changes no setting: its connection to
+Home Assistant sends only the two reads `energy/get_prefs` and
+`config/entity_registry/get_entries`. `GET /api/energy-settings-check` shows the last result.
+
 **Suggested meters.** Home Assistant 2026.12 and later lists energy counters not yet on the
 dashboard at the top of the energy settings' Electricity tab, for example Home Consumption,
 Grid to Battery Charge or a circuit counter left out. It lists a sensor there only when the
@@ -284,7 +302,11 @@ statistics as five external series: "Home load", "Solar production", "Grid impor
 `ecoflow_panel:vendor_home_energy`, `ecoflow_panel:vendor_solar_energy`,
 `ecoflow_panel:vendor_grid_energy`, `ecoflow_panel:vendor_battery_in_energy` and
 `ecoflow_panel:vendor_battery_out_energy`. These have none of the gaps that restarts leave in
-the live counters, at one value per day. They never change the statistics of the sensors above.
+the live counters, at one value per day. A series goes in place of the live counter of the same
+flow, never beside it: Home load for Home Consumption, Solar production for PV Production, Grid
+import for Grid Import (Home), Battery discharge for Battery Energy Out. Battery grid-charge
+counts only the grid share of the charge and replaces no counter: energy charged into the
+battery is Battery Energy In. They never change the statistics of the sensors above.
 This import does not need MQTT discovery. Home Assistant 2026.4 and later refuses a price on a
 grid connection whose import meter is one of these series, and makes no cost sensor for it. Only
 an entity tracking total costs is accepted, and Power publishes none, so a grid connection on

@@ -84,7 +84,7 @@ ecoflow_panel/availability                  (online/offline; LWT = offline)
 
 #### Entity categories
 
-`SENSORS[]` (88) and `BINARY_SENSORS[]` (13), plus the four alarm-priority switches, the End All
+`SENSORS[]` (88) and `BINARY_SENSORS[]` (14), plus the four alarm-priority switches, the End All
 Maintenance button (v1.197.0) and two dynamic sensors per SHP2 circuit (energy and power; 24 on a
 12-channel panel). Selected groups:
 
@@ -233,6 +233,72 @@ starts a window — that is the card's, or `POST /api/maintenance`. The state ke
 serial), in the MQTT payload and `/api/ha-state` alike; they are known from start-up and not
 readiness-gated. The alert counts above still include the alerts a window holds.
 
+#### Energy settings check (`energySettingsCheck.ts`, `energySettingsHa.ts`, `haCoreWs.ts`)
+
+Reads Home Assistant's Energy settings and finds Power's own entities in the wrong place or
+counted twice. Towards the settings it only reads: its websocket session (`haCoreWs.ts`,
+`ws://supervisor/core/websocket` with `SUPERVISOR_TOKEN`) sends nothing but the two reads in
+`READ_ONLY_WS_TYPES`, `energy/get_prefs` and `config/entity_registry/get_entries`, and `call()`
+refuses any other type before a frame is built. Through the Supervisor's proxy the add-on is an
+administrator and the proxy refuses only `supervisor/` and `hassio/` commands, so that allowlist
+is the guard against a write. One 20 s timer covers each session.
+
+- **Cadence.** 90 s after start, then every 6 h; after a failure 5, 15 and 45 min, then 6 h. Not
+  started without `SUPERVISOR_TOKEN` (outside the add-on): the sensor reads unknown with the
+  reason "This check needs the add-on's Supervisor access". A Home Assistant older than 2026.3
+  (`auth_ok`'s `ha_version`) is sent the auth frame and nothing else. `energy/get_prefs`
+  answering `not_found` reads "not set up"; any other error fails the attempt. The ids are asked
+  in parts of at most 300 (`GET_ENTRIES_CHUNK`).
+- **Whose entity.** An id is Power's when its registry entry has platform `mqtt` and one of
+  Power's unique_ids over all 12 channels (`discoveryUniqueIds`), or when it is one of the five
+  `ecoflow_panel:` ledger series. Its device class is the entry's `device_class`, else
+  `original_device_class`. An `ecoflow_` unique_id Power does not publish, on the device of an
+  entity the same reply shows is Power's, holds the check (`unrecognised`); on another device
+  (another EcoFlow bridge) it is outside. An unknown `ecoflow_panel:` statistic holds it
+  (`unknown-statistic`); so does an id the reply leaves out (`registry-missing`). An id the
+  registry answers null (YAML, template, removed) is outside, unless an open problem names it
+  (`gone`): a transient removal is not a fix.
+- **wrong-entity.** Each judged key has a role (`SLOTS`): the entities of Power's it accepts, or
+  none, with the sentence a finding adds. Where Home Assistant's own validate checks the device
+  class and the entity's class is not one it accepts, the key is not judged: Home Assistant
+  reports it. A battery measured per direction accepts nothing of Power's (Power counts the grid
+  share of the charge but no solar charge). A device entry accepts a circuit energy counter, and
+  Home Consumption or its ledger series only as the upstream device of another entry (whose
+  `included_in_stat` names it). A device's power sensor is judged only beside one of Power's
+  counters: the same circuit's `ecoflow_circuit_<ch>_watts`, or Panel Load on the upstream
+  device. Prices, costs, compensation, capacity, the solar forecast and `included_in_stat` are
+  not judged (`NOT_JUDGED`), nor the top-level `stat_rate` beside a `power_config`, which is Home
+  Assistant's mirror of it. A key the table does not know holds the check (`unknown-setting`).
+- **double-counted.** One meter twice among the sources, or twice among the individual devices:
+  the same entity, or a live counter and its ledger series (`LEDGER_TWIN`: Grid import and Grid
+  Import (Home), Solar production and PV Production, Home load and Home Consumption, Battery
+  discharge and Battery Energy Out). A home source on the meter that is also the upstream device
+  is not counted twice.
+- **Fingerprints.** `w|<key>|<unique_id>[|<partner unique_id>]` and `d|<unique_id>`: no rule code
+  and no entity_id, so an entity_id rename or a reworded rule keeps a problem's identity.
+- **The card.** One persistent notification per check that finds fingerprints not open in the
+  ledger: id `ecoflow_panel_energy_settings_` and the first 12 hex digits of the sha256 of the
+  sorted new fingerprints, title "Power: Energy settings", one line per new instance, serials
+  masked, created through `callHaService('persistent_notification', 'create')` whatever
+  `NOTIFY_CHANNEL` is. Its rows are written only after Home Assistant took it. Home Assistant
+  keeps notifications in memory only; one lost to a restart is not created again. A problem is
+  fixed only by a check that left nothing unjudged; a card is dismissed once every problem on it
+  is fixed, only after Home Assistant took the dismissal, and never in the run that creates it.
+- **The ledger.** `/data/energy-settings-check.json` (`{v: 1, fps, cards}`), written atomically
+  when it changes; each open problem keeps the ids it names now. An unreadable or other-version
+  file is kept as `.bad` and the check starts afresh. Fixed problems and dismissed cards are
+  pruned after 30 days.
+- **The sensor.** `ecoflow_energy_settings_problem` (`device_class: problem`, diagnostic, the live
+  120 s expiry): ON while the last completed check, at most 13 h old, found problems, through a
+  later failed attempt; OFF only when that check is the latest attempt, ran on a supported Home
+  Assistant and left nothing unjudged; otherwise null, which Home Assistant reads as unknown.
+  Attributes (`ENERGY_SETTINGS_ATTRIBUTES_TEMPLATE`): `reason`, `problems` (at most 25
+  `{code, text}`), `problem_count`, `checked_at`, from the state keys `energy_settings_problem`,
+  `energy_settings_reason`, `energy_settings_problems`, `energy_settings_problem_count` and
+  `energy_settings_checked_at` (`energySettingsStateFields`, in the MQTT state and
+  `/api/ha-state` alike). The check runs with MQTT discovery off; the card then points to
+  `GET /api/energy-settings-check`.
+
 #### Alarm-priority switches (bidirectional)
 
 Each ISA priority gets a `switch` entity
@@ -322,7 +388,7 @@ all. So:
 |---|---|---|
 | availability `online` | **reconnects only**, first (v1.187.10) | a retained LWT `offline` holds every entity unavailable regardless of what follows (live: 9+ h, 2026-07-12). On the process's first connect it is asserted by the state cycle, right after the fresh payload (see Availability + expiry) |
 | `clearLegacyDiscovery()` | **no — once** | empty payloads to *retired* config topics need saying once; repeating them forever is traffic that never stops |
-| `publishDiscovery()` | yes | 106 retained publishes of unchanged payloads (88 sensors, 13 binary sensors, 4 switches, 1 button); HA re-processes them as no-ops |
+| `publishDiscovery()` | yes | 107 retained publishes of unchanged payloads (88 sensors, 14 binary sensors, 4 switches, 1 button); HA re-processes them as no-ops |
 | invalidate circuit signature | yes | the per-circuit configs are retained on the same broker and vanish with the same store |
 | `publishedCircuitChannels` | **never reset** | not a latch — it is the *orphan ledger*, the memory of which circuits to clear a config topic for. Reset it and a removed circuit's retained config sits on the broker forever with nothing left to remove it |
 | switch subscriptions | yes | MQTT subscriptions do not survive a clean-session reconnect |
@@ -430,6 +496,8 @@ first); surfaced at **`GET /api/writes/log`**.
 | `/api/maintenance` | GET | none (120 a minute) | the maintenance windows in force and those ended in the last 24 h (the alert monitor's API summary) |
 | `/api/maintenance` | POST | write (10 a minute) | `{ sn, minutes, note?, source? }` starts or extends one Core's window; audited as `maintenance-start` / `maintenance-extend` |
 | `/api/maintenance/end` | POST | write (10 a minute) | `{ sn }` or `{ all: true }`; audited as `maintenance-end` |
+| `/api/energy-settings-check` | GET | none | the Energy settings check's last result: the sensor's fields, every finding (code, fingerprint, text), every placement it could not judge, the placements judged, the last attempt, the next run, open problems and cards |
+| `/api/energy-settings-check/run` | POST | write (6 an hour) | runs the check now (sharing one in flight) and returns the same; it may create or dismiss the check's notification |
 
 #### `snapshotForClient()`
 
@@ -479,7 +547,8 @@ reads low, not high, so a field reading high would show the time to full early, 
 Net reading the same charge. A Core the cloud lists offline whose MQTT data still arrives counts
 at its own pack net, as the sensors count it.
 Then forecast, degradation, alert counts (split by engine source × severity), the maintenance
-keys (`maintenance_active`, `maintenance_count`, `maintenance_summary`; v1.197.0), runway,
+keys (`maintenance_active`, `maintenance_count`, `maintenance_summary`; v1.197.0), the Energy
+settings check's five `energy_settings_*` keys, runway,
 RTE, clipping, curtailment, and self-consumption blocks. Internally the analytics reports
 are cached (~30 min) on the worker.
 
@@ -578,6 +647,10 @@ are cached (~30 min) on the worker.
   last-known roster, with the bench-spare list only as a floor (a DPU it does not name is never
   a spare): `BENCH_SPARE_SNS` when set, else the `SPARE_DPU_SNS` literal. A literal goes stale
   when a plant is rewired, so it is never consulted alone.
+- **Energy settings check:** OFF only on a fresh check that judged every placement of Power's
+  entities; a failed read, an id the registry did not report, an unknown setting or statistic, an
+  older Home Assistant and a run outside the add-on read unknown, and a removal from the registry
+  of an entity an open problem names is not taken as its fix.
 - **Honest nulls everywhere:** null numeric fields emit `null` → HA `unknown`, never a
   fabricated 0/OFF; `gridSta` null stays null; `backup_reserve_enabled` reads `unknown`
   when the strategy object is absent.

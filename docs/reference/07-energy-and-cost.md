@@ -1039,6 +1039,11 @@ measurement of it, and do not tune anything against its absolute value. With a h
 meter configured, "untracked" is the home meter minus the devices (Home Assistant's
 home-consumption page), not the meter balance.
 
+Whether the settings hold Power's entities where this section puts them is checked by the
+Energy settings check ([chapter 2](02-2-home-assistant-wiring.md#energy-settings-check-energysettingscheckts-energysettingshats-hacorewsts)):
+each key's accepted entities, a meter counted twice (a live counter beside its (EcoFlow ledger)
+series included), and the per-direction battery, which accepts none of Power's counters.
+
 ---
 
 ### 3. Carbon Accounting (`computeCarbonReport`)

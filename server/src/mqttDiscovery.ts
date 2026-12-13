@@ -45,6 +45,7 @@ import { getBroadcastHealth, audibleStatus } from './broadcastHealth.js';
 import { publishReadiness, withholdUnready } from './publishReadiness.js';
 import { pollHealth } from './telemetryBlind.js';
 import { poolCoreOutState } from './poolOutRecord.js';
+import { energySettingsStateFields, type View as EnergySettingsView } from './energySettingsCheck.js';
 
 /**
  * MQTT Discovery publisher for Home Assistant (v0.7.5).
@@ -297,6 +298,9 @@ export const MAINTENANCE_ATTRIBUTES_TEMPLATE = '{{ {"cores": value_json.maintena
  *  no solar basis: v1.203.0's plan, cushion-only or its long-gap fill, or a refused plan) and why the panel's readings are not used (a reason code, null when they are, when none
  *  was judged, and on the transient class). Null under the night-charge entities' freshness rule (nightChargeStateFields). */
 export const NIGHT_CHARGE_ATTRIBUTES_TEMPLATE = '{{ {"pv_basis": value_json.night_charge_pv_basis | default(none), "pv_basis_refused_by": value_json.night_charge_pv_basis_refused_by | default(none)} | tojson }}';
+/** The Energy Settings Problem sensor's four attributes, EXACTLY these (json_attributes is an allowlist): why it reads
+ *  what it reads, the open problems (at most 25, each {code, text}), how many there are, and when the check completed. */
+export const ENERGY_SETTINGS_ATTRIBUTES_TEMPLATE = '{{ {"reason": value_json.energy_settings_reason | default(none), "problems": value_json.energy_settings_problems | default([]), "problem_count": value_json.energy_settings_problem_count | default(0), "checked_at": value_json.energy_settings_checked_at | default(none)} | tojson }}';
 
 export const SENSORS: SensorConfig[] = [
   // Power flow
@@ -914,6 +918,8 @@ export interface BinarySensorConfig {
   // v1.38.0 — per-sensor `expire_after` override (night-charge advisory flags use
   // ~25 h; every other binary uses the 120 s live default). See publishDiscovery.
   expire_after?: number;
+  // When set, binaryDiscoveryConfig adds json_attributes_topic. Only the Energy Settings Problem sensor carries one.
+  json_attributes_template?: string;
 }
 
 export const BINARY_SENSORS: BinarySensorConfig[] = [
@@ -934,6 +940,11 @@ export const BINARY_SENSORS: BinarySensorConfig[] = [
   // unknown — the state before a usable reading, during a stale shadow and after 15 minutes without a capacity verdict.
   // An automation must not read unknown as OFF.
   { unique_id: 'ecoflow_pool_core_out', name: 'Core Out of Backup Pool', device_class: 'problem', icon: 'mdi:battery-alert-variant', value_template: '{{ value_json.pool_core_out }}' },
+  // ON while a check of Home Assistant's Energy settings finds Power's entities in the wrong place or counted twice
+  // (energySettingsCheck.ts). "ON", "OFF" or null: null renders "None", which Home Assistant reads as unknown — before the
+  // first check, when Home Assistant could not be read, when a placement could not be judged, on a Home Assistant older
+  // than 2026.3 and outside the add-on. Diagnostic: it is about the settings, not the power system.
+  { unique_id: 'ecoflow_energy_settings_problem', name: 'Energy Settings Problem', device_class: 'problem', icon: 'mdi:home-lightning-bolt-outline', entity_category: 'diagnostic', value_template: '{{ value_json.energy_settings_problem }}', json_attributes_template: ENERGY_SETTINGS_ATTRIBUTES_TEMPLATE },
   // v0.59.0 — ON when the runway / projected-low-SoC numbers only apply to the
   // ISLANDED case (the grid is actively backstopping the load now). Gate HA
   // "runway < threshold" automations on this so a 0% / low-hour projection during
@@ -1287,12 +1298,29 @@ export function isMqttDiscoveryEnabled(): boolean {
   );
 }
 
+/** One binary sensor's discovery config, as published (the discovery golden G7 builds it the same way). */
+export function binaryDiscoveryConfig(s: BinarySensorConfig) {
+  return {
+    ...s,
+    state_topic: STATE_TOPIC,
+    // json_attributes_template needs the topic its JSON comes from
+    ...(s.json_attributes_template == null ? {} : { json_attributes_topic: STATE_TOPIC }),
+    ...AVAILABILITY_BASE,
+    // v0.13.7 — binary status entities are live (never total_increasing).
+    // v1.38.0 — the night-charge advisory flags override with a ~25 h expiry.
+    expire_after: s.expire_after ?? EXPIRE_AFTER_S,
+    device: DEVICE_INFO,
+  };
+}
+
 export async function startMqttDiscovery(
   store: SnapshotStore,
   recorder: Recorder,
   log: (m: string) => void,
   // v1.197.0 — the maintenance windows: their state keys and the End-all button.
   maintenance?: MqttMaintenanceHooks,
+  // The Energy-settings check's view (energySettingsHa.ts); absent, the sensor reads unknown.
+  extra?: { energySettings?: () => EnergySettingsView | null },
 ): Promise<MqttDiscoveryHandle> {
   if (!isMqttDiscoveryEnabled()) {
     log('mqtt-discovery: disabled (set MQTT_DISCOVERY_ENABLED=1 and MQTT_DISCOVERY_HOST to publish to HA)');
@@ -1385,16 +1413,7 @@ export async function startMqttDiscovery(
     }
     for (const s of BINARY_SENSORS) {
       const topic = `${prefix}/binary_sensor/${s.unique_id}/config`;
-      const cfg = {
-        ...s,
-        state_topic: STATE_TOPIC,
-        ...AVAILABILITY_BASE,
-        // v0.13.7 — binary status entities are live (never total_increasing).
-        // v1.38.0 — the night-charge advisory flags override with a ~25 h expiry.
-        expire_after: s.expire_after ?? EXPIRE_AFTER_S,
-        device: DEVICE_INFO,
-      };
-      client.publish(topic, JSON.stringify(cfg), { retain: true, qos: 0 });
+      client.publish(topic, JSON.stringify(binaryDiscoveryConfig(s)), { retain: true, qos: 0 });
     }
     // v0.8.0 — per-SHP2-circuit Energy-Dashboard sensors are published from
     // publishCircuitDiscovery(), driven by the recurring publishState() loop
@@ -1676,6 +1695,8 @@ export async function startMqttDiscovery(
       // v1.208.0 — whether a Core is out of a panel's backup pool ("ON", "OFF", or null for unknown).
       // (A stand-in store with no tracker — this module's own unit tests — reads unknown.)
       ...poolCoreOutStateFields(typeof store.poolOutSensorStatesSafe === 'function' ? store.poolOutSensorStatesSafe(Date.now()) : []),
+      // The Energy-settings check: "ON", "OFF" or null (unknown), its reason, the open problems and when it completed.
+      ...energySettingsStateFields(extra?.energySettings?.() ?? null, Date.now()),
       alert_critical_count: cnt('threshold', 'critical'),
       alert_warning_count: cnt('threshold', 'warning'),
       learned_warning_count: cnt('learned', 'warning'),

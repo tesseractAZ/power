@@ -332,7 +332,8 @@ objectives, the ledger, and the planners that only advise.
   loop** (feature snapshots → realized outcomes → an online-updated pack-risk model, advisory and
   on the HTTP API only).
 - **Notifications are Home-Assistant-native** and opt-in: with `NOTIFY_CHANNEL: ha`
-  (the shipped default, `none`, sends nothing) every alert becomes a card in the HA
+  (the shipped default, `none`, sends no alert; the Energy settings check's one-time
+  card is the exception) every alert becomes a card in the HA
   notification drawer (dedupe + morning digest, dismissed when the condition clears)
   and, for each service named in `NOTIFY_HA_PUSH_TARGETS`, a real push to the
   companion app, with device serials shortened to their last six characters.

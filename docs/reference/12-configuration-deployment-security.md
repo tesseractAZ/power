@@ -44,7 +44,7 @@ runs the container.
 | `map` | `data:rw`, `share:rw` | `/data` read-write (persistence). `/share` read-write (v1.107.0) so the SQLite snapshot (`POST /api/db-export`, §12g) is published where other add-ons can read it; the add-on writes only that snapshot and the backup hook's journal (`ecoflow-panel/backup-window.jsonl`) there. |
 | `backup` | `hot` | Home Assistant backs the add-on up while it runs (v1.187.20): a cold backup would stop the alarm engine for the whole copy. |
 | `backup_pre` / `backup_post` | `/usr/bin/ecoflow-panel-backup-hook pre` / `post` | Run by the Supervisor inside the container around the copy of `/data`: `pre` empties the SQLite WAL and holds checkpoints still, `post` restores them (`backupWindow.ts`, over the loopback-only routes below; a 10-minute dead-man restores them if `post` never comes). The hook always exits 0, since a non-zero exit drops the add-on from the backup. |
-| `homeassistant_api` | `true` | Grants `SUPERVISOR_TOKEN` access to Core's REST proxy (`/core/api/*`) and websocket proxy (`ws://supervisor/core/websocket`, used by the statistics import). Through the proxy the add-on calls Core as the Supervisor's user, an administrator. Needed for `media_player.play_media` broadcasts and entity-state reads; without it, broadcasts fail with "SUPERVISOR_TOKEN missing or HA unreachable". |
+| `homeassistant_api` | `true` | Grants `SUPERVISOR_TOKEN` access to Core's REST proxy (`/core/api/*`) and websocket proxy (`ws://supervisor/core/websocket`, used by the statistics import and by the Energy settings check, whose client sends only `energy/get_prefs` and `config/entity_registry/get_entries`). Through the proxy the add-on calls Core as the Supervisor's user, an administrator. Needed for `media_player.play_media` broadcasts and entity-state reads; without it, broadcasts fail with "SUPERVISOR_TOKEN missing or HA unreachable". |
 | `hassio_api` | `true` | Grants Supervisor API access (read-only survey of installed add-ons for Piper/speaker visibility). |
 | `hassio_role` | `homeassistant` | **Least-privilege (v1.7.0, CWE-250).** Downgraded from `manager`. `homeassistant` keeps Core API + the read it needs but drops add-on start/stop/reconfigure that `manager` would grant a compromised process. Bump back to `manager` only if a feature needs true add-on management. |
 
@@ -733,6 +733,7 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
 - `device-aliases.json` — optional display names by serial; `DEVICE_ALIASES` is merged over it, and it over the image's own file.
 - `writes.log` — JSONL audit log.
 - `maintenance-windows.json` — the Cores' maintenance windows, open and ended within 24 h, longer while a telemetry gap one absorbs stands (v1.197.0; atomic; an unreadable file shelves nothing, and an end that cannot be saved removes the file).
+- `energy-settings-check.json` — the Energy settings check's record of announced problems and their notifications (atomic; an unreadable file is kept as `.bad` and the check starts afresh; closed rows pruned after 30 days).
 - `audio/` — startup-generated klaxon WAVs (served at `/audio/*`).
 - `audio-render/` — on-demand rendered klaxon+TTS announcements (served at `/audio-render/*`, `wildcard:true`).
 - Operator-uploaded chimes dir (served at `/chimes/*`).

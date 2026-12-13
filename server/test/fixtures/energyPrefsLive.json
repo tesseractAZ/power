@@ -1,0 +1,306 @@
+{
+  "_comment": "Home Assistant 2026.12.2 Energy settings of the reference install (energy/get_prefs, 2026-12-12) and the registry entries of the ids they name. Masked: entity ids are synthetic, names generic; unique_ids are Power's public ones. platform, unique_id and the Power-device flag were read live (read-only); device_class and original_device_class were not captured and are derived in the test from the discovery tables.",
+  "ha_version": "2026.12.2",
+  "prefs": {
+    "energy_sources": [
+      {
+        "type": "battery",
+        "stat_energy_from": "sensor.e01",
+        "stat_energy_to": "sensor.e02",
+        "stat_soc": "sensor.e03",
+        "name": "battery source",
+        "power_config": {
+          "stat_rate": "sensor.e04"
+        },
+        "stat_rate": "sensor.e04"
+      },
+      {
+        "type": "solar",
+        "stat_energy_from": "sensor.e05",
+        "config_entry_solar_forecast": null,
+        "stat_rate": "sensor.e06",
+        "name": "solar source"
+      },
+      {
+        "type": "grid",
+        "stat_energy_from": "sensor.e07",
+        "stat_energy_to": null,
+        "stat_cost": null,
+        "stat_compensation": null,
+        "entity_energy_price": "sensor.e08",
+        "number_energy_price": null,
+        "entity_energy_price_export": null,
+        "number_energy_price_export": null,
+        "name": "grid source",
+        "power_config": {
+          "stat_rate": "sensor.e09"
+        },
+        "stat_rate": "sensor.e09"
+      }
+    ],
+    "device_consumption": [
+      {
+        "stat_consumption": "sensor.e10",
+        "name": "Device 1",
+        "stat_rate": "sensor.e11"
+      },
+      {
+        "stat_consumption": "sensor.e12",
+        "name": "Device 2",
+        "stat_rate": "sensor.e13"
+      },
+      {
+        "stat_consumption": "sensor.e14",
+        "name": "Device 3",
+        "stat_rate": "sensor.e15"
+      },
+      {
+        "stat_consumption": "sensor.e16",
+        "name": "Device 4",
+        "stat_rate": "sensor.e17"
+      },
+      {
+        "stat_consumption": "sensor.e18",
+        "name": "Device 5",
+        "stat_rate": "sensor.e19"
+      },
+      {
+        "stat_consumption": "sensor.e20",
+        "name": "Device 6",
+        "stat_rate": "sensor.e21"
+      },
+      {
+        "stat_consumption": "sensor.e22",
+        "name": "Device 7",
+        "stat_rate": "sensor.e23"
+      },
+      {
+        "stat_consumption": "sensor.e24",
+        "name": "Device 8",
+        "stat_rate": "sensor.e25"
+      },
+      {
+        "stat_consumption": "sensor.e26",
+        "name": "Device 9",
+        "stat_rate": "sensor.e27"
+      },
+      {
+        "stat_consumption": "sensor.e28",
+        "name": "Device 10",
+        "stat_rate": "sensor.e29"
+      },
+      {
+        "stat_consumption": "sensor.e30",
+        "name": "Device 11",
+        "stat_rate": "sensor.e31"
+      },
+      {
+        "stat_consumption": "sensor.e32",
+        "name": "Device 12",
+        "stat_rate": "sensor.e33"
+      }
+    ],
+    "device_consumption_water": [],
+    "device_consumption_gas": []
+  },
+  "registry": {
+    "sensor.e01": {
+      "entity_id": "sensor.e01",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_battery_discharge_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e02": {
+      "entity_id": "sensor.e02",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_battery_charge_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e03": {
+      "entity_id": "sensor.e03",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_backup_pool",
+      "device_id": "power-device"
+    },
+    "sensor.e04": {
+      "entity_id": "sensor.e04",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_fleet_battery_net_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e05": {
+      "entity_id": "sensor.e05",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_pv_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e06": {
+      "entity_id": "sensor.e06",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_fleet_pv_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e07": {
+      "entity_id": "sensor.e07",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_grid_to_home_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e08": {
+      "entity_id": "sensor.e08",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_grid_price_now",
+      "device_id": "power-device"
+    },
+    "sensor.e09": {
+      "entity_id": "sensor.e09",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_grid_home_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e10": {
+      "entity_id": "sensor.e10",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_1_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e11": {
+      "entity_id": "sensor.e11",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_1_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e12": {
+      "entity_id": "sensor.e12",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_2_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e13": {
+      "entity_id": "sensor.e13",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_2_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e14": {
+      "entity_id": "sensor.e14",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_3_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e15": {
+      "entity_id": "sensor.e15",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_3_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e16": {
+      "entity_id": "sensor.e16",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_4_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e17": {
+      "entity_id": "sensor.e17",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_4_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e18": {
+      "entity_id": "sensor.e18",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_5_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e19": {
+      "entity_id": "sensor.e19",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_5_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e20": {
+      "entity_id": "sensor.e20",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_6_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e21": {
+      "entity_id": "sensor.e21",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_6_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e22": {
+      "entity_id": "sensor.e22",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_7_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e23": {
+      "entity_id": "sensor.e23",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_7_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e24": {
+      "entity_id": "sensor.e24",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_8_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e25": {
+      "entity_id": "sensor.e25",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_8_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e26": {
+      "entity_id": "sensor.e26",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_9_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e27": {
+      "entity_id": "sensor.e27",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_9_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e28": {
+      "entity_id": "sensor.e28",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_10_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e29": {
+      "entity_id": "sensor.e29",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_10_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e30": {
+      "entity_id": "sensor.e30",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_11_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e31": {
+      "entity_id": "sensor.e31",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_11_watts",
+      "device_id": "power-device"
+    },
+    "sensor.e32": {
+      "entity_id": "sensor.e32",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_12_lifetime_kwh",
+      "device_id": "power-device"
+    },
+    "sensor.e33": {
+      "entity_id": "sensor.e33",
+      "platform": "mqtt",
+      "unique_id": "ecoflow_circuit_12_watts",
+      "device_id": "power-device"
+    }
+  }
+}
