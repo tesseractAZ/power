@@ -915,7 +915,7 @@ export interface NightChargeCostClose {
   /** What switched the force-charge off (the record's forceChargeOffReason) and when; null = no OFF on the record. */
   offReason: string | null;
   offAtMs: number | null;
-  /** The ON re-issues made (the record's forceChargeOnRetries). */
+  /** The ON re-issues made, the early one included (nightForceCharge.forceChargeOnReissuesMade). */
   onReissues: number;
   /** The slots the ON was not sent to because the pool alarm named their Core out of the backup pool (the record's
    *  forceChargeLeftOutSlots). null/omitted/[] = none. */

@@ -1017,7 +1017,8 @@ export interface NightLedgerRow {
    *     unless a slot in the pool was excused at the panel's ceiling (that slot stays out of the list).
    *   - force_charge_on_left_out: the connected slots the ON was NOT sent to because the pool alarm named their
    *     Core out of the panel's backup pool ('1'); NULL = none.
-   *   - force_charge_on_retries: ON re-issues made. 0 is written at the ON, so NULL means "not recorded" (no ON,
+   *   - force_charge_on_retries: the re-issues at the 15-min check (at most one; the early re-issue is in the columns
+   *     below, and the total is forceChargeOnReissuesMade). 0 is written at the ON, so NULL means "not recorded" (no ON,
    *     or a row older than this release), never "not confirmed".
    *   - force_charge_on_slots: the slots the ON was sent to ('1,2,3').
    *   - force_charge_on_verified_at_ms: when a readback showed the ON applied (forceChargeOnVerifiedAtMs: every
@@ -1030,7 +1031,8 @@ export interface NightLedgerRow {
   force_charge_on_verified_at_ms: number | null;
   /** v1.214.0 — WHICH SLOTS NEEDED A RE-ISSUE of the cost leg's force-charge ON: three raw stamps of the night's record,
    *  written by the same stamps as the fate columns above (nightForceCharge.forceChargeOnReissueColumns). Slot text as
-   *  theirs ('1,2,3', never an empty string). NULL in all three = no re-issue, or a row from before v1.214.0.
+   *  theirs ('1,2,3', never an empty string). NULL in all three = no re-issue, or a row from before v1.214.0
+   *  (an ON judged under an older release and switched OFF under this one: retries 1, retry_slots NULL).
    *   - force_charge_on_early_retry_at_ms: when the early re-issue's writes finished (about 6 min after the ON's);
    *     NULL = none sent (every slot read ON by then, its gates held it past its window, or it was rate-limited on every
    *     slot and handed back).

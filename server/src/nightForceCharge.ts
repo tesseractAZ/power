@@ -374,7 +374,7 @@ export const FORCE_CHARGE_ON_MAX_RETRIES = 1;
  *  300 s default) can never hold the actuation lock across the window end. */
 export const FORCE_CHARGE_ON_RETRY_CUTOFF_MS = FORCE_CHARGE_MIN_RUN_MS;
 /** v1.214.0 — the per-slot write cooldown (FORCE_CHARGE_COOLDOWN_MS, ecoflow/commands.ts), mirrored here because this
- *  module imports no I/O module; forceChargeOn.test.ts pins the two equal. A Charge Now write to a slot inside it comes
+ *  module imports no I/O module; forceChargeOnEarly.test.ts E1 pins the two equal. A Charge Now write to a slot inside it comes
  *  back rate-limited: it never reaches the panel. */
 export const FORCE_CHARGE_ON_WRITE_COOLDOWN_MS = 5 * 60_000;
 /** v1.214.0 — the EARLY re-issue: this long after the ON's writes finished, a slot of ours still reading OFF is sent the ON
@@ -382,7 +382,7 @@ export const FORCE_CHARGE_ON_WRITE_COOLDOWN_MS = 5 * 60_000;
  *  force-charged nights a slot missed the first ON; a slot that takes it reads ON within 1-2 min; the 15-min re-issue
  *  recovered 12 of 13. It MUST exceed the cooldown by a tick (the actuation tick's 60 s, FORCE_CHARGE_TICK_MS), so the
  *  early write is never rate-limited by the ON's own (each slot's cooldown starts when its ON write goes out, before the
- *  finish this is measured from). Pinned in forceChargeOn.test.ts. */
+ *  finish this is measured from). Pinned in forceChargeOnEarly.test.ts E1. */
 export const FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS = 6 * 60_000;
 /** v1.214.0 — the early re-issue goes only while less than this has passed since the ON's writes finished: the re-issue
  *  FORCE_CHARGE_ON_VERIFY_AFTER_MS after them then starts at least FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS after the early
