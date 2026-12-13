@@ -943,27 +943,32 @@ match retained HA sensors from the prior run.
 
 #### 2.7 Energy Dashboard **power** wiring (`stat_rate`) — required for the Now tab
 
-The counters above drive the kWh views. The Energy dashboard's **"Now" tab**
-(`hui-power-sources-graph-card`) is a separate, easily-missed data path: it plots
-the per-source **power** statistic named by `stat_rate` on each energy source, and
-derives its "Consumption" line as `max(0, Σ plotted series)`. Consumption is
-therefore **not a measurement** — a source with no `stat_rate` is silently absent
-from both the graph and the "Power usage" badge (`_computeTotalPower` gates every
-term on `source.stat_rate`).
+The counters above drive the kWh views. The Now tab's **Power profile** graph
+(`hui-power-sources-graph-card`, titled "Power profile" in frontend 20261125.5) and its
+power total badge (`hui-power-total-badge`) are a separate, easily-missed data path: they
+read the power statistic named by `stat_rate` on each source. Without a `home` source
+(Home Assistant 2026.11 and later) the usage line is `max(0, Σ plotted series)` and the
+badge is `max(0, grid in + solar + battery out − grid out − battery in)`, each term gated
+on `source.stat_rate`, so consumption is **not a measurement** and a source with no
+`stat_rate` is silently absent from both. With a `home` source that has a `stat_rate`,
+both use that sensor (`homeAt(x) ?? sum`; `_computeTotalPower`).
 
-Consequence, and the reason this section exists: with only solar and grid rated,
-`Consumption ≡ Solar + Grid` identically, the stacked grid band's upper edge *is*
-the consumption line at every x, and the number is wrong by the whole battery flow
-— overstating house load while the pack charges, understating it while it
-discharges. `energy/validate` does **not** flag a missing `stat_rate`.
+Consequence, and the reason this section exists: without a home meter, with only solar
+and grid rated, `Consumption ≡ Solar + Grid` identically, the stacked grid band's upper
+edge *is* the consumption line at every x, and the number is wrong by the whole battery
+flow — overstating house load while the pack charges, understating it while it
+discharges. `energy/validate` does **not** flag a missing `stat_rate`, and never checks
+solar, Standard battery or device `stat_rate`, nor `stat_soc` (2026.12.2 `validate.py`).
+Grid and home `stat_rate` are checked for class, unit and state class, not sign.
 
-Complete mapping (all three sources must be rated):
+Complete mapping (all three sources must be rated unless a home source with a power sensor is configured):
 
 | Energy source | `stat_energy_from` / `_to` | `stat_rate` (power) | Basis |
 |---|---|---|---|
 | Solar | `ecoflow_pv_lifetime_kwh` | `ecoflow_fleet_pv_watts` | DC, MPPT input; a dark Core's share from the panel (see below) |
 | Grid | `ecoflow_grid_to_home_lifetime_kwh` | `ecoflow_grid_home_watts` (SHP2 `wattInfo.gridWatt`) | AC, service main |
-| Battery | out `…discharge…` / in `…charge…` | `ecoflow_fleet_battery_net_watts` | DC, pack terminals; a dark Core's share AC, at its panel slot |
+| Battery | out `…discharge…` / in `…charge…` | `ecoflow_fleet_battery_net_watts`; `stat_soc` `ecoflow_backup_pool` | DC, pack terminals; a dark Core's share AC, at its panel slot |
+| Home (optional, 2026.11+) | `ecoflow_load_lifetime_kwh` (`stat_energy_to`) | `ecoflow_panel_load_watts` | AC, the panel's circuit CTs; covers the panel's circuits only |
 
 While a home Core is dark the two rated power sensors add its slot
 (`energyBridge.bridgeFleetFlow`): Battery Net adds `−chW − pv`, Fleet PV adds `pv`, with
@@ -988,7 +993,11 @@ whenever no home Core reported, and the Now view's Power usage read 0 W through 
 
 - **Battery sign convention is "Standard"** — positive = discharging, negative =
   charging, matching HA's own helper text. `fleet_battery_net_watts` already
-  follows it; do not select "Inverted".
+  follows it: Type of power measurement **Standard**, not "Inverted" and not "Two
+  sensors". Choose "Only total in and out": "Separately for grid, solar, and home"
+  (2026.12) rejects a single Standard sensor (`_validate_battery_measurement`) and
+  needs per-direction energy counters, with non-negative per-direction power sensors
+  for its power; Power publishes neither.
 - **Grid must be rated to `grid_home_watts`, not `ac_import_watts`.** The latter is
   DPU `ac_in` — grid energy that AC-*charges the packs* — a diagnostic sub-metric
   that sits near zero on a solar-charged home (§ the `v0.44.0` naming-honesty note
@@ -1019,7 +1028,9 @@ above. Two things break that:
   unknown validity.
 
 So treat "untracked consumption" as an upper bound on conversion loss, never as a
-measurement of it, and do not tune anything against its absolute value.
+measurement of it, and do not tune anything against its absolute value. With a home
+meter configured, "untracked" is the home meter minus the devices (Home Assistant's
+home-consumption page), not the meter balance.
 
 ---
 

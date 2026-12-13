@@ -380,11 +380,15 @@ alarm-priority switches.
 Every entity, its unique_id, meaning and unit:
 [the entity reference](https://github.com/tesseractAZ/power/blob/main/docs/guide/entities.md).
 
-- **Energy Dashboard.** Solar: `ecoflow_pv_lifetime_kwh`. Grid consumption:
-  `ecoflow_grid_to_home_lifetime_kwh`. Battery: `ecoflow_battery_charge_lifetime_kwh` (in) and
-  `ecoflow_battery_discharge_lifetime_kwh` (out). Give each source its power sensor too, or the
-  dashboard's Now view gets consumption wrong. Each circuit's energy sensor can be an individual
-  device. Every energy counter only rises.
+- **Energy Dashboard.** Solar panels: `ecoflow_pv_lifetime_kwh` with `ecoflow_fleet_pv_watts`.
+  Electricity grid, one grid connection: `ecoflow_grid_to_home_lifetime_kwh` with
+  `ecoflow_grid_home_watts` (Standard), price entity `ecoflow_grid_price_now`. Home battery
+  storage, Only total in and out: `ecoflow_battery_charge_lifetime_kwh` (in),
+  `ecoflow_battery_discharge_lifetime_kwh` (out), `ecoflow_fleet_battery_net_watts` (Standard),
+  state of charge `ecoflow_backup_pool`. Give each source its power sensor, or the Now tab's
+  consumption is wrong unless a home meter with a power sensor is set. Each circuit's energy
+  sensor can be an individual device, with the same circuit's power sensor. Every energy counter
+  only rises.
 - **A Core with no reading of its own** (offline in the cloud, or its readings stopped). Its
   battery and solar energy, and its share of Fleet PV and Battery Net, are counted from the
   panel's meter on its slot, so the counters keep rising (the Today card marks it "via panel").
@@ -396,7 +400,8 @@ Every entity, its unique_id, meaning and unit:
   Assistant would book the step as a negative hour, a meter reset or energy ([why](https://github.com/tesseractAZ/power/blob/main/docs/reference/07-energy-and-cost.md#22-the-two-accumulation-paths)).
 - **Gap-free history.** Each morning Power imports EcoFlow's own daily energy record into Home
   Assistant's statistics as series named "(EcoFlow ledger)"; pick those for history without the
-  gaps restarts leave.
+  gaps restarts leave. Home Assistant takes no price entity or fixed price on them, and Power
+  publishes no cost series, so they track no cost.
 - **Automations.** `ecoflow_night_charge_recommended`, `ecoflow_load_shed_recommended`,
   `ecoflow_off_grid` and `ecoflow_lighting_posture` are the usual hooks.
 - **Names.** Home Assistant names an entity once, when it first appears, and keeps that

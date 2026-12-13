@@ -55,8 +55,10 @@ outside that boundary needs to reach it.
   Telemetry, history and forecasts are therefore readable by anything that can
   reach port 8787.
 - **Write authorization** accepts a request that meets any one of three conditions:
-  it arrives through **HA Ingress** (the `X-Ingress-Path` header *and* a TCP peer on
-  the Supervisor network, with proxy headers ignored); it carries an **`Origin`** in
+  it arrives through **HA Ingress** (an ingress header, either `X-Forwarded-Prefix`,
+  which Home Assistant Core sets since 2026.12, or the deprecated `X-Ingress-Path`,
+  *and* a TCP peer on the Supervisor network, taken from the socket and never from
+  a forwarded header); it carries an **`Origin`** in
   the add-on's same-origin list (plus any `TUI_TRUSTED_ORIGINS`); or it carries the
   **`X-Panel-Write-Token`**, a random token stored at `/data/panel-write-token.txt`
   with mode 0600 and compared in constant time (delete the file and restart to

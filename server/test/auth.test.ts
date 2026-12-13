@@ -25,7 +25,7 @@ const tmpRoot = mkdtempSync(resolve(tmpdir(), 'panel-auth-test-'));
 delete process.env.PANEL_WRITE_TOKEN;
 delete process.env.DATA_DIR;
 
-const { createAuth, tokenEquals, isAllowedOrigin, buildSameOrigins, LAN_ORIGIN_RE, isSupervisorSource } =
+const { createAuth, tokenEquals, isAllowedOrigin, buildSameOrigins, LAN_ORIGIN_RE, isSupervisorSource, hasIngressHeader } =
   await import('../src/auth.js');
 
 /** Build a Fastify instance with the supplied auth wired in as a
@@ -203,6 +203,49 @@ test('requireWriteAuth — REJECT a forged X-Ingress-Path from a LAN client', as
   } finally {
     await app.close();
   }
+});
+
+/* ─── ingress after X-Ingress-Path (Core 2026.12 adds X-Forwarded-Prefix) ─ */
+
+/** POST /test/write with `headers` from `remoteAddress`; returns the status code. */
+async function writeStatus(label: string, remoteAddress: string, headers: Record<string, string>) {
+  const app = buildApp(freshAuth(label));
+  try {
+    return (await app.inject({ method: 'POST', url: '/test/write', remoteAddress, headers })).statusCode;
+  } finally {
+    await app.close();
+  }
+}
+
+test('requireWriteAuth — allow ingress carrying ONLY X-Forwarded-Prefix (Core after X-Ingress-Path is removed)', async () => {
+  assert.equal(await writeStatus('case-fwd-prefix', '::ffff:172.30.32.2', { 'x-forwarded-prefix': '/api/hassio_ingress/abc123def456' }), 200);
+});
+
+test('requireWriteAuth — allow ingress carrying both headers (Core 2026.12 until the removal)', async () => {
+  assert.equal(await writeStatus('case-both', '172.30.32.2', {
+    'x-ingress-path': '/api/hassio_ingress/abc123def456',
+    'x-forwarded-prefix': '/api/hassio_ingress/abc123def456',
+  }), 200);
+});
+
+test('requireWriteAuth — REJECT a forged X-Forwarded-Prefix from a LAN client', async () => {
+  assert.equal(await writeStatus('case-fwd-forged', '192.168.1.58', { 'x-forwarded-prefix': '/api/hassio_ingress/abc123def456' }), 401);
+  assert.equal(await writeStatus('case-fwd-forged-v6', '::ffff:192.168.1.58', { 'x-forwarded-prefix': '/x' }), 401);
+});
+
+test('requireWriteAuth — REJECT a Supervisor-sourced request with no ingress header', async () => {
+  // The source pin alone is not the gate: the Supervisor's own requests (no ingress header) stay out.
+  assert.equal(await writeStatus('case-sup-bare', '172.30.32.2', {}), 401);
+  assert.equal(await writeStatus('case-sup-other', '172.30.32.2', { 'x-forwarded-host': 'homeassistant.local:8123' }), 401);
+});
+
+test('hasIngressHeader — either header, never the value', () => {
+  assert.equal(hasIngressHeader({ 'x-ingress-path': '/a' }), true);
+  assert.equal(hasIngressHeader({ 'x-forwarded-prefix': '/a' }), true);
+  assert.equal(hasIngressHeader({ 'x-forwarded-prefix': '/a', 'x-ingress-path': '/a' }), true);
+  assert.equal(hasIngressHeader({}), false);
+  assert.equal(hasIngressHeader({ 'x-forwarded-prefix': '' }), false);
+  assert.equal(hasIngressHeader({ 'x-forwarded-for': '1.2.3.4', 'x-forwarded-host': 'h' }), false);
 });
 
 /* ─── isSupervisorSource (ingress-source pin) ───────────────────────── */

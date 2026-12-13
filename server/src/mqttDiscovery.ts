@@ -419,7 +419,7 @@ export const SENSORS: SensorConfig[] = [
   { unique_id: 'ecoflow_grid_import_lifetime_kwh', name: 'Grid to Battery Charge', device_class: 'energy', state_class: 'total_increasing', unit_of_measurement: 'kWh', icon: 'mdi:battery-charging-outline', entity_category: 'diagnostic', value_template: '{{ value_json.grid_import_lifetime_kwh }}' },
   // `grid_to_home_lifetime_kwh` is the SHP2-main meter (wattInfo.gridWatt) — the
   // TRUE whole-home grid import. This is the sensor to wire into HA Energy →
-  // Grid consumption. Named/iconed as the canonical "Grid Import" accordingly.
+  // Electricity grid → "Energy imported from grid". Named/iconed as the canonical "Grid Import" accordingly.
   { unique_id: 'ecoflow_grid_to_home_lifetime_kwh', name: 'Grid Import (Home)', device_class: 'energy', state_class: 'total_increasing', unit_of_measurement: 'kWh', icon: 'mdi:transmission-tower-import', value_template: '{{ value_json.grid_to_home_lifetime_kwh }}' },
   { unique_id: 'ecoflow_battery_charge_lifetime_kwh', name: 'Battery Energy In', device_class: 'energy', state_class: 'total_increasing', unit_of_measurement: 'kWh', icon: 'mdi:battery-charging', value_template: '{{ value_json.battery_charge_lifetime_kwh }}' },
   { unique_id: 'ecoflow_battery_discharge_lifetime_kwh', name: 'Battery Energy Out', device_class: 'energy', state_class: 'total_increasing', unit_of_measurement: 'kWh', icon: 'mdi:battery-arrow-down', value_template: '{{ value_json.battery_discharge_lifetime_kwh }}' },
@@ -556,8 +556,10 @@ export const SENSORS: SensorConfig[] = [
   // fabricated labels. Numeric-null fields emit null → HA 'unknown' when the SHP2 is
   // cloud-offline (by design, never substitute 0). Use /api/debug/raw?sn=<SHP2> to
   // field-research the codes against the EcoFlow app.
+  // v1.213.4 — the floor is the reserve SETTING, not a charge level: no device_class 'battery' (HA's Maintenance dashboard,
+  // battery triggers and device page read that class as the charge left). Backup Pool is the one battery-class sensor.
   { unique_id: 'ecoflow_shp2_grid_sta', name: 'SHP2 Grid Status', icon: 'mdi:transmission-tower', entity_category: 'diagnostic', value_template: '{{ value_json.shp2_grid_status }}' },
-  { unique_id: 'ecoflow_backup_reserve_percent', name: 'Backup Reserve Floor', device_class: 'battery', state_class: 'measurement', unit_of_measurement: '%', icon: 'mdi:battery-lock', entity_category: 'diagnostic', value_template: '{{ value_json.backup_reserve_percent }}' },
+  { unique_id: 'ecoflow_backup_reserve_percent', name: 'Backup Reserve Floor', state_class: 'measurement', unit_of_measurement: '%', icon: 'mdi:battery-lock', entity_category: 'diagnostic', value_template: '{{ value_json.backup_reserve_percent }}' },
   { unique_id: 'ecoflow_solar_backup_reserve_percent', name: 'Solar Backup Reserve', state_class: 'measurement', unit_of_measurement: '%', icon: 'mdi:solar-power-variant', entity_category: 'diagnostic', value_template: '{{ value_json.solar_backup_reserve_percent }}' },
   // v1.3.0 (audit rank 13) — the old template `{{ "ON" if ... else "OFF" }}` collapsed a
   // NULL (SHP2 cloud-offline → no strategy object) into "OFF": it asserted that the backup

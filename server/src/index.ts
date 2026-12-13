@@ -6959,7 +6959,7 @@ async function runVendorEnergyJob(): Promise<void> {
     // statistics (idempotent full re-import; failures retry tomorrow).
     try {
       const exp = await exportVendorStatistics(Object.values(all.days), (m) => app.log.warn(m));
-      if (exp.exported.length) app.log.info(`ha-stats: exported ${exp.exported.length} vendor series to Home Assistant statistics (${Object.keys(all.days).length} days each; pick the "EcoFlow ledger" series in the Energy dashboard for gap-free history).`);
+      if (exp.exported.length) app.log.info(`ha-stats: exported ${exp.exported.length} vendor series to Home Assistant statistics (${Object.keys(all.days).length} days each; pick the "EcoFlow ledger" series in the Energy dashboard for gap-free history; Home Assistant takes no price entity or fixed price on them, so they track no cost unless a cost statistic is set beside them).`);
     } catch (e: any) {
       app.log.warn(`ha-stats: export failed (${e?.message ?? e}) — retries tomorrow`);
     }

@@ -6,9 +6,12 @@
  *   protect POST/PUT/DELETE routes and admin GETs. The gate accepts a
  *   request when ANY of three conditions hold:
  *
- *     1. Home Assistant Ingress — the `X-Ingress-Path` header is set by
- *        the HA Supervisor and can't be forged from outside the network,
- *        so ingress traffic is already authenticated by HA's session.
+ *     1. Home Assistant Ingress — an ingress header (`X-Forwarded-Prefix`,
+ *        or the deprecated `X-Ingress-Path`) AND a TCP peer that is the
+ *        Supervisor. Home Assistant Core sets both headers on every ingress
+ *        request and the Supervisor passes them on after checking the ingress
+ *        session; the headers alone are forgeable on the published port, so
+ *        the source address is what authenticates (see hasIngressHeader).
  *     2. Same-origin: the `Origin` header matches a dashboard URL we
  *        served (the React UI fetching its own backend).
  *     3. Explicit token: the `X-Panel-Write-Token` header equals the
@@ -26,6 +29,7 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import type { IncomingHttpHeaders } from 'node:http';
 import type { FastifyRequest, FastifyReply } from 'fastify';
 
 /**
@@ -112,9 +116,9 @@ export function isAllowedOrigin(origin: string, sameOrigins: Set<string>): boole
  *
  * Because the Fastify server runs with trustProxy OFF, `req.ip` is the raw,
  * unspoofable socket peer — not a client-supplied X-Forwarded-For. So this lets
- * `requireWriteAuth` honor the (otherwise trivially forgeable) X-Ingress-Path
- * header ONLY when the request genuinely came through the Supervisor, closing
- * the LAN-forge bypass.
+ * `requireWriteAuth` honor the (otherwise trivially forgeable) ingress headers
+ * (hasIngressHeader: X-Forwarded-Prefix or X-Ingress-Path) ONLY when the request
+ * genuinely came through the Supervisor, closing the LAN-forge bypass.
  */
 export function isSupervisorSource(ip: string | undefined | null): boolean {
   if (!ip) return false;
@@ -122,6 +126,22 @@ export function isSupervisorSource(ip: string | undefined | null): boolean {
   const v4 = ip.startsWith('::ffff:') ? ip.slice('::ffff:'.length) : ip;
   // hassio supervisor network 172.30.32.0/23 → 172.30.32.* and 172.30.33.*
   return /^172\.30\.3[23]\.\d{1,3}$/.test(v4);
+}
+
+/**
+ * True when the request carries a header Home Assistant Core sets on every ingress request
+ * (homeassistant/components/hassio/ingress.py `_init_header`, passed on unchanged by the
+ * Supervisor): `X-Forwarded-Prefix`, sent since Core 2026.12.0, or `X-Ingress-Path`, deprecated in
+ * 2026.12.0 (hassio/const.py names 2027.12 for its removal). Either one marks the request as
+ * ingress, so the gate holds on Core before 2026.12 (X-Ingress-Path only), 2026.12 to the removal
+ * (both) and after it (X-Forwarded-Prefix only). Only presence is read, never the value: Core before
+ * 2026.12 passes a client's X-Forwarded-Prefix on unchanged, which matters only to an app that reads
+ * the value (the add-on's web client takes its prefix from the page's own path). A marker, not a credential: anything that
+ * reaches the port can send either header, so requireWriteAuth honours it only together with
+ * isSupervisorSource.
+ */
+export function hasIngressHeader(headers: IncomingHttpHeaders): boolean {
+  return Boolean(headers['x-forwarded-prefix'] || headers['x-ingress-path']);
 }
 
 /* ─── token bootstrap ─────────────────────────────────────────────── */
@@ -247,12 +267,13 @@ export function createAuth(opts: AuthOptions): Auth {
     reply: FastifyReply,
     done: (err?: Error) => void,
   ): void => {
-    // 1. HA Ingress — the Supervisor sets X-Ingress-Path. That header ALONE is
-    //    forgeable by anything that can reach the directly-published :8787 LAN
-    //    port, so we additionally pin the TCP source to the Supervisor network
-    //    (req.ip is the unspoofable socket peer; trustProxy is off). Both must
-    //    hold for the ingress bypass.
-    if (req.headers['x-ingress-path'] && isSupervisorSource(req.ip)) return done();
+    // 1. HA Ingress — Core sets X-Forwarded-Prefix (since 2026.12) and the
+    //    deprecated X-Ingress-Path; the Supervisor passes them on. Either header
+    //    ALONE is forgeable by anything that can reach the directly-published
+    //    :8787 LAN port, so we additionally pin the TCP source to the Supervisor
+    //    network (req.ip is the unspoofable socket peer; trustProxy is off).
+    //    Both must hold for the ingress bypass.
+    if (hasIngressHeader(req.headers) && isSupervisorSource(req.ip)) return done();
 
     // 2. Same-origin: the dashboard fetching its own backend.
     const origin = req.headers.origin?.toString();
