@@ -70,8 +70,13 @@
  *     at least one window holding it was judged, with that slot summed, and none of them failed.
  *     Today and day E never enter.
  *
- * TIME. Every answer is a function of E and the durable rows of the site days before it, so 21:30,
- * 22:30 and any recompute to the window's close read one verdict, and a restart reads the same. E is
+ * TIME. Every answer is a function of E, the durable rows of the site days before it, and one input read
+ * as it stands at the call: the bridge's persisted trust in each slot's field (G3, for every day of the
+ * table). That trust changes only in a daylight bridge window (energyBridge.ts checkField), so 21:30,
+ * 22:30 and any recompute to a weekday window's close read one verdict, and a restart reads the same.
+ * Two reads for one E with daylight between them can differ: on 2026-12-12 the 00:03 preview counted no
+ * field day and the 13:03 one counted 13, the three slots having been trusted again at 12:03-12:38. A
+ * Saturday's window is governed by its latch over the Sunday between (panelPvSelection.ts). E is
  * passed in: the site day of the evening decision that owns the window (the plan date), never the
  * window's start day (a Saturday's window starts on Monday).
  *

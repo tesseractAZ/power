@@ -74,7 +74,8 @@
  *                 plus one SoC step) is not inferred: the SoC moved without the energy, as the
  *                 packs' BMS does when it recalibrates near full (2026-12-11: 86→99 % in minutes
  *                 under a steady 1.7 kW field and no grid input). The envelope re-anchors at the
- *                 window's end and the field check restarts (inferPvStep).
+ *                 window's end (inferPvStep); the field check leaves the window out of both its sums
+ *                 and goes on, its verdict in force kept (checkField).
  *  - 'unbridgeable' no slot row in the window (the recorder writes none while the panel's reading
  *                 is not fresh), or the inferred basis has no SoC reading, a window the slot meter
  *                 did not cover, or a rise its solar cannot make: nothing is booked at the slot. The power sensors withhold both
@@ -642,10 +643,11 @@ export function inferPvStep(
  * v1.213.3 — the most a dark slot's inferred envelope may rise over a window of `windowMs`: the
  * solar its strings can make in it (`stringsW` × BRIDGE_PV_RISE_HEADROOM) plus one SoC step
  * (`capWh` / 100: the percent is an integer, so a window's rise can exceed the solar by under one
- * step). null — no ceiling — without a positive strings figure or capacity. Pure.
+ * step). A slot whose strings are set to none (0 W) makes no solar: it is allowed the one step alone. null — no ceiling —
+ * without a strings figure (absent, negative or not finite) or a positive capacity. Pure.
  */
 export function slotMaxRiseWh(stringsW: number | null | undefined, windowMs: number, capWh: number | null | undefined): number | null {
-  if (stringsW == null || !Number.isFinite(stringsW) || !(stringsW > 0)) return null;
+  if (stringsW == null || !Number.isFinite(stringsW) || stringsW < 0) return null;
   if (capWh == null || !Number.isFinite(capWh) || !(capWh > 0)) return null;
   return (stringsW * BRIDGE_PV_RISE_HEADROOM * Math.max(0, windowMs)) / 3_600_000 + capWh / 100;
 }
@@ -1280,14 +1282,25 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
    * One daylight window of a dark slot's PV-field check (pvFieldVerdict): the field's integral and
    * the inferred envelope's rise accumulate from the check's start; the check restarts whenever
    * either cannot be read for a window (the field uncovered, the inferred basis re-anchored), and at
-   * night. A verdict is acted on only once it has held (pvVerdictHolds: one hour of windows, or a
+   * night — except a window refused as a rise the slot's solar cannot make (v1.213.3), which is left
+   * out of both sums while the check goes on. A verdict is acted on only once it has held (pvVerdictHolds: one hour of windows, or a
    * genuine margin) — a transient the growing tolerance absorbs within the hour changes nothing. A
    * 'below' verdict in force holds for the rest of the check: no trust/revoke churn within a day.
    */
   const checkField = (
-    s: DarkSlot, key: string, prevEnvWh: number, step: { state: InferState | undefined; pvWh: number | null },
+    s: DarkSlot, key: string, prevEnvWh: number, step: { state: InferState | undefined; pvWh: number | null; refusedRiseWh?: number },
     fieldWh: number | null, capWh: number | null, startMs: number, nowMs: number,
   ): void => {
+    // v1.213.3 — a window refused as a rise the slot's solar cannot make (slotMaxRiseWh) counts on NEITHER side and the check
+    // goes on: its field is not added, and the base moves with the re-anchored bound so the bound's rise so far is kept. Its
+    // verdict in force ('below' included), any candidate on hold and the trust it gave stand. Deleting the check here (as an
+    // uncovered window does) would publish a field already found short as 'unchecked', and near full a restarted check cannot
+    // reach its evidence before dusk, so a field that went bad shortly before the jump would not be checked again that day.
+    if (step.refusedRiseWh != null && step.state && fieldWh != null) {
+      const kept = checks.get(key);
+      if (kept) kept.envBaseWh = step.state.envWh - kept.inferredWh;
+      return;
+    }
     if (step.pvWh == null || !step.state || capWh == null || !(capWh > 0) || fieldWh == null) {
       checks.delete(key);
       return;
@@ -1486,7 +1499,7 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
           if (step.state) infer.set(inferKey, step.state);
           else infer.delete(inferKey);
           if (step.refusedRiseWh != null && maxRiseWh != null) {
-            deps.log(`energy bridge: ${bridgeSlotLabel(snap.devices, s.panelSn, s.slot)}'s state of charge read ${pctStart ?? '?'} → ${pctEnd ?? '?'} % over ${Math.round((nowMs - start) / 60_000)} min, a rise of ${kWh(step.refusedRiseWh)} kWh where its solar can make at most ${kWh(maxRiseWh)} kWh — the window is not inferred, the inferred bound restarts from ${pctEnd ?? '?'} % and the PV field check restarts`);
+            deps.log(`energy bridge: ${bridgeSlotLabel(snap.devices, s.panelSn, s.slot)}'s state of charge read ${pctStart ?? '?'} → ${pctEnd ?? '?'} % over ${Math.round((nowMs - start) / 60_000)} min, a rise of ${kWh(step.refusedRiseWh)} kWh where its solar can make at most ${kWh(maxRiseWh)} kWh — the window is not counted: the inferred bound restarts from ${pctEnd ?? '?'} % and the PV field check leaves the window out`);
           }
           const pvPts = deps.query(s.panelSn, `src${s.slot}_pv_w`, start - INTEGRATE_HEAD_LOOKBACK_MS, nowMs);
           const field = integrateWh(pvPts, start, nowMs);

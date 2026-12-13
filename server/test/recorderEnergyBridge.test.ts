@@ -295,7 +295,7 @@ function sunnyWithJump(
     p.pct = CORES.map(() => 40 + Math.floor(stored.wh / STEP_WH) + bms.steps);
   });
 }
-const RISE_LINE = /^energy bridge: slot (\d)'s state of charge read (\d+) → (\d+) % over (\d+) min, a rise of ([\d.]+) kWh where its solar can make at most ([\d.]+) kWh — the window is not inferred, the inferred bound restarts from (\d+) % and the PV field check restarts$/;
+const RISE_LINE = /^energy bridge: slot (\d)'s state of charge read (\d+) → (\d+) % over (\d+) min, a rise of ([\d.]+) kWh where its solar can make at most ([\d.]+) kWh — the window is not counted: the inferred bound restarts from (\d+) % and the PV field check leaves the window out$/;
 
 function trustedJumpDay(): { p: InstanceType<typeof Plant>; stored: { wh: number }; bms: { steps: number } } {
   const p = sunnyPlant(Date.parse('2026-12-11T10:00:00-07:00'));
@@ -385,6 +385,58 @@ test('★★★ v1.213.3 — before the field is trusted, a jump is not booked a
     const after = p.read();
     near(after.pv - mid.pv, 3 * 2500 * 30 / 60, 3 * STEP_WH + 30, 'the inferred basis resumes: 30 minutes of 2.5 kW a slot, within a step');
   } finally { p.close(); }
+});
+
+test('★★★ v1.213.3 — a refused window leaves the field check standing: a field already found below stays withheld across the jump (the first build published it unchecked from the jump on), and both sums carry on without the window', () => {
+  const p = sunnyPlant(Date.parse('2026-12-11T09:00:00-07:00'));
+  try {
+    p.panelSamples(p.clock);
+    const stored = { wh: 0 };
+    const bms = { steps: 0 };
+    // The half-reading field: found below once the shortfall has held its hour.
+    sunny(p, 150, { outW: 500, pvW: 2500, fieldW: 1250 }, stored);
+    const held = p.rec.batteryLifetimeDebug().bridge.pvChecks;
+    assert.deepEqual(held.map((c) => c.verdict), ['below', 'below', 'below']);
+    const n0 = p.logs.length;
+    sunnyWithJump(p, 5, { outW: 500, pvW: 2500, fieldW: 1250 }, stored, bms, { perMin: 4, minutes: 3 });
+    assert.equal(p.logs.slice(n0).filter((l) => RISE_LINE.test(l)).length, CORES.length, 'the jump is refused at each slot');
+    const kept = p.rec.batteryLifetimeDebug().bridge.pvChecks;
+    assert.deepEqual(kept.map((c) => c.verdict), ['below', 'below', 'below'], 'the verdict in force stands');
+    for (let i = 0; i < kept.length; i++) {
+      assert.equal(kept[i].sinceMs, held[i].sinceMs, 'the same check');
+      assert.equal(kept[i].fieldWh, held[i].fieldWh, 'the refused window\'s field is not counted');
+      near(kept[i].inferredWh, held[i].inferredWh, 1e-6, 'the bound\'s rise so far is kept, not restarted at 0');
+    }
+    const f = p.rec.bridgedFleetFlow({ fleetPv: 0, fleetBatteryNet: 0 }, p.store.get().devices, p.clock);
+    assert.deepEqual([f.ready, f.fleetPv, f.fleetBatteryNet], [false, null, null], 'a field found short is still no instantaneous figure');
+    // The windows after it count on from where both sums stood: 30 minutes of 2.5 kW against a field of 1.25.
+    sunnyWithJump(p, 30, { outW: 500, pvW: 2500, fieldW: 1250 }, stored, bms, { perMin: 0, minutes: 0 });
+    const on = p.rec.batteryLifetimeDebug().bridge.pvChecks;
+    for (let i = 0; i < on.length; i++) {
+      assert.equal(on[i].sinceMs, held[i].sinceMs);
+      near(on[i].fieldWh - kept[i].fieldWh, 1250 * 30 / 60, 30, 'the field counts on');
+      near(on[i].inferredWh - kept[i].inferredWh, 2500 * 30 / 60, STEP_WH + 30, 'the bound counts on from its kept rise');
+      assert.equal(on[i].verdict, 'below');
+    }
+  } finally { p.close(); }
+});
+
+test('★★ v1.213.3 — a PV_STRINGS entry keyed by a Core\'s name sets that Core\'s ceiling: the recorder looks up the slot\'s own Core', () => {
+  const saved = process.env.PV_STRINGS;
+  // 200 kW a Core, except the Core in slot 2 (by its name): today's 10 + 4 × 400 W.
+  process.env.PV_STRINGS = `hv=100x2000,lv=0; ${CORES[1]}=hv=10x400,lv=4x400`;
+  try {
+    const { p, stored, bms } = trustedJumpDay();
+    try {
+      const n0 = p.logs.length;
+      sunnyWithJump(p, 95, { outW: 500, pvW: 2500, fieldW: 2500 }, stored, bms, { perMin: 4, minutes: 3 });
+      const refused = p.logs.slice(n0).filter((l) => RISE_LINE.test(l));
+      assert.deepEqual(refused.map((l) => RISE_LINE.exec(l)?.[1]), ['2'], refused.join(' | '));
+      assert.deepEqual(p.rec.batteryLifetimeDebug().bridge.trustedSlots, [`${PANEL}_2`]);
+    } finally { p.close(); }
+  } finally {
+    if (saved === undefined) delete process.env.PV_STRINGS; else process.env.PV_STRINGS = saved;
+  }
 });
 
 test('★★★ a night grid charge: battery in rises with the slot inflow, PV production does not; Grid to Battery Charge follows it', () => {

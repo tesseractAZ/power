@@ -452,7 +452,7 @@ test('★★ an uncovered window (restart, panel gap) is not inferred: it re-anc
 
 /* ── v1.213.3: the envelope's rise ceiling ───────────────────────────────── */
 
-test('★★★ slotMaxRiseWh: the strings\' solar over the window at the headroom, plus one SoC step; no ceiling without a positive strings figure or capacity', () => {
+test('★★★ slotMaxRiseWh: the strings\' solar over the window at the headroom, plus one SoC step; strings set to none allow the step alone; no ceiling without a strings figure or a positive capacity', () => {
   assert.equal(BRIDGE_PV_RISE_HEADROOM, 1.25);
   // Today's layout (10 + 4 × 400 W = 5.6 kW) on a 28.89 kWh slot over 5 minutes: 583.33 + 288.9 Wh.
   const five = slotMaxRiseWh(5600, 5 * 60_000, 28_890) as number;
@@ -461,7 +461,10 @@ test('★★★ slotMaxRiseWh: the strings\' solar over the window at the headro
   assert.ok(Math.abs((slotMaxRiseWh(5600, 15 * 60_000, 28_890) as number) - (5600 * 1.25 / 4 + 288.9)) < 1e-9);
   assert.ok(Math.abs((slotMaxRiseWh(9000, 5 * 60_000, 28_890) as number) - (9000 * 1.25 * 5 / 60 + 288.9)) < 1e-9);
   assert.equal(slotMaxRiseWh(5600, 0, 28_890), 288.9);
-  for (const w of [null, undefined, 0, -1, Number.NaN, Number.POSITIVE_INFINITY]) assert.equal(slotMaxRiseWh(w, 300_000, 28_890), null, `strings ${w}`);
+  // A Core set to hv=0,lv=0 makes no solar: one step a window, whatever the window's length (the 12-11 jump on such a Core is refused).
+  assert.equal(slotMaxRiseWh(0, 300_000, 28_890), 288.9);
+  assert.equal(slotMaxRiseWh(0, 900_000, 28_890), 288.9);
+  for (const w of [null, undefined, -1, Number.NaN, Number.POSITIVE_INFINITY]) assert.equal(slotMaxRiseWh(w, 300_000, 28_890), null, `strings ${w}`);
   for (const c of [null, undefined, 0, -5, Number.NaN]) assert.equal(slotMaxRiseWh(5600, 300_000, c), null, `capacity ${c}`);
 });
 

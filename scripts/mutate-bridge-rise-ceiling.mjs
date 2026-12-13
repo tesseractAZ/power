@@ -34,6 +34,7 @@ const T_REC = 'test/recorderEnergyBridge.test.ts';
 const CHECK = '  if (max != null && Number.isFinite(max) && rise > max) {';
 const REANCHOR = '    return { state: { anchorPct: pctEnd, cumAcNetWh: 0, envWh: 0 }, pvWh: null, refusedRiseWh: rise };';
 const CEILING = '  return (stringsW * BRIDGE_PV_RISE_HEADROOM * Math.max(0, windowMs)) / 3_600_000 + capWh / 100;';
+const KEEP = '      if (kept) kept.envBaseWh = step.state.envWh - kept.inferredWh;';
 const WIRING = "    pvStringsW: (_panelSn, slot, sn, devices) => pvStringsNameplateW(pvStringsFor(pvStrings(), { name: devices[sn]?.deviceName, slot })),";
 
 const MUTANTS = [
@@ -57,7 +58,7 @@ const MUTANTS = [
     file: EB, tests: [T_EB],
     find: CHECK,
     to: '  if (max != null && Number.isFinite(max) && f > max) { /* MUTANT */',
-    why: 'Once the day\'s figure passes one window\'s ceiling every later window is refused: the bound never grows and the field is never checked again that day.',
+    why: 'The day\'s figure is judged where its rise was meant: a refusal recurs each time the figure since the last anchor passes one window\'s ceiling (about every third step in sun), so the bound stays short of its evidence and a field is not checked while the sun lasts.',
   },
   {
     id: 'BR-S-iv. ★★ a ceiling of −∞ refuses every window',
@@ -79,6 +80,28 @@ const MUTANTS = [
     find: REANCHOR,
     to: '    return { state: { anchorPct: st.anchorPct, cumAcNetWh: cum, envWh: env }, pvWh: rise, refusedRiseWh: rise }; /* MUTANT */',
     why: 'The line says the window is not inferred while the jump is booked: 2.29 kWh of solar and battery in that never happened, as slot 2 booked on 12-11.',
+  },
+  /* ── K: the field check across a refused window ── */
+  {
+    id: 'BR-K-i. ★★★ a refused window deletes the field check (the first v1.213.3 build)',
+    file: EB, tests: [T_REC],
+    find: '    if (step.refusedRiseWh != null && step.state && fieldWh != null) {',
+    to: '    if (step.refusedRiseWh != null && step.state && fieldWh != null && capWh === -1) { /* MUTANT */',
+    why: 'A field already found below is published again as unchecked from the jump on: near full the restarted check cannot reach its evidence before dusk.',
+  },
+  {
+    id: 'BR-K-ii. ★★★ the check is kept but its base is not moved with the re-anchor',
+    file: EB, tests: [T_REC],
+    find: KEEP,
+    to: '      if (kept) void kept; /* MUTANT */',
+    why: 'The bound restarts at 0 while the base stays at the old envelope: the check\'s inferred rise goes negative and a field can no longer be found below for the rest of the day.',
+  },
+  {
+    id: 'BR-K-iii. ★★ the refused window\'s field is counted',
+    file: EB, tests: [T_REC],
+    find: KEEP,
+    to: '      if (kept) { kept.envBaseWh = step.state.envWh - kept.inferredWh; kept.fieldWh += fieldWh; } /* MUTANT */',
+    why: 'The window is left out of the bound but not of the field: each refusal adds a window of solar to one side of the comparison only.',
   },
   /* ── M: the ceiling ── */
   {
@@ -103,11 +126,18 @@ const MUTANTS = [
     why: 'A 15-minute window after a restart may rise three times as much; held to five minutes it is refused.',
   },
   {
-    id: 'BR-M-iv. ★★ a slot with no strings gets a one-step ceiling',
+    id: 'BR-M-iv. ★★★ a slot whose strings are set to none gets no ceiling',
     file: EB, tests: [T_EB],
-    find: '  if (stringsW == null || !Number.isFinite(stringsW) || !(stringsW > 0)) return null;',
+    find: '  if (stringsW == null || !Number.isFinite(stringsW) || stringsW < 0) return null;',
+    to: '  if (stringsW == null || !Number.isFinite(stringsW) || !(stringsW > 0)) return null; /* MUTANT */',
+    why: 'A Core with no panels (hv=0,lv=0) makes no solar, yet its near-full jump is booked as solar and its honest 0 W field is found below: the 12-11 failure on the Core where it is most plainly wrong.',
+  },
+  {
+    id: 'BR-M-vi. ★★ a negative strings figure is taken as a ceiling',
+    file: EB, tests: [T_EB],
+    find: '  if (stringsW == null || !Number.isFinite(stringsW) || stringsW < 0) return null;',
     to: '  if (stringsW == null || !Number.isFinite(stringsW)) return null; /* MUTANT */',
-    why: 'hv=0,lv=0 is a statement about panels, not proof the percent cannot rise: a Core charged some other way would have every window refused.',
+    why: 'A negative figure is not a layout: its ceiling falls under the one step and refuses windows that rise by a single percent.',
   },
   {
     id: 'BR-M-v. ★★ no capacity still yields a ceiling',
@@ -159,6 +189,20 @@ const MUTANTS = [
     find: '  return s.hv.count * s.hv.watts + s.lv.count * s.lv.watts;',
     to: '  return s.hv.count * s.hv.watts; /* MUTANT */',
     why: 'Today\'s 1.6 kW low-voltage string is dropped from the ceiling: 4 kW where the Core takes 5.6.',
+  },
+  {
+    id: 'BR-R-iv. ★★ a Core-name entry is not looked up (the slot\'s Core name not passed)',
+    file: RC, tests: [T_REC],
+    find: WIRING,
+    to: '    pvStringsW: (_panelSn, slot) => pvStringsNameplateW(pvStringsFor(pvStrings(), { name: undefined, slot })), /* MUTANT */',
+    why: 'PV_STRINGS keyed by Core name is the documented way to describe a Core that moves between slots: its ceiling falls back to the slot or global layout.',
+  },
+  {
+    id: 'BR-R-v. ★★ the panel\'s name is looked up, not the slot\'s Core',
+    file: RC, tests: [T_REC],
+    find: WIRING,
+    to: '    pvStringsW: (panelSn, slot, _sn, devices) => pvStringsNameplateW(pvStringsFor(pvStrings(), { name: devices[panelSn]?.deviceName, slot })), /* MUTANT */',
+    why: 'Every slot is held to the entry for the panel\'s own name, which no layout names: a Core-name entry never applies.',
   },
 ];
 
