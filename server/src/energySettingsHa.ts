@@ -7,21 +7,23 @@
  * callHaService('persistent_notification', 'create') whatever NOTIFY_CHANNEL is set to: it is not an alert and does
  * not go through notify.ts. A problem's row is written only after Home Assistant took the card; a card is marked
  * dismissed only after Home Assistant took the dismissal, so a failed create or dismissal is tried again on the next
- * check. Home Assistant keeps these notifications in memory only: one lost to a Home Assistant restart is not
- * created again, and the Energy Settings Problem sensor keeps listing what is open.
+ * check. The card's id is recorded when its create is sent, whatever the answer, so a create Home Assistant took but
+ * answered too late for is dismissed like any other card once no open problem names it. Home Assistant keeps these
+ * notifications in memory only: one lost to a Home Assistant restart is not created again, and the Energy Settings
+ * Problem sensor keeps listing what is open.
  *
  * THE LEDGER. /data/energy-settings-check.json: each announced fingerprint (its card, when raised, when verified
- * fixed, the ids it names now) and each card (created, dismissed). An unreadable or wrong-version file is kept as
+ * fixed, the ids it names now, its texts as last found) and each card (created, dismissed). An unreadable or wrong-version file is kept as
  * `.bad` and the check starts afresh (an open problem may be announced once more).
  *
  * THE CADENCE. 90 s after the add-on starts, then every 6 hours; after a failure 5, 15 and 45 minutes, then 6 hours
- * again. Not run at all without the Supervisor's token (a run outside the add-on): the sensor reads unknown and says
- * why.
+ * again. A manual run (runNow) counts as one of these: the next check is armed from the same failure count. Not run
+ * at all without the Supervisor's token (a run outside the add-on): the sensor reads unknown and says why.
  */
 import WebSocket from 'ws';
 import { readFileSync, renameSync } from 'node:fs';
 import {
-  checkEnergyPrefs, collectStatIds, chunkIds, planNotices, cardBody, emptyLedger, openRefs, energySettingsStateFields,
+  checkEnergyPrefs, collectStatIds, chunkIds, planNotices, cardBody, emptyLedger, openRefs, openProblems, energySettingsStateFields,
   CIRCUIT_E, CIRCUIT_P,
   type CheckOutput, type Ledger, type NoticePlan, type PowerCatalog, type RegEntry, type View,
 } from './energySettingsCheck.js';
@@ -78,7 +80,8 @@ export async function applyNotices(
   const plan = planNotices(ledger, out);
   let changed = false;
   for (const fp of plan.fixFps) { ledger.fps[fp]!.fixedAtMs = nowMs; changed = true; }
-  // An open problem keeps the ids it names now, so one that leaves the registry holds the next check.
+  // An open problem keeps the ids it names now, so one that leaves the registry holds the next check, and the texts it
+  // reads now, which the sensor lists while it reads unknown.
   const newFps = new Set(plan.newFindings.map((f) => f.fp));
   const byFp = new Map<string, typeof out.findings>();
   for (const f of out.findings) byFp.set(f.fp, [...(byFp.get(f.fp) ?? []), f]);
@@ -87,17 +90,22 @@ export async function applyNotices(
     if (!row || row.fixedAtMs != null || newFps.has(fp)) continue;
     const refs = sortedRefs(fs);
     if (refs.join('\n') !== row.refs.join('\n')) { row.refs = refs; changed = true; }
+    const texts = fs.map((f) => f.text);
+    if (JSON.stringify(texts) !== JSON.stringify(row.texts)) { row.texts = texts; changed = true; }
   }
   let created: string | null = null;
   if (plan.cardId) {
+    // The id is recorded before the create is sent, whatever the answer: Home Assistant may take a create whose answer
+    // does not arrive in time. A card no open problem names is dismissed on a later check (Home Assistant's dismissal
+    // of an id it does not hold does nothing); the same set of problems is created again under the same id.
+    ledger.cards[plan.cardId] = { createdAtMs: nowMs, dismissedAtMs: null };
+    changed = true;
     const res = await call('persistent_notification', 'create', {
       notification_id: plan.cardId, title: CARD_TITLE, message: maskDeviceSerials(cardBody(plan.newFindings, opts)),
     });
     if (res.ok) {
-      for (const fp of newFps) ledger.fps[fp] = { cardId: plan.cardId, code: byFp.get(fp)![0]!.code, raisedAtMs: nowMs, fixedAtMs: null, refs: sortedRefs(byFp.get(fp)!) };
-      ledger.cards[plan.cardId] = { createdAtMs: nowMs, dismissedAtMs: null };
+      for (const fp of newFps) ledger.fps[fp] = { cardId: plan.cardId, code: byFp.get(fp)![0]!.code, raisedAtMs: nowMs, fixedAtMs: null, refs: sortedRefs(byFp.get(fp)!), texts: byFp.get(fp)!.map((f) => f.text) };
       created = plan.cardId;
-      changed = true;
       log(`energy-settings: a Home Assistant notification names ${plan.newFindings.length} new problem${plan.newFindings.length === 1 ? '' : 's'} (${plan.cardId})`);
     } else log(maskDeviceSerials(`energy-settings: the notification was not created (${res.error ?? 'error'}); it is tried again on the next check`));
   }
@@ -120,7 +128,8 @@ function isLedger(j: any): j is Ledger {
   for (const r of Object.values(j.fps) as any[]) {
     if (!r || typeof r.cardId !== 'string' || typeof r.code !== 'string' || typeof r.raisedAtMs !== 'number'
       || !(r.fixedAtMs === null || typeof r.fixedAtMs === 'number')
-      || !Array.isArray(r.refs) || !r.refs.every((x: unknown) => typeof x === 'string')) return false;
+      || !Array.isArray(r.refs) || !r.refs.every((x: unknown) => typeof x === 'string')
+      || !Array.isArray(r.texts) || !r.texts.every((x: unknown) => typeof x === 'string')) return false;
   }
   for (const c of Object.values(j.cards) as any[]) if (!c || typeof c.createdAtMs !== 'number' || !(c.dismissedAtMs === null || typeof c.dismissedAtMs === 'number')) return false;
   return true;
@@ -208,7 +217,7 @@ export function createEnergySettingsCheck(o: {
   let stopped = false;
   let loggedKey: string | null = null;
 
-  const view = (): View => ({ lastSuccess, lastAttempt, blocked });
+  const view = (): View => ({ lastSuccess, lastAttempt, blocked, open: openProblems(ledger) });
 
   const runOnce = async (): Promise<boolean> => {
     const at = now();
@@ -290,6 +299,10 @@ export function createEnergySettingsCheck(o: {
     async runNow() {
       if (blocked != null || !supervised()) return report();
       await flight.run(runOnce);
+      // A manual run counts in the cadence as a scheduled one does: the next check is armed from the shared failure
+      // count (a run that joined a scheduled one arms the same delay; arm() keeps one timer). Before start() and after
+      // stop(), nothing is armed.
+      if (started && !stopped) arm(nextDelayMs(consecutiveFailures));
       return report();
     },
     view,

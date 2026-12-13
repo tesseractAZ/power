@@ -68,7 +68,7 @@ Energy Dashboard), and opt-in **Home Assistant notifications** with companion-ap
 
 Every change ships through the test suite, and a guard that a plausible refactor could silently
 disarm is held by a committed mutation harness: **166 harnesses** holding
-**7345 anchor-asserted mutants**. The harness, mutant, test and reference counts, the engine
+**7360 anchor-asserted mutants**. The harness, mutant, test and reference counts, the engine
 floor and group counts, and every engine-index row's code anchor are checked against the tree in
 CI ([Quality & accuracy](#quality--accuracy)).
 
@@ -333,7 +333,7 @@ objectives, the ledger, and the planners that only advise.
   on the HTTP API only).
 - **Notifications are Home-Assistant-native** and opt-in: with `NOTIFY_CHANNEL: ha`
   (the shipped default, `none`, sends no alert; the Energy settings check's one-time
-  card is the exception) every alert becomes a card in the HA
+  card, which is not an alert, is created either way) every alert becomes a card in the HA
   notification drawer (dedupe + morning digest, dismissed when the condition clears)
   and, for each service named in `NOTIFY_HA_PUSH_TARGETS`, a real push to the
   companion app, with device serials shortened to their last six characters.

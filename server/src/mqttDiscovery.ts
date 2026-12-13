@@ -299,8 +299,9 @@ export const MAINTENANCE_ATTRIBUTES_TEMPLATE = '{{ {"cores": value_json.maintena
  *  was judged, and on the transient class). Null under the night-charge entities' freshness rule (nightChargeStateFields). */
 export const NIGHT_CHARGE_ATTRIBUTES_TEMPLATE = '{{ {"pv_basis": value_json.night_charge_pv_basis | default(none), "pv_basis_refused_by": value_json.night_charge_pv_basis_refused_by | default(none)} | tojson }}';
 /** The Energy Settings Problem sensor's four attributes, EXACTLY these (json_attributes is an allowlist): why it reads
- *  what it reads, the open problems (at most 25, each {code, text}), how many there are, and when the check completed. */
-export const ENERGY_SETTINGS_ATTRIBUTES_TEMPLATE = '{{ {"reason": value_json.energy_settings_reason | default(none), "problems": value_json.energy_settings_problems | default([]), "problem_count": value_json.energy_settings_problem_count | default(0), "checked_at": value_json.energy_settings_checked_at | default(none)} | tojson }}';
+ *  what it reads, the open problems (at most 25, each {code, text}), how many there are, and when the check completed.
+ *  A key the payload lacks reads null, never 0 problems (energySettingsStateFields publishes null while nothing is known). */
+export const ENERGY_SETTINGS_ATTRIBUTES_TEMPLATE = '{{ {"reason": value_json.energy_settings_reason | default(none), "problems": value_json.energy_settings_problems | default(none), "problem_count": value_json.energy_settings_problem_count | default(none), "checked_at": value_json.energy_settings_checked_at | default(none)} | tojson }}';
 
 export const SENSORS: SensorConfig[] = [
   // Power flow

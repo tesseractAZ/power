@@ -42,7 +42,9 @@ test('★★★ the entity: a diagnostic problem-class binary sensor with exactl
     value_template: '{{ value_json.energy_settings_problem }}',
     json_attributes_template: ENERGY_SETTINGS_ATTRIBUTES_TEMPLATE,
   });
-  assert.equal(ENERGY_SETTINGS_ATTRIBUTES_TEMPLATE, '{{ {"reason": value_json.energy_settings_reason | default(none), "problems": value_json.energy_settings_problems | default([]), "problem_count": value_json.energy_settings_problem_count | default(0), "checked_at": value_json.energy_settings_checked_at | default(none)} | tojson }}');
+  assert.equal(ENERGY_SETTINGS_ATTRIBUTES_TEMPLATE, '{{ {"reason": value_json.energy_settings_reason | default(none), "problems": value_json.energy_settings_problems | default(none), "problem_count": value_json.energy_settings_problem_count | default(none), "checked_at": value_json.energy_settings_checked_at | default(none)} | tojson }}',
+    'a key the payload lacks reads null: no default fabricates 0 problems');
+  assert.equal(/default\((?!none\))/.test(ENERGY_SETTINGS_ATTRIBUTES_TEMPLATE), false, 'every default is none');
   const cfg = binaryDiscoveryConfig(b!) as Record<string, unknown>;
   assert.equal(cfg.json_attributes_topic, 'ecoflow_panel/state', 'the template reads the state topic');
   assert.equal(cfg.expire_after, 120, 'the live default: a dead add-on reads unavailable');
@@ -74,7 +76,7 @@ test('★★★ buildState publishes the wired view: unknown unwired, ON with it
   try {
     const s0 = await bare.buildState!(snap);
     assert.deepEqual([s0.energy_settings_problem, s0.energy_settings_reason, s0.energy_settings_problems, s0.energy_settings_problem_count, s0.energy_settings_checked_at],
-      [null, 'Not checked since the add-on started', [], 0, null]);
+      [null, 'Not checked since the add-on started', null, null, null], 'unknown: no problem list and no count, never 0');
     assert.equal('energy_settings_problem' in s0, true, 'the key is always in the payload (null renders "None": unknown)');
     const now = Date.now();
     const bad = run({ energy_sources: [{ type: 'battery', stat_energy_to: 'sensor.bin', stat_energy_from: 'sensor.bout', stat_soc: 'sensor.floor' }] },
@@ -86,7 +88,12 @@ test('★★★ buildState publishes the wired view: unknown unwired, ON with it
     assert.deepEqual(s1.energy_settings_problems, [{ code: 'wrong-entity', text: 'Home battery storage: state of charge is Backup Reserve Floor (sensor.floor). Power\'s entity for it is Backup Pool.' }]);
     const clean = run({ energy_sources: [] }, {});
     view = { lastSuccess: { atMs: now, out: clean }, lastAttempt: { atMs: now, ok: true, failure: null } };
-    assert.equal((await wired.buildState!(snap)).energy_settings_problem, 'OFF');
+    const s2 = await wired.buildState!(snap);
+    assert.deepEqual([s2.energy_settings_problem, s2.energy_settings_problems, s2.energy_settings_problem_count], ['OFF', [], 0]);
+    // unknown with a problem open on the record (after a restart, before the first check): the record's problem, not 0
+    view = { lastSuccess: null, lastAttempt: null, open: [{ code: 'wrong-entity', text: 'an open problem' }] };
+    const s3 = await wired.buildState!(snap);
+    assert.deepEqual([s3.energy_settings_problem, s3.energy_settings_problems, s3.energy_settings_problem_count], [null, [{ code: 'wrong-entity', text: 'an open problem' }], 1]);
   } finally {
     bare.stop();
     wired.stop();

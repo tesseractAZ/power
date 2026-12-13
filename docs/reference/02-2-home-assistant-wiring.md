@@ -243,7 +243,8 @@ refuses any other type before a frame is built. Through the Supervisor's proxy t
 administrator and the proxy refuses only `supervisor/` and `hassio/` commands, so that allowlist
 is the guard against a write. One 20 s timer covers each session.
 
-- **Cadence.** 90 s after start, then every 6 h; after a failure 5, 15 and 45 min, then 6 h. Not
+- **Cadence.** 90 s after start, then every 6 h; after a failure 5, 15 and 45 min, then 6 h. A
+  manual run (`runNow`) re-arms the next check from the same failure count. Not
   started without `SUPERVISOR_TOKEN` (outside the add-on): the sensor reads unknown with the
   reason "This check needs the add-on's Supervisor access". A Home Assistant older than 2026.3
   (`auth_ok`'s `ha_version`) is sent the auth frame and nothing else. `energy/get_prefs`
@@ -264,13 +265,17 @@ is the guard against a write. One 20 s timer covers each session.
   reports it, and the OFF reason names it (`classSkippedClause`, at most five) instead of counting
   it among the placements found in place. A battery measured per direction accepts nothing of
   Power's (Power counts the grid share of the charge but no solar charge). A device entry accepts
-  a circuit energy counter, and
-  Home Consumption or its ledger series only as the upstream device of another entry (whose
-  `included_in_stat` names it). A device's power sensor is judged only beside one of Power's
-  counters: the same circuit's `ecoflow_circuit_<ch>_watts`, or Panel Load on the upstream
-  device. Prices, costs, compensation, capacity, the solar forecast and `included_in_stat` are
-  not judged (`NOT_JUDGED`), nor the top-level `stat_rate` beside a `power_config`, which is Home
-  Assistant's mirror of it. A key the table does not know holds the check (`unknown-setting`).
+  a circuit energy counter, and Home Consumption or its ledger series only as the upstream device
+  of another entry (whose `included_in_stat` names it). Once it is, every circuit counter's entry
+  must reach it through `included_in_stat`, directly or through other entries (the walk bounded
+  by the list's length); one that does not is counted twice, inside Home Consumption and beside
+  it (`w|device.stat_consumption|<circuit>|ecoflow_load_lifetime_kwh`). A device's power sensor
+  is judged only beside one of Power's counters: the same circuit's `ecoflow_circuit_<ch>_watts`,
+  or Panel Load on the upstream device. Prices, costs, compensation, capacity, the solar forecast
+  and a Power entity named in `included_in_stat` are not judged (`NOT_JUDGED`; the links are
+  followed only for the walk above), nor the top-level `stat_rate` beside a `power_config`, which
+  is Home Assistant's mirror of it. A key the table does not know holds the check
+  (`unknown-setting`).
 - **double-counted.** One meter twice among the sources, or twice among the individual devices:
   the same entity, or a live counter and its ledger series (`LEDGER_TWIN`: Grid import and Grid
   Import (Home), Solar production and PV Production, Home load and Home Consumption, Battery
@@ -282,12 +287,15 @@ is the guard against a write. One 20 s timer covers each session.
   ledger: id `ecoflow_panel_energy_settings_` and the first 12 hex digits of the sha256 of the
   sorted new fingerprints, title "Power: Energy settings", one line per new instance, serials
   masked, created through `callHaService('persistent_notification', 'create')` whatever
-  `NOTIFY_CHANNEL` is. Its rows are written only after Home Assistant took it. Home Assistant
+  `NOTIFY_CHANNEL` is. Its rows are written only after Home Assistant took it; its id is recorded
+  when the create is sent, whatever the answer, so a create Home Assistant took but answered too
+  late for is dismissed like any other card once no open problem names it. Home Assistant
   keeps notifications in memory only; one lost to a restart is not created again. A problem is
   fixed only by a check that left nothing unjudged; a card is dismissed once every problem on it
   is fixed, only after Home Assistant took the dismissal, and never in the run that creates it.
 - **The ledger.** `/data/energy-settings-check.json` (`{v: 1, fps, cards}`), written atomically
-  when it changes; each open problem keeps the ids it names now. An unreadable or other-version
+  when it changes; each open problem keeps the ids it names now and its instances' texts as last
+  found (`openProblems`). An unreadable or other-version
   file is kept as `.bad` and the check starts afresh. Fixed problems and dismissed cards are
   pruned after 30 days.
 - **The sensor.** `ecoflow_energy_settings_problem` (`device_class: problem`, diagnostic, the live
@@ -298,7 +306,10 @@ is the guard against a write. One 20 s timer covers each session.
   `{code, text}`), `problem_count`, `checked_at`, from the state keys `energy_settings_problem`,
   `energy_settings_reason`, `energy_settings_problems`, `energy_settings_problem_count` and
   `energy_settings_checked_at` (`energySettingsStateFields`, in the MQTT state and
-  `/api/ha-state` alike). The check runs with MQTT discovery off; the card then points to
+  `/api/ha-state` alike). `problems` and `problem_count` are what the check found while ON, `[]`
+  and 0 on OFF (that check verified every open problem fixed), and while unknown the ledger's
+  open problems as last found, or null when it holds none; the template's defaults are `none`,
+  so a missing key reads null, never 0. The check runs with MQTT discovery off; the card then points to
   `GET /api/energy-settings-check`.
 
 #### Alarm-priority switches (bidirectional)
@@ -649,9 +660,13 @@ are cached (~30 min) on the worker.
   last-known roster, with the bench-spare list only as a floor (a DPU it does not name is never
   a spare): `BENCH_SPARE_SNS` when set, else the `SPARE_DPU_SNS` literal. A literal goes stale
   when a plant is rewired, so it is never consulted alone.
-- **Energy settings check:** OFF only on a fresh check that left no placement of Power's entities
-  unjudged, and a placement left to Home Assistant's own device-class check is named in the
-  reason, not counted as checked; a failed read, an id the registry did not report, an unknown
+- **Energy settings check:** OFF only on a fresh check that left nothing unjudged among the
+  placements it judges; prices, capacity, the solar forecast, the Upstream device each device
+  names (beyond finding a circuit outside Home Consumption), the `stat_rate` mirror beside a
+  `power_config` and a device's power sensor beside another integration's meter are not judged,
+  and a placement left to Home Assistant's own device-class check is named in the reason, not
+  counted as checked; while unknown the problem list and count are the ledger's open problems
+  or null, never 0; a failed read, an id the registry did not report, an unknown
   setting or statistic, an older Home Assistant and a run outside the add-on read unknown, and a
   removal from the registry of an entity an open problem names is not taken as its fix.
 - **Honest nulls everywhere:** null numeric fields emit `null` → HA `unknown`, never a

@@ -147,7 +147,7 @@ Counts are of alerts active now.
 | `sensor.power_fleet_devices_online` | `ecoflow_fleet_devices_online` | EcoFlow devices online | count |
 | `sensor.power_cloud_wedged_devices` | `ecoflow_cloud_wedge_count` | Devices the cloud reports offline but the LAN can reach; 0 unless `ECOFLOW_DEVICE_REACHABILITY` is set (diagnostic) | count |
 | `sensor.power_poll_health` | `ecoflow_poll_health` | `ok`, or why the last poll could not observe the alarm path (diagnostic) | text |
-| `binary_sensor.power_energy_settings_problem` | `ecoflow_energy_settings_problem` | On while Power's entities are in the wrong place or counted twice in Home Assistant's Energy settings ([settings check](#energy-dashboard-wiring)); unknown before the first check, when Home Assistant cannot be read or a placement cannot be judged, and outside the add-on. Attributes `reason`, `problems` (at most 25, each a `code` and a `text`), `problem_count`, `checked_at` (diagnostic) | on / off |
+| `binary_sensor.power_energy_settings_problem` | `ecoflow_energy_settings_problem` | On while Power's entities are in the wrong place or counted twice in Home Assistant's Energy settings ([settings check](#energy-dashboard-wiring)); unknown before the first check, when Home Assistant cannot be read or a placement cannot be judged, and outside the add-on. Attributes `reason`, `problems` (at most 25, each a `code` and a `text`), `problem_count`, `checked_at`; while unknown, `problems` and `problem_count` are the problems not yet verified fixed, as last found, or null (diagnostic) | on / off |
 | `sensor.power_shp2_payload_frozen` | `ecoflow_shp2_content_frozen_s` | Seconds the panel's reading has repeated unchanged; 0 when it is live (diagnostic) | s |
 | `sensor.power_system_outage_24h` | `ecoflow_system_outage_24h` | On if any data gap or outage occurred in the last 24 hours (diagnostic) | on / off |
 | `sensor.power_system_outages_24h` | `ecoflow_system_outage_count_24h` | Data gaps and outages in the last 24 hours, all causes (diagnostic) | count |
@@ -274,17 +274,22 @@ another belongs (Grid to Battery Charge as the grid's import, Backup Reserve Flo
 battery's state of charge, one circuit's power sensor on another circuit, a battery measured
 per direction), and one meter counted twice, a live counter beside its (EcoFlow ledger) series
 included. Home Consumption under Individual devices is in place only as the upstream device of
-the circuits, each circuit's **Upstream device** set to it. Other integrations' entities, prices,
-the battery capacity and the solar forecast are not judged, nor a wrong device class, which Home
-Assistant's own check reports; the sensor's reason then names that placement as left to Home
-Assistant's check. New problems are named once in a notification, "Power: Energy settings",
-whatever `NOTIFY_CHANNEL` is set to. Home Assistant keeps a notification only until it restarts,
-and Power does not create it again: Energy Settings Problem lists what is still open. A problem
-counts as fixed only on a check that could judge every placement it reads (a wrong device class,
-Home Assistant's own report, aside); once all on a notification are fixed, Power dismisses it.
-The check changes no setting: its connection to Home Assistant sends only the two reads
-`energy/get_prefs` and `config/entity_registry/get_entries`. `GET /api/energy-settings-check`
-shows the last result.
+the circuits, each circuit's **Upstream device** set to it; a circuit left beside it is counted
+twice, since Home Consumption already counts it. Other integrations' entities, prices, the
+battery capacity, the solar forecast, Home Assistant's `stat_rate` mirror beside the power
+settings, a device's power sensor beside another integration's meter and the Upstream device
+each device names (beyond finding a circuit outside Home Consumption) are not judged, nor a
+wrong device class, which Home Assistant's own check reports; the sensor's reason then names
+that placement as left to Home Assistant's check. New problems are named once in a
+notification, "Power: Energy settings", whatever `NOTIFY_CHANNEL` is set to. Home Assistant
+keeps a notification only until it restarts, and Power does not create it again: Energy
+Settings Problem lists what is still open, and while it reads unknown, the problems not yet
+verified fixed, as last found. A problem counts as fixed only on a check that left nothing
+unjudged among the placements it judges; once all on a notification are fixed, Power dismisses
+it. A manual run (`POST /api/energy-settings-check/run`) counts in the retry steps like a
+scheduled one. The check changes no setting: its connection to Home Assistant sends only the
+two reads `energy/get_prefs` and `config/entity_registry/get_entries`.
+`GET /api/energy-settings-check` shows the last result.
 
 **Suggested meters.** Home Assistant 2026.12 and later lists energy counters not yet on the
 dashboard at the top of the energy settings' Electricity tab, for example Home Consumption,

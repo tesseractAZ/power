@@ -341,6 +341,8 @@ export function checkEnergyPrefs(inp: {
   });
 
   const circuitCounters = [...inp.catalog.uids].filter((u) => CIRCUIT_E.test(u));
+  /** Each Individual devices entry: its statistic, the statistic it names as its upstream device, and its accepted Power counter. */
+  const devices: Array<{ stat: unknown; parent: unknown; cons: { uid: string; ref: string } | null }> = [];
   for (const [listKey, section] of [['device_consumption', 'device'], ['device_consumption_gas', 'device_gas'], ['device_consumption_water', 'device_water']] as const) {
     const list = prefs[listKey];
     if (!Array.isArray(list)) continue;
@@ -362,6 +364,7 @@ export function checkEnergyPrefs(inp: {
         } else if (NOT_JUDGED.has(key)) sweepKnownSkip(v, `${base}.${k}`);
         else sweepUnknown(v, `${base}.${k}`);
       }
+      if (section === 'device') devices.push({ stat: d.stat_consumption, parent: d.included_in_stat, cons });
       if (!('stat_rate' in d)) return;
       const key = `${section}.stat_rate`;
       if (section !== 'device') { judge(key, d.stat_rate, place(section, ''), `${base}.stat_rate`, 'device'); return; }
@@ -371,6 +374,32 @@ export function checkEnergyPrefs(inp: {
       const where = m ? `Individual devices, circuit ${m[1]} (${cons!.ref})` : `Individual devices, upstream device (${cons!.ref})`;
       judge(key, d.stat_rate, where, `${base}.stat_rate`, 'device', m ? [`ecoflow_circuit_${m[1]}_watts`] : [U.homeP], cons!);
     });
+  }
+  // Home Consumption accepted as an upstream device counts every circuit. Home Assistant subtracts from a device's
+  // bar only the entries under it (included_in_stat, followed through other devices), so a circuit counter that does
+  // not reach it is counted a second time beside it. The walk is bounded by the list: a loop of Upstream devices ends.
+  const homes = devices.filter((e) => e.cons != null && (LEDGER_TWIN[e.cons.uid] ?? e.cons.uid) === U.homeE);
+  if (homes.length) {
+    const h = homes[0]!.cons!;
+    const homeStats = new Set(homes.map((e) => e.stat));
+    const byStat = new Map<unknown, (typeof devices)[number]>();
+    for (const e of devices) if (!byStat.has(e.stat)) byStat.set(e.stat, e);
+    for (const e of devices) {
+      const m = e.cons ? CIRCUIT_E.exec(e.cons.uid) : null;
+      if (!m) continue;
+      let parent = e.parent;
+      let reached = false;
+      for (let hops = 0; hops < devices.length && typeof parent === 'string'; hops++) {
+        if (homeStats.has(parent)) { reached = true; break; }
+        parent = byStat.get(parent)?.parent;
+      }
+      if (reached) continue;
+      findings.push({
+        fp: fpWrong('device.stat_consumption', e.cons!.uid, U.homeE), code: 'wrong-entity',
+        text: `Individual devices, circuit ${m[1]} (${e.cons!.ref}): beside ${name(h)}, which already counts it. Set its Upstream device to ${nameOf(h.uid)}.`.slice(0, TEXT_MAX),
+        refs: [e.cons!.ref, h.ref],
+      });
+    }
   }
   for (const [k, v] of Object.entries(prefs)) {
     if (!['energy_sources', 'device_consumption', 'device_consumption_gas', 'device_consumption_water'].includes(k)) sweepUnknown(v, k);
@@ -401,7 +430,10 @@ export interface FpRow {
   fixedAtMs: number | null;
   /** the ids the open problem names now (watchRefs) */
   refs: string[];
+  /** its instances' texts as last found: the sensor lists them while it reads unknown */
+  texts: string[];
 }
+/** createdAtMs: when the create was sent (Home Assistant may have taken it without the answer arriving) */
 export interface CardRow { createdAtMs: number; dismissedAtMs: number | null }
 export interface Ledger { v: 1; fps: Record<string, FpRow>; cards: Record<string, CardRow> }
 export const emptyLedger = (): Ledger => ({ v: 1, fps: {}, cards: {} });
@@ -412,6 +444,14 @@ export function openRefs(ledger: Ledger): Set<string> {
   const out = new Set<string>();
   for (const r of Object.values(ledger.fps)) if (r.fixedAtMs == null) for (const id of r.refs) out.add(id);
   return out;
+}
+/** The ledger's open problems, one per instance as last found, in the order they were raised: what the sensor lists
+ *  while it reads unknown. */
+export function openProblems(ledger: Ledger): Array<{ code: string; text: string }> {
+  return Object.entries(ledger.fps)
+    .filter(([, r]) => r.fixedAtMs == null)
+    .sort(([a, x], [b, y]) => x.raisedAtMs - y.raisedAtMs || (a < b ? -1 : a > b ? 1 : 0))
+    .flatMap(([, r]) => r.texts.map((text) => ({ code: r.code, text })));
 }
 
 export interface NoticePlan { newFindings: Finding[]; cardId: string | null; fixFps: string[]; dismissCards: string[] }
@@ -453,6 +493,8 @@ export interface View {
   lastAttempt: { atMs: number; ok: boolean; failure: string | null } | null;
   /** why the check does not run at all here (no Supervisor access) */
   blocked?: string | null;
+  /** the ledger's open problems (openProblems): listed while the state is unknown */
+  open?: ReadonlyArray<{ code: string; text: string }>;
 }
 function unjudgedReason(u: Unjudged): string {
   switch (u.why) {
@@ -475,7 +517,9 @@ export function classSkippedClause(skipped: readonly ClassSkipped[]): string {
 }
 /** ON while a fresh check found problems (a later failed attempt does not clear them); OFF only when a fresh check,
  *  the latest attempt, ran on a supported Home Assistant and left nothing unjudged (a placement left to Home
- *  Assistant's class check is named in the reason); otherwise null (unknown). */
+ *  Assistant's class check is named in the reason); otherwise null (unknown).
+ *  The problems and their count: ON, what that check found; OFF, none (that check verified every open problem fixed);
+ *  unknown, the ledger's open problems as last found, or null when it holds none (never a fabricated 0). */
 export function energySettingsStateFields(view: View | null, nowMs: number) {
   const s = view?.lastSuccess ?? null;
   const fresh = s != null && nowMs - s.atMs <= STALE_MAX_MS;
@@ -497,12 +541,14 @@ export function energySettingsStateFields(view: View | null, nowMs: number) {
   } else if (fresh && latestOk) {
     reason = unjudgedReason(s!.out.unjudged[0]!);
   } else if (s != null && !fresh) reason = 'The last completed check is more than 13 hours old';
-  const problems = state === 'ON' ? s!.out.findings.slice(0, PROBLEMS_ATTR_MAX).map((f) => ({ code: f.code, text: f.text })) : [];
+  const open = view?.open ?? [];
+  const list: ReadonlyArray<{ code: string; text: string }> | null = state === 'ON' ? s!.out.findings : state === 'OFF' ? [] : open.length ? open : null;
+  const problems = list == null ? null : list.slice(0, PROBLEMS_ATTR_MAX).map((f) => ({ code: f.code, text: f.text }));
   return {
     energy_settings_problem: state,
     energy_settings_reason: reason,
     energy_settings_problems: problems,
-    energy_settings_problem_count: state === 'ON' ? s!.out.findings.length : 0,
+    energy_settings_problem_count: list == null ? null : list.length,
     energy_settings_checked_at: s ? new Date(s.atMs).toISOString() : null,
   };
 }

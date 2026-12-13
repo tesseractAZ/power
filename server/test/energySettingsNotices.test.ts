@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { planNotices, cardBody, cardIdFor, emptyLedger, openRefs, CARD_PREFIX, type CheckOutput, type Ledger, type RegEntry } from '../src/energySettingsCheck.js';
+import { planNotices, cardBody, cardIdFor, emptyLedger, openRefs, openProblems, CARD_PREFIX, type CheckOutput, type Ledger, type RegEntry } from '../src/energySettingsCheck.js';
 import { applyNotices, loadLedger, saveLedgerSafe, PRUNE_AFTER_MS, CARD_TITLE, type CallService } from '../src/energySettingsHa.js';
 import { P, run } from './helpers/energySettingsFixtures.js';
 
@@ -63,7 +63,8 @@ test('★★★ one card per check names every new instance; its id is the sha25
     'The settings are under Settings, Dashboards, Energy. The Energy Settings Problem sensor lists what is still open.',
   ].join('\n'));
   assert.equal(res.created, data.notification_id);
-  assert.deepEqual(L.fps[fp], { cardId: res.created, code: 'wrong-entity', raisedAtMs: 1, fixedAtMs: null, refs: ['sensor.floor'] });
+  assert.deepEqual(L.fps[fp], { cardId: res.created, code: 'wrong-entity', raisedAtMs: 1, fixedAtMs: null, refs: ['sensor.floor'], texts: two.findings.map((f) => f.text) },
+    'each instance\'s text is kept: the sensor lists them while it reads unknown');
   assert.equal(cardIdFor(['b', 'a']), cardIdFor(['a', 'b']), 'order-independent');
   assert.equal(CARD_PREFIX, 'ecoflow_panel_energy_settings_');
 });
@@ -125,13 +126,14 @@ test('★★★ a partial fix keeps the card; it is dismissed on the run its las
   assert.ok(r.logs.some((m) => m === `energy-settings: every problem on ${card} is fixed; its notification is dismissed`));
 });
 
-test('★★★ a failed create writes no row and is tried again; a failed dismissal is not recorded and is tried again', async () => {
+test('★★★ a failed create writes no problem row and is tried again; a failed dismissal is not recorded and is tried again', async () => {
   const L = emptyLedger();
   const r = recorder({ create: [false, true], dismiss: [false, true] });
   const a = await apply(L, FLOOR, 1, r);
   assert.equal(a.created, null);
-  assert.deepEqual(L, emptyLedger(), 'nothing recorded');
-  assert.equal(a.changed, false);
+  assert.deepEqual(L.fps, {}, 'no problem row: the problem is announced again');
+  assert.deepEqual(L.cards, { [a.plan.cardId!]: { createdAtMs: 1, dismissedAtMs: null } }, 'the id sent is recorded: Home Assistant may have taken it');
+  assert.equal(a.changed, true);
   assert.ok(r.logs.some((m) => m.includes('the notification was not created (HA returned 500)')));
   const b = await apply(L, FLOOR, 2, r);
   assert.ok(b.created);
@@ -143,6 +145,42 @@ test('★★★ a failed create writes no row and is tried again; a failed dismi
   assert.deepEqual(d.dismissed, [b.created]);
   assert.equal(L.cards[b.created!]!.dismissedAtMs, 4);
   assert.deepEqual(r.calls.map((x) => x.service), ['create', 'create', 'dismiss', 'dismiss']);
+});
+
+test('★★★ a create Home Assistant took but answered too late for leaves no card behind once its problems change and are fixed', async () => {
+  // Home Assistant's drawer: a create adds the card even when its answer does not arrive in time; a dismissal of an id
+  // it does not hold does nothing
+  const drawer = new Set<string>();
+  let late = 1;
+  const calls: string[] = [];
+  const call: CallService = async (_d, service, data) => {
+    const id = String(data.notification_id);
+    calls.push(`${service} ${id}`);
+    if (service === 'create') { drawer.add(id); if (late > 0) { late--; return { ok: false, error: 'headers timeout' }; } }
+    else drawer.delete(id);
+    return { ok: true };
+  };
+  const L = emptyLedger();
+  const A_B = run({ energy_sources: [bat('sensor.floor')], device_consumption: devs([[1, 2]]) }, REG);
+  const A = run({ energy_sources: [bat('sensor.pool')], device_consumption: devs([[1, 2]]) }, REG); // the floor fixed
+  const none = run({ energy_sources: [bat('sensor.pool')], device_consumption: devs([[1, 1]]) }, REG);
+  const r1 = await applyNotices(L, A_B, 1, call, () => {}, { sensorPublished: true });
+  const first = r1.plan.cardId!;
+  assert.deepEqual([r1.created, [...drawer]], [null, [first]], 'Home Assistant shows the card the add-on saw fail');
+  const r2 = await applyNotices(L, A, 2, call, () => {}, { sensorPublished: true });
+  assert.notEqual(r2.created, first, 'a new set of problems: a new card');
+  assert.deepEqual(r2.dismissed, [first], 'the first card names nothing open on the record: dismissed');
+  assert.deepEqual([...drawer], [r2.created], 'one card in the drawer, not two naming the same problem');
+  await applyNotices(L, none, 3, call, () => {}, { sensorPublished: true });
+  assert.deepEqual([...drawer], [], 'every problem fixed: no card left');
+  assert.deepEqual(calls, [`create ${first}`, `create ${r2.created}`, `dismiss ${first}`, `dismiss ${r2.created}`]);
+  // the same set again after a create that did not come back is created again in place, and not dismissed
+  const L2 = emptyLedger();
+  late = 1;
+  drawer.clear();
+  const s1 = await applyNotices(L2, FLOOR, 1, call, () => {}, { sensorPublished: true });
+  const s2 = await applyNotices(L2, FLOOR, 2, call, () => {}, { sensorPublished: true });
+  assert.deepEqual([s1.created, s2.created, s2.dismissed, [...drawer]], [null, s1.plan.cardId, [], [s1.plan.cardId]]);
 });
 
 test('★★★ a pending dismissal never removes the card the same run creates (a recurrence is shown, not lost)', async () => {
@@ -158,7 +196,7 @@ test('★★★ a pending dismissal never removes the card the same run creates 
   assert.equal(L.cards[card]!.dismissedAtMs, null);
   assert.equal(Object.values(L.fps)[0]!.fixedAtMs, null, 'the problem is open again');
   // a different card still pending dismissal is dismissed in the same run
-  const L2: Ledger = { v: 1, fps: { 'w|x|y': { cardId: 'old', code: 'wrong-entity', raisedAtMs: 1, fixedAtMs: 1, refs: [] } }, cards: { old: { createdAtMs: 1, dismissedAtMs: null } } };
+  const L2: Ledger = { v: 1, fps: { 'w|x|y': { cardId: 'old', code: 'wrong-entity', raisedAtMs: 1, fixedAtMs: 1, refs: [], texts: [] } }, cards: { old: { createdAtMs: 1, dismissedAtMs: null } } };
   const p = planNotices(L2, FLOOR);
   assert.deepEqual(p.dismissCards, ['old']);
 });
@@ -216,7 +254,7 @@ test('★★★ a transient removal from the registry is not a fix (the open pro
   assert.deepEqual(r.calls.map((c) => c.service), ['create']);
 });
 
-test('★★ an open problem\'s ids follow a rename (saved), so the hold watches the entity in use now', async () => {
+test('★★ an open problem\'s ids and texts follow a rename (saved): the hold watches the entity in use now, and the sensor names it', async () => {
   const L = emptyLedger();
   const r = recorder();
   await apply(L, FLOOR, 1, r);
@@ -225,7 +263,25 @@ test('★★ an open problem\'s ids follow a rename (saved), so the hold watches
   assert.equal(res.created, null);
   assert.equal(res.changed, true);
   assert.deepEqual(Object.values(L.fps)[0]!.refs, ['sensor.floor2']);
-  assert.equal((await apply(L, renamed, 3, r)).changed, false, 'unchanged ids are not a change');
+  assert.deepEqual(Object.values(L.fps)[0]!.texts, ['Home battery storage: state of charge is Backup Reserve Floor (sensor.floor2). Power\'s entity for it is Backup Pool.']);
+  assert.deepEqual(openProblems(L), [{ code: 'wrong-entity', text: Object.values(L.fps)[0]!.texts[0]! }]);
+  assert.equal((await apply(L, renamed, 3, r)).changed, false, 'unchanged ids and texts are not a change');
+});
+
+test('★★ openProblems: the record\'s open problems, one per instance as last found, in the order raised; fixed ones are not listed', async () => {
+  const L = emptyLedger();
+  const r = recorder();
+  await apply(L, run({ energy_sources: [bat('sensor.pool')], device_consumption: devs([[1, 2]]) }, REG), 1, r);
+  const two = run({ energy_sources: [bat('sensor.floor'), bat('sensor.floor', { stat_energy_to: 'sensor.x1', stat_energy_from: 'sensor.x2' })], device_consumption: devs([[1, 2]]) }, { ...REG, 'sensor.x1': null, 'sensor.x2': null });
+  await apply(L, two, 2, r);
+  assert.deepEqual(openProblems(L).map((p) => p.text), [
+    'Individual devices, circuit 1 (sensor.c1e): power sensor is circuit 2 power (sensor.c2p). Power\'s entity for it is circuit 1 power.',
+    'Home battery storage #1: state of charge is Backup Reserve Floor (sensor.floor). Power\'s entity for it is Backup Pool.',
+    'Home battery storage #2: state of charge is Backup Reserve Floor (sensor.floor). Power\'s entity for it is Backup Pool.',
+  ], 'raised first, listed first; both instances under one fingerprint');
+  await apply(L, run({ energy_sources: [bat('sensor.floor')], device_consumption: devs([[1, 1]]) }, REG), 3, r);
+  assert.deepEqual(openProblems(L), [{ code: 'wrong-entity', text: 'Home battery storage: state of charge is Backup Reserve Floor (sensor.floor). Power\'s entity for it is Backup Pool.' }],
+    'the circuit fixed: not listed; the floor\'s text follows what the check reads now');
 });
 
 test('★★★ ledger persistence: atomic, survives a reload; corrupt or other-version files are kept as .bad; old rows pruned', async () => {
@@ -243,7 +299,8 @@ test('★★★ ledger persistence: atomic, survives a reload; corrupt or other-
   const back = loadLedger(path, log);
   assert.equal(back.cards[card]!.dismissedAtMs, 2);
   assert.equal(Object.values(back.fps)[0]!.fixedAtMs, 2);
-  for (const bad of ['{nope', '{"v":2,"fps":{},"cards":{}}', '{"v":1,"fps":{"a":{"cardId":"c","code":"x","raisedAtMs":1,"fixedAtMs":null}},"cards":{}}']) {
+  for (const bad of ['{nope', '{"v":2,"fps":{},"cards":{}}', '{"v":1,"fps":{"a":{"cardId":"c","code":"x","raisedAtMs":1,"fixedAtMs":null,"texts":[]}},"cards":{}}',
+    '{"v":1,"fps":{"a":{"cardId":"c","code":"x","raisedAtMs":1,"fixedAtMs":null,"refs":[]}},"cards":{}}']) {
     writeFileSync(path, bad);
     assert.deepEqual(loadLedger(path, log), emptyLedger(), bad);
     assert.equal(readFileSync(`${path}.bad`, 'utf8'), bad, 'kept as .bad');

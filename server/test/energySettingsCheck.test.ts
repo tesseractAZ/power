@@ -222,6 +222,53 @@ test('★★★ Home Assistant\'s upstream device: Home Consumption over the cir
   assert.ok(twin.findings[0]!.text.includes('A counter and its (EcoFlow ledger) series measure the same energy.'));
 });
 
+test('★★★ Home Consumption as the upstream device covers only the circuits under it: one left beside it is counted twice', () => {
+  // the reference install's 12 circuits, Home Consumption added as the upstream device of circuits 1-11; circuit 12
+  // (added later) has no Upstream device, so its energy is in Home Consumption's bar and in its own
+  const L = liveFixture();
+  const reg: Record<string, RegEntry | null> = { ...L.registry, 'sensor.load': P('ecoflow_load_lifetime_kwh'), 'sensor.loadp': P('ecoflow_panel_load_watts') };
+  const live = L.prefs.device_consumption as Array<Record<string, unknown>>;
+  const c12 = 'ecoflow_circuit_12_lifetime_kwh';
+  const uidOf = (d: Record<string, unknown>) => reg[d.stat_consumption as string]!.unique_id;
+  const partial = run({ ...L.prefs, device_consumption: [{ stat_consumption: 'sensor.load', stat_rate: 'sensor.loadp' }, ...live.map((d) => uidOf(d) === c12 ? d : { ...d, included_in_stat: 'sensor.load' })] }, reg, L.ha_version);
+  const c12ref = live.find((d) => uidOf(d) === c12)!.stat_consumption as string;
+  assert.deepEqual(partial.findings, [{
+    fp: `w|device.stat_consumption|${c12}|ecoflow_load_lifetime_kwh`, code: 'wrong-entity',
+    text: `Individual devices, circuit 12 (${c12ref}): beside Home Consumption (sensor.load), which already counts it. Set its Upstream device to Home Consumption.`,
+    refs: [c12ref, 'sensor.load'],
+  }]);
+  assert.deepEqual([partial.unjudged, partial.judged], [[], 34]);
+  assert.equal(stateOf(partial).energy_settings_problem, 'ON', 'never "none is counted twice"');
+  // every circuit under it: in place
+  const all = run({ ...L.prefs, device_consumption: [{ stat_consumption: 'sensor.load', stat_rate: 'sensor.loadp' }, ...live.map((d) => ({ ...d, included_in_stat: 'sensor.load' }))] }, reg, L.ha_version);
+  assert.deepEqual([all.findings, all.judged, stateOf(all).energy_settings_problem], [[], 34, 'OFF']);
+  // only another integration's device under Home Consumption, the circuits flat: each circuit is counted twice
+  const plugOnly = run({ device_consumption: [{ stat_consumption: 'sensor.load' }, { stat_consumption: 'sensor.plug_e', included_in_stat: 'sensor.load' }, ...[1, 2, 3, 4].map((c) => ({ stat_consumption: `sensor.c${c}e`, stat_rate: `sensor.c${c}p` }))] }, REG);
+  assert.deepEqual(fps(plugOnly), [1, 2, 3, 4].map((c) => `w|device.stat_consumption|ecoflow_circuit_${c}_lifetime_kwh|ecoflow_load_lifetime_kwh`));
+  assert.equal(stateOf(plugOnly).energy_settings_problem, 'ON');
+});
+
+test('★★ a circuit under Home Consumption through other devices is in place; a loop of Upstream devices reaches nothing and ends', () => {
+  const chained = run({ device_consumption: [
+    { stat_consumption: 'sensor.load' },
+    { stat_consumption: 'sensor.c1e', included_in_stat: 'sensor.load' },
+    { stat_consumption: 'sensor.c2e', included_in_stat: 'sensor.c1e' }, // under circuit 1
+    { stat_consumption: 'sensor.plug_e', included_in_stat: 'sensor.load' },
+    { stat_consumption: 'sensor.c3e', included_in_stat: 'sensor.plug_e' }, // under another integration's device
+    { stat_consumption: 'sensor.c4e', included_in_stat: 'sensor.c3e' }, // two levels down
+  ] }, REG);
+  assert.deepEqual([chained.findings, chained.unjudged], [[], []]);
+  // the ledger series as the upstream device: the circuits name it
+  const ledger = run({ device_consumption: [{ stat_consumption: LEDGER.home }, { stat_consumption: 'sensor.c1e', included_in_stat: LEDGER.home }, { stat_consumption: 'sensor.c2e', included_in_stat: 'sensor.load' }] }, REG);
+  assert.deepEqual(fps(ledger), ['w|device.stat_consumption|ecoflow_circuit_2_lifetime_kwh|ecoflow_load_lifetime_kwh'], 'naming the live counter does not put it under the ledger series');
+  assert.ok(ledger.findings[0]!.text.endsWith(`Set its Upstream device to ${catalog.vendor.get(LEDGER.home)}.`));
+  // circuits 1 and 2 name each other: neither reaches Home Consumption, and the walk ends
+  const loop = run({ device_consumption: [{ stat_consumption: 'sensor.load' }, { stat_consumption: 'sensor.c3e', included_in_stat: 'sensor.load' }, { stat_consumption: 'sensor.c1e', included_in_stat: 'sensor.c2e' }, { stat_consumption: 'sensor.c2e', included_in_stat: 'sensor.c1e' }] }, REG);
+  assert.deepEqual(fps(loop), [1, 2].map((c) => `w|device.stat_consumption|ecoflow_circuit_${c}_lifetime_kwh|ecoflow_load_lifetime_kwh`));
+  // without Home Consumption as a device, flat circuits are in place (the reference install)
+  assert.deepEqual(run({ device_consumption: [1, 2, 3, 4].map((c) => ({ stat_consumption: `sensor.c${c}e`, stat_rate: `sensor.c${c}p` })) }, REG).findings, []);
+});
+
 test('★★★ per-direction battery: the text says why (no solar charge counted) and agrees with the Entities guide', () => {
   const o = run({ energy_sources: [{ type: 'grid', stat_energy_from: 'sensor.gi' }, { type: 'battery', stat_energy_from_grid: 'sensor.g2b', stat_energy_to_home: 'sensor.bout', stat_soc: 'sensor.pool', power_config: { stat_rate_from_grid: 'sensor.acin' } }] }, REG);
   assert.deepEqual(fps(o), [
@@ -414,9 +461,41 @@ test('★★★ state matrix: ON stands through a failed attempt; OFF only fresh
   const many = { ...bad, findings: Array.from({ length: 30 }, (_, i) => ({ fp: `w|x|${i}`, code: 'wrong-entity' as const, text: `t${i}`, refs: [] })) };
   const st = S({ lastSuccess: at(now, many), lastAttempt: { atMs: now, ok: true, failure: null } });
   assert.equal(PROBLEMS_ATTR_MAX, 25);
-  assert.equal(st.energy_settings_problems.length, 25);
+  assert.equal(st.energy_settings_problems!.length, 25);
   assert.equal(st.energy_settings_problem_count, 30);
   assert.equal(st.energy_settings_reason, '30 problems with Power\'s entities in Home Assistant\'s Energy settings');
+});
+
+test('★★★ while the state is unknown the problems are the record\'s open ones, or null: never a fabricated 0 problems', () => {
+  const now = 100 * 3600_000;
+  const bad = run({ energy_sources: [{ type: 'battery', stat_energy_to: 'sensor.bin', stat_energy_from: 'sensor.bout', stat_soc: 'sensor.floor' }] }, REG);
+  const good = run({ energy_sources: [battery()] }, REG);
+  const { 'sensor.pool': _pool, ...noPool } = REG;
+  const held = run({ energy_sources: [battery()] }, noPool); // an id the reply left out
+  assert.deepEqual(held.unjudged.map((u) => u.why), ['registry-missing']);
+  const open = [{ code: 'wrong-entity', text: 'Home battery storage: state of charge is Backup Reserve Floor (sensor.floor). Power\'s entity for it is Backup Pool.' }];
+  const P2 = (v: Parameters<typeof energySettingsStateFields>[0]) => { const f = energySettingsStateFields(v, now); return [f.energy_settings_problem, f.energy_settings_problems, f.energy_settings_problem_count]; };
+  const ok = { atMs: now, ok: true, failure: null };
+  const unknowns: Array<[string, Parameters<typeof energySettingsStateFields>[0]]> = [
+    ['before the first check', { lastSuccess: null, lastAttempt: null }],
+    ['a failed read after a clean check', { lastSuccess: { atMs: now - 1000, out: good }, lastAttempt: { atMs: now, ok: false, failure: 'x' } }],
+    ['stale', { lastSuccess: { atMs: now - 14 * 3600_000, out: bad }, lastAttempt: { atMs: now - 14 * 3600_000, ok: true, failure: null } }],
+    ['a hold', { lastSuccess: { atMs: now, out: held }, lastAttempt: ok }],
+    ['outside the add-on', { lastSuccess: null, lastAttempt: null, blocked: 'This check needs the add-on\'s Supervisor access' }],
+  ];
+  for (const [why, v] of unknowns) {
+    assert.deepEqual(P2(v), [null, null, null], `${why}, nothing open on the record: null, not 0`);
+    assert.deepEqual(P2({ ...v!, open }), [null, open, 1], `${why}: the record's open problem is listed`);
+  }
+  assert.deepEqual(P2(null), [null, null, null]);
+  // the record's list is capped like the check's, and counted whole
+  const many = Array.from({ length: 30 }, (_, i) => ({ code: 'wrong-entity', text: `t${i}` }));
+  const f = energySettingsStateFields({ lastSuccess: null, lastAttempt: null, open: many }, now);
+  assert.deepEqual([f.energy_settings_problems!.length, f.energy_settings_problem_count], [25, 30]);
+  // ON lists what the check found; OFF lists nothing (that check verified every open problem fixed)
+  const other = [{ code: 'double-counted', text: 'from the record' }];
+  assert.deepEqual(P2({ lastSuccess: { atMs: now, out: bad }, lastAttempt: ok, open: other }), ['ON', [{ code: bad.findings[0]!.code, text: bad.findings[0]!.text }], 1]);
+  assert.deepEqual(P2({ lastSuccess: { atMs: now, out: good }, lastAttempt: ok, open: other }), ['OFF', [], 0]);
 });
 
 test('the Power device id comes only from the entities this reply shows are Power\'s', () => {

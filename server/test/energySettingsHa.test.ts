@@ -73,7 +73,7 @@ test('★★ more than 300 ids are asked in parts; every part is at most 300', B
 });
 
 /* ── the runner ─────────────────────────────────────────────────────────────────────────────────── */
-function harness(o: { script?: ConstructorParameters<typeof FakeWs>[0]; supervised?: boolean; failOpen?: number; failOn?: number[]; sensorPublished?: boolean; call?: CallService } = {}) {
+function harness(o: { script?: ConstructorParameters<typeof FakeWs>[0]; supervised?: boolean; failOpen?: number; failOn?: number[]; failWhen?: () => boolean; sensorPublished?: boolean; call?: CallService } = {}) {
   const dir = tmp();
   const dataPath = join(dir, 'energy-settings-check.json');
   const timers: Array<{ ms: number; fn: () => void; cancelled: boolean }> = [];
@@ -89,7 +89,7 @@ function harness(o: { script?: ConstructorParameters<typeof FakeWs>[0]; supervis
     callService: o.call ?? (async (_d, service, data) => { calls.push({ service, data }); return { ok: true }; }),
     openSession: async () => {
       opens++;
-      if (fails > 0 || o.failOn?.includes(opens)) { fails = Math.max(0, fails - 1); throw new Error('connect ECONNREFUSED'); }
+      if (fails > 0 || o.failOn?.includes(opens) || o.failWhen?.()) { fails = Math.max(0, fails - 1); throw new Error('connect ECONNREFUSED'); }
       const { w, factory } = fakeWs(o.script ?? { prefs: liveFixture().prefs, registry: liveFixture().registry });
       sockets.push(w);
       return openHaWs({ token: 't', factory });
@@ -109,6 +109,7 @@ function harness(o: { script?: ConstructorParameters<typeof FakeWs>[0]; supervis
 const live = () => ({ prefs: liveFixture().prefs, registry: liveFixture().registry });
 const floorPrefs = { energy_sources: [{ type: 'battery', stat_energy_to: 'sensor.bin', stat_energy_from: 'sensor.bout', stat_soc: 'sensor.floor' }] };
 const floorReg = { 'sensor.bin': P('ecoflow_battery_charge_lifetime_kwh'), 'sensor.bout': P('ecoflow_battery_discharge_lifetime_kwh'), 'sensor.floor': P('ecoflow_backup_reserve_percent') };
+const FLOOR_TEXT = 'Home battery storage: state of charge is Backup Reserve Floor (sensor.floor). Power\'s entity for it is Backup Pool.';
 
 test('★★★ cadence: 90 s after start, then every 6 h; after failures 5, 15, 45 min, then 6 h', BOUNDED, async () => {
   assert.deepEqual([FIRST_RUN_MS, EVERY_MS, [...BACKOFF_MS]], [90_000, 6 * 3600_000, [300_000, 900_000, 2_700_000]]);
@@ -160,6 +161,9 @@ test('★★★ a finding raises the card once, saves the ledger, and the sensor
   const again = createEnergySettingsCheck({ log: () => {}, dataPath: h.dataPath, now: () => 2_000_000, schedule: () => ({ cancel() {} }), supervised: () => true,
     callService: async (_d, s) => { h.calls.push({ service: `restart:${s}`, data: {} }); return { ok: true }; },
     openSession: () => openHaWs({ token: 't', factory: fakeWs({ prefs: floorPrefs, registry: floorReg }).factory }) });
+  const before = again.report();
+  assert.deepEqual([before.energy_settings_problem, before.energy_settings_problems, before.energy_settings_problem_count], [null, [{ code: 'wrong-entity', text: FLOOR_TEXT }], 1],
+    'before the first check after a restart: unknown, listing the record\'s open problem');
   await again.runNow();
   assert.deepEqual(h.calls.map((c) => c.service), ['create']);
   rmSync(h.dir, { recursive: true, force: true });
@@ -209,10 +213,13 @@ test('★★ one check at a time: a manual run during a scheduled one shares it'
   const h = harness({ script: live() });
   h.check.start();
   const t = h.timers[0]!;
+  t.cancelled = true;
   t.fn();
   const rep = await h.check.runNow();
   assert.equal(h.opens, 1, 'shared, not a second session');
   assert.equal(rep.energy_settings_problem, 'OFF');
+  for (let i = 0; i < 1000 && h.timers.length < 2; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(h.timers.filter((x) => !x.cancelled).map((x) => x.ms), [EVERY_MS], 'both arm; one timer is left');
   h.check.stop();
   rmSync(h.dir, { recursive: true, force: true });
 });
@@ -244,6 +251,8 @@ test('★★★ the runner watches the ids of open problems: an entity that leav
   assert.deepEqual([rep.energy_settings_problem, rep.energy_settings_reason], [null, 'sensor.floor, named in an open problem, is not in Home Assistant\'s entity registry now']);
   assert.deepEqual(calls, ['create'], 'not dismissed');
   assert.equal(rep.open_problems, 1);
+  assert.deepEqual([rep.energy_settings_problems, rep.energy_settings_problem_count], [[{ code: 'wrong-entity', text: FLOOR_TEXT }], 1],
+    'unknown, and the sensor still lists the open problem: not 0');
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -251,6 +260,46 @@ test('★★ without Supervisor access runNow does nothing, even before start()'
   const h = harness({ supervised: false });
   await h.check.runNow();
   assert.equal(h.opens, 0);
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test('★★★ a manual run re-arms the schedule from the shared failure count: 5, 15, 45 min after failures, 6 h after a success', BOUNDED, async () => {
+  let failing = false;
+  const h = harness({ script: live(), failWhen: () => failing });
+  const armed = () => h.timers.filter((t) => !t.cancelled).map((t) => t.ms);
+  const nextInMs = (rep: Record<string, unknown>) => Date.parse(String(rep.next_run_at)) - 1_000_000;
+  await h.check.runNow();
+  assert.deepEqual(armed(), [], 'before start() a manual run arms nothing: start() owns the first arm');
+  h.check.start();
+  await h.fire();
+  assert.deepEqual(armed(), [EVERY_MS], 'the scheduled success arms 6 h');
+  failing = true;
+  let rep = await h.check.runNow();
+  assert.deepEqual([rep.energy_settings_problem, armed(), nextInMs(rep)], [null, [300_000], 300_000], 'a manual failure retries in 5 min, not 6 h');
+  rep = await h.check.runNow();
+  assert.deepEqual([armed(), nextInMs(rep)], [[900_000], 900_000]);
+  rep = await h.check.runNow();
+  assert.deepEqual([armed(), nextInMs(rep)], [[2_700_000], 2_700_000]);
+  failing = false;
+  rep = await h.check.runNow();
+  assert.deepEqual([rep.energy_settings_problem, armed(), nextInMs(rep)], ['OFF', [EVERY_MS], EVERY_MS], 'a manual success arms 6 h');
+  h.check.stop();
+  await h.check.runNow();
+  assert.deepEqual(armed(), [], 'after stop() a manual run arms nothing');
+  rmSync(h.dir, { recursive: true, force: true });
+});
+
+test('★★ manual failures during an outage count with the scheduled ones: the next scheduled failure waits the next step', BOUNDED, async () => {
+  // a scheduled failure (5 min), two manual failures (15, 45 min), then the scheduled failure: 6 h, the step after 45
+  const h = harness({ script: live(), failOpen: 4 });
+  h.check.start();
+  await h.fire();
+  await h.check.runNow();
+  await h.check.runNow();
+  assert.deepEqual(h.timers.filter((t) => !t.cancelled).map((t) => t.ms), [2_700_000]);
+  await h.fire();
+  assert.deepEqual(h.timers.map((t) => t.ms), [FIRST_RUN_MS, 300_000, 900_000, 2_700_000, EVERY_MS]);
+  h.check.stop();
   rmSync(h.dir, { recursive: true, force: true });
 });
 
