@@ -405,9 +405,9 @@ Net and the rollup had counted both slots. The backup timers' bound reads the sa
 |---|---|---|
 | `night` | sun below the horizon at both ends of the window (`solarPosition` at the install site: `bridgeSite` of the recorder's `siteCoordinates()`, which is `FORECAST_LAT` / `FORECAST_LON`, or, with `SITE_LOCATION_FROM_HA`, Home Assistant's home location as an earlier run saved it; the options' placeholder default, a Phoenix centroid, when that is not a coordinate) | 0 — physics, not a reading |
 | `measured` | daylight, and this slot's panel PV field has passed its check against the inferred bound (persisted `bridge_pvseen_<panel>_<slot>`) | ∫ `src<n>_pv_w` (the panel's `pvHeightChargeWatts + pvLowChargeWatts`, else `pvChargeWatts`) |
-| `inferred` | daylight, the field not trusted (not yet checked, or below the bound) | monotone envelope `max(prev, Σ(acOut − acIn) + (pct − pct₀) × capWh)` from the slot's first daylight window of its dark span that day |
+| `inferred` | daylight, the field not trusted (not yet checked, or below the bound) | monotone envelope `max(prev, Σ(acOut − acIn) + (pct − pct₀) × capWh)` from the slot's first daylight window of its dark span that day, rising by at most `slotMaxRiseWh` in a window (below) |
 | `unchecked` | the power sensors only (`slotPowerBasis`): daylight, the field present, not trusted and not found below today | the field as read, for Fleet PV and Battery Net; the rollup books the same window `inferred` |
-| `unbridgeable` | no slot reading in the window (the panel reading was not fresh), or an inferred window the meter did not cover (re-anchored); for the power sensors, the panel reading is not fresh now (`shp2ReadbackFresh`) | nothing booked at the slot (a marked Core's own readings count instead, above) |
+| `unbridgeable` | no slot reading in the window (the panel reading was not fresh), or an inferred window the meter did not cover or whose rise the slot's solar cannot make (re-anchored); for the power sensors, the panel reading is not fresh now (`shp2ReadbackFresh`) | nothing booked at the slot (a marked Core's own readings count instead, above) |
 
 The site matters on any install away from the placeholder: judged at Phoenix's coordinates, a
 Berlin morning (10:00 CEST is 01:00 MST) would take the night basis and book the solar a dark
@@ -494,7 +494,9 @@ the field's integral is summed over the same windows. Once the envelope has rise
 `BRIDGE_PV_EVIDENCE_STEPS` SoC steps (8; one step = 1 % of `capWh`, 0.28-0.30 kWh on the
 live Cores), the field is **consistent** if it reads at least the bound less a tolerance of
 max(`BRIDGE_PV_TOLERANCE_STEPS` steps, `BRIDGE_PV_TOLERANCE_FRACTION` of the bound) — two
-steps or 15 %, `pvFieldTolerance` — and **below** otherwise: it reads less PV than the Core
+steps or 15 %, `pvFieldTolerance` — and **below** otherwise (in a check begun just after a
+refused window, below only past the tolerance and 3 steps more; see "A rise the slot's solar
+cannot make"): it reads less PV than the Core
 demonstrably took in, by more than the bound's own error. That error is one step of SoC
 quantization at each end (the percent is an integer) plus the capacity error of `capWh`.
 Measured on 2026-10-18 (one panel, three dark slots; the field replayed from the recorded
@@ -522,7 +524,8 @@ row deleted). Until the revocation acts, a trusted field found short is still bo
 `measured` basis: the shortfall against the bound has first to exceed the tolerance (two
 steps, or 15 % of the day's bound so far), and the verdict then holds for an hour unless the
 shortfall reaches 2 kWh — so a slot whose trusted field freezes low books up to about the
-larger of the tolerance and 2 kWh of solar short of the bound, plus a window's rise and a
+larger of the tolerance and 2 kWh of solar short of the bound (in a check begun just after a
+refused window, of the tolerance and 3 steps, and 2 kWh), plus a window's rise and a
 step of quantization, before the field is revoked, and its battery in and out carry the same
 error the other way (the slot meter is preserved); the one-step rule's exposure was about one
 step. In time that is an hour or more after the freeze, longer when the day's bound is large
@@ -538,11 +541,74 @@ first appeared (`energy bridge: panel … slot … PV field read X kWh since …
 inferred lower bound Y kWh (one SoC step Z kWh, tolerance T kWh) — … since …`), so the
 first sunny day of an outage can be checked from the log; the debug block's `pvChecks`
 carry a candidate verdict not yet acted on. The check restarts at night, when the field or
-the slot meter does not cover a window, and when a dark span begins; a below verdict holds
-until it restarts, so there is no trust/revoke churn within a day. A field that reads a
+the slot meter does not cover a window, when a window's rise is refused (below), and when a
+dark span begins. A below verdict holds until the check restarts, and a refused window does not
+end it, so there is no trust/revoke churn within a day. A field that reads a
 fraction r of the solar passes the first verdict only when r ≥ 0.75 (as before), and at a
 large bound only when r ≥ 0.85. A field reading high is not caught: the bound is a lower
 one.
+
+**A rise the slot's solar cannot make** (v1.213.3, `slotMaxRiseWh`). The bound rises with the
+percent, so a percent that moves without the energy raises it as if solar had come in. Near
+full the packs' BMS does that: on 2026-12-11 each pack climbed to 99 % within 10-15 minutes,
+4-8 steps in one 5-minute window (1.18-2.29 kWh, 14-27 kW), while the fields read a steady
+~1.3, ~1.7 and ~2.2 kW (slots 1, 2, 3) and the slots drew nothing from the grid. The bound
+overtook the honest fields, which had read 1.06-1.47 of it in the hour before each slot's first
+jump, and revoked all three (slot 2 at 12:39, on the 2 kWh margin;
+slots 3 and 1 at 13:24 and 14:19, after the hour); slot 2's inferred basis then booked the
+jump, 2.29 kWh of solar for a window whose field read 0.14 kWh, and 2.26 kWh of battery in. Each window's rise now has a ceiling: the solar
+the slot's Core can make in it, its `PV_STRINGS` strings (today's 10 + 4 × 400 W when the
+option is unset; the recorder's `pvStringsW`) at `BRIDGE_PV_RISE_HEADROOM` (1.25), plus one
+SoC step — the percent is an integer, so a window's rise can exceed the solar by under one
+step. On today's strings a 5-minute window of a 28.9 kWh Core may rise 0.87 kWh. A window that
+would raise the envelope by more is not inferred: it re-anchors at the window's end, as an
+uncovered window does, so nothing of the jump is booked from the percent, and the field check
+restarts with it, except a below verdict in force: that verdict reads no sums and lasts as long
+as its check (until night, an add-on restart, a window the field or the slot's meter does not
+cover, or the Core reporting again), so it stands (its base moves with the re-anchor and the
+window's field is not added, so the figures `pvChecks` shows go on from where they stood).
+Deleted, it would publish a field already found short as `unchecked`, and near full a restarted
+check cannot reach its evidence before dusk. Nothing else is carried across a refusal, a
+consistent verdict included. The windows on either side of a jump rise under the ceiling (12-11,
+slot 3: a step each at 12:04 and 12:09, two at 12:19 between its refused windows, one at 12:34),
+and sums kept across it would hold the climb before it: replayed with the check begun at sunrise
+or restarted between 09:00 and 12:15 and the field read at the recorded figure or 3-20 % under it
+(mostly within the tolerance the check is meant to pass), a kept check revoked the field in 32 of
+66 runs, every one with the field read under the recorded figure; a restarted one, in none. The
+climb after a jump lands in the restarted check and stays in its sums, while its tolerance starts
+again at the two-step floor, and three steps over the solar there would revoke an honest field.
+So a check the slot begins within 30 minutes of a refused window
+(`BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS`, from the window's end to the check's start, across a window
+the panel does not cover) needs the field 3 steps further short before it finds it below, for as
+long as it runs (`BRIDGE_PV_REFUSAL_TOLERANCE_STEPS`, shown in `pvChecks` as `belowMarginWh`); the
+consistent side is unchanged, so a field in between reaches no verdict. In that check a field
+short by up to the tolerance and 3 steps is not found below: a trusted one stays trusted, an
+untrusted one is published `unchecked`. A check begun later holds none of the climb and is judged
+with no margin. A refusal while a below verdict is in force is not recorded (that check is kept,
+and the field is already known short). An add-on restart forgets the refusal with the checks. A
+field short by more than the tolerance and the 3 steps is still found below, and its log line
+names the margin. A candidate verdict on hold is dropped with the sums, so a field
+that goes bad shortly before a jump is found only when a check next reaches its evidence. The
+rise judged
+is the envelope's, so a percent climbing back to where the envelope already stands is not
+refused. Each refusal logs one line (`energy bridge: slot 2's state of charge read 91 → 99 %
+over 5 min, a rise of 2.29 kWh where its solar can make at most 0.87 kWh — the window is not
+inferred: the inferred bound restarts from 99 % and the PV field check restarts`, or `keeps its
+below verdict`;
+with more than one panel the line names the panel, never a serial). The rollup's reason for the
+window (the debug block's `lastRollup`) says the state of charge rose by more than the slot's
+solar can make; its ledger row is `unbridgeable` with nothing booked. A trusted field books the
+window as before. Replayed through `inferPvStep` and a copy of the field check on every daylight
+window from 2026-10-20 to 2026-12-12 (20,274; the replay reproduced the ledger's basis on each and the log's six trust and revocation lines
+to the minute): exactly the six jump windows of 12-11 are refused and none of the three
+revocations happens; no other window rose more than 0.64 kWh (2.1 steps, 11-20, also near
+full), and the highest field reading in those 54 days was 4.5 kW. A climb under the ceiling still
+raises the bound: 11-20's 2.1-step windows passed, and the tolerance held them with 0.29 kWh to
+spare. The ceiling scales with the strings, so a larger array catches less: on 9 kW strings the
+4-step windows pass and two of the three revocations stand. A slot whose strings are set to none
+(0 W) makes no solar and may rise the one step alone; with no capacity figure there is no
+ceiling. A percent that falls without the energy lowers nothing (the envelope holds), so it
+is not refused.
 
 Where the energy goes:
 

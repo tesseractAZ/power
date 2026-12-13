@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  darkHomeSlots, offlineHomeCores, ownEnergyUntil, sunUp, slotPvWatts, windowSplit, slotAcEnergy, valueAt, inferPvStep,
+  darkHomeSlots, offlineHomeCores, ownEnergyUntil, sunUp, slotPvWatts, windowSplit, slotAcEnergy, valueAt, inferPvStep, slotMaxRiseWh, BRIDGE_PV_RISE_HEADROOM, BRIDGE_PV_REFUSAL_TOLERANCE_STEPS,
   bridgeFleetFlow, heldPackKeysOf, slotPowerBasis, pvFieldVerdict, bridgeSite, reportsSinceReturn, BRIDGE_DWELL_MS,
   BRIDGE_PV_EVIDENCE_STEPS, createEnergyBridge, bridgeOfflineKey, slotVerdicts, projectionPacksComplete,
   pvFieldTolerance, pvVerdictHolds, BRIDGE_PV_TOLERANCE_STEPS, BRIDGE_PV_TOLERANCE_FRACTION, BRIDGE_PV_VERDICT_HOLD_MS, BRIDGE_PV_GENUINE_WH,
@@ -448,6 +448,81 @@ test('★★ an uncovered window (restart, panel gap) is not inferred: it re-anc
   assert.deepEqual(r.state, { anchorPct: 55, cumAcNetWh: 0, envWh: 0 });
   assert.equal(inferPvStep(undefined, { pctStart: null, pctEnd: 55, acNetWh: 10, capWh: 1, covered: true }).pvWh, null, 'no anchor reading');
   assert.equal(inferPvStep(undefined, { pctStart: 50, pctEnd: null, acNetWh: 10, capWh: 1, covered: true }).pvWh, null, 'no SoC reading');
+});
+
+/* ── v1.213.3: the envelope's rise ceiling ───────────────────────────────── */
+
+test('★★★ v1.213.3 — pvFieldVerdict\'s below margin (after a refused window) widens only the below side: between the tolerance and the margin no verdict is reached', () => {
+  assert.equal(BRIDGE_PV_REFUSAL_TOLERANCE_STEPS, 3);
+  const step = 300;
+  const bound = 10 * step; // 3 kWh: past the evidence; tolerance max(2 steps, 15 %) = 600 Wh
+  const m = BRIDGE_PV_REFUSAL_TOLERANCE_STEPS * step; // 900 Wh
+  assert.equal(pvFieldVerdict(bound - 600, bound, step, m), 'consistent', 'at the tolerance: consistent, with the margin or not');
+  assert.equal(pvFieldVerdict(bound - 601, bound, step), 'below', 'without the margin: below');
+  assert.equal(pvFieldVerdict(bound - 601, bound, step, m), 'pending', 'in the band: no verdict, neither trust nor revoke');
+  assert.equal(pvFieldVerdict(bound - 1500, bound, step, m), 'pending', 'at the tolerance and the margin: still none');
+  assert.equal(pvFieldVerdict(bound - 1501, bound, step, m), 'below', 'beyond both: below');
+  assert.equal(pvFieldVerdict(0, bound, step, m), 'below', 'a field reading 0 is found below once the bound has its evidence');
+  assert.equal(pvFieldVerdict(bound - 601, bound, step, -900), 'below', 'a negative margin is none (the consistent side is judged first)');
+  assert.equal(pvFieldVerdict(0, 7 * step, step, m), 'pending', 'short of the evidence: pending, as before');
+});
+
+test('★★★ slotMaxRiseWh: the strings\' solar over the window at the headroom, plus one SoC step; strings set to none allow the step alone; no ceiling without a strings figure or a positive capacity', () => {
+  assert.equal(BRIDGE_PV_RISE_HEADROOM, 1.25);
+  // Today's layout (10 + 4 × 400 W = 5.6 kW) on a 28.89 kWh slot over 5 minutes: 583.33 + 288.9 Wh.
+  const five = slotMaxRiseWh(5600, 5 * 60_000, 28_890) as number;
+  assert.ok(Math.abs(five - (5600 * 1.25 * 5 / 60 + 288.9)) < 1e-9, String(five));
+  // It scales with the window and the strings; a zero-length window still allows the step.
+  assert.ok(Math.abs((slotMaxRiseWh(5600, 15 * 60_000, 28_890) as number) - (5600 * 1.25 / 4 + 288.9)) < 1e-9);
+  assert.ok(Math.abs((slotMaxRiseWh(9000, 5 * 60_000, 28_890) as number) - (9000 * 1.25 * 5 / 60 + 288.9)) < 1e-9);
+  assert.equal(slotMaxRiseWh(5600, 0, 28_890), 288.9);
+  // A Core set to hv=0,lv=0 makes no solar: one step a window, whatever the window's length (the 12-11 jump on such a Core is refused).
+  assert.equal(slotMaxRiseWh(0, 300_000, 28_890), 288.9);
+  assert.equal(slotMaxRiseWh(0, 900_000, 28_890), 288.9);
+  for (const w of [null, undefined, -1, Number.NaN, Number.POSITIVE_INFINITY]) assert.equal(slotMaxRiseWh(w, 300_000, 28_890), null, `strings ${w}`);
+  for (const c of [null, undefined, 0, -5, Number.NaN]) assert.equal(slotMaxRiseWh(5600, 300_000, c), null, `capacity ${c}`);
+});
+
+test('★★★ 2026-12-11 replayed on the step: near full the percent jumps 91 → 99 % in one window with no grid input — a rise the strings cannot make is refused and re-anchored, not booked as solar; the next windows infer from the new anchor', () => {
+  const cap = 28_230; // slot 2's capacity that day
+  const max = slotMaxRiseWh(5600, 5 * 60_000, cap) as number; // 865.6 Wh
+  // The day so far: the envelope at 3.9 kWh, the percent at 91 %, the Core supplying 150 Wh in the window.
+  const st = { anchorPct: 80, cumAcNetWh: 790, envWh: 3_900 };
+  const before = inferPvStep(st, { pctStart: 91, pctEnd: 91, acNetWh: 150, capWh: cap, covered: true, maxRiseWh: max });
+  assert.ok(before.pvWh != null && before.refusedRiseWh === undefined, 'an ordinary window passes');
+  const jump = inferPvStep(before.state, { pctStart: 91, pctEnd: 99, acNetWh: 150, capWh: cap, covered: true, maxRiseWh: max });
+  assert.equal(jump.pvWh, null, 'the 8 steps are not solar');
+  assert.deepEqual(jump.state, { anchorPct: 99, cumAcNetWh: 0, envWh: 0 }, 're-anchored at the window\'s end, as an uncovered window is (a representation pin: keeping the envelope instead behaves the same)');
+  const expectedRise = (before.state as { cumAcNetWh: number }).cumAcNetWh + 150 + ((99 - 80) / 100) * cap - (before.state as { envWh: number }).envWh;
+  assert.ok(Math.abs((jump.refusedRiseWh as number) - expectedRise) < 1e-6 && (jump.refusedRiseWh as number) > max, `refused ${jump.refusedRiseWh}`);
+  // Without the ceiling the same window books the jump as solar (the shipped v1.213.2 behaviour).
+  const old = inferPvStep(before.state, { pctStart: 91, pctEnd: 99, acNetWh: 150, capWh: cap, covered: true });
+  assert.ok(Math.abs((old.pvWh as number) - expectedRise) < 1e-6 && old.refusedRiseWh === undefined);
+  // After the re-anchor: the Core supplies 150 Wh and holds 99 % → 150 Wh of solar, nothing of the jump.
+  const next = inferPvStep(jump.state, { pctStart: 99, pctEnd: 99, acNetWh: 150, capWh: cap, covered: true, maxRiseWh: max });
+  assert.equal(next.pvWh, 150);
+});
+
+test('★★ the ceiling judges the ENVELOPE\'s rise: a percent that climbs back to where the envelope stands is not refused, a rise at the ceiling passes, one Wh over it does not; null, absent or non-finite is no ceiling', () => {
+  const cap = 28_672;
+  // The envelope stands 2 kWh above the current figure (the Core ran the house from its battery since).
+  const st = { anchorPct: 50, cumAcNetWh: 0, envWh: 2_000 };
+  // +10 % (2.87 kWh) in a window: the figure ends 0.87 kWh above the envelope — the envelope rises 0.87 kWh.
+  const r = inferPvStep(st, { pctStart: 50, pctEnd: 60, acNetWh: 0, capWh: cap, covered: true, maxRiseWh: 900 });
+  assert.ok(Math.abs((r.pvWh as number) - (2_867.2 - 2_000)) < 1e-6, String(r.pvWh));
+  // At the ceiling exactly: passes. One Wh under the rise: refused. (The rise as the step computes it, to the last bit.)
+  const rise = 0 + ((60 - 50) / 100) * cap - 2_000;
+  assert.ok(inferPvStep(st, { pctStart: 50, pctEnd: 60, acNetWh: 0, capWh: cap, covered: true, maxRiseWh: rise }).pvWh != null);
+  const over = inferPvStep(st, { pctStart: 50, pctEnd: 60, acNetWh: 0, capWh: cap, covered: true, maxRiseWh: rise - 1 });
+  assert.equal(over.pvWh, null);
+  assert.ok(Math.abs((over.refusedRiseWh as number) - rise) < 1e-6);
+  for (const m of [null, undefined, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const x = inferPvStep(st, { pctStart: 50, pctEnd: 90, acNetWh: 0, capWh: cap, covered: true, maxRiseWh: m });
+    assert.ok(x.pvWh != null && x.pvWh > 9_000 && x.refusedRiseWh === undefined, `no ceiling for ${m}`);
+  }
+  // An uncovered window is re-anchored whatever the ceiling, and refuses no rise.
+  const u = inferPvStep(st, { pctStart: 50, pctEnd: 90, acNetWh: 0, capWh: cap, covered: false, maxRiseWh: 1 });
+  assert.equal(u.refusedRiseWh, undefined);
 });
 
 /* ── the two power sensors ───────────────────────────────────────────────── */

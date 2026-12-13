@@ -311,7 +311,12 @@ export function pvStringsFor(spec: PvStringsSpec, core: { name?: string | null; 
   return { hv: o?.hv ?? spec.global.hv, lv: o?.lv ?? spec.global.lv };
 }
 
-const stringsW = (s: PvStrings): number => s.hv.count * s.hv.watts + s.lv.count * s.lv.watts;
+/** One Core's strings' DC nameplate, W: Σ panels × watts over its HV and LV strings (v1.213.3: also the energy bridge's
+ *  rise ceiling for a dark slot, recorder.ts pvStringsW). */
+export function pvStringsNameplateW(s: PvStrings): number {
+  return s.hv.count * s.hv.watts + s.lv.count * s.lv.watts;
+}
+const stringsW = pvStringsNameplateW;
 
 /**
  * PV_STRINGS against PV_ARRAY_KWP, for the boot warning: the strings' total over `coreCount` panel

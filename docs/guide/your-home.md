@@ -107,7 +107,10 @@ you describe yours:
 - `PV_TILT_DEG`: the roof or rack pitch from horizontal.
 - `PV_AZIMUTH_DEG`: the direction the panels face, clockwise from north (180 is south, 90 east).
 - `PV_STRINGS`: the panels on each Core's high-voltage and low-voltage solar inputs, for the
-  **Solar** page, for example `hv=10x400,lv=4x400` (`hv=0` is no string). When one Core's strings
+  **Solar** page, for example `hv=10x400,lv=4x400` (`hv=0` is no string). The energy bridge also
+  uses it for a Core whose own reporting has stopped: a window in which that Core's charge reading
+  rises by more than its strings can make (1.25 × their watts, plus one percent of the battery) is
+  not counted from the charge reading; a trusted panel solar figure is used as read. When one Core's strings
   differ, add its layout after a semicolon, keyed by its panel slot or its Core name:
   `hv=10x400,lv=4x400; slot2=hv=8x450`. A layout that does not parse leaves the default
   (10 + 4 panels of 400 W on every Core) and raises a repair issue.
