@@ -317,9 +317,9 @@ export const BRIDGE_PV_TOLERANCE_FRACTION = 0.15;
  * two-step floor: three steps more than the solar after a refused jump revoked an honest trusted field in the recorder
  * (2026-12-12 review: a jump, then three windows a step over the solar), and a jump just over the ceiling on a mature check
  * lost the 15 % tolerance that had absorbed it. Three steps covers every climb after or between the refused windows of
- * 2026-12-11 (at most two, slot 3 at 12:19) with a step to spare. The cost, in that check only: a field short by up to
- * three steps more than the tolerance is not found below (a trusted one stays trusted, an untrusted one is published
- * unchecked). A field reading short by more is still found below (by 0.9 kWh more on a 30 kWh Core); a field reading 0 as
+ * 2026-12-11 (at most two, slot 3 at 12:19) with a step to spare. The cost, in that check only: a field short by more than
+ * the tolerance but by no more than three steps beyond it reaches no verdict (a trusted one stays trusted, an untrusted one
+ * is published unchecked). A field reading short by more is still found below (by 0.9 kWh more on a 30 kWh Core); a field reading 0 as
  * soon as the bound has its evidence. A refusal while a below verdict is in force is not recorded (that check is kept, and
  * the field is already known short).
  */
@@ -1263,9 +1263,8 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
   };
   const infer = new Map<string, InferState>();
   const checks = new Map<string, FieldCheck>();
-  /** v1.213.3 — the dark slots (keyed as `checks`) with a window refused today: kept until night or until the slot is no longer
-   *  dark (an add-on restart clears it, as it does the checks). */
-  // v1.213.3 — the end of each slot's last refused window (checkField), for BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS.
+  /** v1.213.3 — the end of each slot's last refused window (keyed as `checks`), read only when a check begins
+   *  (begunAfterRefusal, BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS); cleared at night as memory upkeep; an add-on restart forgets it. */
   const lastRefusalMs = new Map<string, number>();
   /** v1.207.0 — each bridged dark slot's capacity as last resolved, keyed as `infer` is; dropped when the slot leaves the dark
    *  set, so a later dark span logs its capacity line again. */

@@ -525,7 +525,7 @@ row deleted). Until the revocation acts, a trusted field found short is still bo
 steps, or 15 % of the day's bound so far), and the verdict then holds for an hour unless the
 shortfall reaches 2 kWh — so a slot whose trusted field freezes low books up to about the
 larger of the tolerance and 2 kWh of solar short of the bound (in a check begun just after a
-refused window, of the tolerance and 3 steps, and 2 kWh), plus a window's rise and a
+refused window, the larger of the tolerance plus 3 steps and 2 kWh), plus a window's rise and a
 step of quantization, before the field is revoked, and its battery in and out carry the same
 error the other way (the slot meter is preserved); the one-step rule's exposure was about one
 step. In time that is an hour or more after the freeze, longer when the day's bound is large
@@ -582,7 +582,7 @@ So a check the slot begins within 30 minutes of a refused window
 the panel does not cover) needs the field 3 steps further short before it finds it below, for as
 long as it runs (`BRIDGE_PV_REFUSAL_TOLERANCE_STEPS`, shown in `pvChecks` as `belowMarginWh`); the
 consistent side is unchanged, so a field in between reaches no verdict. In that check a field
-short by up to the tolerance and 3 steps is not found below: a trusted one stays trusted, an
+short by more than the tolerance but by no more than 3 steps beyond it reaches no verdict: a trusted one stays trusted, an
 untrusted one is published `unchecked`. A check begun later holds none of the climb and is judged
 with no margin. A refusal while a below verdict is in force is not recorded (that check is kept,
 and the field is already known short). An add-on restart forgets the refusal with the checks. A
@@ -608,7 +608,12 @@ spare. The ceiling scales with the strings, so a larger array catches less: on 9
 4-step windows pass and two of the three revocations stand. A slot whose strings are set to none
 (0 W) makes no solar and may rise the one step alone; with no capacity figure there is no
 ceiling. A percent that falls without the energy lowers nothing (the envelope holds), so it
-is not refused.
+is not refused. The ceiling is a window's, so a jump inside a stall the rollup holds open (a
+gap the quota gate explains) is judged against that window's whole ceiling: the window after
+the stall runs up to 15 minutes (`BRIDGE_MAX_WINDOW_MS`), with three times a 5-minute window's
+ceiling, so a jump of about 4-6 steps there is not refused and lands in the running check
+(probed in the recorder: a 20-minute stall with a 4-step jump under a 1.8 kW field revoked the
+honest field after its hour; 3-step jumps did not, and 8-step jumps were refused).
 
 Where the energy goes:
 

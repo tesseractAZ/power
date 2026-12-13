@@ -177,7 +177,42 @@ const MUTANTS = [
     to: `      lastRefusalMs.set(key, nowMs); /* MUTANT */
       const kept = checks.get(key);
       if (kept?.verdict === 'below') {`,
-    why: 'The field is already known short; recording the refusal hands the margin to the check begun after a gap just past the jump, and a short field is published unchecked again.',
+    why: 'The field is already known short; recording the refusal hands the margin to the check begun after a gap just past the jump: a field short by less than the tolerance and 3 steps is published unchecked for that check\'s life instead of being found below again.',
+  },
+  {
+    id: 'BR-T-vii. ★★ the window is 20 minutes',
+    file: EB, tests: [T_REC],
+    find: 'export const BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS = 30 * 60_000;',
+    to: 'export const BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS = 20 * 60_000; /* MUTANT */',
+    why: 'A check begun after a gap of 25 minutes just past the jump can still hold the tail of the climb and gets no margin.',
+  },
+  {
+    id: 'BR-T-viii. ★★ the window is 45 minutes',
+    file: EB, tests: [T_REC],
+    find: 'export const BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS = 30 * 60_000;',
+    to: 'export const BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS = 45 * 60_000; /* MUTANT */',
+    why: 'A check begun 35 minutes after the refusal, holding none of the climb, gets the margin for its life.',
+  },
+  {
+    id: 'BR-T-ix. ★ the window\'s end is exclusive',
+    file: EB, tests: [T_REC],
+    find: '    return at != null && startMs - at <= BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS;',
+    to: '    return at != null && startMs - at < BRIDGE_PV_REFUSAL_MARGIN_WINDOW_MS; /* MUTANT */',
+    why: 'A check begun exactly 30 minutes after the refusal loses the margin the window promises it.',
+  },
+  {
+    id: 'BR-T-x. ★★ measured to the check\'s first window end, not its start',
+    file: EB, tests: [T_REC],
+    find: "verdict: 'pending', afterRefusal: begunAfterRefusal(key, startMs) };",
+    to: "verdict: 'pending', afterRefusal: begunAfterRefusal(key, nowMs) }; /* MUTANT */",
+    why: 'Every check is judged five minutes later than it began: one begun at the window\'s edge loses its margin.',
+  },
+  {
+    id: 'BR-T-xi. ★★ measured from the refused window\'s start, not its end',
+    file: EB, tests: [T_REC],
+    find: '      lastRefusalMs.set(key, nowMs);',
+    to: '      lastRefusalMs.set(key, startMs); /* MUTANT */',
+    why: 'The window starts five minutes early: a check begun at its edge loses its margin.',
   },
   /* ── M: the ceiling ── */
   {
