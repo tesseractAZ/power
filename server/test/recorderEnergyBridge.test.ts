@@ -514,6 +514,26 @@ test('★★★ v1.213.3 — a check begun more than 30 minutes after a refused 
   } finally { p.close(); }
 });
 
+test('★★ v1.213.3 — the margin\'s window is measured from the refused window\'s end to the check\'s start, 30 minutes inclusive: a check begun 30 minutes after the refusal carries it, one begun 35 minutes after does not', () => {
+  for (const [staleMin, sinceMin, margin] of [[25, 30, true], [30, 35, false]] as const) {
+    const { p, stored, bms } = trustedJumpDay();
+    try {
+      window5(p, stored, bms, 8);
+      const refusedAt = p.clock;
+      p.panelStale = true;
+      sunnyWithJump(p, staleMin, { outW: 500, pvW: 2500, fieldW: 2500 }, stored, bms, { perMin: 0, minutes: 0 });
+      p.panelStale = false;
+      sunnyWithJump(p, 30, { outW: 500, pvW: 2500, fieldW: 2500 }, stored, bms, { perMin: 0, minutes: 0 });
+      const checks = p.rec.batteryLifetimeDebug().bridge.pvChecks;
+      assert.equal(checks.length, CORES.length);
+      for (const c of checks) {
+        assert.equal(c.sinceMs - refusedAt, sinceMin * 60_000, `the check begins ${sinceMin} min after the refused window`);
+        assert.equal(c.belowMarginWh, margin ? 3 * c.stepWh : 0, JSON.stringify(c));
+      }
+    } finally { p.close(); }
+  }
+});
+
 test('★★ v1.213.3 — a refusal while a below verdict is in force is not recorded: the field is already known short, so the check begun after a gap just past the jump carries no margin', () => {
   const p = sunnyPlant(Date.parse('2026-12-11T09:00:00-07:00'));
   try {
