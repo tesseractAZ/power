@@ -24,6 +24,9 @@ const METERS = [
   'ecoflow_grid_to_home_lifetime_kwh',
   'ecoflow_battery_charge_lifetime_kwh',
   'ecoflow_battery_discharge_lifetime_kwh',
+  // v1.215.0 — the batteries' charge by source: counters that only rise, offered by Home Assistant as meters like the rest.
+  'ecoflow_battery_from_grid_lifetime_kwh',
+  'ecoflow_battery_from_solar_lifetime_kwh',
 ];
 const ESTIMATES = [
   ['ecoflow_pv_clipped_kwh_today', 'pv_clipped_kwh_today'],
@@ -42,6 +45,7 @@ test('★★★ device_class energy is on the meters only: the lifetime counters
     assert.equal(s.unit_of_measurement, 'kWh', id);
     assert.equal(s.last_reset_value_template, undefined, `${id}: a meter has no cycle to reset`);
     assert.equal('expire_after' in sensorDiscoveryConfig(s), false, `${id}: an expiring meter gaps its statistics`);
+    assert.deepEqual(auditDiscoveryTables([s], [], {}), [], `${id}: the energy-class rule (and every other) passes`);
   }
   assert.deepEqual(BINARY_SENSORS.filter((b) => b.device_class === 'energy').map((b) => b.unique_id), []);
 });

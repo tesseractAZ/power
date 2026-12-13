@@ -812,25 +812,26 @@ whatever AC it carries, as Battery Energy In books nothing for it. A window book
 own pack meters (`own`) books no grid (the slot has no reading); its solar comes from the reporting
 path below. A held bridge window books nothing; its windows come back merged.
 
-**A reporting Core**, over the windows PV Production and Grid Import (Home) just booked:
+**A reporting Core**, in Battery Energy In's set (`bmsMembersOf`):
 
 ```
-grid  = ∫ max(0, src<slot>_w)                    over Grid Import (Home)'s window, one listing a Core
+grid  = ∫ max(0, src<slot>_w)                    over the slot's window below, one listing a Core
 solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   over PV Production's window
 ```
 
-- `grid` rides Grid Import (Home)'s window, `[its row's ts before the rollup, the Core's cut]`: when
-  that counter holds (no panel row in a gap the integrator can still bridge), the reporting grid
-  holds too, and the merged window books both. One listing per Core (`connectedSourceListings`, as
-  the bridge meters it), cut where buildContributors cuts the Core (`ownEnergyUntil`), so a
-  reporting window ends where the bridge's begins.
+- `grid` keeps its own watermark (`battery_sources_reporting_grid_wh`'s `ts`), moved only at a
+  rollup at which Grid Import (Home) and the bridge both advanced: a held one holds it, and the
+  merged window books once. A slot's window runs from the later of it and the end of the bridge's
+  last window for the slot (`bridge_ledger`, read back at start) to the Core's cut
+  (`ownEnergyUntil`), so each instant of a slot's intake is booked once, by one path. One listing
+  per Core (`connectedSourceListings`).
 - `solar` uses the Core's own meters only (one device, one clock): `pv_total`, `ac_out`
   (`outAc5p8Pwr`) and `total_out` (`wattsOutSum`), step-wise on the union of their row instants
   (`pvIntoPackWh`), each held less than `SOURCES_MAX_HOLD_MS` (10 min), fetched from
   `since − LIFETIME_ROLLUP_LOOKBACK_MS` so a heartbeat-spaced row before the window is in force at
   its start. A span with PV and no output reading books nothing (`noOutMs`). 0 when the sun is
-  down at both ends (`bridgeSite`). Booked for every Core PV Production counted that is in Battery
-  Energy In's set (`bmsMembersOf`), listed at a slot or not. A Core inside the bridge's dwell (no
+  down at both ends (`bridgeSite`). Booked for every Core PV Production counted, listed at a slot
+  or not. A Core inside the bridge's dwell (no
   reading of its own, not yet metered at its slot) is cut at its last reading
   (`offlineSinceMs`), though PV Production still counts its held value.
 
@@ -840,14 +841,14 @@ above it (energy from another Core, or PV crossing the panel's bus) is cut pro r
 and never booked as solar. With no `grid_home_w` row over the span nothing is cut, and the cap is
 reported skipped.
 
-**First run.** Both rows are created at 0 in one write at the first rollup with a panel
+**First run.** Both rows and the watermark are created at 0 in one write at the first rollup with a panel
 (`shp2Panels`) at which the bridge neither held nor failed and PV Production and Grid Import
 (Home) both advanced; nothing is booked then. Every later window starts at or after that instant,
 so a held window from before the rows existed is never booked. Before that the two fields publish
 null (unknown); from then on the stored value, through the publish guard (2.4 below), never null again
 (`allLifetimeKeys` keys on the rows' `ts`, not their value).
 
-**One write.** Both rows advance in one transaction: a failed write advances neither, books
+**One write.** The rows and the watermark advance in one transaction: a failed write advances neither, books
 nothing for that window, and is logged once per message. A failure of the split itself is
 isolated the same way, after every other counter has advanced.
 
@@ -859,18 +860,19 @@ isolated the same way, after every other counter has advanced.
   can exceed Battery Energy In. Neither is a bound on the other.
 - Never steps back, as every lifetime counter (2.4 below): after a database restore only while the
   `.emit-highwater.json` file beside the database is not restored with it.
-- A period an older release ran is not booked on return: the windows these ride start at the
-  other counters' rows, which that release advanced.
+- A period an older release ran is not booked on return: the windows start at the other counters'
+  rows, which that release advanced (the watermark only while from Grid's row is not behind Grid
+  Import (Home)'s).
 
 **Episodes.** Each condition that keeps the counters from splitting something logs one INFO line
-when it starts and one when it ends (`createSourcesEpisodes`), with a slot label
+when it starts and one when a rollup sees it end, never on missing evidence (`createSourcesEpisodes`), with a slot label
 (`bridgeSlotLabel`) or the panel's name, never a serial: a dark window not booked, an own window
 (grid unmetered), inferred solar beside intake (with the share left unsplit), a reporting slot
 with no reading over the window, Cores not listed at a slot, PV with no output reading, the cap
-skipped, a cut above `SOURCES_CUT_LOG_WH` (50 Wh, with the dark slots' output PV served), and two
+skipped, a cut (every cut totalled, logged once its episode passes `SOURCES_CUT_LOG_WH`, 50 Wh), and two
 bug detectors (solar above PV Production's increment by more than 1 Wh; the dark split differing
 from the bridge's Battery Energy In by more than 1 Wh). A bridge failure's line adds that these
-book nothing for dark slots meanwhile. `GET /api/debug/battery-lifetime` carries the last
+book nothing for dark slots, nor from Grid a reporting Core's intake, until a bridge rollup succeeds. `GET /api/debug/battery-lifetime` carries the last
 rollup's split as `batterySources` (2.5 below); none of it is in `json_attributes`.
 
 **Downgrade.** The two retained discovery configs
@@ -1032,9 +1034,10 @@ in-memory ones `getLifetimeTotals` reads, and the emitted totals are before the 
 v1.215.0 — `batterySources` (2.2b above; absent before this process's first rollup): the last
 rollup's `state` (`not-created`, `created`, `booked`, `failed`), what it added (`gridWh`,
 `solarWh`), the dark slots' split (`dark`: `inWh`, `gridWh`, `solarWh`, `unattributedWh`; null
-when the bridge held or failed), the reporting Cores' intake before the cap and solar
-(`reporting`; null where the counter it rides did not advance), each panel's cap (`panels`:
-`label`, `intakeWh`, `panelGridWh`, `cutWh`, `skipped`), the open `episodes` and `lastError`.
+when the bridge held or failed), the reporting Cores' intake before the cap from the watermark and solar
+(`reporting`: `gridWh`, `gridSinceMs`, `solarWh`; null where held), each panel's cap (`panels`:
+`label`, `intakeWh`, `panelGridWh`, `cutWh`, `skipped`), the open `episodes`, this process's
+totals (`sinceBootWh`: `grid`, `solar`, `notSplit` incl. `cut`, `capSkippedRollups`) and `lastError`.
 
 #### 2.6 HA Energy Dashboard wiring
 

@@ -22,6 +22,11 @@
  *     grid  = ∫ max(0, src<slot>_w)                      the panel slot's gross AC intake (the slot meter)
  *     solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))
  *
+ * Each instant of a slot's intake is booked once, by the bridge or by the reporting path, whatever either watermark does:
+ * the reporting grid keeps its own watermark (BATTERY_SOURCES_REPORTING_KEY's ts) and advances it only at a rollup where
+ * both windows it must not cross advanced (Grid Import (Home)'s and the bridge's), a slot's reporting window never starts
+ * before the end of the bridge's last window for that slot, and a Core the bridge meters ends at its dark instant.
+ *
  * pv_total, ac_out (the Core's AC output to the panel) and total_out (every output of the Core, its own outlets
  * included) are the Core's own meters, one device and one clock, joined step-wise on their row instants; a span with
  * PV and no output reading books nothing; 0 when the sun is down at both ends of the window. These are AC and PV
@@ -37,11 +42,14 @@ import { windowSplit, type BridgeBasis, type BridgeRollupResult } from './energy
 /** The two published lifetime rows (lifetime_totals). */
 export const BATTERY_FROM_GRID_KEY = 'fleet_battery_from_grid_wh';
 export const BATTERY_FROM_SOLAR_KEY = 'fleet_battery_from_solar_wh';
+/** Not published: the reporting Cores' part of Battery Energy from Grid (wh, after the panel cap) and, as its ts, the
+ *  instant up to which their slots' intake is booked (the reporting grid's watermark). Written with the two rows. */
+export const BATTERY_SOURCES_REPORTING_KEY = 'battery_sources_reporting_grid_wh';
 /** Below this, a window's AC intake is no intake (meter noise). */
 export const SOURCES_EPS_WH = 1;
 /** A Core meter's reading is held to the next row for at most this long (integrateWh's own gap). */
 export const SOURCES_MAX_HOLD_MS = 10 * 60_000;
-/** A cut above this in one rollup opens the cut episode's log line. */
+/** A cut episode's open line is logged once the energy it has cut passes this (every cut is totalled either way). */
 export const SOURCES_CUT_LOG_WH = 50;
 const nn = (v: number): number => (Number.isFinite(v) && v > 0 ? v : 0);
 
@@ -138,8 +146,9 @@ export function capPanelGrid(gridWh: readonly number[], panelGridWh: number | nu
 }
 
 /** One slot's grid share over a span starting at `sinceMs`, for its panel's cap. `pvOutWh` (dark windows): the slot's AC
- *  output that PV served, min(acOut, pv): the most a cut on the panel could be PV crossing its bus from this slot. */
-export interface SourcesGridEntry { panelSn: string; slot: number; gridWh: number; sinceMs: number; pvOutWh?: number }
+ *  output that PV served, min(acOut, pv): the most a cut on the panel could be PV crossing its bus from this slot.
+ *  `reporting`: a reporting Core's slot (its booked share is the reporting row's). */
+export interface SourcesGridEntry { panelSn: string; slot: number; gridWh: number; sinceMs: number; pvOutWh?: number; reporting?: boolean }
 
 /** What one bridge rollup's dark windows book. */
 export interface DarkSourcesBooking {
@@ -179,36 +188,40 @@ export function darkWindowSources(br: BridgeRollupResult): DarkSourcesBooking {
   return out;
 }
 
-/** One open episode of a condition that keeps the counters from splitting something. */
-export interface SourcesEpisode { kind: string; label: string; sinceMs: number; rollups: number; wh: number }
+/** One open episode of a condition that keeps the counters from splitting something. `logged`: its open line was logged. */
+export interface SourcesEpisode { kind: string; label: string; sinceMs: number; rollups: number; wh: number; logged: boolean }
 
 /**
  * One INFO line when a condition starts and one when it ends, per key (a slot, a panel, a Core): a counter that sits
- * flat for a reason says so once, and says when it counts again. `close` lines carry the rollups and the energy the
- * condition left unsplit. Episodes of a kind are closed only at a rollup that evaluated that kind.
+ * flat for a reason says so once, and says when it counts again. An episode ends only where the caller saw the condition
+ * end (`close`, with the line for what it saw): a rollup that could not evaluate a key leaves its episode open, so no
+ * line claims what the evaluating path did not see. `logAtWh`: the open line waits until the episode's energy passes it
+ * (every rollup's energy is still added); an episode whose open line was never logged closes without a line.
  */
 export function createSourcesEpisodes(log: (m: string) => void) {
-  const open = new Map<string, SourcesEpisode & { closeLine: (e: SourcesEpisode) => string }>();
-  let seen = new Set<string>();
+  const open = new Map<string, SourcesEpisode>();
   return {
-    begin(): void { seen = new Set(); },
-    /** The condition was not evaluated for this key this rollup: an open episode stays open. */
-    keep(kind: string, key: string): void { seen.add(`${kind}|${key}`); },
-    note(kind: string, key: string, nowMs: number, label: string, openLine: string, closeLine: (e: SourcesEpisode) => string, wh = 0): void {
+    /** The condition holds for `key` this rollup: open its episode, or add the rollup and its energy to the open one. */
+    note(kind: string, key: string, nowMs: number, label: string, openLine: string | ((e: SourcesEpisode) => string), wh = 0, logAtWh = 0): void {
       const k = `${kind}|${key}`;
-      seen.add(k);
-      const e = open.get(k);
-      if (e) { e.rollups += 1; e.wh += nn(wh); e.closeLine = closeLine; return; }
-      open.set(k, { kind, label, sinceMs: nowMs, rollups: 1, wh: nn(wh), closeLine });
-      log(openLine);
-    },
-    /** Close every open episode of `kinds` not noted since begin(). */
-    end(kinds: readonly string[]): void {
-      for (const [k, e] of open) {
-        if (!kinds.includes(e.kind) || seen.has(k)) continue;
-        open.delete(k);
-        log(e.closeLine(e));
+      let e = open.get(k);
+      if (e) { e.rollups += 1; e.wh += nn(wh); } else { e = { kind, label, sinceMs: nowMs, rollups: 1, wh: nn(wh), logged: false }; open.set(k, e); }
+      if (!e.logged && (logAtWh <= 0 || e.wh > logAtWh)) {
+        e.logged = true;
+        log(typeof openLine === 'string' ? openLine : openLine(e));
       }
+    },
+    /** The caller saw the condition end for `key`: its episode closes with `line` (logged only if its open line was). */
+    close(kind: string, key: string, line: (e: SourcesEpisode) => string): void {
+      const k = `${kind}|${key}`;
+      const e = open.get(k);
+      if (!e) return;
+      open.delete(k);
+      if (e.logged) log(line(e));
+    },
+    /** The keys of the open episodes of `kind`. */
+    keys(kind: string): string[] {
+      return [...open.keys()].filter((k) => k.startsWith(`${kind}|`)).map((k) => k.slice(kind.length + 1));
     },
     list(): Array<{ kind: string; label: string; sinceMs: number; rollups: number; wh: number }> {
       return [...open.values()].map(({ kind, label, sinceMs, rollups, wh }) => ({ kind, label, sinceMs, rollups, wh }));
@@ -241,13 +254,19 @@ export interface BatterySourcesDebug {
   /** The dark slots' windows (the energy bridge): Battery Energy In, and the part booked as neither. null: the bridge held
    *  its window or failed (nothing booked for dark slots). */
   dark: { inWh: number; gridWh: number; solarWh: number; unattributedWh: number } | null;
-  /** The reporting Cores: the slots' AC intake before the cap (null: Grid Import (Home) held its window, so this held too),
-   *  and the solar booked from their own meters (null: PV Production did not advance). */
-  reporting: { gridWh: number | null; solarWh: number | null };
+  /** The reporting Cores: the slots' AC intake before the cap, from `gridSinceMs` (the reporting grid's watermark) — both
+   *  null when it held (Grid Import (Home) or the energy bridge held its window, or the bridge failed: the merged window is
+   *  booked once both advance) — and the solar booked from their own meters (null: PV Production did not advance). */
+  reporting: { gridWh: number | null; gridSinceMs: number | null; solarWh: number | null };
   /** Per panel with intake: the slots' intake, the panel main's import over the span (null: no reading), the cut. */
   panels: Array<{ label: string; intakeWh: number; panelGridWh: number | null; cutWh: number; skipped: boolean }>;
-  /** The open episodes (one log line each when they opened). */
+  /** The open episodes (a log line each once it opened; a cut's once its energy passed SOURCES_CUT_LOG_WH). */
   episodes: Array<{ kind: string; label: string; sinceMs: number; rollups: number; wh: number }>;
+  /** Since this process started, over the rollups whose write succeeded: what the two counters booked, and what was split
+   *  into neither — inferred solar beside AC intake, intake cut at a panel main, and the Battery Energy In of windows a
+   *  Core's own meters counted (their grid share unmetered; their solar is booked from those meters) — plus the rollups at
+   *  which a panel's cap was skipped (no reading of its main). */
+  sinceBootWh: { grid: number; solar: number; notSplit: { inferredBesideIntake: number; cut: number; ownGrid: number }; capSkippedRollups: number };
   /** The last failure message, null after a write that succeeded. */
   lastError: string | null;
 }

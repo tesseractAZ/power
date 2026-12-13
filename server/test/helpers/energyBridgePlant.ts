@@ -32,6 +32,7 @@
  * 0 by default) and `second.gridW` the second panel's (none by default); `coreAcOut` / `coreTotalOut` the Cores' own output
  * meters (ac_out, total_out; none by default); `second.sn` lists a house Core at the second panel's slot (a stale source
  * list); `sources()` reads the two counters as published (null while unknown), and `read()` holds them non-decreasing.
+ * `second.stalledAt` stalls the second panel (no rows, its reading dated then) while the house panel's rows go on.
  *
  * DB_PATH must name a fresh file before the recorder is imported: `loadPlant` sets it.
  */
@@ -64,6 +65,9 @@ export interface SecondPanel {
   sn?: string;
   /** v1.215.0 — its reading this much older than the plant's clock (default 0: fresh). */
   staleMs?: number;
+  /** v1.215.0 (review) — a quota stall since this instant: its reading dates from then, and no row of its series is written
+   *  (the gate writes none for a reading that is not fresh). */
+  stalledAt?: number;
 }
 export const PACK_MAH_TO_WH = 0.1024;
 export const FULL_CAP_MAH = 56_000; // per pack: 5,734 Wh
@@ -132,7 +136,7 @@ export async function loadPlant(prefix: string) {
   /** v1.207.0 (review) — the secondary panel and its Core as the store holds them at `t`. */
   function secondDevices(t: number, st: SecondPanel): Record<string, Any> {
     const core = st.sn ?? CORE4;
-    const at = t - (st.staleMs ?? 0);
+    const at = st.stalledAt ?? t - (st.staleMs ?? 0);
     const out: Record<string, Any> = {
       [PANEL2]: {
         sn: PANEL2, deviceName: PANEL2_NAME, productName: 'Smart Home Panel 2', online: true,
@@ -321,7 +325,7 @@ export async function loadPlant(prefix: string) {
         this.sample(PANEL, `src${i + 1}_pv_w`, this.pvW[i], t);
       }
       this.sample(PANEL, 'grid_home_w', this.gridHomeW, t);
-      if (this.second) {
+      if (this.second && this.second.stalledAt == null) {
         this.sample(PANEL2, 'src1_w', this.second.w, t);
         this.sample(PANEL2, 'src1_pct', this.second.pct, t);
         this.sample(PANEL2, 'src1_pv_w', 0, t);

@@ -192,26 +192,41 @@ test('darkWindowSources: a held rollup books nothing; unbridgeable windows are r
   assert.deepEqual(d.own.map((o) => [o.slot, o.inWh]), [[2, 250]]);
 });
 
-test('createSourcesEpisodes: one line when a condition starts, one when it ends, closed only by a rollup that evaluated it', () => {
+test('createSourcesEpisodes: one line when a condition starts, one when the caller saw it end; nothing else closes it', () => {
   const lines: string[] = [];
   const ep = createSourcesEpisodes((m) => lines.push(m));
-  const tick = (noted: boolean, kinds: string[], wh = 0) => {
-    ep.begin();
-    if (noted) ep.note('cut', 'P', T0, 'the panel', 'open', (e) => `close ${e.rollups} ${e.wh}`, wh);
-    ep.end(kinds);
-  };
-  tick(true, ['cut'], 60);
-  tick(true, ['cut'], 40);
-  assert.deepEqual(lines, ['open']);
-  tick(false, ['other']);
-  assert.deepEqual(lines, ['open'], 'not evaluated: kept open');
-  ep.begin();
-  ep.keep('cut', 'P');
-  ep.end(['cut']);
-  assert.deepEqual(lines, ['open'], 'kept: still open');
-  assert.deepEqual(ep.list().map((e) => [e.kind, e.rollups, e.wh]), [['cut', 2, 100]]);
-  tick(false, ['cut']);
-  assert.deepEqual(lines, ['open', 'close 2 100']);
+  ep.note('unmetered', 'P#1', T0, 'slot 1', 'open 1');
+  ep.note('unmetered', 'P#1', T0 + 5 * MIN, 'slot 1', 'open 1 again');
+  assert.deepEqual(lines, ['open 1'], 'one open line');
+  assert.deepEqual(ep.keys('unmetered'), ['P#1']);
+  assert.deepEqual(ep.keys('cut'), []);
+  // No rollup that did not see the condition end closes it: there is no sweep.
+  assert.deepEqual(ep.list().map((e) => [e.kind, e.label, e.rollups]), [['unmetered', 'slot 1', 2]]);
+  ep.close('unmetered', 'P#2', () => 'never');
+  ep.close('cut', 'P#1', () => 'never');
+  assert.deepEqual(lines, ['open 1'], 'another key or kind closes nothing');
+  ep.close('unmetered', 'P#1', (e) => `close ${e.rollups}`);
+  assert.deepEqual(lines, ['open 1', 'close 2']);
+  assert.deepEqual(ep.list(), []);
+});
+
+test('createSourcesEpisodes: with a threshold the open line waits for the episode\'s energy to pass it, then states the total; every rollup adds; an episode never logged closes silently', () => {
+  const lines: string[] = [];
+  const ep = createSourcesEpisodes((m) => lines.push(m));
+  const open = (e: { wh: number; rollups: number }) => `open ${e.wh.toFixed(1)} over ${e.rollups}`;
+  ep.note('cut', 'P', T0, 'the panel', open, 30, 50);
+  assert.deepEqual(lines, [], '30 Wh: not yet');
+  ep.note('cut', 'P', T0, 'the panel', open, 20, 50);
+  assert.deepEqual(lines, [], 'exactly 50 Wh: not past it');
+  ep.note('cut', 'P', T0, 'the panel', open, 41.7, 50);
+  assert.deepEqual(lines, ['open 91.7 over 3'], 'past 50 Wh: the line, with every rollup\'s energy');
+  ep.note('cut', 'P', T0, 'the panel', open, 66.6, 50);
+  assert.deepEqual(lines, ['open 91.7 over 3'], 'logged once');
+  ep.close('cut', 'P', (e) => `close ${e.wh.toFixed(1)} over ${e.rollups}`);
+  assert.deepEqual(lines, ['open 91.7 over 3', 'close 158.3 over 4'], 'the close line totals every cut');
+  ep.note('cut', 'P', T0, 'the panel', open, 49, 50);
+  ep.close('cut', 'P', () => 'a close for an episode never announced');
+  assert.deepEqual(lines, ['open 91.7 over 3', 'close 158.3 over 4'], 'below the threshold throughout: no line either way');
   assert.deepEqual(ep.list(), []);
 });
 
