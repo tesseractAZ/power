@@ -44,7 +44,8 @@ test('★★★ both re-estimated daily figures are state_class total, with a la
   for (const [uid, key] of DAILY) {
     const s = SENSORS.find((x) => x.unique_id === uid)!;
     assert.ok(s, uid);
-    assert.equal(s.device_class, 'energy', `${uid}: still an energy statistic`);
+    assert.equal(s.device_class, undefined, `${uid}: an estimate, not a meter (Home Assistant offers every energy-class sum statistic as one)`);
+    assert.equal(s.unit_of_measurement, 'kWh', `${uid}: still an energy statistic: with no class its unit class comes from kWh`);
     assert.equal(s.state_class, 'total', `${uid}: not total_increasing — a revision must not read as a meter reset`);
     assert.equal(s.value_template, `{{ value_json.${key} }}`);
     assert.equal(s.last_reset_value_template, `{{ value_json.${key}_since }}`);
@@ -66,12 +67,17 @@ test('★★ their retained config carries last_reset and NO expire_after (an ac
 
 test('★★★ the table audit: a daily figure that is total_increasing, or total without last_reset, is a violation', () => {
   assert.deepEqual(auditDiscoveryTables(SENSORS, BINARY_SENSORS), [], 'the shipped tables are coherent');
-  const base = { unique_id: 'probe', name: 'Probe', device_class: 'energy', unit_of_measurement: 'kWh', value_template: '{{ value_json.probe_kwh_today }}' };
+  const base = { unique_id: 'probe', name: 'Probe', unit_of_measurement: 'kWh', value_template: '{{ value_json.probe_kwh_today }}' };
   const rules = (s: Record<string, unknown>) => auditDiscoveryTables([s as never], []).map((v) => v.rule);
   assert.deepEqual(rules({ ...base, state_class: 'total_increasing' }), ['daily-figure-needs-total-with-reset']);
   assert.deepEqual(rules({ ...base, state_class: 'total' }), ['daily-figure-needs-total-with-reset']);
   assert.deepEqual(rules({ ...base, state_class: 'total', last_reset_value_template: '{{ value_json.probe_kwh_today_since }}' }), []);
   assert.deepEqual(rules({ ...base, state_class: 'total_increasing', value_template: '{{ value_json.probe_lifetime_kwh }}' }), [], 'a lifetime counter is not a daily figure');
+  assert.deepEqual(
+    rules({ ...base, device_class: 'energy', state_class: 'total', last_reset_value_template: '{{ value_json.probe_kwh_today_since }}' }),
+    ['energy-class-needs-total-increasing'],
+    'a daily estimate with the energy class is offered as an Energy dashboard meter',
+  );
 });
 
 /** The site midnight that starts `ymd`, as the ISO text a last_reset carries. */

@@ -367,7 +367,7 @@ curtailment fields are also folded into the big `/api/ha-state` payload
 |---|---|---|
 | `ecoflow_pv_curtailment_active` | `pv_curtailment_active` | binary ON/OFF; the `surplus`-posture trigger. |
 | `ecoflow_pv_curtailment_surplus_watts` | `pv_curtailment_surplus_watts` | power (W). |
-| `ecoflow_pv_curtailment_kwh_today` | `pv_curtailment_kwh_today` | energy, `total` with `last_reset` from `pv_curtailment_kwh_today_since` (v1.187.10). |
+| `ecoflow_pv_curtailment_kwh_today` | `pv_curtailment_kwh_today` | kWh with no device class (an estimate, not a meter), `total` with `last_reset` from `pv_curtailment_kwh_today_since` (v1.187.10). |
 | `ecoflow_pv_curtailment_kwh_7d` | `pv_curtailment_kwh_7d` | 7-day kWh. |
 | `ecoflow_charge_ceiling` | `pv_curtailment_charge_ceiling_pct` | diagnostic, %. |
 

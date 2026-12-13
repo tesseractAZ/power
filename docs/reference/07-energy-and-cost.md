@@ -1448,9 +1448,9 @@ forecast / no DPUs / `arrayPeakW ≤ 0` / no weather.
 
 `ClippingEstimate`: `todayKwh`, `perHour[] ({hour, observedW, modelW, clippedW})`,
 `arrayPeakW`, `hoursAtPeak`. → `/api/ha-state`: `pv_clipped_kwh_today`
-(=`todayKwh`). MQTT: `ecoflow_pv_clipped_kwh_today`
-(`device_class: energy`, `state_class: total` with `last_reset` — v1.187.10, see the
-curtailment figure below), `ecoflow_pv_array_peak_watts` (diagnostic).
+(=`todayKwh`). MQTT: `ecoflow_pv_clipped_kwh_today` (kWh with no device class,
+`state_class: total` with `last_reset` — v1.187.10; see the curtailment figure below for
+both), `ecoflow_pv_array_peak_watts` (diagnostic).
 
 ---
 
@@ -1533,7 +1533,7 @@ it is unset the reference plant's suggestions — pool pump 1800 W, dehumidifier
 → `/api/ha-state`: `pv_curtailment_active`, `pv_curtailment_kwh_today`
 (=`todayKwh`). MQTT: `ecoflow_pv_curtailment_active` (binary — ON means "we are
 curtailing", not power-present), `ecoflow_pv_curtailment_surplus_watts`,
-`ecoflow_pv_curtailment_kwh_today` (`device_class: energy`, `state_class: total` with
+`ecoflow_pv_curtailment_kwh_today` (kWh with no device class, `state_class: total` with
 `last_reset`), `ecoflow_pv_curtailment_kwh_7d`, `ecoflow_charge_ceiling` (diagnostic).
 **v1.187.10:** today's curtailed and clipped kWh are re-estimated on every walk (each hour
 of today re-walked on the current posterior and weather cache, the partial hour included),
@@ -1548,10 +1548,24 @@ midnight republished after it keeps its own day. A revision is then a correction
 a new day is a reset. Neither carries `expire_after`. The table audit
 (`auditDiscoveryTables`, rule `daily-figure-needs-total-with-reset`) refuses a `_today`
 figure declared `total_increasing`, or `total` without a `last_reset_value_template`.
-Upgrade effect: the existing statistics rows carry no `last_reset`, and the first state after
-the update carries the day's midnight, which Home Assistant's statistics compiler treats as a
-new cycle — so the long-term sum may count the update day's value up to the update a second
-time, once (not verified against Home Assistant).
+Upgrade effect of v1.187.10: the existing statistics rows carry no `last_reset`, and the first
+state after the update carries the day's midnight, which Home Assistant's statistics compiler
+treats as a new cycle — so the long-term sum may count the update day's value up to the update
+a second time, once (not verified against Home Assistant).
+
+Neither figure carries a device class. Both are estimates of solar energy the array did not
+deliver, and Home Assistant 2026.12 offers every sensor with device class `energy` and a sum
+statistic that is not yet on the Energy dashboard as a meter to add to it: added as solar,
+either would count energy never produced. The class does not carry the statistics. With no
+class, Home Assistant takes the statistics' unit class from the unit (kWh, energy) and the sum
+from `state_class: total`, and the statistics metadata holds no device class, so dropping the
+class from both has no upgrade effect on the statistics: the existing rows continue in the same
+series and no repair is raised. Home Assistant takes the change from the republished discovery
+config with no restart of its own: the state that config update writes has no `device_class`,
+and the same write refreshes the entity registry's original device class. A display unit chosen
+for either sensor no longer applies, since Home Assistant converts a sensor's display unit only
+when it has a device class; the value shows in kWh. The table audit's rule
+`energy-class-needs-total-increasing` keeps device class `energy` to counters that only rise.
 
 ---
 

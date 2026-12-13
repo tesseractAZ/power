@@ -67,6 +67,26 @@ test('B3: device_class energy + state_class measurement is rejected', () => {
   assert.ok(fired.includes('device-class-state-class'), `got ${JSON.stringify(fired)}`);
 });
 
+test('★★ B3: device_class energy on anything but a counter that only rises is rejected (an estimate is offered as a meter)', () => {
+  // Home Assistant 2026.12 offers every energy-class sensor with a sum statistic as an Energy dashboard meter.
+  const est = { ...base, unit_of_measurement: 'kWh', state_class: 'total', last_reset_value_template: '{{ value_json.probe_since }}' } as SensorConfig;
+  assert.deepEqual(rulesFired({ ...est, device_class: 'energy' }), ['energy-class-needs-total-increasing'], 'a revisable total with a last_reset');
+  assert.deepEqual(
+    rulesFired({ ...base, device_class: 'energy', state_class: 'total', unit_of_measurement: 'kWh' }),
+    ['energy-class-needs-total-increasing'],
+    'a total with no last_reset (and not a daily figure) is offered as a meter too',
+  );
+  assert.deepEqual(
+    rulesFired({ ...base, device_class: 'energy', state_class: 'measurement', unit_of_measurement: 'kWh' }),
+    ['device-class-state-class', 'energy-class-needs-total-increasing'],
+    'the rule stands on its own, beside the state-class table',
+  );
+  assert.deepEqual(rulesFired(est), [], 'the same total with no class is coherent: its statistics follow the unit and the state class');
+  assert.deepEqual(rulesFired({ ...base, device_class: 'energy', state_class: 'total_increasing', unit_of_measurement: 'kWh' }), [], 'a meter');
+  const waived = { probe: { rule: 'energy-class-needs-total-increasing', reason: 'a net meter Home Assistant may see reset' } };
+  assert.deepEqual(auditDiscoveryTables([{ ...est, device_class: 'energy' }], [], waived), [], 'a genuine total meter waives it with its reason');
+});
+
 test('B3: device_class power with an energy unit is rejected', () => {
   const fired = rulesFired({ ...base, device_class: 'power', state_class: 'measurement', unit_of_measurement: 'kWh' });
   assert.ok(fired.includes('device-class-unit'), `got ${JSON.stringify(fired)}`);

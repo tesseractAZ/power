@@ -285,6 +285,7 @@ statistic. Rules enforced over the whole table:
 | `unit-without-state-class` | compiles **no** long-term statistics at all |
 | `total-increasing-without-unit` | a unitless sum the Energy Dashboard cannot consume |
 | `daily-figure-needs-total-with-reset` | a daily figure (value key ending `_today`) that accumulates statistics without `total` and a `last_reset_value_template`: `total_increasing` reads a revision of 10 % or more as a meter reset, and `total` with no reset books the midnight drop as a negative day (v1.187.10) |
+| `energy-class-needs-total-increasing` | device class `energy` on anything but a counter that only rises (`total_increasing`): Home Assistant 2026.12 offers every energy-class sensor with a sum statistic as a meter to add to the Energy dashboard, so a revisable total, with or without a `last_reset`, carries no class (PV Clipped Today and PV Curtailed Today are estimates). The rule stands apart from `device-class-state-class`, which also fires on `measurement` or no state class; a waiver names one rule per `unique_id`, so only a genuine `total` meter can waive it, with its reason |
 | `currency-needs-monetary-total` | a currency amount that is not `monetary` + `total`, so HA compiles a **mean** and it can never be an Energy-Dashboard cost source |
 | `duplicate-unique-id` | a collision silently drops one of the two entities |
 

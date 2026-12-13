@@ -340,11 +340,17 @@ export const SENSORS: SensorConfig[] = [
   // negative delta (PV Curtailed Today 2026-10-02: 3.54 → 3.03 kWh after curtailment had ended,
   // one step 9.4 %, then 3.79). As 'total' with the day's local midnight as last_reset, a revision
   // is a correction and only a new day is a reset.
-  { unique_id: 'ecoflow_pv_clipped_kwh_today', name: 'PV Clipped Today', device_class: 'energy', state_class: 'total', unit_of_measurement: 'kWh', icon: 'mdi:solar-power-variant-outline', value_template: '{{ value_json.pv_clipped_kwh_today }}', last_reset_value_template: '{{ value_json.pv_clipped_kwh_today_since }}' },
+  // And no device_class on either: both are ESTIMATES of energy the array did not deliver, not meters.
+  // Home Assistant 2026.12 (frontend energy_suggestions.ts) offers every sensor with device_class
+  // 'energy' and a sum statistic as a meter to add to the Energy dashboard; one added as solar would
+  // count energy never produced. The unit and the state class carry the long-term statistics: with no
+  // class the unit class comes from kWh and the sum from 'total' (core sensor/recorder.py), so the
+  // existing rows continue and no repair is raised. Audit rule energy-class-needs-total-increasing.
+  { unique_id: 'ecoflow_pv_clipped_kwh_today', name: 'PV Clipped Today', state_class: 'total', unit_of_measurement: 'kWh', icon: 'mdi:solar-power-variant-outline', value_template: '{{ value_json.pv_clipped_kwh_today }}', last_reset_value_template: '{{ value_json.pv_clipped_kwh_today_since }}' },
   { unique_id: 'ecoflow_pv_array_peak_watts', name: 'PV Array Peak', device_class: 'power', state_class: 'measurement', unit_of_measurement: 'W', value_template: '{{ value_json.pv_array_peak_watts }}', entity_category: 'diagnostic' },
   // v0.9.77 — SoC-saturation curtailment ("batteries full, panels throttled")
   { unique_id: 'ecoflow_pv_curtailment_surplus_watts', name: 'PV Curtailment Surplus', device_class: 'power', state_class: 'measurement', unit_of_measurement: 'W', icon: 'mdi:solar-power-variant', value_template: '{{ value_json.pv_curtailment_surplus_watts }}' },
-  { unique_id: 'ecoflow_pv_curtailment_kwh_today', name: 'PV Curtailed Today', device_class: 'energy', state_class: 'total', unit_of_measurement: 'kWh', icon: 'mdi:solar-power-variant-outline', value_template: '{{ value_json.pv_curtailment_kwh_today }}', last_reset_value_template: '{{ value_json.pv_curtailment_kwh_today_since }}' },
+  { unique_id: 'ecoflow_pv_curtailment_kwh_today', name: 'PV Curtailed Today', state_class: 'total', unit_of_measurement: 'kWh', icon: 'mdi:solar-power-variant-outline', value_template: '{{ value_json.pv_curtailment_kwh_today }}', last_reset_value_template: '{{ value_json.pv_curtailment_kwh_today_since }}' },
   // v0.15.3 — measurement (rolling 7-day window goes up and down) → no device_class energy.
   { unique_id: 'ecoflow_pv_curtailment_kwh_7d', name: 'PV Curtailed 7d', state_class: 'measurement', unit_of_measurement: 'kWh', icon: 'mdi:solar-power-variant-outline', value_template: '{{ value_json.pv_curtailment_kwh_7d }}' },
   { unique_id: 'ecoflow_charge_ceiling', name: 'Charge Ceiling', state_class: 'measurement', unit_of_measurement: '%', icon: 'mdi:battery-charging-100', value_template: '{{ value_json.pv_curtailment_charge_ceiling_pct }}', entity_category: 'diagnostic' },
@@ -878,6 +884,16 @@ export function auditDiscoveryTables(
     if (/_today$/.test(valueKey) && (sc === 'total' || sc === 'total_increasing')
       && !(sc === 'total' && (s.last_reset_value_template ?? '').trim())) {
       add(unique_id, 'daily-figure-needs-total-with-reset', `a daily figure (${valueKey}) needs state_class 'total' with a last_reset_value_template, got '${sc}'${sc === 'total' ? ' without last_reset' : ''}`);
+    }
+
+    // device_class 'energy' is for the add-on's meters, and a meter here only rises (total_increasing).
+    // Home Assistant 2026.12 offers every energy-class sensor with a sum statistic as an Energy dashboard
+    // meter, so a revisable total (an estimate, a daily figure), with or without a last_reset, would be
+    // offered as one. The rule stands on its own, not on DEVICE_CLASS_STATE_CLASSES: an energy sensor with
+    // 'measurement' or no state class fires device-class-state-class as well. A waiver names one rule per
+    // unique_id, so only a genuine 'total' meter (one HA may see reset) can waive this, with its reason.
+    if (dc === 'energy' && sc !== 'total_increasing') {
+      add(unique_id, 'energy-class-needs-total-increasing', `device_class 'energy' makes Home Assistant offer the sensor as an Energy dashboard meter; only a counter that only rises (total_increasing) is one, got '${sc ?? 'none'}'`);
     }
 
     if (unit && CURRENCY_UNITS.includes(unit) && !(dc === 'monetary' && sc === 'total')) {
