@@ -56,6 +56,8 @@ import {
   FORCE_CHARGE_ON_VERIFY_AFTER_MS, FORCE_CHARGE_ON_MAX_RETRIES, FORCE_CHARGE_ON_RETRY_CUTOFF_MS, forceChargeOnReadbackStatus,
   forceChargeNightOutcome, partialForceChargeOnFailureSlots, FORCE_CHARGE_MAX_RUN_MS,
   forceChargeSlotCores, forceChargeFailedSlotsText,
+  // v1.214.0 — the early re-issue of the ON: its delay, the re-issues made (early and 15-min), and the ledger's record of them.
+  FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS, forceChargeOnReissuesMade, forceChargeOnReissueColumns, forceChargeOnSecondReissueFits,
   // v1.200.0 — the outage line above the reserve envelope: its gate, the mode a tick runs, its texts.
   lineForceChargeEnabled, forceChargeModeOf, forceChargeLineArmNote, reserveRideReady,
   FORCE_CHARGE_MIN_RUN_MS,
@@ -3725,7 +3727,7 @@ function stampForceChargeOnFate(leg: NightActuationState & { leg?: ChargeLegRole
       return;
     }
     const from = held ? live : leg;
-    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, nulls) });
+    stampLegOutcome(leg, { ...forceChargeOnStampColumns(from), ...forceChargeOnFateColumns(from, nulls), ...forceChargeOnReissueColumns(from, nulls) });
   } catch (e: any) {
     app.log.warn(`night-charge: ledger stamp of the force-charge ON's fate failed for ${leg.day} (${e?.message ?? e})`);
   }
@@ -7411,8 +7413,8 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     const onLine = onLineMode?.kind === 'line'
       // v1.200.0 — a LINE night: on to the window close for the outage line, no software stop. (A5, L3) The panel's own
       // OFF at its ceiling is a stop, not a backstop: the line ARMED says the walk reaches it, and the tick re-ONs after it.
-      ? `night-charge: FORCE-CHARGE ON for ${state.day} — ${results.join(', ')}${leftOutNote}; for the ${lineLogPct(state) ?? onLineMode.askPct}% outage line: timed to reach ~${onLineMode.startTargetPct}% ${Math.round(FORCE_CHARGE_MIN_RUN_MS / 60_000)} min before the window close (${new Date(state.windowEndMs!).toISOString()}), ${rateNote}, and ON until the close (no software stop) unless the panel switches it off at its ${onLineMode.panelCeilingPct}% ceiling (switched back on under ${onLineMode.startTargetPct}% before the close, at most ${lineReOnTimesWords(FORCE_CHARGE_LINE_REON_MAX)}). Also OFF on cancel, revert, grid loss or disable. Verifying ON by readback${rejected > 0 ? ` (${rejected} write(s) REJECTED — re-issued once if the slot does not read ON within ${Math.round(FORCE_CHARGE_ON_VERIFY_AFTER_MS / 60_000)} min)` : ''}.`
-      : `night-charge: FORCE-CHARGE ON for ${state.day} — ${results.join(', ')}${leftOutNote}; just in time to reach ${state.forceChargeCeilingPct}% by the window close (${new Date(state.windowEndMs!).toISOString()}), ${rateNote} — stops at the target, with the panel's ${desiredForceChargeCeilingPct(state.forceChargeCeilingPct!)}% ceiling as the backstop. Also OFF on window end, cancel, revert, grid loss or disable. Verifying ON by readback${rejected > 0 ? ` (${rejected} write(s) REJECTED — re-issued once if the slot does not read ON within ${Math.round(FORCE_CHARGE_ON_VERIFY_AFTER_MS / 60_000)} min)` : ''}.`;
+      ? `night-charge: FORCE-CHARGE ON for ${state.day} — ${results.join(', ')}${leftOutNote}; for the ${lineLogPct(state) ?? onLineMode.askPct}% outage line: timed to reach ~${onLineMode.startTargetPct}% ${Math.round(FORCE_CHARGE_MIN_RUN_MS / 60_000)} min before the window close (${new Date(state.windowEndMs!).toISOString()}), ${rateNote}, and ON until the close (no software stop) unless the panel switches it off at its ${onLineMode.panelCeilingPct}% ceiling (switched back on under ${onLineMode.startTargetPct}% before the close, at most ${lineReOnTimesWords(FORCE_CHARGE_LINE_REON_MAX)}). Also OFF on cancel, revert, grid loss or disable. Verifying ON by readback${rejected > 0 ? ` (${rejected} write(s) REJECTED — re-issued up to twice if the slot does not read ON: from ${Math.round(FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS / 60_000)} and from ${Math.round(FORCE_CHARGE_ON_VERIFY_AFTER_MS / 60_000)} min after the ON)` : ''}.`
+      : `night-charge: FORCE-CHARGE ON for ${state.day} — ${results.join(', ')}${leftOutNote}; just in time to reach ${state.forceChargeCeilingPct}% by the window close (${new Date(state.windowEndMs!).toISOString()}), ${rateNote} — stops at the target, with the panel's ${desiredForceChargeCeilingPct(state.forceChargeCeilingPct!)}% ceiling as the backstop. Also OFF on window end, cancel, revert, grid loss or disable. Verifying ON by readback${rejected > 0 ? ` (${rejected} write(s) REJECTED — re-issued up to twice if the slot does not read ON: from ${Math.round(FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS / 60_000)} and from ${Math.round(FORCE_CHARGE_ON_VERIFY_AFTER_MS / 60_000)} min after the ON)` : ''}.`;
     if (rejected > 0) app.log.warn(onLine); else app.log.info(onLine);
     return;
   }
@@ -7440,6 +7442,7 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
       ...nightActuationMem,
       forceChargeOnRetries: nightActuationMem.forceChargeOnRetries + 1,
       forceChargeOnLastAttemptMs: nowMs,
+      forceChargeOnRetrySlots: [...action.slots], // v1.214.0 — the slots it goes to (the ledger's force_charge_on_retry_slots)
     });
     const results: string[] = [];
     let limited = 0;
@@ -7457,13 +7460,50 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
       ...nightActuationMem,
       forceChargeOnLastAttemptMs: Date.now(),
       ...(unspent ? { forceChargeOnRetries: Math.max(0, nightActuationMem.forceChargeOnRetries - 1) } : {}),
+      ...(unspent ? { forceChargeOnRetrySlots: null } : {}), // v1.214.0 — it never reached the panel: no slot was re-issued
     });
     // v1.209.0 — the ledger's re-issue count, AFTER the hand-back above: the record's own figure as it now stands (this
     // handler can run again, and its count goes down as well as up), never an increment and never the count the tick read
     // at its start. From the live record of this same leg.
     stampForceChargeOnFate(state, nightActuationMem, 'omit');
     if (unspent) results.push('all rate-limited — re-issue not counted');
-    app.log.warn(`night-charge: force-charge ON NOT APPLIED — slot(s) ${action.slots.join(',')} still read FORCE_CHARGE_OFF ${Math.round((nowMs - (state.forceChargeOnLastAttemptMs ?? state.forceChargeOnAtMs ?? nowMs)) / 60_000)}m after the ON; re-issuing ON (retry ${state.forceChargeOnRetries + 1}/${FORCE_CHARGE_ON_MAX_RETRIES}): ${results.join(', ')}.`);
+    app.log.warn(`night-charge: force-charge ON NOT APPLIED — slot(s) ${action.slots.join(',')} still read FORCE_CHARGE_OFF ${Math.round((nowMs - (state.forceChargeOnLastAttemptMs ?? state.forceChargeOnAtMs ?? nowMs)) / 60_000)}m after the ON; re-issuing ON (retry ${state.forceChargeOnRetries + 1}/${FORCE_CHARGE_ON_MAX_RETRIES} of the ${Math.round(FORCE_CHARGE_ON_VERIFY_AFTER_MS / 60_000)}-min check${state.forceChargeOnEarlyRetrySlots != null ? `, after the early re-issue to slot(s) ${state.forceChargeOnEarlyRetrySlots.join(',')}` : ''}): ${results.join(', ')}.`);
+    return;
+  }
+
+  if (action.kind === 'onEarlyRetry') {
+    // v1.214.0 — the EARLY re-issue (nightForceCharge.forceChargeOnEarlyRetryDue): a slot still reading OFF
+    // FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS after the ON's writes. Write-ahead, as the ON and the 15-min re-issue: spent
+    // BEFORE the writes, once per ON. It never touches forceChargeOnLastAttemptMs or forceChargeOnRetries: the 15-min check
+    // stays timed from the ON's writes, with its own one re-issue. One whose every write came back rate-limited never
+    // reached the panel and is handed back (its window, three ticks, bounds a repeat).
+    const blocked = multiPanelWriteBlock();
+    if (blocked) { app.log.warn(`night-charge: force-charge ON early re-issue refused — ${blocked}`); return; }
+    persistNightActuation({ ...nightActuationMem, forceChargeOnEarlyRetryAtMs: nowMs, forceChargeOnEarlyRetrySlots: [...action.slots] });
+    const results: string[] = [];
+    let limited = 0;
+    for (const slot of action.slots) {
+      if (nightActuationMem.cancelled) { results.push(`ch${slot} not sent (cancelled)`); continue; } // v1.213.1 — between two slots
+      const r = await setChannelForceCharge({ sn: shp2.sn, slot, on: true, source: { ua: 'night-force-charge-retry-early' } });
+      if (r.rateLimited === true) limited++;
+      results.push(`ch${slot} ${r.outcome === 'success' ? 'ok' : `${r.code}`}`);
+    }
+    // The 15-min re-issue waits out this one's cooldown from here (verifyForceChargeOn): stamped when the writes FINISHED.
+    const handBack = limited === action.slots.length;
+    persistNightActuation(handBack
+      ? { ...nightActuationMem, forceChargeOnEarlyRetryAtMs: null, forceChargeOnEarlyRetrySlots: null }
+      : { ...nightActuationMem, forceChargeOnEarlyRetryAtMs: Date.now() });
+    // The ledger's record of it, from the live record after the hand-back (forceChargeOnReissueColumns, beside the fate).
+    stampForceChargeOnFate(state, nightActuationMem, 'omit');
+    if (handBack) results.push('all rate-limited — early re-issue not counted');
+    // Not a warning: a slot missed the first ON on 10 of 20 nights and a re-issue took it; the warning and the push come
+    // after the last re-issue the window allows (onFailed). Whether a second may follow is said from the record
+    // (forceChargeOnSecondReissueFits): on a short charge the 15-min check falls inside the window's last 20 minutes.
+    const verifyMin = Math.round(FORCE_CHARGE_ON_VERIFY_AFTER_MS / 60_000);
+    const next = forceChargeOnSecondReissueFits(state)
+      ? `the ${verifyMin}-min check re-issues once more to a slot still reading OFF where the grid and the host allow`
+      : `no second re-issue: the ${verifyMin}-min check falls inside the last ${Math.round(FORCE_CHARGE_ON_RETRY_CUTOFF_MS / 60_000)} min of the window`;
+    app.log.info(`night-charge: force-charge ON not yet applied — slot(s) ${action.slots.join(',')} still read FORCE_CHARGE_OFF ${Math.round((nowMs - (state.forceChargeOnLastAttemptMs ?? state.forceChargeOnAtMs ?? nowMs)) / 60_000)}m after the ON; re-issuing ON early (${next}): ${results.join(', ')}.`);
     return;
   }
 
@@ -7539,12 +7579,18 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     // read (onFailed needs one); each Core's settings are its last reported DPU projection.
     const slotCores = forceChargeSlotCores(sources, store.get().devices);
     const failedSlots = forceChargeFailedSlotsText(action.slots, state.forceChargeSlots, slotCores);
+    // v1.214.0 — the re-issues made, the early one included; and, cut off by the window end, whether one had gone before.
+    // A record whose count is not a count (forceChargeOnReissuesMade's NaN) is shown as it stands, as before this sum.
+    const made = forceChargeOnReissuesMade(state);
+    const reissues = Number.isNaN(made) ? state.forceChargeOnRetries : made;
+    const cutNote = !action.noRetry ? ''
+      : ` (${reissues > 0 ? 'no second one' : 'none sent'}: under ${Math.round(FORCE_CHARGE_ON_RETRY_CUTOFF_MS / 60_000)} min of the window left, so the window-end OFF is never held behind one)`;
     // v1.200.0 (Fix8 review 2) — on a night whose record carries a line ask (keyed as its push is: forceChargeOnFailureNight), in
     // words true in every outcome: the ON is still read after this line, and a late apply is verified (verifyForceChargeOn reads
     // onVerified before its failure guard: "after the warning — it applied late"), so "has NOT taken effect", never "NEVER TOOK
     // EFFECT" nor "forfeited". A night with no line ask keeps v1.199.1's line, word for word.
-    if (lineLogPct(state) != null) app.log.warn(`night-charge: force-charge ON for ${state.day}'s ${lineLogPct(state)}% outage line has NOT taken effect — slot(s) ${failedSlots.text} still read FORCE_CHARGE_OFF after ${state.forceChargeOnRetries} re-issue(s)${action.noRetry ? ` (none sent: under ${Math.round(FORCE_CHARGE_ON_RETRY_CUTOFF_MS / 60_000)} min of the window left, so the window-end OFF is never held behind one)` : ''}, and their Cores do not read at the panel's ceiling. Unless it applies late (a late apply is still verified), the add-on adds nothing above the ${RESERVE_WRITE_MAX_PCT}% reserve${all ? '' : ' on those slot(s)'}; the reserve charge is unaffected, and the OFF at the window close still runs.`);
-    else app.log.warn(`night-charge: force-charge ON NEVER TOOK EFFECT for ${state.day} — slot(s) ${failedSlots.text} still read FORCE_CHARGE_OFF after ${state.forceChargeOnRetries} re-issue(s)${action.noRetry ? ` (none sent: under ${Math.round(FORCE_CHARGE_ON_RETRY_CUTOFF_MS / 60_000)} min of the window left, so the window-end OFF is never held behind one)` : ''}, and their Cores do not read at the panel's ceiling. Tonight's buy above the ${RESERVE_WRITE_MAX_PCT}% reserve is forfeited${all ? '' : ' on those slot(s)'}; the reserve charge is unaffected, and the OFF at the window close still runs.`);
+    if (lineLogPct(state) != null) app.log.warn(`night-charge: force-charge ON for ${state.day}'s ${lineLogPct(state)}% outage line has NOT taken effect — slot(s) ${failedSlots.text} still read FORCE_CHARGE_OFF after ${reissues} re-issue(s)${cutNote}, and their Cores do not read at the panel's ceiling. Unless it applies late (a late apply is still verified), the add-on adds nothing above the ${RESERVE_WRITE_MAX_PCT}% reserve${all ? '' : ' on those slot(s)'}; the reserve charge is unaffected, and the OFF at the window close still runs.`);
+    else app.log.warn(`night-charge: force-charge ON NEVER TOOK EFFECT for ${state.day} — slot(s) ${failedSlots.text} still read FORCE_CHARGE_OFF after ${reissues} re-issue(s)${cutNote}, and their Cores do not read at the panel's ceiling. Tonight's buy above the ${RESERVE_WRITE_MAX_PCT}% reserve is forfeited${all ? '' : ' on those slot(s)'}; the reserve charge is unaffected, and the OFF at the window close still runs.`);
     // v1.209.0 — and, in a line of its own, the slots listed above because their Core is out of the pool: the verify names
     // them when no slot IN the pool took the ON, and the line above says of every slot that it still reads OFF under the
     // panel's ceiling. With none (no alarm standing, or a slot in the pool took the ON) nothing is added.
@@ -7553,7 +7599,7 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     try {
       // v1.187.22 — toward where it stops (~80%), as every other surface names it, not the ceiling.
       await sendNotification(loadNotifyConfig(), buildNightForceChargeOnFailure({
-        day: state.day, slots: action.slots, ourSlots: state.forceChargeSlots, retries: state.forceChargeOnRetries,
+        day: state.day, slots: action.slots, ourSlots: state.forceChargeSlots, retries: reissues,
         noRetry: action.noRetry === true,
         // v1.200.0 — a LINE night has no stop to name ("toward"); it names the line instead. (review 2) Keyed on the
         // record's line ask, never the stamped mode: a cost-dominant night (stamped 'cost') carries its line too.
@@ -7847,7 +7893,7 @@ function sendRestoreSummary(state: ChargeLegState, restore: RestoreSummaryKind, 
       cost: lineNight == null ? {
         announcedLevelPct: state.announcedLevelPct, poolPct: freshPoolSocPct(nowMs), readLate: lineCloseReadingLate(state, nowMs),
         announcedWindowBound: state.announcedWindowBound, // v1.213.2 — a close the evening notice said the window ends short of
-        offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOffAtMs, onReissues: state.forceChargeOnRetries,
+        offReason: state.forceChargeOffReason, offAtMs: state.forceChargeOffAtMs, onReissues: forceChargeOnReissuesMade(state),
         leftOutSlots: state.forceChargeLeftOutSlots, // v1.209.0 — the slots the ON was not sent to (the pool alarm named their Core out of the pool)
       } : null,
     });

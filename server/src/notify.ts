@@ -1597,7 +1597,7 @@ export function buildNightForceChargeOnFailure(o: {
   const compare = named.differing === 0 ? ''
     : `, and compare ${named.differing === 1 ? "that Core's" : "those Cores'"} work mode and backup reserve with the other Cores' in the EcoFlow app`;
   const head = `The night-charge for ${o.day ?? '—'} switched force-charge ("Charge Now") ON, but the Smart Home Panel 2 `
-    + `still reads slot(s) ${named.text} OFF after ${o.retries} re-issue(s)${o.noRetry ? ' (too close to the window end to re-issue)' : ''}. `;
+    + `still reads slot(s) ${named.text} OFF after ${o.retries} re-issue(s)${o.noRetry ? (o.retries > 0 ? ' (too close to the window end to re-issue again)' : ' (too close to the window end to re-issue)') : ''}. `;
   const line = o.lineLinePct != null && Number.isFinite(o.lineLinePct) ? lineBesidePct(o.lineLinePct, RESERVE_WRITE_MAX_PCT) : null;
   // (Fix8) Only where the line, as named, is above what the reserve holds can the pool close under it. v1.203.0 — a 50% reserve holds
   // the pool one point under it (PANEL_RESERVE_HOLD_UNDERSHOOT_PCT), so a line stated at 50.00, or anywhere in (49, 50], is not held.

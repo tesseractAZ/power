@@ -1028,6 +1028,18 @@ export interface NightLedgerRow {
   force_charge_on_retries: number | null;
   force_charge_on_slots: string | null;
   force_charge_on_verified_at_ms: number | null;
+  /** v1.214.0 — WHICH SLOTS NEEDED A RE-ISSUE of the cost leg's force-charge ON: three raw stamps of the night's record,
+   *  written by the same stamps as the fate columns above (nightForceCharge.forceChargeOnReissueColumns). Slot text as
+   *  theirs ('1,2,3', never an empty string). NULL in all three = no re-issue, or a row from before v1.214.0.
+   *   - force_charge_on_early_retry_at_ms: when the early re-issue's writes finished (about 6 min after the ON's);
+   *     NULL = none sent (every slot read ON by then, its gates held it past its window, or it was rate-limited on every
+   *     slot and handed back).
+   *   - force_charge_on_early_retry_slots: the slots it went to ('3').
+   *   - force_charge_on_retry_slots: the slots the re-issue at the 15-min check went to ('3'); NULL = none sent. The
+   *     re-issues made in all are force_charge_on_retries plus one where force_charge_on_early_retry_at_ms is set. */
+  force_charge_on_early_retry_at_ms: number | null;
+  force_charge_on_early_retry_slots: string | null;
+  force_charge_on_retry_slots: string | null;
   /** When an unconfirmed restore of the cost leg first paged (nightChargeActuator
    *  decideRevertDeadline). */
   revert_deadline_paged_at_ms: number | null;
@@ -1177,6 +1189,8 @@ export const CHARGE_CYCLE_LEDGER_SCHEMA: ReadonlyArray<readonly [keyof NightLedg
   ['force_charge_on_failed_at_ms', 'INTEGER'], ['force_charge_on_failed_slots', 'TEXT'], ['force_charge_on_left_out', 'TEXT'],
   ['force_charge_on_retries', 'INTEGER'], ['force_charge_on_slots', 'TEXT'], ['force_charge_on_verified_at_ms', 'INTEGER'],
   ['chg_max_soc_pct', 'REAL'], ['pack_accept_kw', 'REAL'],
+  // v1.214.0 — which slots needed a re-issue of the ON: see NightLedgerRow.force_charge_on_early_retry_at_ms.
+  ['force_charge_on_early_retry_at_ms', 'INTEGER'], ['force_charge_on_early_retry_slots', 'TEXT'], ['force_charge_on_retry_slots', 'TEXT'],
 ];
 /** v1.189.0 (R4) — the mid-day cycle in shadow (NightLedgerRow.shadow_cycle_why onward), in the same
  *  form: one list for the allowlist and the ALTER pass. */
