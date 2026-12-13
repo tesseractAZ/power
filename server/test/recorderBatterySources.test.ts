@@ -1,0 +1,554 @@
+/**
+ * v1.215.0 — Battery Energy from Grid / from Solar, driven through the REAL recorder (test/helpers/energyBridgePlant.ts).
+ *
+ * The two counters ride the windows the other lifetime counters book: the energy bridge's dark-slot windows, PV
+ * Production's contributor windows (a reporting Core's solar from its own pv_total less its outputs) and Grid Import
+ * (Home)'s window (a reporting Core's grid, its panel slot's AC intake). So they hold when those hold, book a merged window
+ * once, book nothing from before their rows existed, and never step back. Each panel's slots together are held to the
+ * panel main's import: intake above it is cut and never booked as solar. Test serials are placeholders.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { copyFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  loadPlant, near, MIN, PANEL, PANEL2, PANEL2_NAME, CORES, CORE4,
+} from './helpers/energyBridgePlant.js';
+
+const { Plant, cleanup } = await loadPlant('ef-battery-sources-');
+const { BRIDGE_DWELL_MS } = await import('../src/energyBridge.js');
+test.after(cleanup);
+
+type P = InstanceType<typeof Plant>;
+const NIGHT = Date.parse('2026-12-12T01:00:00-07:00');
+const DAY = Date.parse('2026-12-12T11:00:00-07:00');
+const GRID_KEY = 'fleet_battery_from_grid_wh';
+const SOLAR_KEY = 'fleet_battery_from_solar_wh';
+const SERIALS = [PANEL, PANEL2, CORE4, ...CORES];
+
+const row = (p: P, key: string): { wh: number; ts: number } | null =>
+  (p.db.prepare('SELECT wh, last_integrated_ts AS ts FROM lifetime_totals WHERE metric_key = ?').get(key) as { wh: number; ts: number } | undefined) ?? null;
+const lines = (p: P, from = 0): string[] => p.logs.slice(from).filter((l) => l.startsWith('battery sources:'));
+const noSerials = (texts: string[]): void => {
+  for (const t of texts) assert.ok(!SERIALS.some((sn) => t.includes(sn)), `a serial in: ${t}`);
+};
+const g = (p: P): number => p.sources().fromGrid ?? Number.NaN;
+const s = (p: P): number => p.sources().fromSolar ?? Number.NaN;
+/** The Cores report a night grid charge: each slot takes `w` from the panel, which imports it plus 400 W of house load. */
+const reportingNightCharge = (p: P, w = 3_000): void => {
+  p.sourceWatts = [w, w, w];
+  p.coreAcIn = [w, w, w];
+  p.gridHomeW = 3 * w + 400;
+};
+/** The Cores, dark, take a grid charge at their slots; the panel imports it plus 400 W. */
+const darkNightCharge = (p: P, w = 2_000): void => {
+  p.goDark([w, w, w]);
+  p.gridHomeW = 3 * w + 400;
+};
+const triggerOn = (p: P, name: string, key: string): void => {
+  for (const ev of ['INSERT', 'UPDATE']) {
+    p.db.exec(`CREATE TRIGGER ${name}_${ev.toLowerCase()} BEFORE ${ev} ON lifetime_totals WHEN NEW.metric_key = '${key}' BEGIN SELECT RAISE(ABORT, 'injected ${name}'); END;`);
+  }
+};
+const triggerOff = (p: P, name: string): void => {
+  for (const ev of ['insert', 'update']) p.db.exec(`DROP TRIGGER IF EXISTS ${name}_${ev}`);
+};
+
+/* ── first run ─────────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+test('R1/R13 ★★★ unknown until the plant has a panel; the first rollup with one writes 0/0 and books nothing of its window; each later window once', () => {
+  const p = new Plant(NIGHT);
+  const get = p.store.get;
+  let noPanel = true;
+  p.store.get = () => {
+    const snap = get();
+    if (noPanel) delete snap.devices[PANEL];
+    return snap;
+  };
+  try {
+    reportingNightCharge(p);
+    p.run(20);
+    assert.deepEqual(p.sources(), { fromGrid: null, fromSolar: null }, 'no panel: unknown, not 0 kWh');
+    assert.equal(row(p, GRID_KEY), null, 'no row');
+    assert.deepEqual(lines(p), []);
+    noPanel = false;
+    p.run(5);
+    assert.deepEqual(p.sources(), { fromGrid: 0, fromSolar: 0 }, 'created at 0: the window’s 750 Wh of intake is not booked');
+    assert.equal(lines(p).filter((l) => /count from 2026-12-12T08:25:00\.000Z, at 0 kWh each — no energy before this instant is booked$/.test(l)).length, 1);
+    p.run(30);
+    near(g(p), 6 * 750, 0.01, 'six windows of 3 × 3 kW, each once');
+    assert.equal(s(p), 0, 'no solar at night');
+    assert.equal(p.rec.batteryLifetimeDebug().batterySources?.state, 'booked');
+  } finally { p.close(); }
+});
+
+test('R1 ★★★ (critique: held first run) a first rollup inside a held bridge window does not create the rows: the merged window is not booked', () => {
+  const p = new Plant(NIGHT);
+  try {
+    // The panel's last rows came 2 min before this process's first instant (its watermarks start there), and none since:
+    // the bridge holds its first window.
+    p.panelSamples(p.clock - 2 * MIN);
+    darkNightCharge(p);
+    p.panelStale = true;
+    p.run(5);
+    assert.equal(p.rec.batteryLifetimeDebug().bridge.lastRollup?.held, true, 'precondition: the bridge held');
+    assert.deepEqual(p.sources(), { fromGrid: null, fromSolar: null }, 'not created inside the hold');
+    p.run(5, (_t, m) => { if (m === 1) p.panelStale = false; });
+    assert.ok((p.rec.batteryLifetimeDebug().bridge.chargeWh ?? 0) > 500, 'precondition: the bridge booked the merged window');
+    assert.deepEqual(p.sources(), { fromGrid: 0, fromSolar: 0 }, 'created at 0: none of the merged window, which began before the rows');
+    p.run(10);
+    near(g(p), 2 * 3 * 2_000 * 5 / 60, 0.5, 'the windows after creation');
+  } finally { p.close(); }
+});
+
+/* ── dark slots ────────────────────────────────────────────────────────────────────────────────────────────────────── */
+
+test('R6/R2 ★★★ night grid charge, Cores dark: from Solar 0 every window, from Grid = the bridge’s Battery Energy In; a held window books 0, then the merged window once', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    darkNightCharge(p);
+    p.run(10);
+    const b0 = p.rec.batteryLifetimeDebug().bridge.chargeWh;
+    const g0 = g(p);
+    p.run(30, () => assert.equal(s(p), 0, 'no solar at night'));
+    const b1 = p.rec.batteryLifetimeDebug().bridge.chargeWh;
+    near(g(p) - g0, b1 - b0, 0.01, 'from Grid = Battery Energy In bridged');
+    near(g(p) - g0, 3 * 2_000 * 30 / 60, 0.5, 'three slots at 2 kW for 30 min');
+    // A 6-min panel shadow across a rollup: no row in the next window, so it is held, then booked merged.
+    p.run(5, (_t, m) => { p.panelStale = m === 5; });
+    const g1 = g(p);
+    p.run(5);
+    assert.equal(p.rec.batteryLifetimeDebug().bridge.lastRollup?.held, true, 'precondition: held');
+    near(g(p), g1, 1e-9, 'a held window books nothing');
+    p.run(5, () => { p.panelStale = false; });
+    near(g(p) - g1, 3 * 2_000 * 10 / 60, 0.5, 'the merged window, once');
+    near(g(p) - g0, p.rec.batteryLifetimeDebug().bridge.chargeWh - b0, 0.01, 'still equal to the bridge');
+    assert.equal(s(p), 0);
+    assert.deepEqual(lines(p).filter((l) => !l.includes('count from')), [], 'nothing to report');
+  } finally { p.close(); }
+});
+
+test('R3 ★★ a throwing bridge rollup books nothing for dark slots and says so once; the bridge’s merged window is booked when it books it', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    darkNightCharge(p);
+    p.run(10);
+    const b0 = p.rec.batteryLifetimeDebug().bridge.chargeWh;
+    const g0 = g(p);
+    triggerOn(p, 'bridge_boom', 'bridge_battery_charge_wh');
+    p.run(15);
+    near(g(p), g0, 1e-9, 'nothing booked while the bridge fails');
+    assert.equal(p.logs.filter((l) => l.includes('energy bridge rollup failed') && l.endsWith('; Battery Energy from Grid / from Solar book nothing for dark slots meanwhile')).length, 1, 'one line');
+    triggerOff(p, 'bridge_boom');
+    p.run(5);
+    near(g(p) - g0, p.rec.batteryLifetimeDebug().bridge.chargeWh - b0, 0.01, 'what the bridge booked, once');
+  } finally { p.close(); }
+});
+
+test('R4 ★★ a graceful restart mid-charge books each window once', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    darkNightCharge(p);
+    p.run(10);
+    const g0 = g(p);
+    p.run(12);
+    p.restart(); // close(): a final rollup at minute 12
+    p.run(18);
+    p.rec.rollupLifetime();
+    near(g(p) - g0, 3 * 2_000 * 30 / 60, 0.5, 'thirty minutes at 6 kW, once');
+  } finally { p.close(); }
+});
+
+test('R5 ★★ a period an older release ran (rows left behind) is not booked on return: the next window is its own', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    reportingNightCharge(p);
+    p.run(10);
+    const left = row(p, GRID_KEY)!;
+    const leftSolar = row(p, SOLAR_KEY)!;
+    p.run(120); // the older release: the other counters advance; it does not know these rows
+    p.putLifetime(GRID_KEY, left.wh, left.ts);
+    p.putLifetime(SOLAR_KEY, leftSolar.wh, leftSolar.ts);
+    p.run(5);
+    near(row(p, GRID_KEY)!.wh - left.wh, 750, 0.01, 'one window, not two hours');
+  } finally { p.close(); }
+});
+
+test('R7/R15 ★★★ a refused daylight window with slot intake books 0/0 (its intake is not grid); the slot logs one open and one close line', () => {
+  const p = new Plant(Date.parse('2026-12-11T09:00:00-07:00'));
+  try {
+    p.darkAtFirstSight();
+    p.frozenProjection = false;
+    p.pct = [40, 40, 40];
+    p.gridHomeW = 5_000;
+    p.panelSamples(p.clock);
+    p.rec.rollupLifetime();
+    const stored = { wh: 0 };
+    let steps = 0;
+    const day = (minutes: number, jump: number): void => {
+      p.sourceWatts = [500, 500, 500]; // 500 W into each slot from the panel
+      p.pvW = [2_500, 2_500, 2_500];
+      p.run(minutes, (_t, m) => {
+        stored.wh += (2_500 + 500) / 60;
+        if (m <= 3) steps += jump;
+        p.pct = CORES.map(() => 40 + Math.floor(stored.wh / 307.2) + steps);
+      });
+    };
+    day(40, 0);
+    const g0 = g(p);
+    const s0 = s(p);
+    assert.ok(g0 > 0, 'precondition: intake booked as grid before');
+    const n0 = p.logs.length;
+    day(5, 4);
+    const r = p.rec.batteryLifetimeDebug().bridge.lastRollup;
+    assert.equal(r?.slots[0].basis, 'unbridgeable', 'precondition: refused');
+    assert.ok((r?.slots[0].acInWh ?? 0) > 40, `precondition: the refused window carries intake (${r?.slots[0].acInWh})`);
+    near(g(p), g0, 1e-9, 'no grid booked for the refused window');
+    near(s(p), s0, 1e-9, 'no solar either');
+    const open = lines(p, n0).filter((l) => l.includes('the energy bridge booked nothing for its window'));
+    assert.deepEqual(open.map((l) => l.replace(/ \(.*\):/, ' (…):')), [1, 2, 3].map((n) => `battery sources: slot ${n} — the energy bridge booked nothing for its window (…): Battery Energy from Grid and from Solar book nothing for the slot while that lasts`));
+    const n1 = p.logs.length;
+    day(10, 0);
+    assert.ok(g(p) > g0, 'booked again');
+    assert.deepEqual(lines(p, n1).filter((l) => l.includes('books the slot again')), [1, 2, 3].map((n) => `battery sources: slot ${n} — the energy bridge books the slot again; 1 rollup(s) booked nothing for it`));
+    noSerials(lines(p));
+  } finally { p.close(); }
+});
+
+test('R8 ★★ two panels: each panel’s slots are held to its own main’s import', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50, gridW: 0 };
+    p.establishHeld();
+    darkNightCharge(p); // house: 3 × 2 kW in, main 6.4 kW
+    p.second = { ...p.second, online: false, changedAt: p.clock, w: 1_000, gridW: 400 }; // garage: 1 kW in, main 400 W
+    p.run(10);
+    const g0 = g(p);
+    const n0 = p.logs.length;
+    p.run(30);
+    near(g(p) - g0, (3 * 2_000 + 400) * 30 / 60, 0.5, 'the house’s intake whole; the garage’s held to its main');
+    const cut = lines(p, n0).filter((l) => l.includes('exceeds the panel’s grid import') || l.includes("exceeds the panel's grid import"));
+    assert.equal(cut.length, 0, 'opened before: no new line while it lasts');
+    const all = lines(p).filter((l) => l.includes("exceeds the panel's grid import"));
+    assert.equal(all.length, 1, 'one open line');
+    assert.ok(all[0].startsWith(`battery sources: ${PANEL2_NAME} — `), all[0]);
+    const dbg = p.rec.batteryLifetimeDebug().batterySources!;
+    assert.deepEqual(dbg.panels.map((x) => [x.label, x.cutWh > 0]).sort(), [[PANEL2_NAME, true], ['Smart Home Panel 2', false]].sort());
+    noSerials([JSON.stringify(dbg), ...lines(p)]);
+  } finally { p.close(); }
+});
+
+test('★★★ (critique 1) a reporting Core listed by two panels (one list stale) counts its grid once, at the fresh panel’s slot', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    reportingNightCharge(p);
+    // The garage panel's source list still names slot 1's Core, and its meter reads the same intake.
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 3_000, pct: 50, gridW: 3_400, sn: CORES[0], staleMs: 400_000 };
+    p.run(10);
+    const g0 = g(p);
+    p.run(30);
+    near(g(p) - g0, 3 * 3_000 * 30 / 60, 0.5, 'three slots, not four');
+    assert.deepEqual(p.rec.batteryLifetimeDebug().batterySources?.panels.map((x) => x.label), ['Smart Home Panel 2'], 'the house panel’s listing only');
+  } finally { p.close(); }
+});
+
+test('R9/M13 ★★★ dark → reporting (minute 2) and reporting → dark: each slot’s intake is booked exactly once across both hand-offs', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    darkNightCharge(p);
+    p.coreAcIn = [2_000, 2_000, 2_000];
+    p.run(10);
+    const g0 = g(p);
+    // Back at minute 2 of a window: the Cores report from there.
+    p.run(5, (t, m) => { if (m === 2) { p.setOnline(true, CORES, t); } });
+    p.run(10);
+    // Dark again at minute 3 of a window: inside the dwell at the next rollup, bridged at the one after.
+    p.run(15, (t, m) => { if (m === 3) p.setOnline(false, CORES, t); });
+    assert.ok(BRIDGE_DWELL_MS < 15 * MIN);
+    p.run(10);
+    near(g(p) - g0, 3 * 2_000 * 40 / 60, 0.5, 'forty minutes at 6 kW, once');
+  } finally { p.close(); }
+});
+
+test('R10 ★★★ (critique 5) a Core inside the dwell: its solar stops at its last reading, though PV Production still counts its held value', () => {
+  const p = new Plant(DAY);
+  try {
+    p.corePv = [2_000, 2_000, 2_000];
+    p.coreAcOut = [0, 0, 0];
+    p.coreTotalOut = [0, 0, 0];
+    p.gridHomeW = 400;
+    p.establishHeld();
+    p.run(10);
+    const s0 = s(p);
+    const pv0 = p.read().pv;
+    // Dark at minute 3: the rollup at minute 5 is inside the 3-min dwell.
+    p.run(5, (t, m) => { if (m === 3) p.setOnline(false, CORES, t); });
+    const pvAdded = p.read().pv - pv0;
+    near(pvAdded, 3 * 2_000 * 5 / 60, 1, 'precondition: PV Production counts the held value to the rollup');
+    near(s(p) - s0, 3 * 2_000 * 3 / 60, 1, 'solar to the last reading only');
+  } finally { p.close(); }
+});
+
+test('R11 ★★ own window: the slot unreadable, the Cores’ own meters count: no grid booked, its line logged once per slot', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    p.coreBatW = [-2_000, -2_000, -2_000];
+    p.run(5);
+    darkNightCharge(p);
+    p.run(30);
+    const g0 = g(p);
+    p.panelStale = true;
+    p.run(30, (t) => { p.mqttWhileOffline(); for (const sn of CORES) p.ownRows(sn, t); });
+    const last = p.rec.batteryLifetimeDebug().bridge.lastRollup;
+    assert.equal(last?.slots[0].own, true, 'precondition: the Cores’ own meters stand in');
+    near(g(p), g0, 1e-9, 'no grid: the slot’s intake is not metered');
+    assert.equal(s(p), 0, 'and no solar at night');
+    assert.equal(lines(p).filter((l) => l.includes('no slot reading, its Core’s own meters count') || l.includes("no slot reading, its Core's own meters count")).length, 3, 'one line a slot');
+    assert.deepEqual(lines(p).filter((l) => l.includes('the energy bridge booked nothing for its window')), [], 'an own window is not also a window booked by no one');
+  } finally { p.close(); }
+});
+
+test('R12 ★★ a restored older database never steps the published value back (the emit high-water file kept)', () => {
+  const p = new Plant(NIGHT);
+  const snap = join(tmpdir(), `bsrc-restore-${process.pid}.db`);
+  try {
+    p.establishHeld();
+    reportingNightCharge(p);
+    p.run(10);
+    p.db.exec(`VACUUM INTO '${snap}'`);
+    p.run(30);
+    const before = g(p);
+    p.rec.close();
+    p.db.close();
+    const dbPath = process.env.DB_PATH as string;
+    for (const f of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) rmSync(f, { force: true });
+    copyFileSync(snap, dbPath);
+    p.open();
+    assert.ok(g(p) >= before, `${g(p)} ≥ ${before}`);
+    p.run(10); // read() asserts it never decreases
+    assert.ok(g(p) >= before);
+  } finally { p.close(); rmSync(snap, { force: true }); }
+});
+
+test('R14 ★★★ the two rows commit together: a failed write advances neither and is logged once', () => {
+  const p = new Plant(DAY);
+  try {
+    p.corePv = [1_000, 1_000, 1_000];
+    p.coreAcOut = [0, 0, 0];
+    p.sourceWatts = [500, 500, 500];
+    p.gridHomeW = 2_000;
+    p.establishHeld();
+    p.run(10);
+    const gr = row(p, GRID_KEY)!;
+    const sr = row(p, SOLAR_KEY)!;
+    triggerOn(p, 'solar_boom', SOLAR_KEY);
+    p.run(15);
+    assert.deepEqual(row(p, GRID_KEY), gr, 'from Grid did not advance');
+    assert.deepEqual(row(p, SOLAR_KEY), sr, 'nor from Solar');
+    assert.equal(lines(p).filter((l) => l.startsWith('battery sources: the write failed (') && l.endsWith('— neither Battery Energy from Grid nor from Solar advanced; this window is not booked')).length, 1, 'once');
+    assert.equal(p.rec.batteryLifetimeDebug().batterySources?.state, 'failed');
+    triggerOff(p, 'solar_boom');
+    p.run(5);
+    near(row(p, GRID_KEY)!.wh - gr.wh, 3 * 500 * 5 / 60, 0.01, 'the next window only');
+    near(row(p, SOLAR_KEY)!.wh - sr.wh, 3 * 1_000 * 5 / 60, 0.01, 'and from Solar');
+  } finally { p.close(); }
+});
+
+test('R16 ★★ a 0-valued row still publishes 0 after a restart (keyed on the row, not its value)', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    p.run(10);
+    assert.deepEqual(p.sources(), { fromGrid: 0, fromSolar: 0 });
+    p.restart();
+    assert.deepEqual(p.sources(), { fromGrid: 0, fromSolar: 0 }, 'known, before any rollup of the new process');
+  } finally { p.close(); }
+});
+
+/* ── reporting Cores ───────────────────────────────────────────────────────────────────────────────────────────────── */
+
+test('★★★ (critique 2) a panel shadow while the Cores report a night charge: from Grid holds with Grid Import (Home) and books the merged window with it', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    reportingNightCharge(p);
+    p.run(10);
+    const ratio = 9_000 / 9_400;
+    /** One rollup window; `stale(m)`: no panel row at minute m. The two rows move together, window by window. */
+    const win = (stale: (m: number) => boolean): void => {
+      const gh0 = row(p, 'fleet_grid_home_wh')!.wh;
+      const w0 = row(p, GRID_KEY)!.wh;
+      p.run(5, (_t, m) => { p.panelStale = stale(m); });
+      near(row(p, GRID_KEY)!.wh - w0, (row(p, 'fleet_grid_home_wh')!.wh - gh0) * ratio, 0.01, `level with Grid Import (Home) at ${new Date(p.clock).toISOString()}`);
+    };
+    const g0 = row(p, GRID_KEY)!.wh;
+    const n0 = p.logs.length;
+    // A 9-min shadow (rows 10 min apart): the rollup inside it holds, the next books the merged window.
+    win((m) => m >= 3);
+    const held = row(p, GRID_KEY)!.wh;
+    win(() => true);
+    near(row(p, GRID_KEY)!.wh, held, 1e-9, 'held with Grid Import (Home)');
+    win((m) => m < 2);
+    near(row(p, GRID_KEY)!.wh - g0, 3 * 3_000 * 15 / 60, 0.01, 'none of it lost');
+    // A 12-min shadow (rows 13 min apart, past the integrator's 10 min): both lose the same span.
+    win(() => false);
+    assert.deepEqual(lines(p, n0), [], 'nothing reported: a held window is not an unmetered slot');
+    win((m) => m >= 3);
+    win(() => true);
+    win((m) => m < 5);
+    win(() => false);
+    // The window the integrator cannot bridge books nothing for either, and says so for the slots.
+    assert.deepEqual(lines(p, n0), [
+      ...[1, 2, 3].map((n) => `battery sources: slot ${n} — no slot reading over the window while its Core reports: no grid is booked for it while that lasts`),
+      ...[1, 2, 3].map((n) => `battery sources: slot ${n} — the slot is metered again; 1 rollup(s) booked no grid for it`),
+    ]);
+  } finally { p.close(); }
+});
+
+test('★★★ (critique 3) heartbeat-spaced output rows (every 5 min, offset): from Solar = ∫(pv − out), no span reported without an output', () => {
+  const p = new Plant(DAY);
+  try {
+    p.corePv = [2_000, 2_000, 2_000];
+    p.gridHomeW = 400;
+    p.establishHeld();
+    p.run(10);
+    const s0 = s(p);
+    const n0 = p.logs.length;
+    p.run(30, (t, m) => {
+      if (m % 5 !== 2) return;
+      for (const sn of CORES) { p.sample(sn, 'ac_out', 300, t); p.sample(sn, 'total_out', 400, t); }
+    });
+    // The first window has no output row before minute 2 (none were written before): 28 of 30 minutes.
+    near(s(p) - s0, 3 * (2_000 - 400) * 28 / 60, 0.5, 'held from the row before each window');
+    const n1 = p.logs.length;
+    p.run(30, (t, m) => {
+      if (m % 5 !== 2) return;
+      for (const sn of CORES) { p.sample(sn, 'ac_out', 300, t); p.sample(sn, 'total_out', 400, t); }
+    });
+    near(s(p) - s0, 3 * (2_000 - 400) * 58 / 60, 0.5, 'every minute after the first row');
+    assert.deepEqual(lines(p, n1), [], 'no span without an output reading');
+    assert.equal(lines(p).filter((l) => l.includes('PV with no output reading')).length, 3, 'opened once a slot, before any output row');
+    assert.equal(lines(p, n0).filter((l) => l.includes("its Core's output readings are back")).length, 3, 'closed once the rows arrive');
+  } finally { p.close(); }
+});
+
+test('★★★ (critique 6) mid-day, one Core exports its PV across the panel to another: the intake above the main’s import is cut from grid and never booked as solar', () => {
+  const p = new Plant(DAY);
+  try {
+    p.corePv = [2_000, 1_000, 0];
+    p.coreAcOut = [2_000, 0, 0];
+    p.coreTotalOut = [2_000, 0, 0];
+    p.sourceWatts = [-2_000, 1_500, 0]; // slot 1 exports 2 kW; slot 2 takes 1.5 kW of it
+    p.gridHomeW = 0;
+    p.establishHeld();
+    p.run(5);
+    const g0 = g(p);
+    const s0 = s(p);
+    const n0 = p.logs.length;
+    p.run(30);
+    near(g(p) - g0, 0, 1e-9, 'no grid: the main imported nothing');
+    near(s(p) - s0, 1_000 * 30 / 60, 0.01, 'slot 2’s own PV only: the exported PV it took in is not solar');
+    const cut = lines(p, n0).filter((l) => l.includes("exceeds the panel's grid import"));
+    assert.equal(cut.length, 0, 'already open');
+    const open = lines(p).filter((l) => l.includes("exceeds the panel's grid import"));
+    assert.equal(open.length, 1);
+    assert.ok(open[0].startsWith('battery sources: the panel — the slots\' AC intake (0.125 kWh) exceeds the panel\'s grid import (0.000 kWh): 0.125 kWh is cut from Battery Energy from Grid and not booked as solar'), open[0]);
+    const dbg = p.rec.batteryLifetimeDebug().batterySources!;
+    near(dbg.panels[0].cutWh, 125, 0.01, 'the cut on the endpoint');
+    assert.equal(dbg.episodes.filter((e) => e.kind === 'cut').length, 1);
+  } finally { p.close(); }
+});
+
+test('★★ reporting daylight: from Solar = ∫ max(0, pv − max(ac_out, total_out)); a Core with no output reading books none of its PV and says so', () => {
+  const p = new Plant(DAY);
+  try {
+    p.corePv = [2_000, 2_000, 2_000];
+    p.coreAcOut = [500, 500, 500];
+    p.coreTotalOut = [600, 600, 600];
+    p.gridHomeW = 400;
+    p.establishHeld();
+    p.run(10);
+    const s0 = s(p);
+    const pv0 = p.read().pv;
+    p.run(30);
+    near(s(p) - s0, 3 * 1_400 * 30 / 60, 0.01, 'the larger output subtracted');
+    assert.ok(s(p) - s0 <= p.read().pv - pv0, 'never above PV Production');
+    p.coreAcOut = null;
+    p.coreTotalOut = null;
+    const s1 = s(p);
+    const n0 = p.logs.length;
+    p.run(30);
+    near(s(p), s1, 3 * 2_000 * 10 / 60 + 0.01, 'the last output rows count for less than 10 min, then nothing');
+    assert.equal(lines(p, n0).filter((l) => /^battery sources: slot \d — PV with no output reading of its Core's own for \d+ min: that PV is not booked as solar while that lasts$/.test(l)).length, 3);
+    noSerials(lines(p));
+  } finally { p.close(); }
+});
+
+test('★★ (critique 2) a panel that is not projected: the reporting Cores’ solar is still booked from their own meters; no grid, said once', () => {
+  const p = new Plant(DAY);
+  const get = p.store.get;
+  let unprojected = false;
+  p.store.get = () => {
+    const snap = get();
+    if (unprojected) snap.devices[PANEL] = { ...snap.devices[PANEL], projection: undefined };
+    return snap;
+  };
+  try {
+    p.corePv = [1_500, 1_500, 1_500];
+    p.coreAcOut = [0, 0, 0];
+    p.gridHomeW = 400;
+    p.establishHeld();
+    p.run(10);
+    unprojected = true;
+    const s0 = s(p);
+    const g0 = g(p);
+    p.run(30);
+    near(s(p) - s0, 3 * 1_500 * 30 / 60, 0.01, 'solar from the Cores’ own meters');
+    near(g(p), g0, 1e-9, 'no slot: no grid');
+    assert.deepEqual(lines(p).filter((l) => l.includes('not listed at a panel slot')), [
+      'battery sources: 3 Core(s) whose PV is counted are not listed at a panel slot: their solar is booked from their own meters, and no grid is booked for them while that lasts',
+    ]);
+  } finally { p.close(); }
+});
+
+test('R8b ★★ a panel with no reading of its main: its slots’ intake is booked without the check, and that is said once', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50 }; // no grid_home_w series
+    p.establishHeld();
+    darkNightCharge(p);
+    p.second = { ...p.second, online: false, changedAt: p.clock, w: 1_000 };
+    p.run(10);
+    const g0 = g(p);
+    p.run(30);
+    near(g(p) - g0, (3 * 2_000 + 1_000) * 30 / 60, 0.5, 'nothing cut where nothing was read');
+    const skipped = lines(p).filter((l) => l.includes("no reading of the panel's grid import"));
+    assert.equal(skipped.length, 1);
+    assert.ok(skipped[0].startsWith(`battery sources: ${PANEL2_NAME} — `), skipped[0]);
+    assert.deepEqual(p.rec.batteryLifetimeDebug().batterySources?.panels.filter((x) => x.skipped).map((x) => [x.label, x.panelGridWh]), [[PANEL2_NAME, null]]);
+  } finally { p.close(); }
+});
+
+test('★★ a Core not yet in Battery Energy In’s set books no solar: the charge by source follows the packs that count', () => {
+  const p = new Plant(DAY);
+  try {
+    p.corePv = [0, 0, 0];
+    p.gridHomeW = 400;
+    p.establishHeld();
+    p.run(10);
+    const s0 = s(p);
+    // A fourth Core joins on a second panel, reporting 1.2 kW of solar into its battery; the pool's set takes it in only
+    // once the change has held.
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50, gridW: 0 };
+    p.run(5, (t) => { p.sample(CORE4, 'pv_total', 1_200, t); p.sample(CORE4, 'ac_out', 0, t); });
+    near(s(p), s0, 1e-9, 'not counted before its packs are');
+  } finally { p.close(); }
+});

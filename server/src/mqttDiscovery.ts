@@ -434,6 +434,11 @@ export const SENSORS: SensorConfig[] = [
   { unique_id: 'ecoflow_grid_to_home_lifetime_kwh', name: 'Grid Import (Home)', device_class: 'energy', state_class: 'total_increasing', unit_of_measurement: 'kWh', icon: 'mdi:transmission-tower-import', value_template: '{{ value_json.grid_to_home_lifetime_kwh }}' },
   { unique_id: 'ecoflow_battery_charge_lifetime_kwh', name: 'Battery Energy In', device_class: 'energy', state_class: 'total_increasing', unit_of_measurement: 'kWh', icon: 'mdi:battery-charging', value_template: '{{ value_json.battery_charge_lifetime_kwh }}' },
   { unique_id: 'ecoflow_battery_discharge_lifetime_kwh', name: 'Battery Energy Out', device_class: 'energy', state_class: 'total_increasing', unit_of_measurement: 'kWh', icon: 'mdi:battery-arrow-down', value_template: '{{ value_json.battery_discharge_lifetime_kwh }}' },
+  // v1.215.0 — the battery's charge by source (recorder.ts bookBatterySources, batterySources.ts), for Home Assistant
+  // 2026.12's per-direction home battery: each booked from the meter that measures it, never as a remainder of Battery
+  // Energy In. Unknown (null) until the recorder creates their rows, then from 0 at that instant.
+  { unique_id: 'ecoflow_battery_from_grid_lifetime_kwh', name: 'Battery Energy from Grid', device_class: 'energy', state_class: 'total_increasing', unit_of_measurement: 'kWh', icon: 'mdi:transmission-tower-import', value_template: '{{ value_json.battery_from_grid_lifetime_kwh }}' },
+  { unique_id: 'ecoflow_battery_from_solar_lifetime_kwh', name: 'Battery Energy from Solar', device_class: 'energy', state_class: 'total_increasing', unit_of_measurement: 'kWh', icon: 'mdi:solar-power', value_template: '{{ value_json.battery_from_solar_lifetime_kwh }}' },
 
   // ─── v0.8.0 sustainability + tariff ──────────────────────────────────────
   { unique_id: 'ecoflow_carbon_kg_avoided_7d', name: 'CO2 Avoided (7d)', state_class: 'measurement', unit_of_measurement: 'kg', icon: 'mdi:leaf', value_template: '{{ value_json.carbon_kg_avoided_7d }}' },
@@ -1666,6 +1671,8 @@ export async function startMqttDiscovery(
       grid_to_home_lifetime_kwh: lifetimeKwh('fleet_grid_home_wh'),
       battery_charge_lifetime_kwh: lifetimeKwh('fleet_battery_charge_wh'),
       battery_discharge_lifetime_kwh: lifetimeKwh('fleet_battery_discharge_wh'),
+      battery_from_grid_lifetime_kwh: lifetimeKwh('fleet_battery_from_grid_wh'),
+      battery_from_solar_lifetime_kwh: lifetimeKwh('fleet_battery_from_solar_wh'),
       // v0.8.0 — per-circuit lifetime + carbon + tariff
       // v0.40.2/.3 — enumerate per-circuit lifetime keys from the UNION of the live circuit
       // list (same source as discovery) and the PERSISTED lifetime keys (recorder.listLifetimeKeys

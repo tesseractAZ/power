@@ -1,0 +1,253 @@
+/**
+ * v1.215.0 — BATTERY ENERGY FROM GRID and BATTERY ENERGY FROM SOLAR: the battery's charge split by source, each part
+ * booked from the meter that measures it, never as a remainder of Battery Energy In. Two lifetime counters
+ * (`fleet_battery_from_grid_wh`, `fleet_battery_from_solar_wh`; energy, total_increasing, kWh) for Home Assistant
+ * 2026.12's per-direction home battery. The recorder books them at each lifetime rollup (recorder.ts
+ * bookBatterySources); this module holds the arithmetic, so the formulas can be read and tested on their own.
+ *
+ * A DARK SLOT (a home Core with no reading of its own, metered at its panel slot by the energy bridge), per bridge
+ * window, from the bridge's own figures (BridgeSlotWindow: the slot's AC in and out, and the PV the bridge books):
+ *
+ *     in    = windowSplit(acOut, acIn, pv).inWh        the bridge's Battery Energy In for the window
+ *     grid  = min(acIn, in)                            AC intake that stayed in the battery (never PV)
+ *     solar = in − grid = min(in, max(0, pv − acOut))  the slot's AC output is served by PV first
+ *
+ * so grid + solar = the window's Battery Energy In, grid ≤ the slot's AC intake and solar ≤ the PV booked. At night (the
+ * bridge's 'night' basis) pv is 0 whatever is passed. On the 'inferred' basis the PV figure is the rise in stored energy
+ * less the net AC intake; beside AC intake that figure can carry grid energy, so the window's PV share is booked as
+ * neither (left unsplit, reported), never as solar.
+ *
+ * A REPORTING CORE (its own readings arrive), over its own window:
+ *
+ *     grid  = ∫ max(0, src<slot>_w)                      the panel slot's gross AC intake (the slot meter)
+ *     solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))
+ *
+ * pv_total, ac_out (the Core's AC output to the panel) and total_out (every output of the Core, its own outlets
+ * included) are the Core's own meters, one device and one clock, joined step-wise on their row instants; a span with
+ * PV and no output reading books nothing; 0 when the sun is down at both ends of the window. These are AC and PV
+ * terminal figures: while a Core reports, grid + solar exceed Battery Energy In (the packs' DC count) by the Core's
+ * charger, converter and standby losses.
+ *
+ * PER PANEL, per rollup, the slots' grid together is held to the panel main's import over the same span (Grid Import
+ * (Home)'s series): intake above it is energy from another Core or PV crossing the panel's bus, cut pro rata and
+ * reported, never booked as solar. Nothing that cannot be attributed is guessed: it is left unsplit and logged.
+ */
+import { windowSplit, type BridgeBasis, type BridgeRollupResult } from './energyBridge.js';
+
+/** The two published lifetime rows (lifetime_totals). */
+export const BATTERY_FROM_GRID_KEY = 'fleet_battery_from_grid_wh';
+export const BATTERY_FROM_SOLAR_KEY = 'fleet_battery_from_solar_wh';
+/** Below this, a window's AC intake is no intake (meter noise). */
+export const SOURCES_EPS_WH = 1;
+/** A Core meter's reading is held to the next row for at most this long (integrateWh's own gap). */
+export const SOURCES_MAX_HOLD_MS = 10 * 60_000;
+/** A cut above this in one rollup opens the cut episode's log line. */
+export const SOURCES_CUT_LOG_WH = 50;
+const nn = (v: number): number => (Number.isFinite(v) && v > 0 ? v : 0);
+
+export interface DarkSlotSplit {
+  /** The window's Battery Energy In (the bridge's split). */
+  inWh: number;
+  gridWh: number;
+  solarWh: number;
+  /** The PV share not booked as solar (inferred PV beside AC intake). grid + solar + unattributed = in. */
+  unattributedWh: number;
+}
+
+/** One booked window of a dark slot, split by source. PURE. */
+export function darkSlotSources(w: { acInWh: number; acOutWh: number; pvWh: number; basis: BridgeBasis }): DarkSlotSplit {
+  const acIn = nn(w.acInWh), acOut = nn(w.acOutWh);
+  const pv = w.basis === 'night' ? 0 : nn(w.pvWh);
+  const { inWh } = windowSplit(acOut, acIn, pv);
+  const gridWh = Math.min(acIn, inWh);
+  const pvShare = inWh - gridWh;
+  const inferredBesideIntake = w.basis === 'inferred' && acIn > SOURCES_EPS_WH;
+  const solarWh = inferredBesideIntake ? 0 : pvShare;
+  return { inWh, gridWh, solarWh, unattributedWh: pvShare - solarWh };
+}
+
+type Pt = { ts: number; value: number };
+
+/**
+ * The PV that went into a reporting Core's battery over [sinceMs, untilMs]: ∫ max(0, P − max(O1, O2)) with each series
+ * held step-wise from its rows (each for less than `maxHoldMs`), joined on the union of their row instants. The rows must be
+ * fetched from before `sinceMs` (the recorder writes an unchanged meter only at its 5-minute heartbeat), so each value
+ * in force at `sinceMs` is known. A span with PV above 0 and neither output reading counts toward `noOutMs` and books
+ * nothing (a missing output is not 0 W). `coveredMs`: the spans booked. PURE; each series ascending by ts.
+ */
+export function pvIntoPackWh(
+  pv: readonly Pt[],
+  acOut: readonly Pt[],
+  totalOut: readonly Pt[],
+  sinceMs: number,
+  untilMs: number,
+  maxHoldMs = SOURCES_MAX_HOLD_MS,
+): { wh: number; coveredMs: number; noOutMs: number } {
+  if (!(untilMs > sinceMs)) return { wh: 0, coveredMs: 0, noOutMs: 0 };
+  // The edges: the window's start, every row instant inside it, and the instant each row's hold runs out.
+  const ts = new Set<number>([sinceMs]);
+  for (const s of [pv, acOut, totalOut]) {
+    for (const p of s) for (const t of [p.ts, p.ts + maxHoldMs]) if (t > sinceMs && t < untilMs) ts.add(t);
+  }
+  const edges = [...ts].sort((a, b) => a - b);
+  edges.push(untilMs);
+  // The value in force at t: the last row at or before t, if it is at most maxHoldMs old. The edges ascend, so each
+  // series is walked once.
+  const cursor = (s: readonly Pt[]) => {
+    let i = -1;
+    return (t: number): number | null => {
+      while (i + 1 < s.length && s[i + 1].ts <= t) i++;
+      if (i < 0) return null;
+      const p = s[i];
+      return t - p.ts < maxHoldMs && Number.isFinite(p.value) ? p.value : null;
+    };
+  };
+  const atPv = cursor(pv), atAc = cursor(acOut), atTot = cursor(totalOut);
+  let wh = 0, coveredMs = 0, noOutMs = 0;
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const a = edges[i], b = edges[i + 1];
+    const p = atPv(a);
+    const o1 = atAc(a), o2 = atTot(a);
+    if (p == null || !(p > 0)) continue;
+    if (o1 == null && o2 == null) { noOutMs += b - a; continue; }
+    const o = Math.max(0, o1 ?? 0, o2 ?? 0);
+    wh += (Math.max(0, p - o) * (b - a)) / 3_600_000;
+    coveredMs += b - a;
+  }
+  return { wh, coveredMs, noOutMs };
+}
+
+/** A reporting Core's solar over its own window: what went into its battery from PV, never more than PV Production counted
+ *  for it over the same window (`pvBookedWh`), 0 when the sun is down at both ends. PURE. */
+export function reportingCoreSolar(x: { pvBookedWh: number; pvIntoPackWh: number; sunDown: boolean }): number {
+  return x.sunDown ? 0 : Math.min(nn(x.pvBookedWh), nn(x.pvIntoPackWh));
+}
+
+/**
+ * Per panel per rollup: the slots' grid together never exceeds the panel main's import over the span. A cut is shared
+ * pro rata and reported; it is never given to solar. With no reading of the main (null), nothing is cut and the cap is
+ * reported skipped when there was intake to hold to it. PURE.
+ */
+export function capPanelGrid(gridWh: readonly number[], panelGridWh: number | null): { booked: number[]; cutWh: number; skipped: boolean } {
+  const g = gridWh.map(nn);
+  const sum = g.reduce((a, b) => a + b, 0);
+  if (panelGridWh == null) return { booked: g, cutWh: 0, skipped: sum > 0 };
+  const room = nn(panelGridWh);
+  if (sum <= room) return { booked: g, cutWh: 0, skipped: false };
+  return { booked: g.map((x) => (sum > 0 ? (x * room) / sum : 0)), cutWh: sum - room, skipped: false };
+}
+
+/** One slot's grid share over a span starting at `sinceMs`, for its panel's cap. `pvOutWh` (dark windows): the slot's AC
+ *  output that PV served, min(acOut, pv): the most a cut on the panel could be PV crossing its bus from this slot. */
+export interface SourcesGridEntry { panelSn: string; slot: number; gridWh: number; sinceMs: number; pvOutWh?: number }
+
+/** What one bridge rollup's dark windows book. */
+export interface DarkSourcesBooking {
+  grid: SourcesGridEntry[];
+  solarWh: number;
+  /** Σ in over the booked windows (= Σ grid + solar + unattributed). */
+  inWh: number;
+  /** Per slot, the PV share left unsplit (inferred PV beside AC intake). */
+  unattributed: Array<{ panelSn: string; slot: number; wh: number }>;
+  /** Windows the bridge metered at the slot and did not book (not metered, refused): nothing is split for them. */
+  unmetered: Array<{ panelSn: string; slot: number; reason: string }>;
+  /** Windows where the Core's own pack meters counted instead (the slot had no reading): their Battery In, with the
+   *  Core's own PV booked by the reporting path and the grid share unmetered. */
+  own: Array<{ panelSn: string; slot: number; sn: string; inWh: number }>;
+}
+
+/**
+ * The dark slots' windows of one bridge rollup, split by source. A held rollup (nothing booked, the watermark kept)
+ * books nothing here either: its windows come back merged. A window the bridge did not book ('unbridgeable': no slot
+ * reading, a refused or uninferable daylight window) books nothing, as Battery Energy In books nothing for it, whatever
+ * AC figures it carries. PURE.
+ */
+export function darkWindowSources(br: BridgeRollupResult): DarkSourcesBooking {
+  const out: DarkSourcesBooking = { grid: [], solarWh: 0, inWh: 0, unattributed: [], unmetered: [], own: [] };
+  if (br.held === true) return out;
+  for (const w of br.slots) {
+    if (!(w.sinceMs < br.untilMs)) continue;
+    if (w.own === true) { out.own.push({ panelSn: w.panelSn, slot: w.slot, sn: w.sn, inWh: nn(w.inWh) }); continue; }
+    if (w.basis === 'unbridgeable') { out.unmetered.push({ panelSn: w.panelSn, slot: w.slot, reason: w.reason ?? 'not booked' }); continue; }
+    const s = darkSlotSources({ acInWh: w.acInWh, acOutWh: w.acOutWh, pvWh: w.pvWh, basis: w.basis });
+    const pvOutWh = Math.min(nn(w.acOutWh), w.basis === 'night' ? 0 : nn(w.pvWh));
+    out.grid.push({ panelSn: w.panelSn, slot: w.slot, gridWh: s.gridWh, sinceMs: w.sinceMs, pvOutWh });
+    out.solarWh += s.solarWh;
+    out.inWh += s.inWh;
+    if (s.unattributedWh > 0) out.unattributed.push({ panelSn: w.panelSn, slot: w.slot, wh: s.unattributedWh });
+  }
+  return out;
+}
+
+/** One open episode of a condition that keeps the counters from splitting something. */
+export interface SourcesEpisode { kind: string; label: string; sinceMs: number; rollups: number; wh: number }
+
+/**
+ * One INFO line when a condition starts and one when it ends, per key (a slot, a panel, a Core): a counter that sits
+ * flat for a reason says so once, and says when it counts again. `close` lines carry the rollups and the energy the
+ * condition left unsplit. Episodes of a kind are closed only at a rollup that evaluated that kind.
+ */
+export function createSourcesEpisodes(log: (m: string) => void) {
+  const open = new Map<string, SourcesEpisode & { closeLine: (e: SourcesEpisode) => string }>();
+  let seen = new Set<string>();
+  return {
+    begin(): void { seen = new Set(); },
+    /** The condition was not evaluated for this key this rollup: an open episode stays open. */
+    keep(kind: string, key: string): void { seen.add(`${kind}|${key}`); },
+    note(kind: string, key: string, nowMs: number, label: string, openLine: string, closeLine: (e: SourcesEpisode) => string, wh = 0): void {
+      const k = `${kind}|${key}`;
+      seen.add(k);
+      const e = open.get(k);
+      if (e) { e.rollups += 1; e.wh += nn(wh); e.closeLine = closeLine; return; }
+      open.set(k, { kind, label, sinceMs: nowMs, rollups: 1, wh: nn(wh), closeLine });
+      log(openLine);
+    },
+    /** Close every open episode of `kinds` not noted since begin(). */
+    end(kinds: readonly string[]): void {
+      for (const [k, e] of open) {
+        if (!kinds.includes(e.kind) || seen.has(k)) continue;
+        open.delete(k);
+        log(e.closeLine(e));
+      }
+    },
+    list(): Array<{ kind: string; label: string; sinceMs: number; rollups: number; wh: number }> {
+      return [...open.values()].map(({ kind, label, sinceMs, rollups, wh }) => ({ kind, label, sinceMs, rollups, wh }));
+    },
+  };
+}
+
+/** "the panel"; with more than one panel, the panel's name ("panel" when it is missing or carries its serial). Never a
+ *  serial. PURE. */
+export function sourcesPanelLabel(panels: ReadonlyArray<{ sn: string; deviceName?: string | null }>, panelSn: string): string {
+  if (panels.length <= 1) return 'the panel';
+  const name = panels.find((p) => p.sn === panelSn)?.deviceName;
+  return typeof name === 'string' && name.trim() !== '' && !name.includes(panelSn) ? name.trim() : 'panel';
+}
+
+/** Wh → "1.234" kWh, for the log lines. */
+export const sourcesKwh = (wh: number): string => (nn(wh) / 1000).toFixed(3);
+
+/** /api/debug/battery-lifetime `batterySources`: the last rollup's split, for diagnosis. Labels only, never a serial; none of
+ *  it is published to Home Assistant. */
+export interface BatterySourcesDebug {
+  /** The rollup this describes. */
+  atMs: number;
+  /** 'not-created': the rows do not exist yet (the entities read unknown); 'created': this rollup created them at 0;
+   *  'booked': it booked a window; 'failed': the split or the write failed (nothing advanced). */
+  state: 'not-created' | 'created' | 'booked' | 'failed';
+  /** What this rollup added, Wh. */
+  gridWh: number;
+  solarWh: number;
+  /** The dark slots' windows (the energy bridge): Battery Energy In, and the part booked as neither. null: the bridge held
+   *  its window or failed (nothing booked for dark slots). */
+  dark: { inWh: number; gridWh: number; solarWh: number; unattributedWh: number } | null;
+  /** The reporting Cores: the slots' AC intake before the cap (null: Grid Import (Home) held its window, so this held too),
+   *  and the solar booked from their own meters (null: PV Production did not advance). */
+  reporting: { gridWh: number | null; solarWh: number | null };
+  /** Per panel with intake: the slots' intake, the panel main's import over the span (null: no reading), the cut. */
+  panels: Array<{ label: string; intakeWh: number; panelGridWh: number | null; cutWh: number; skipped: boolean }>;
+  /** The open episodes (one log line each when they opened). */
+  episodes: Array<{ kind: string; label: string; sinceMs: number; rollups: number; wh: number }>;
+  /** The last failure message, null after a write that succeeded. */
+  lastError: string | null;
+}

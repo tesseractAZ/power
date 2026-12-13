@@ -28,6 +28,10 @@
  * fourth Core (CORE4, packs with a design capacity): its slot series are written each minute like the house panel's, and its
  * Core reports (content and arrival clocks at the plant's clock) while `second.online`. null (the default): one panel.
  * Test serials are placeholders.
+ * v1.215.0 — BATTERY ENERGY FROM GRID / FROM SOLAR. `gridHomeW` is the house panel main's import (its grid_home_w series,
+ * 0 by default) and `second.gridW` the second panel's (none by default); `coreAcOut` / `coreTotalOut` the Cores' own output
+ * meters (ac_out, total_out; none by default); `second.sn` lists a house Core at the second panel's slot (a stale source
+ * list); `sources()` reads the two counters as published (null while unknown), and `read()` holds them non-decreasing.
  *
  * DB_PATH must name a fresh file before the recorder is imported: `loadPlant` sets it.
  */
@@ -51,7 +55,16 @@ export const PANEL2_NAME = 'Garage panel';
 /** The secondary panel's state: its Core listed online or not (`changedAt`: the store's transition time), whether the store
  *  holds a projection for it, its packs' full-charge capacity (mAh a pack, on a 60,000 mAh design), and its slot's meter (W)
  *  and percent. */
-export interface SecondPanel { online: boolean; changedAt?: number; projected: boolean; fullCapMah: number; w: number; pct: number }
+export interface SecondPanel {
+  online: boolean; changedAt?: number; projected: boolean; fullCapMah: number; w: number; pct: number;
+  /** v1.215.0 — the panel main's import (W): its grid_home_w series, written only when set. */
+  gridW?: number;
+  /** v1.215.0 — the Core its slot 1 lists (default CORE4): a house Core here is a second listing of it (a stale source
+   *  list), and no CORE4 is added. */
+  sn?: string;
+  /** v1.215.0 — its reading this much older than the plant's clock (default 0: fresh). */
+  staleMs?: number;
+}
 export const PACK_MAH_TO_WH = 0.1024;
 export const FULL_CAP_MAH = 56_000; // per pack: 5,734 Wh
 export const PACKS = 2;
@@ -61,7 +74,7 @@ export const NAMEPLATE_WH = 30_720;
 export const DISCHARGE_W = [-1145, -1145, -1119];
 
 type Regs = { chg: number; dsg: number };
-type Totals = { chg: number; dsg: number; pv: number; gridImport: number };
+type Totals = { chg: number; dsg: number; pv: number; gridImport: number; gridHome: number; fromGrid: number; fromSolar: number };
 
 export const near = (a: number, b: number, tol: number, msg: string): void =>
   assert.ok(Math.abs(a - b) <= tol, `${msg}: ${a.toFixed(1)} vs ${b.toFixed(1)} (±${tol})`);
@@ -118,16 +131,18 @@ export async function loadPlant(prefix: string) {
 
   /** v1.207.0 (review) — the secondary panel and its Core as the store holds them at `t`. */
   function secondDevices(t: number, st: SecondPanel): Record<string, Any> {
-    return {
+    const core = st.sn ?? CORE4;
+    const at = t - (st.staleMs ?? 0);
+    const out: Record<string, Any> = {
       [PANEL2]: {
         sn: PANEL2, deviceName: PANEL2_NAME, productName: 'Smart Home Panel 2', online: true,
-        lastUpdated: t, lastQuotaAtMs: t, contentStaleSinceMs: null,
+        lastUpdated: at, lastQuotaAtMs: at, contentStaleSinceMs: null,
         projection: {
           kind: 'shp2', backupBatPercent: 60, backupFullCapWh: NAMEPLATE_WH, backupRemainWh: 18_000, backupReserveSoc: 10,
           circuits: [{ ch: 1, watts: 300, name: 'Garage' }], pairedCircuits: [], gridWatt: 0, gridSta: 1, gridConnected: true,
           sourceWatts: [st.w, 0, 0],
           sources: [{
-            slot: 1, sn: CORE4, isConnected: true, isAcOpen: true, batteryPercentage: st.pct, fullCap: NAMEPLATE_WH,
+            slot: 1, sn: core, isConnected: true, isAcOpen: true, batteryPercentage: st.pct, fullCap: NAMEPLATE_WH,
             ratePower: null, emsBatTemp: null, hwConnect: true, errorCodeNum: null, forceCharge: null,
             pvWatts: 0, pvHighWatts: null, pvLowWatts: null, inputWatts: 0, outputWatts: 0,
           }],
@@ -149,6 +164,8 @@ export async function loadPlant(prefix: string) {
         } : {}),
       },
     };
+    if (core !== CORE4) delete out[CORE4];
+    return out;
   }
 
   class Plant {
@@ -166,6 +183,12 @@ export async function loadPlant(prefix: string) {
     /** Each Core's own MPPT and AC-input power, W: recorded each minute while it reports. */
     corePv = [0, 0, 0];
     coreAcIn = [0, 0, 0];
+    /** v1.215.0 — each Core's AC output to the panel (outAc5p8Pwr) and all its outputs (wattsOutSum), W: recorded each
+     *  minute while it reports, when set (null: no such rows). */
+    coreAcOut: number[] | null = null;
+    coreTotalOut: number[] | null = null;
+    /** v1.215.0 — the house panel main's import, W (its grid_home_w series). */
+    gridHomeW = 0;
     /** DC battery power per Core, W (positive = discharging): moves its true registers each minute. */
     coreBatW: number[] | null = null;
     online: Record<string, boolean> = Object.fromEntries(CORES.map((sn) => [sn, true]));
@@ -297,11 +320,12 @@ export async function loadPlant(prefix: string) {
         this.sample(PANEL, `src${i + 1}_pct`, this.pct[i], t);
         this.sample(PANEL, `src${i + 1}_pv_w`, this.pvW[i], t);
       }
-      this.sample(PANEL, 'grid_home_w', 0, t);
+      this.sample(PANEL, 'grid_home_w', this.gridHomeW, t);
       if (this.second) {
         this.sample(PANEL2, 'src1_w', this.second.w, t);
         this.sample(PANEL2, 'src1_pct', this.second.pct, t);
         this.sample(PANEL2, 'src1_pv_w', 0, t);
+        if (this.second.gridW != null) this.sample(PANEL2, 'grid_home_w', this.second.gridW, t);
       }
     }
     /** A Core's own rows at `t`, as the recorder's gate writes them for a Core that reports: pv_total,
@@ -310,6 +334,8 @@ export async function loadPlant(prefix: string) {
       const i = CORES.indexOf(sn);
       this.sample(sn, 'pv_total', this.corePv[i], t);
       this.sample(sn, 'ac_in', this.coreAcIn[i], t);
+      if (this.coreAcOut) this.sample(sn, 'ac_out', this.coreAcOut[i], t);
+      if (this.coreTotalOut) this.sample(sn, 'total_out', this.coreTotalOut[i], t);
       if (this.coreBatW) {
         const w = this.coreBatW[i] / PACKS;
         for (let n = 1; n <= PACKS; n++) {
@@ -364,10 +390,19 @@ export async function loadPlant(prefix: string) {
     totals(): Totals {
       const t = this.rec.getLifetimeTotals();
       const v = (k: string) => (t[k] ? t[k].persistedWh + t[k].pendingWh : 0);
-      return { chg: v('fleet_battery_charge_wh'), dsg: v('fleet_battery_discharge_wh'), pv: v('fleet_pv_wh'), gridImport: v('fleet_grid_import_wh') };
+      return {
+        chg: v('fleet_battery_charge_wh'), dsg: v('fleet_battery_discharge_wh'), pv: v('fleet_pv_wh'), gridImport: v('fleet_grid_import_wh'),
+        gridHome: v('fleet_grid_home_wh'), fromGrid: v('fleet_battery_from_grid_wh'), fromSolar: v('fleet_battery_from_solar_wh'),
+      };
+    }
+    /** v1.215.0 — Battery Energy from Grid / from Solar as published (Wh), null while unknown (no row yet). */
+    sources(): { fromGrid: number | null; fromSolar: number | null } {
+      const t = this.rec.getLifetimeTotals();
+      const v = (k: string) => (t[k] ? t[k].persistedWh + t[k].pendingWh : null);
+      return { fromGrid: v('fleet_battery_from_grid_wh'), fromSolar: v('fleet_battery_from_solar_wh') };
     }
     /** A published read: every emitted total in `keys` is non-decreasing. */
-    read(keys: ReadonlyArray<keyof Totals> = ['chg', 'dsg', 'pv', 'gridImport']): Totals {
+    read(keys: ReadonlyArray<keyof Totals> = ['chg', 'dsg', 'pv', 'gridImport', 'gridHome', 'fromGrid', 'fromSolar']): Totals {
       const t = this.totals();
       for (const k of keys) {
         const v = t[k];

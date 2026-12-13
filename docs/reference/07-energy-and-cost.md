@@ -779,6 +779,107 @@ from its first window (the energy before it is absorbed at the hand-over; the ve
 > Assistant books a step down of 10 % or more as a meter reset, a smaller one as a negative
 > hour, and a step up as energy. Do not roll back past v1.193.0 after a pool change.
 
+#### 2.2b Battery Energy from Grid and from Solar (v1.215.0)
+
+Home Assistant 2026.12's home battery can be measured per direction (`BatterySourceType`:
+`stat_energy_from_grid`, `stat_energy_from_solar`, `stat_energy_to_home`, `stat_energy_to_grid`).
+Two lifetime rows give the charge by source, `fleet_battery_from_grid_wh` and
+`fleet_battery_from_solar_wh` (`battery_from_grid_lifetime_kwh`, `battery_from_solar_lifetime_kwh`;
+energy, `total_increasing`, kWh). In those fields' terms they are the battery's energy from the grid
+and from solar; Battery Energy Out is its energy to the home, and nothing is its energy to the grid.
+This release publishes no power sensor per direction, which that mode requires for the battery's
+power (`_validate_battery_measurement` refuses a `stat_rate` without `power_config`), so the
+guidance stays "Only total in and out" (the power wiring in 2.7 below).
+
+`recorder.ts bookBatterySources` books both at each rollup, after the watt loop, from the windows
+the other counters just booked; the arithmetic is `batterySources.ts` (pure). Each part comes from
+the meter that measures it, never as a remainder of Battery Energy In.
+
+**A dark slot** (a home Core metered by the energy bridge), per bridge window, from the bridge's
+own figures (`darkWindowSources`, `darkSlotSources`):
+
+```
+in    = windowSplit(acOut, acIn, pv).inWh        the window's Battery Energy In (pv = 0 on 'night')
+grid  = min(acIn, in)                            the AC intake that stayed in the battery
+solar = in − grid                                PV serves the slot's AC output first
+```
+
+so `grid + solar = in`, `grid ≤ acIn`, `solar ≤ pv`. On the `inferred` basis with `acIn` above
+`SOURCES_EPS_WH` (1 Wh) the PV figure is the rise in stored energy less the net AC intake, which
+can carry grid energy: that share is booked as neither (`unattributedWh`). A window the bridge did
+not book (`unbridgeable`: no slot reading, a refused or uninferable daylight window) books nothing,
+whatever AC it carries, as Battery Energy In books nothing for it. A window booked from the Core's
+own pack meters (`own`) books no grid (the slot has no reading); its solar comes from the reporting
+path below. A held bridge window books nothing; its windows come back merged.
+
+**A reporting Core**, over the windows PV Production and Grid Import (Home) just booked:
+
+```
+grid  = ∫ max(0, src<slot>_w)                    over Grid Import (Home)'s window, one listing a Core
+solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   over PV Production's window
+```
+
+- `grid` rides Grid Import (Home)'s window, `[its row's ts before the rollup, the Core's cut]`: when
+  that counter holds (no panel row in a gap the integrator can still bridge), the reporting grid
+  holds too, and the merged window books both. One listing per Core (`connectedSourceListings`, as
+  the bridge meters it), cut where buildContributors cuts the Core (`ownEnergyUntil`), so a
+  reporting window ends where the bridge's begins.
+- `solar` uses the Core's own meters only (one device, one clock): `pv_total`, `ac_out`
+  (`outAc5p8Pwr`) and `total_out` (`wattsOutSum`), step-wise on the union of their row instants
+  (`pvIntoPackWh`), each held less than `SOURCES_MAX_HOLD_MS` (10 min), fetched from
+  `since − LIFETIME_ROLLUP_LOOKBACK_MS` so a heartbeat-spaced row before the window is in force at
+  its start. A span with PV and no output reading books nothing (`noOutMs`). 0 when the sun is
+  down at both ends (`bridgeSite`). Booked for every Core PV Production counted that is in Battery
+  Energy In's set (`bmsMembersOf`), listed at a slot or not. A Core inside the bridge's dwell (no
+  reading of its own, not yet metered at its slot) is cut at its last reading
+  (`offlineSinceMs`), though PV Production still counts its held value.
+
+**The cap, per panel per rollup** (`capPanelGrid`): the slots' grid together never exceeds the
+panel main's import over the span (`grid_home_w` from the earliest window start to now). Intake
+above it (energy from another Core, or PV crossing the panel's bus) is cut pro rata, reported,
+and never booked as solar. With no `grid_home_w` row over the span nothing is cut, and the cap is
+reported skipped.
+
+**First run.** Both rows are created at 0 in one write at the first rollup with a panel
+(`shp2Panels`) at which the bridge neither held nor failed and PV Production and Grid Import
+(Home) both advanced; nothing is booked then. Every later window starts at or after that instant,
+so a held window from before the rows existed is never booked. Before that the two fields publish
+null (unknown); from then on the stored value, through the publish guard (2.4 below), never null again
+(`allLifetimeKeys` keys on the rows' `ts`, not their value).
+
+**One write.** Both rows advance in one transaction: a failed write advances neither, books
+nothing for that window, and is logged once per message. A failure of the split itself is
+isolated the same way, after every other counter has advanced.
+
+**Conditions.**
+- While every Core is dark: `grid + solar + unattributed` = the bridge's Battery Energy In less
+  the cut, and `grid ≤` Grid to Battery Charge (the bridge adds `acIn` there).
+- While a Core reports, both are measured at the Core's AC and PV terminals, so their sum exceeds
+  Battery Energy In (pack DC) by the Core's charger, converter and self-use losses, and from Grid
+  can exceed Battery Energy In. Neither is a bound on the other.
+- Never steps back, as every lifetime counter (2.4 below): after a database restore only while the
+  `.emit-highwater.json` file beside the database is not restored with it.
+- A period an older release ran is not booked on return: the windows these ride start at the
+  other counters' rows, which that release advanced.
+
+**Episodes.** Each condition that keeps the counters from splitting something logs one INFO line
+when it starts and one when it ends (`createSourcesEpisodes`), with a slot label
+(`bridgeSlotLabel`) or the panel's name, never a serial: a dark window not booked, an own window
+(grid unmetered), inferred solar beside intake (with the share left unsplit), a reporting slot
+with no reading over the window, Cores not listed at a slot, PV with no output reading, the cap
+skipped, a cut above `SOURCES_CUT_LOG_WH` (50 Wh, with the dark slots' output PV served), and two
+bug detectors (solar above PV Production's increment by more than 1 Wh; the dark split differing
+from the bridge's Battery Energy In by more than 1 Wh). A bridge failure's line adds that these
+book nothing for dark slots meanwhile. `GET /api/debug/battery-lifetime` carries the last
+rollup's split as `batterySources` (2.5 below); none of it is in `json_attributes`.
+
+**Downgrade.** The two retained discovery configs
+(`homeassistant/sensor/ecoflow_battery_from_grid_lifetime_kwh/config`, `…from_solar…`) stay on
+the broker: an older release neither publishes nor clears them. Home Assistant keeps each entity
+on its last value and logs a template warning at each state publish. Publishing an empty retained
+payload to each config topic removes them. The two rows stay in `lifetime_totals`, unread; on a
+re-upgrade counting resumes from them and the time in between is not counted.
+
 #### 2.3 The RTE clamp invariant — history and current state
 
 > **Anti-footgun.** The BMS packs ship with `accuDsgMah > accuChgMah` (bench
@@ -895,6 +996,8 @@ alert counts.
   "grid_to_home_lifetime_kwh": 0,       // fleet_grid_home_wh (SHP2 main)
   "battery_charge_lifetime_kwh": 0,
   "battery_discharge_lifetime_kwh": 0,
+  "battery_from_grid_lifetime_kwh": 0,  // v1.215.0 (2.2b): null until the rows exist
+  "battery_from_solar_lifetime_kwh": 0,
   "battery_baseline_deficit_kwh": 0,    // DISPLAY-ONLY: discharge − charge, measured (no shift)
   "details": { "<key>": { "persistedWh", "pendingWh", "watermarkMs", "shiftWh", "heldWh" } }
 }
@@ -926,10 +1029,16 @@ per slot with its basis and the reason a window was not booked (`lastRollup`). T
 `details.persistedWh` of `/api/lifetime-energy`) include the bridge rows and (v1.193.0)
 the basis shift, which `charge.shiftWh` / `discharge.shiftWh` report; the floors are the
 in-memory ones `getLifetimeTotals` reads, and the emitted totals are before the guard.
+v1.215.0 — `batterySources` (2.2b above; absent before this process's first rollup): the last
+rollup's `state` (`not-created`, `created`, `booked`, `failed`), what it added (`gridWh`,
+`solarWh`), the dark slots' split (`dark`: `inWh`, `gridWh`, `solarWh`, `unattributedWh`; null
+when the bridge held or failed), the reporting Cores' intake before the cap and solar
+(`reporting`; null where the counter it rides did not advance), each panel's cap (`panels`:
+`label`, `intakeWh`, `panelGridWh`, `cutWh`, `skipped`), the open `episodes` and `lastError`.
 
 #### 2.6 HA Energy Dashboard wiring
 
-All six counters publish `device_class: energy, state_class: total_increasing`
+All eight counters publish `device_class: energy, state_class: total_increasing`
 MQTT sensors so they slot directly into HA's Energy Dashboard:
 
 | MQTT `unique_id` | HA name | Value key |
@@ -940,6 +1049,8 @@ MQTT sensors so they slot directly into HA's Energy Dashboard:
 | `ecoflow_grid_to_home_lifetime_kwh` | EcoFlow Grid Import (Home) | `grid_to_home_lifetime_kwh` |
 | `ecoflow_battery_charge_lifetime_kwh` | EcoFlow Battery Energy In | `battery_charge_lifetime_kwh` |
 | `ecoflow_battery_discharge_lifetime_kwh` | EcoFlow Battery Energy Out | `battery_discharge_lifetime_kwh` |
+| `ecoflow_battery_from_grid_lifetime_kwh` | EcoFlow Battery Energy from Grid | `battery_from_grid_lifetime_kwh` |
+| `ecoflow_battery_from_solar_lifetime_kwh` | EcoFlow Battery Energy from Solar | `battery_from_solar_lifetime_kwh` |
 
 Per-circuit `ecoflow_circuit_<ch>_lifetime_kwh` sensors are enumerated from
 `shp2.projection.circuits` (also `total_increasing`). `listLifetimeKeys()` lets
@@ -1002,9 +1113,9 @@ whenever no home Core reported, and the Now view's Power usage read 0 W through 
   sensors". Choose "Only total in and out": "Separately for grid, solar, and home"
   (2026.12) rejects a single Standard sensor (`_validate_battery_measurement`) and
   needs per-direction energy counters, with non-negative per-direction power sensors
-  for its power. Power publishes only the grid share of the charge (Grid to Battery Charge,
-  with AC Import for its power) and no solar-to-battery or battery-to-home counter, so that
-  mode would leave the solar charge out.
+  for its power. Power publishes the per-direction energy (Battery Energy from Grid and from
+  Solar, 2.2b above, with Battery Energy Out to the home) but no power sensor per direction, so in
+  that mode the battery would have no power and leave the Now tab.
 - **Grid must be rated to `grid_home_watts`, not `ac_import_watts`.** The latter is
   DPU `ac_in` — grid energy that AC-*charges the packs* — a diagnostic sub-metric
   that sits near zero on a solar-charged home (§ the `v0.44.0` naming-honesty note
