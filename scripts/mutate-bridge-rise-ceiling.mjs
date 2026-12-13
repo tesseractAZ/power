@@ -13,7 +13,11 @@
  * (M) THE CEILING (slotMaxRiseWh): the headroom, the one step, the window's length, no ceiling without strings or capacity.
  * (C) THE CALLER (the rollup): the ceiling handed to the step; the refusal logged; the window's reason.
  * (K) THE FIELD CHECK across a refused window (checkField): a below verdict in force kept, its base moved with the re-anchor
- *     and the window's field not added; any other check (a candidate on hold included) restarted; the log line saying which.
+ *     and the window's field not added; any other check (a consistent verdict or a candidate on hold) restarted; the log
+ *     line saying which.
+ * (T) THE MARGIN after a refusal (BRIDGE_PV_REFUSAL_TOLERANCE_STEPS): a check begun after a refused window that day needs
+ *     3 steps more before a below verdict, on the below side only; remembered from the refusal across a meter gap, cleared at
+ *     night.
  * (R) THE RECORDER (recorder.ts) and site.ts: the slot's own strings handed to the bridge, a slot override or a Core-name
  *     entry included, both strings counted.
  *
@@ -98,7 +102,14 @@ const MUTANTS = [
     file: EB, tests: [T_REC],
     find: KEEP_IF,
     to: '      if (kept) { /* MUTANT */',
-    why: 'The climb on either side of a BMS jump passes the ceiling and stays in the sums: a check begun shortly before the jump finds an honest field below and revokes it (2026-12-11 replayed: 32 of 66 runs), and a stale candidate keeps its clock.',
+    why: 'The climb before a BMS jump passes the ceiling and stays in the sums: a check begun shortly before the jump finds a field short by less than its tolerance below and revokes it (2026-12-11 replayed with the field 3-20 % under the recorded figure: 32 of 66 runs), and a stale candidate keeps its clock.',
+  },
+  {
+    id: 'BR-K-vi. ★★★ a consistent verdict in force is kept across a refused window with its sums',
+    file: EB, tests: [T_REC],
+    find: KEEP_IF,
+    to: "      if (kept != null && kept.verdict !== 'pending') { /* MUTANT */",
+    why: 'A plausible refactor ("a verdict in force stands"): the climb around the jump stays in a trusted check\'s sums and revokes the honest field it trusted.',
   },
   {
     id: 'BR-K-v. ★★ the refusal line always says the check restarts',
@@ -120,6 +131,42 @@ const MUTANTS = [
     find: KEEP,
     to: '        kept.envBaseWh = step.state.envWh - kept.inferredWh; kept.fieldWh += fieldWh ?? 0; /* MUTANT */',
     why: 'Display only: the field and the bound shown for the verdict no longer cover the same windows.',
+  },
+  /* ── T: the margin after a refusal ── */
+  {
+    id: 'BR-T-i. ★★★ no margin after a refusal',
+    file: EB, tests: [T_REC],
+    find: '  const belowMarginWh = (c: FieldCheck): number => (c.afterRefusal ? BRIDGE_PV_REFUSAL_TOLERANCE_STEPS * c.stepWh : 0);',
+    to: '  const belowMarginWh = (_c: FieldCheck): number => 0; /* MUTANT */',
+    why: 'The climb after a refused jump lands in a restarted check at the two-step floor: three windows a step over the solar revoke an honest field.',
+  },
+  {
+    id: 'BR-T-ii. ★★★ the margin widens the consistent side too',
+    file: EB, tests: [T_EB],
+    find: "  if (fieldWh >= inferredWh - tol) return 'consistent';",
+    to: "  if (fieldWh >= inferredWh - tol - belowMarginWh) return 'consistent'; /* MUTANT */",
+    why: 'After a refusal a field short by up to 3 steps more is trusted: the margin meant to spare an honest field from the climb would admit a short one.',
+  },
+  {
+    id: 'BR-T-iii. ★★ the margin is not cleared at night',
+    file: EB, tests: [T_REC],
+    find: '    for (const k of [...refusedToday]) if (!darkKeys.has(k) || !sunUp(nowMs, site)) refusedToday.delete(k);',
+    to: '    for (const k of [...refusedToday]) if (!darkKeys.has(k)) refusedToday.delete(k); /* MUTANT */',
+    why: 'One refused window widens every later check of the slot for good: a field going short weeks later needs 3 steps more to be found.',
+  },
+  {
+    id: 'BR-T-iv. ★★ the refusal is not remembered',
+    file: EB, tests: [T_REC],
+    find: '      refusedToday.add(key);',
+    to: '      void key; /* MUTANT */',
+    why: 'The restarted check carries no margin: the same as no margin at all.',
+  },
+  {
+    id: 'BR-T-v. ★★ the refusal is forgotten at a window the panel does not cover',
+    file: EB, tests: [T_REC],
+    find: '    for (const k of [...refusedToday]) if (!darkKeys.has(k) || !sunUp(nowMs, site)) refusedToday.delete(k);',
+    to: '    for (const k of [...refusedToday]) if (!live.has(k)) refusedToday.delete(k); /* MUTANT */',
+    why: 'The lifetime of the check itself: a gap in the panel\'s readings just after a jump restarts the check with no margin, and the climb after the gap revokes an honest field.',
   },
   /* ── M: the ceiling ── */
   {

@@ -560,17 +560,28 @@ SoC step — the percent is an integer, so a window's rise can exceed the solar 
 step. On today's strings a 5-minute window of a 28.9 kWh Core may rise 0.87 kWh. A window that
 would raise the envelope by more is not inferred: it re-anchors at the window's end, as an
 uncovered window does, so nothing of the jump is booked from the percent, and the field check
-restarts with it, except a below verdict in force: that verdict reads no sums and is final for the
-day, so it stands (its base moves with the re-anchor and the window's field is not added, so the
-figures `pvChecks` shows go on from where they stood). Deleted, it would publish a field already
-found short as `unchecked`, and near full a restarted check cannot reach its evidence before dusk.
-Nothing else is carried across a refusal. The windows on either side of a jump rise under the
-ceiling (12-11, slot 3: a step each at 12:04 and 12:09, two at 12:19 between its refused windows,
-one at 12:34), and sums kept across it would hold that climb: replayed with the check begun at
-sunrise or restarted between 09:00 and 12:15 and the field read up to 20 % low, a kept check
-revoked an honest field in 32 of 66 runs, a restarted one in none. A candidate verdict on hold is
-dropped with the sums, so a field that goes bad shortly before a jump is found only when a check
-next reaches its evidence. The rise judged
+restarts with it, except a below verdict in force: that verdict reads no sums and lasts as long
+as its check (until night, an add-on restart, a window the field or the slot's meter does not
+cover, or the Core reporting again), so it stands (its base moves with the re-anchor and the
+window's field is not added, so the figures `pvChecks` shows go on from where they stood).
+Deleted, it would publish a field already found short as `unchecked`, and near full a restarted
+check cannot reach its evidence before dusk. Nothing else is carried across a refusal, a
+consistent verdict included. The windows on either side of a jump rise under the ceiling (12-11,
+slot 3: a step each at 12:04 and 12:09, two at 12:19 between its refused windows, one at 12:34),
+and sums kept across it would hold the climb before it: replayed with the check begun at sunrise
+or restarted between 09:00 and 12:15 and the field read 3-20 % under the recorded figure (mostly
+within the tolerance the check is meant to pass), a kept check revoked the field in 32 of 66
+runs, none of them at the recorded figure itself; a restarted one, in none. The climb after a
+jump lands in the restarted check, whose tolerance starts again at the two-step floor, and three
+steps over the solar there would revoke an honest field. So once a window of a slot is refused,
+every check the slot begins needs the field 3 steps further short before it finds it below
+(`BRIDGE_PV_REFUSAL_TOLERANCE_STEPS`, shown in `pvChecks` as `belowMarginWh`); the consistent
+side is unchanged, so a field in between reaches no verdict. The refusal is remembered until night
+or until the Core reports again, across a window the panel does not cover; an add-on restart
+forgets it. A field short by more than the tolerance and the 3 steps is still found below, and
+its log line names the margin. A candidate verdict on hold is dropped with the sums, so a field
+that goes bad shortly before a jump is found only when a check next reaches its evidence. The
+rise judged
 is the envelope's, so a percent climbing back to where the envelope already stands is not
 refused. Each refusal logs one line (`energy bridge: slot 2's state of charge read 91 → 99 %
 over 5 min, a rise of 2.29 kWh where its solar can make at most 0.87 kWh — the window is not

@@ -305,6 +305,21 @@ export const BRIDGE_PV_EVIDENCE_STEPS = 8;
  */
 export const BRIDGE_PV_TOLERANCE_STEPS = 2;
 export const BRIDGE_PV_TOLERANCE_FRACTION = 0.15;
+
+/**
+ * v1.213.3 — after a window of a slot is refused as a rise its solar cannot make (slotMaxRiseWh), every field check that slot
+ * begins for the rest of the day needs the field this many SoC steps further short before it finds it below (pvFieldVerdict's
+ * belowMarginWh; the 'consistent' side is unchanged, so between the two no verdict is reached). A refusal restarts the check
+ * (checkField), and the climb that follows a BMS jump — a step or two a window, under the ceiling — lands in that restarted
+ * check, whose tolerance starts again at the two-step floor: three steps more than the solar after a refused jump revoked an
+ * honest trusted field in the recorder (2026-12-12 review: a jump, then three windows a step over the solar), and a jump just
+ * over the ceiling on a mature check lost the 15 % tolerance that had absorbed it. Three steps covers every climb after or
+ * between the refused windows of 2026-12-11 (at most two, slot 3 at 12:19) with a step to spare. A field reading short by
+ * more than that after a jump is still found below (by 0.9 kWh more on a 30 kWh Core); a field reading 0 is found below
+ * as soon as the bound has its evidence. The refusal is remembered until night or until the slot is no longer dark (the Core
+ * reporting again); an add-on restart forgets it with the checks.
+ */
+export const BRIDGE_PV_REFUSAL_TOLERANCE_STEPS = 3;
 /**
  * A verdict takes effect once it has held for one full hour of daylight check windows, or at once
  * when the field differs from the bound by BRIDGE_PV_GENUINE_WH or more in the verdict's direction
@@ -659,11 +674,15 @@ export function slotMaxRiseWh(stringsW: number | null | undefined, windowMs: num
  * end). 'pending' until the bound has risen BRIDGE_PV_EVIDENCE_STEPS steps; then 'consistent' when
  * the field reads at least the bound less pvFieldTolerance, else 'below' (it reads less PV than
  * the Core demonstrably took in, by more than the bound's own error). A field reading high is not
- * caught: the bound is a lower one.
+ * caught: the bound is a lower one. `belowMarginWh` (v1.213.3: BRIDGE_PV_REFUSAL_TOLERANCE_STEPS after a refused window)
+ * widens only the 'below' side: a field short by more than the tolerance but not by the margin as well reads 'pending'
+ * (a margin of 0 or less: none).
  */
-export function pvFieldVerdict(fieldWh: number, inferredWh: number, stepWh: number): 'pending' | 'consistent' | 'below' {
+export function pvFieldVerdict(fieldWh: number, inferredWh: number, stepWh: number, belowMarginWh = 0): 'pending' | 'consistent' | 'below' {
   if (!(stepWh > 0) || inferredWh < BRIDGE_PV_EVIDENCE_STEPS * stepWh) return 'pending';
-  return fieldWh >= inferredWh - pvFieldTolerance(inferredWh, stepWh) ? 'consistent' : 'below';
+  const tol = pvFieldTolerance(inferredWh, stepWh);
+  if (fieldWh >= inferredWh - tol) return 'consistent';
+  return fieldWh >= inferredWh - tol - belowMarginWh ? 'pending' : 'below';
 }
 
 /** How far below the bound an honest field may read: two SoC steps or 15 % of the bound, whichever
@@ -1067,7 +1086,7 @@ export interface EnergyBridgeDebug {
   /** The running check of each dark slot's PV field against the inferred lower bound (Wh):
    *  `verdict` is the one in force (acted on), `candidate` a verdict not yet held long enough
    *  (pvVerdictHolds) and when it first appeared. */
-  pvChecks: Array<{ slot: string; sinceMs: number; fieldWh: number; inferredWh: number; stepWh: number; toleranceWh: number; verdict: 'pending' | 'consistent' | 'below'; candidate: 'consistent' | 'below' | null; candidateSinceMs: number | null }>;
+  pvChecks: Array<{ slot: string; sinceMs: number; fieldWh: number; inferredWh: number; stepWh: number; toleranceWh: number; belowMarginWh: number; verdict: 'pending' | 'consistent' | 'below'; candidate: 'consistent' | 'below' | null; candidateSinceMs: number | null }>;
   /** v1.207.0 — each bridged dark slot's capacity as last resolved (slotCapacity): the figure the inferred basis and the
    *  field check count on (`pvChecks[].stepWh` is `wh` / 100), its ratio of the nameplate, where the ratio came from and the
    *  tracker's instant for a held ratio (heldAtText: after a restart, up to an hour before the Core's last reading). */
@@ -1128,6 +1147,9 @@ interface FieldCheck {
   /** A verdict that differs from the one in force, and when it first appeared: acted on once
    *  pvVerdictHolds (one hour, or a genuine margin); dropped when the windows read otherwise. */
   candidate?: { verdict: 'consistent' | 'below'; sinceMs: number };
+  /** v1.213.3 — begun after a window of the slot was refused today: a below verdict needs BRIDGE_PV_REFUSAL_TOLERANCE_STEPS
+   *  steps more (pvFieldVerdict's belowMarginWh). */
+  afterRefusal: boolean;
 }
 
 const kWh = (wh: number): string => (wh / 1000).toFixed(2);
@@ -1230,6 +1252,9 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
   };
   const infer = new Map<string, InferState>();
   const checks = new Map<string, FieldCheck>();
+  /** v1.213.3 — the dark slots (keyed as `checks`) with a window refused today: kept until night or until the slot is no longer
+   *  dark (an add-on restart clears it, as it does the checks). */
+  const refusedToday = new Set<string>();
   /** v1.207.0 — each bridged dark slot's capacity as last resolved, keyed as `infer` is; dropped when the slot leaves the dark
    *  set, so a later dark span logs its capacity line again. */
   const capacity = new Map<string, BridgeSlotCapacity>();
@@ -1252,6 +1277,7 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
   };
 
   const isTrusted = (panelSn: string, slot: number): boolean => trusted.has(bridgePvSeenKey(panelSn, slot));
+  const belowMarginWh = (c: FieldCheck): number => (c.afterRefusal ? BRIDGE_PV_REFUSAL_TOLERANCE_STEPS * c.stepWh : 0);
   /** The power sensors' view of a slot's field (FieldTrust): trusted; else 'below' while today's
    *  check has found it short (the verdict in force, not a candidate); else unchecked. */
   const fieldTrust = (panelSn: string, slot: number): FieldTrust => {
@@ -1292,14 +1318,19 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
     fieldWh: number | null, capWh: number | null, startMs: number, nowMs: number,
   ): void => {
     // v1.213.3 — a window refused as a rise the slot's solar cannot make (slotMaxRiseWh) restarts the check as any window that
-    // is not inferred does, with one exception: it never ends a 'below' verdict in force. That verdict (the field found short
-    // today; the power sensors withholding it) is final for the day and reads no sums, so it stands; its base moves with the
+    // is not inferred does, with one exception: it never ends a 'below' verdict in force. That verdict (the field found short;
+    // the power sensors withholding it) reads no sums and lasts as long as its check (until night, an add-on restart, a window
+    // the field or the slot's meter does not cover, or the Core reporting again), so it stands; its base moves with the
     // re-anchored bound and the window's field is not added, so the figures it shows go on from where they stood. Nothing else
-    // is carried across: the climb on either side of a BMS jump stays under the ceiling and still raises the bound, so sums
-    // (or a candidate) kept across one can find an honest field below. Replayed on 2026-12-11 with the check begun at sunrise or
-    // restarted between 09:00 and 12:15 and the field read up to 20 % low: kept, it revoked an honest field in 32 of 66 runs;
-    // restarted, in none. A candidate on hold is dropped with the sums.
+    // is carried across, a consistent verdict included: the climb before a BMS jump stays under the ceiling and still raises
+    // the bound, so sums kept across one can find a field short by less than the check is meant to pass. Replayed on
+    // 2026-12-11 with the check begun at sunrise or restarted between 09:00 and 12:15 and the field read 3-20 % under the
+    // recorded figure: kept, the check revoked it in 32 of 66 runs (none at the recorded figure itself); restarted, in none.
+    // The climb after the jump lands in the restarted check, whose tolerance starts at the two-step floor, so every check the
+    // slot begins after a refusal needs BRIDGE_PV_REFUSAL_TOLERANCE_STEPS more before a below verdict (refusedToday). A
+    // candidate on hold is dropped with the sums.
     if (step.refusedRiseWh != null && step.state) {
+      refusedToday.add(key);
       const kept = checks.get(key);
       if (kept?.verdict === 'below') {
         kept.envBaseWh = step.state.envWh - kept.inferredWh;
@@ -1312,14 +1343,14 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
     }
     let c = checks.get(key);
     if (!c) {
-      c = { sinceMs: startMs, envBaseWh: prevEnvWh, fieldWh: 0, inferredWh: 0, stepWh: capWh / 100, verdict: 'pending' };
+      c = { sinceMs: startMs, envBaseWh: prevEnvWh, fieldWh: 0, inferredWh: 0, stepWh: capWh / 100, verdict: 'pending', afterRefusal: refusedToday.has(key) };
       checks.set(key, c);
     }
     c.fieldWh += fieldWh;
     c.inferredWh = step.state.envWh - c.envBaseWh;
     c.stepWh = capWh / 100;
     if (c.verdict === 'below') return;
-    const v = pvFieldVerdict(c.fieldWh, c.inferredWh, c.stepWh);
+    const v = pvFieldVerdict(c.fieldWh, c.inferredWh, c.stepWh, belowMarginWh(c));
     if (v === 'pending' || v === c.verdict) { c.candidate = undefined; return; }
     // A verdict that differs from the one in force must hold before it acts: one hour of daylight
     // windows, or a genuine margin at once. The bound rises in whole SoC steps while the field
@@ -1332,7 +1363,7 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
     c.verdict = v;
     c.candidate = undefined;
     const tk = bridgePvSeenKey(s.panelSn, s.slot);
-    const figures = `PV field read ${kWh(c.fieldWh)} kWh since ${new Date(c.sinceMs).toISOString()} against the inferred lower bound ${kWh(c.inferredWh)} kWh (one SoC step ${kWh(c.stepWh)} kWh, tolerance ${kWh(pvFieldTolerance(c.inferredWh, c.stepWh))} kWh)`;
+    const figures = `PV field read ${kWh(c.fieldWh)} kWh since ${new Date(c.sinceMs).toISOString()} against the inferred lower bound ${kWh(c.inferredWh)} kWh (one SoC step ${kWh(c.stepWh)} kWh, tolerance ${kWh(pvFieldTolerance(c.inferredWh, c.stepWh))} kWh${c.afterRefusal ? `, ${BRIDGE_PV_REFUSAL_TOLERANCE_STEPS} steps more before a below verdict after a refused window` : ''})`;
     const held = `since ${new Date(heldSince).toISOString()}`;
     if (v === 'consistent') {
       if (trusted.has(tk)) return;
@@ -1548,6 +1579,9 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
     // later dark span starts both afresh (a stale anchor would land the whole SoC change since).
     for (const k of [...infer.keys()]) if (!live.has(k)) infer.delete(k);
     for (const k of [...checks.keys()]) if (!live.has(k)) checks.delete(k);
+    // v1.213.3 — a refusal is remembered until night or until the slot is no longer dark, across a window its meter or field
+    // does not cover (the climb after a jump can outlast a gap).
+    for (const k of [...refusedToday]) if (!darkKeys.has(k) || !sunUp(nowMs, site)) refusedToday.delete(k);
     // v1.207.0 — and a slot that is not a bridged dark slot now keeps no capacity entry: its next dark span logs its line again.
     for (const k of [...capacity.keys()]) if (!darkKeys.has(k)) capacity.delete(k);
     // The transitions, logged before the per-Core rows below can be cleared.
@@ -1645,7 +1679,7 @@ export function createEnergyBridge(deps: EnergyBridgeDeps): EnergyBridge {
           const [panelSn, slot] = k.split('#');
           return {
             slot: `${panelSn}_${slot}`, sinceMs: c.sinceMs, fieldWh: c.fieldWh, inferredWh: c.inferredWh, stepWh: c.stepWh,
-            toleranceWh: pvFieldTolerance(c.inferredWh, c.stepWh), verdict: c.verdict,
+            toleranceWh: pvFieldTolerance(c.inferredWh, c.stepWh), belowMarginWh: belowMarginWh(c), verdict: c.verdict,
             candidate: c.candidate?.verdict ?? null, candidateSinceMs: c.candidate?.sinceMs ?? null,
           };
         }).sort((a, b) => a.slot.localeCompare(b.slot)),

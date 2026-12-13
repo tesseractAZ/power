@@ -11,7 +11,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  darkHomeSlots, offlineHomeCores, ownEnergyUntil, sunUp, slotPvWatts, windowSplit, slotAcEnergy, valueAt, inferPvStep, slotMaxRiseWh, BRIDGE_PV_RISE_HEADROOM,
+  darkHomeSlots, offlineHomeCores, ownEnergyUntil, sunUp, slotPvWatts, windowSplit, slotAcEnergy, valueAt, inferPvStep, slotMaxRiseWh, BRIDGE_PV_RISE_HEADROOM, BRIDGE_PV_REFUSAL_TOLERANCE_STEPS,
   bridgeFleetFlow, heldPackKeysOf, slotPowerBasis, pvFieldVerdict, bridgeSite, reportsSinceReturn, BRIDGE_DWELL_MS,
   BRIDGE_PV_EVIDENCE_STEPS, createEnergyBridge, bridgeOfflineKey, slotVerdicts, projectionPacksComplete,
   pvFieldTolerance, pvVerdictHolds, BRIDGE_PV_TOLERANCE_STEPS, BRIDGE_PV_TOLERANCE_FRACTION, BRIDGE_PV_VERDICT_HOLD_MS, BRIDGE_PV_GENUINE_WH,
@@ -451,6 +451,21 @@ test('★★ an uncovered window (restart, panel gap) is not inferred: it re-anc
 });
 
 /* ── v1.213.3: the envelope's rise ceiling ───────────────────────────────── */
+
+test('★★★ v1.213.3 — pvFieldVerdict\'s below margin (after a refused window) widens only the below side: between the tolerance and the margin no verdict is reached', () => {
+  assert.equal(BRIDGE_PV_REFUSAL_TOLERANCE_STEPS, 3);
+  const step = 300;
+  const bound = 10 * step; // 3 kWh: past the evidence; tolerance max(2 steps, 15 %) = 600 Wh
+  const m = BRIDGE_PV_REFUSAL_TOLERANCE_STEPS * step; // 900 Wh
+  assert.equal(pvFieldVerdict(bound - 600, bound, step, m), 'consistent', 'at the tolerance: consistent, with the margin or not');
+  assert.equal(pvFieldVerdict(bound - 601, bound, step), 'below', 'without the margin: below');
+  assert.equal(pvFieldVerdict(bound - 601, bound, step, m), 'pending', 'in the band: no verdict, neither trust nor revoke');
+  assert.equal(pvFieldVerdict(bound - 1500, bound, step, m), 'pending', 'at the tolerance and the margin: still none');
+  assert.equal(pvFieldVerdict(bound - 1501, bound, step, m), 'below', 'beyond both: below');
+  assert.equal(pvFieldVerdict(0, bound, step, m), 'below', 'a field reading 0 is found below once the bound has its evidence');
+  assert.equal(pvFieldVerdict(bound - 601, bound, step, -900), 'below', 'a negative margin is none (the consistent side is judged first)');
+  assert.equal(pvFieldVerdict(0, 7 * step, step, m), 'pending', 'short of the evidence: pending, as before');
+});
 
 test('★★★ slotMaxRiseWh: the strings\' solar over the window at the headroom, plus one SoC step; strings set to none allow the step alone; no ceiling without a strings figure or a positive capacity', () => {
   assert.equal(BRIDGE_PV_RISE_HEADROOM, 1.25);
