@@ -42,7 +42,7 @@ const MUTANTS = [
     id: 'BR-S-i. ★★★ no ceiling: every rise is inferred (v1.213.2)',
     file: EB, tests: [T_EB, T_REC],
     find: CHECK,
-    to: '  if (false) { /* MUTANT */',
+    to: '  if (max != null && Number.isFinite(max) && rise > max && max < 0) { /* MUTANT: never (a ceiling is never negative) */',
     why: 'The 12-11 jump is booked as solar and the bound overtakes the honest field: all three revoked again.',
   },
   {
@@ -113,7 +113,7 @@ const MUTANTS = [
     id: 'BR-M-v. ★★ no capacity still yields a ceiling',
     file: EB, tests: [T_EB],
     find: '  if (capWh == null || !Number.isFinite(capWh) || !(capWh > 0)) return null;',
-    to: '  if (capWh === 0) return null; /* MUTANT */',
+    to: '  if (capWh == null) return null; /* MUTANT */',
     why: 'No capacity is no step: the ceiling would be NaN or negative.',
   },
   /* ── C: the caller ── */
@@ -127,8 +127,8 @@ const MUTANTS = [
   {
     id: 'BR-C-ii. ★★ the refusal is not logged',
     file: EB, tests: [T_REC],
-    find: '          if (step.refusedRiseWh != null && maxRiseWh != null) {',
-    to: '          if (false) { /* MUTANT */',
+    find: "            deps.log(`energy bridge: ${bridgeSlotLabel(snap.devices, s.panelSn, s.slot)}'s state of charge read",
+    to: "            void (/* MUTANT */ `energy bridge: ${bridgeSlotLabel(snap.devices, s.panelSn, s.slot)}'s state of charge read",
     why: 'A refused window leaves no trace in the log: the first sunny day near full cannot be checked from it.',
   },
   {
