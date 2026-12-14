@@ -1546,8 +1546,13 @@ test('★★★ (review rv4-cap-1, rv5-cap-3) after a release that wrote none of
       }
     }
     p.crash({ keepProjection: true }); // this release again, over the records as it left them at R1
+    const nBack = p.logs.length;
     p.run(5);
     near(g(p) - g0, 3 * 2_000 * 10 / 60, 0.5, 'R2\'s and R3\'s windows: the windows held at R1 are booked by neither release');
+    // v1.216.4: the rows the downgrade left are not this release's held grid (their watermark is not the current one),
+    // so they are not what the drop line counts: that line is for grid held under the current watermark.
+    assert.equal(cutDbg(p).droppedGridWh, 0, 'nothing dropped at the return');
+    assert.deepEqual(lines(p, nBack).filter((l) => l.includes('is not booked: the import Grid Import (Home) counted for it is not known')), [], 'no drop line');
   } finally { p.close(); }
 });
 
