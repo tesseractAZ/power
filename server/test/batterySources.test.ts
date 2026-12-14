@@ -122,36 +122,57 @@ test('T9 pvIntoPack: a reading held past 10 min stops counting', () => {
 test('T9b (review rv4-docs-2) outletsUncovered: the Core\'s own outlets (total_out less ac_out) its PV did not cover, over the spans with a total_out reading only', () => {
   const H = 60 * MIN;
   // 1 kW at the Core's own outlets, no PV, an hour: 1 kWh, and the whole window has a reading.
-  const r = outletsUncovered([], series([[0, 0]]), series([[0, 1_000]]), T0, T0 + H, H + MIN);
+  const r = outletsUncovered([], series([[0, 0]]), series([[0, 1_000]]), [], T0, T0 + H, H + MIN);
   near(r.wh, 1_000, 1e-9, 'the outlets');
   assert.deepEqual([r.known, r.missing], [[[T0, T0 + H]], []]);
   // The AC output to the panel is not an outlet: of 1.5 kW out, 0.5 kW goes to the panel.
-  near(outletsUncovered([], series([[0, 500]]), series([[0, 1_500]]), T0, T0 + H, H + MIN).wh, 1_000, 1e-9, 'less ac_out');
+  near(outletsUncovered([], series([[0, 500]]), series([[0, 1_500]]), [], T0, T0 + H, H + MIN).wh, 1_000, 1e-9, 'less ac_out');
   // ac_out above total_out (a total_out row late to rise): no outlets, never negative.
-  assert.equal(outletsUncovered([], series([[0, 1_200]]), series([[0, 900]]), T0, T0 + H, H + MIN).wh, 0);
+  assert.equal(outletsUncovered([], series([[0, 1_200]]), series([[0, 900]]), [], T0, T0 + H, H + MIN).wh, 0);
   // The Core's PV serves its outlets first: 600 W of PV leaves 400 W of a 1 kW load to the intake; PV above it leaves none.
-  near(outletsUncovered(series([[0, 600]]), series([[0, 0]]), series([[0, 1_000]]), T0, T0 + H, H + MIN).wh, 400, 1e-9, 'PV first');
-  assert.equal(outletsUncovered(series([[0, 2_000]]), series([[0, 0]]), series([[0, 1_000]]), T0, T0 + H, H + MIN).wh, 0);
+  near(outletsUncovered(series([[0, 600]]), series([[0, 0]]), series([[0, 1_000]]), [], T0, T0 + H, H + MIN).wh, 400, 1e-9, 'PV first');
+  assert.equal(outletsUncovered(series([[0, 2_000]]), series([[0, 0]]), series([[0, 1_000]]), [], T0, T0 + H, H + MIN).wh, 0);
   // No ac_out or pv_total reading counts as 0: the most the outlets could have taken.
-  near(outletsUncovered([], [], series([[0, 1_000]]), T0, T0 + H, H + MIN).wh, 1_000, 1e-9, 'no ac_out, no PV');
+  near(outletsUncovered([], [], series([[0, 1_000]]), [], T0, T0 + H, H + MIN).wh, 1_000, 1e-9, 'no ac_out, no PV');
   // Step-wise on the union of the row instants, the value at the start from a row before the window.
-  near(outletsUncovered(series([[-3, 0], [20, 300]]), series([[-4, 0]]), series([[-2, 1_000], [40, 0]]), T0, T0 + H, H + MIN).wh,
+  near(outletsUncovered(series([[-3, 0], [20, 300]]), series([[-4, 0]]), series([[-2, 1_000], [40, 0]]), [], T0, T0 + H, H + MIN).wh,
     (1_000 * 20 + 700 * 20) / 60, 1e-9, 'steps');
   // A reading counts for 10 min at most. Every reading of the Core's own stops at minute 0: 10 min known, then the Core is
   // dark (neither list).
-  const dark = outletsUncovered(series([[0, 0]]), series([[0, 0]]), series([[0, 1_000]]), T0, T0 + 30 * MIN);
+  const dark = outletsUncovered(series([[0, 0]]), series([[0, 0]]), series([[0, 1_000]]), [], T0, T0 + 30 * MIN);
   near(dark.wh, (1_000 * 10) / 60, 1e-9, 'ten minutes');
   assert.deepEqual([dark.known, dark.missing], [[[T0, T0 + 10 * MIN]], []]);
   // total_out stops while PV (or ac_out) reads on: the Core reports, its outlets not known there.
-  const gone = outletsUncovered(series([[0, 0], [10, 0], [20, 0]]), [], series([[0, 1_000]]), T0, T0 + 30 * MIN);
+  const gone = outletsUncovered(series([[0, 0], [10, 0], [20, 0]]), [], series([[0, 1_000]]), [], T0, T0 + 30 * MIN);
   assert.deepEqual([gone.known, gone.missing], [[[T0, T0 + 10 * MIN]], [[T0 + 10 * MIN, T0 + 30 * MIN]]]);
-  assert.deepEqual(outletsUncovered([], series([[5, 0], [15, 0]]), [], T0, T0 + 30 * MIN).missing, [[T0 + 5 * MIN, T0 + 25 * MIN]], 'ac_out alone');
+  assert.deepEqual(outletsUncovered([], series([[5, 0], [15, 0]]), [], [], T0, T0 + 30 * MIN).missing, [[T0 + 5 * MIN, T0 + 25 * MIN]], 'ac_out alone');
   // A gap in every reading in the middle: two known spans, the gap dark.
-  const gap = outletsUncovered(series([[0, 0], [5, 0], [25, 0]]), [], series([[0, 0], [5, 0], [25, 0]]), T0, T0 + 30 * MIN);
+  const gap = outletsUncovered(series([[0, 0], [5, 0], [25, 0]]), [], series([[0, 0], [5, 0], [25, 0]]), [], T0, T0 + 30 * MIN);
   assert.deepEqual([gap.known, gap.missing], [[[T0, T0 + 15 * MIN], [T0 + 25 * MIN, T0 + 30 * MIN]], []]);
   // No row of the Core's own at all: dark throughout; an empty window is nothing.
-  assert.deepEqual(outletsUncovered([], [], [], T0, T0 + 30 * MIN), { wh: 0, known: [], missing: [] });
-  assert.deepEqual(outletsUncovered([], [], series([[0, 0]]), T0, T0), { wh: 0, known: [], missing: [] });
+  assert.deepEqual(outletsUncovered([], [], [], [], T0, T0 + 30 * MIN), { wh: 0, known: [], missing: [] });
+  assert.deepEqual(outletsUncovered([], [], series([[0, 0]]), [], T0, T0), { wh: 0, known: [], missing: [] });
+});
+
+test('T9c (review rv5-outlets-1) outletsUncovered: at each step only what the Core\'s own AC input could have carried to its outlets', () => {
+  const H = 60 * MIN;
+  // 1 kW at the outlets for an hour; the Core takes AC in only over the last 20 min: 20 min of it, not the hour.
+  near(outletsUncovered([], series([[0, 0]]), series([[0, 1_000]]), series([[0, 0], [40, 3_000]]), T0, T0 + H, H + MIN).wh,
+    (1_000 * 20) / 60, 1e-9, 'battery-fed load is not intake');
+  // An AC input below the load carries only itself: 400 W of a 1 kW load.
+  near(outletsUncovered([], series([[0, 0]]), series([[0, 1_000]]), series([[0, 400]]), T0, T0 + H, H + MIN).wh, 400, 1e-9, 'up to ac_in');
+  // After PV: 600 W of PV, 1 kW load, 300 W in: 300 W.
+  near(outletsUncovered(series([[0, 600]]), series([[0, 0]]), series([[0, 1_000]]), series([[0, 300]]), T0, T0 + H, H + MIN).wh, 300, 1e-9, 'after PV');
+  // Steps on ac_in's own row instants too, each held 10 min at most: an ac_in row at minute 0 caps [0, 10) only.
+  const every5 = (w: number): Array<[number, number]> => Array.from({ length: 12 }, (_, i) => [i * 5, w]);
+  near(outletsUncovered([], series(every5(0)), series(every5(1_000)), series([[0, 0]]), T0, T0 + H).wh,
+    (1_000 * 50) / 60, 1e-9, 'no ac_in reading after its hold: uncapped');
+  // No ac_in reading at all: uncapped (the most), as before v1.216.3; a negative reading counts as 0.
+  near(outletsUncovered([], series([[0, 0]]), series([[0, 1_000]]), [], T0, T0 + H, H + MIN).wh, 1_000, 1e-9, 'no ac_in');
+  assert.equal(outletsUncovered([], series([[0, 0]]), series([[0, 1_000]]), series([[0, -50]]), T0, T0 + H, H + MIN).wh, 0);
+  // The spans are those of total_out alone, whatever ac_in reads.
+  const r = outletsUncovered([], series([[0, 0]]), series([[0, 1_000]]), series([[0, 0]]), T0, T0 + H, H + MIN);
+  assert.deepEqual([r.known, r.missing], [[[T0, T0 + H]], []]);
 });
 
 test('T10 reporting: sun down at both edges books 0 solar whatever pv_total reads', () => {
@@ -353,6 +374,45 @@ test('(review rv4-long-episodes-restart) createSourcesEpisodes: the rows kept ho
   assert.equal(sourcesEpisodeKey('no-out', 'P', 2), 'P#2');
   assert.equal(sourcesEpisodeKey('cap-skipped', 'P', 0), 'P');
   assert.equal(sourcesEpisodeKey('solar-over-pv', '', 0), '');
+});
+
+test('(review rv5-ep-2) createSourcesEpisodes: a rollup\'s lines wait for its write; one that did not commit logs none and leaves the episodes as they were', () => {
+  const lines: string[] = [];
+  const ep = createSourcesEpisodes((m) => lines.push(m));
+  ep.note('cut', 'P', T0, 'Garage', 'open cut', 60, 50);
+  ep.note('unmetered', 'P#1', T0, 'slot 1', 'open unmetered');
+  assert.deepEqual(lines, ['open cut', 'open unmetered'], 'outside a rollup, at once');
+  ep.hold();
+  ep.close('cut', 'P', (e) => `close cut ${e.rollups}`);
+  ep.note('unmetered', 'P#1', T0 + 5 * MIN, 'slot 1', 'open unmetered');
+  ep.note('own-grid', 'P#2', T0 + 5 * MIN, 'slot 2', 'open own');
+  assert.deepEqual(lines, ['open cut', 'open unmetered'], 'held');
+  ep.release(false);
+  assert.deepEqual(lines, ['open cut', 'open unmetered'], 'dropped');
+  assert.deepEqual(ep.list().map((e) => [e.kind, e.rollups]), [['cut', 1], ['unmetered', 1]], 'as before the rollup');
+  ep.hold();
+  ep.close('cut', 'P', (e) => `close cut ${e.rollups}`);
+  ep.note('own-grid', 'P#2', T0 + 10 * MIN, 'slot 2', 'open own');
+  ep.release(true);
+  assert.deepEqual(lines, ['open cut', 'open unmetered', 'close cut 1', 'open own'], 'logged once the write commits');
+  assert.deepEqual(ep.list().map((e) => e.kind), ['unmetered', 'own-grid']);
+  ep.release(false);
+  assert.deepEqual(ep.list().map((e) => e.kind), ['unmetered', 'own-grid'], 'a release with no hold changes nothing');
+});
+
+test('(review rv5-ep-5) createSourcesEpisodes: with the places listed, only a listed panel\'s episodes are kept, and a Core\'s only at a slot that lists a Core', () => {
+  const ep = createSourcesEpisodes(() => {});
+  const coreSlot = (sn: string) => (sn === 'CORE-A' ? { panelSn: 'P', slot: 2 } : null);
+  ep.note('cut', 'P', T0, 'Garage', 'open cut');
+  ep.note('cap-skipped', 'GONE', T0, 'panel', 'open skipped');
+  ep.note('unmetered', 'GONE#1', T0, 'slot 1', 'open unmetered');
+  ep.note('dark-split', '', T0, 'dark slots', 'open split');
+  ep.note('no-out', 'CORE-A', T0, 'slot 2', 'open A');
+  ep.restore([{ kind: 'no-out', panelSn: 'P', slot: 3, sinceMs: T0, rollups: 2, wh: 0, logged: true }]);
+  const place = (r: { kind: string; panelSn: string; slot: number }) => [r.kind, r.panelSn, r.slot];
+  assert.deepEqual(ep.rows(coreSlot).map(place).sort(), [['cap-skipped', 'GONE', 0], ['cut', 'P', 0], ['dark-split', '', 0], ['no-out', 'P', 2], ['no-out', 'P', 3], ['unmetered', 'GONE', 1]].sort(), 'without a list: every place');
+  assert.deepEqual(ep.rows(coreSlot, { panels: new Set(['P']), coreSlots: new Set(['P#2']) }).map(place).sort(),
+    [['cut', 'P', 0], ['dark-split', '', 0], ['no-out', 'P', 2]].sort(), 'a panel not listed, and a slot that lists no Core, are not kept');
 });
 
 test('createSourcesEpisodes: with a threshold the open line waits for the episode\'s energy to pass it, then states the total; every rollup adds; an episode never logged closes silently', () => {
