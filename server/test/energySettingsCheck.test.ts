@@ -29,6 +29,7 @@ const REG: Record<string, RegEntry | null> = {
   'sensor.bin': P('ecoflow_battery_charge_lifetime_kwh'), 'sensor.bout': P('ecoflow_battery_discharge_lifetime_kwh'), 'sensor.bn': P('ecoflow_fleet_battery_net_watts'),
   'sensor.pool': P('ecoflow_backup_pool'), 'sensor.floor': P('ecoflow_backup_reserve_percent'), 'sensor.rem': P('ecoflow_backup_remaining_kwh'),
   'sensor.acin': P('ecoflow_ac_import_watts'), 'sensor.rate': P('ecoflow_grid_price_now'),
+  'sensor.bfg': P('ecoflow_battery_from_grid_lifetime_kwh'), 'sensor.bfs': P('ecoflow_battery_from_solar_lifetime_kwh'),
   'sensor.zero': F('sensor.zero', 'power', 'template'), 'sensor.energy_grid_gen': F('sensor.energy_grid_gen', 'power', 'energy'),
   'sensor.plug_e': F('sensor.plug_e', 'energy'), 'sensor.plug_p': F('sensor.plug_p', 'power'),
 };
@@ -269,7 +270,7 @@ test('★★ a circuit under Home Consumption through other devices is in place;
   assert.deepEqual(run({ device_consumption: [1, 2, 3, 4].map((c) => ({ stat_consumption: `sensor.c${c}e`, stat_rate: `sensor.c${c}p` })) }, REG).findings, []);
 });
 
-test('★★★ per-direction battery: the text says why (no solar charge counted) and agrees with the Entities guide', () => {
+test('★★★ per-direction battery: the text says why (no power sensor per direction) and agrees with the Entities guide', () => {
   const o = run({ energy_sources: [{ type: 'grid', stat_energy_from: 'sensor.gi' }, { type: 'battery', stat_energy_from_grid: 'sensor.g2b', stat_energy_to_home: 'sensor.bout', stat_soc: 'sensor.pool', power_config: { stat_rate_from_grid: 'sensor.acin' } }] }, REG);
   assert.deepEqual(fps(o), [
     'w|battery.power_config.stat_rate_from_grid|ecoflow_ac_import_watts',
@@ -277,7 +278,23 @@ test('★★★ per-direction battery: the text says why (no solar charge counte
     'w|battery.stat_energy_to_home|ecoflow_battery_discharge_lifetime_kwh',
   ]);
   for (const f of o.findings) assert.ok(f.text.endsWith(` ${PER_DIRECTION}`), f.text);
-  assert.equal(PER_DIRECTION, 'Power counts the grid share of the charge (Grid to Battery Charge) but no solar charge, so a battery measured per direction leaves the solar charge out. Measure it as Only total in and out with Battery Energy In and Battery Energy Out.');
+  assert.equal(PER_DIRECTION, 'Power publishes no battery power sensor per direction, the only power a battery measured per direction takes (not Battery Net), so the battery would leave the Now tab. Measure it as Only total in and out with Battery Energy In and Battery Energy Out.');
+  // Battery Energy from Grid and from Solar where a battery measured per direction takes them: wrong for the same reason
+  const bySource = run({ energy_sources: [{ type: 'grid', stat_energy_from: 'sensor.gi' }, { type: 'battery', stat_energy_from_grid: 'sensor.bfg', stat_energy_from_solar: 'sensor.bfs', stat_energy_to_home: 'sensor.bout', stat_soc: 'sensor.pool' }] }, REG);
+  assert.deepEqual(fps(bySource), [
+    'w|battery.stat_energy_from_grid|ecoflow_battery_from_grid_lifetime_kwh',
+    'w|battery.stat_energy_from_solar|ecoflow_battery_from_solar_lifetime_kwh',
+    'w|battery.stat_energy_to_home|ecoflow_battery_discharge_lifetime_kwh',
+  ]);
+  assert.equal(bySource.findings[0]!.text, `Home battery storage: energy charged from the grid is Battery Energy from Grid (sensor.bfg). ${PER_DIRECTION}`);
+  for (const f of bySource.findings) assert.ok(f.text.endsWith(` ${PER_DIRECTION}`), f.text);
+  // ... and anywhere else, as another meter's energy: a second battery (Add as, Battery charging), the grid, solar
+  const elsewhere = run({ energy_sources: [battery(), { type: 'battery', stat_energy_to: 'sensor.bfg', stat_energy_from: 'sensor.bout' }, { type: 'grid', stat_energy_from: 'sensor.bfg' }, { type: 'solar', stat_energy_from: 'sensor.bfs' }] }, REG);
+  assert.deepEqual(elsewhere.findings.filter((f) => f.code === 'wrong-entity').map((f) => f.text), [
+    'Home battery storage #2: energy charged into the battery is Battery Energy from Grid (sensor.bfg). Power\'s entity for it is Battery Energy In.',
+    'Electricity grid: energy imported from the grid is Battery Energy from Grid (sensor.bfg). Power\'s entity for it is Grid Import (Home) or Grid import (EcoFlow ledger).',
+    'Solar panels: solar production is Battery Energy from Solar (sensor.bfs). Power\'s entity for it is PV Production or Solar production (EcoFlow ledger).',
+  ]);
   // the ledger's battery grid-charge in a per-direction battery, and in a total battery's "in", is wrong too
   assert.deepEqual(fps(run({ energy_sources: [{ type: 'battery', stat_energy_from_grid: LEDGER.batIn, stat_energy_to_home: 'sensor.bout' }] }, REG)).length, 2);
   assert.deepEqual(run({ energy_sources: [{ type: 'battery', stat_energy_to: LEDGER.batIn, stat_energy_from: LEDGER.batOut }] }, REG).findings.map((f) => f.text),
@@ -287,7 +304,8 @@ test('★★★ per-direction battery: the text says why (no solar charge counte
     assert.deepEqual(SLOTS[`battery.power_config.stat_rate_${k}`]!.accepted, []);
   }
   const guide = readFileSync(resolve(ROOT, 'docs/guide/entities.md'), 'utf8').replace(/\s+/g, ' ');
-  assert.ok(guide.includes('Power publishes only the grid share of the charge (Grid to Battery Charge) and no solar-to-battery or battery-to-home counter'), 'the guide says the same');
+  assert.ok(guide.includes('Choose **Only total in and out** for the battery and keep it there. Power publishes the charge by source (Battery Energy from Grid and Battery Energy from Solar) but no power sensor per direction'), 'the guide says the same');
+  assert.ok(guide.includes('Do not use **Add as** on them'), 'the guide says not to add the two counters');
 });
 
 test('★★ several findings under one fingerprint (two batteries with the floor as state of charge)', () => {
@@ -407,7 +425,7 @@ test('★★ role coverage: every energy meter Power publishes is accepted somew
   const placed = new Set(Object.values(SLOTS).flatMap((s) => s.accepted));
   const meters = SENSORS.filter((s) => s.device_class === 'energy' && s.state_class === 'total_increasing').map((s) => s.unique_id);
   assert.deepEqual(meters.filter((u) => !placed.has(u)), [...NOT_IN_ENERGY]);
-  assert.deepEqual(NOT_IN_ENERGY, ['ecoflow_grid_import_lifetime_kwh']);
+  assert.deepEqual(NOT_IN_ENERGY, ['ecoflow_grid_import_lifetime_kwh', 'ecoflow_battery_from_grid_lifetime_kwh', 'ecoflow_battery_from_solar_lifetime_kwh']);
   // the circuit counters are accepted per device entry
   const dev = run({ device_consumption: Array.from({ length: SHP2_CIRCUIT_COUNT }, (_, i) => ({ stat_consumption: `sensor.k${i + 1}` })) },
     Object.fromEntries(Array.from({ length: SHP2_CIRCUIT_COUNT }, (_, i) => [`sensor.k${i + 1}`, P(`ecoflow_circuit_${i + 1}_lifetime_kwh`)])));

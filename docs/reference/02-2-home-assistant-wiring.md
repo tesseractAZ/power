@@ -267,7 +267,10 @@ is the guard against a write. One 20 s timer covers each session.
   class and the entity's class is not one it accepts, the key is not judged: Home Assistant
   reports it, and the OFF reason names it (`classSkippedClause`, at most five) instead of counting
   it among the placements found in place. A battery measured per direction accepts nothing of
-  Power's (Power counts the grid share of the charge but no solar charge). A device entry accepts
+  Power's (Power publishes no battery power sensor per direction, the only power that mode takes,
+  so the battery would leave the Now tab). Grid to Battery Charge, Battery Energy from Grid and
+  Battery Energy from Solar are accepted nowhere (`NOT_IN_ENERGY`): in a per-direction battery the
+  finding gives that reason, elsewhere it names the entity that belongs there. A device entry accepts
   a circuit energy counter, and Home Consumption or its ledger series only as the upstream device
   of another entry (whose `included_in_stat` names it). Once it is, every circuit counter's entry
   must reach it through `included_in_stat`, directly or through other entries (the walk bounded

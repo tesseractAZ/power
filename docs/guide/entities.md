@@ -262,7 +262,7 @@ sensor, consumption is that sensor.
 | Electricity grid → Add grid connection: Energy imported from grid | `ecoflow_grid_to_home_lifetime_kwh` | `ecoflow_grid_home_watts`, Type of power measurement Standard (positive is import) | Use an entity with current price: `ecoflow_grid_price_now`. Power publishes no export counter |
 | Solar panels | `ecoflow_pv_lifetime_kwh` | `ecoflow_fleet_pv_watts` | |
 | Home consumption (optional, Home Assistant 2026.11 and later) | `ecoflow_load_lifetime_kwh` | `ecoflow_panel_load_watts` | Only when every load in the home is on the panel's circuits: Home Assistant takes this meter as the whole home's consumption, in the Now tab and the kWh views |
-| Home battery storage: Only total in and out | Energy charged into the battery: `ecoflow_battery_charge_lifetime_kwh`; Energy discharged from the battery: `ecoflow_battery_discharge_lifetime_kwh` | `ecoflow_fleet_battery_net_watts`, Standard (positive is discharging) | Battery state of charge sensor: `ecoflow_backup_pool` (Home Assistant 2026.6 and later) |
+| Home battery storage: Only total in and out | Energy charged into the battery: `ecoflow_battery_charge_lifetime_kwh`; Energy discharged from the battery: `ecoflow_battery_discharge_lifetime_kwh` | `ecoflow_fleet_battery_net_watts`, Standard (positive is discharging) | Battery state of charge sensor: `ecoflow_backup_pool` (Home Assistant 2026.6 and later). Battery Energy from Grid and Battery Energy from Solar go in no setting (below) |
 | Individual electrical devices | `ecoflow_circuit_<ch>_lifetime_kwh` per circuit | `ecoflow_circuit_<ch>_watts`, the same `<ch>` | |
 
 Choose **Only total in and out** for the battery and keep it there. Power publishes the charge
@@ -285,7 +285,8 @@ after the add-on starts and every 6 hours, with the entity registry entries they
 checks its own entities against the table above. It finds an entity of Power's in a place
 another belongs (Grid to Battery Charge as the grid's import, Backup Reserve Floor as the
 battery's state of charge, one circuit's power sensor on another circuit, a battery measured
-per direction), and one meter counted twice, a live counter beside its (EcoFlow ledger) series
+per direction, Battery Energy from Grid or Battery Energy from Solar in any setting), and one
+meter counted twice, a live counter beside its (EcoFlow ledger) series
 included. Home Consumption under Individual devices is in place only as the upstream device of
 the circuits, each circuit's **Upstream device** set to it; a circuit left beside it is counted
 twice, since Home Consumption already counts it. Other integrations' entities, prices, the
