@@ -19,8 +19,14 @@
  *
  * A REPORTING CORE (its own readings arrive), over its own window:
  *
- *     grid  = ∫ max(0, src<slot>_w)                      the panel slot's gross AC intake (the slot meter)
+ *     grid  = max(0, ∫ max(0, src<slot>_w) − outlets)    the panel slot's AC intake (the slot meter) less what the
+ *     outlets = ∫ max(0, max(0, total_out − ac_out) − pv_total)   Core passed to its own outlets that its PV did not cover
  *     solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))
+ *
+ * v1.216.2 (review rv4-docs-2): the outlets' load is taken off part by part (each part of the window the bridge's windows
+ * leave), the two clocks meeting only as energies (outletsUncovered). Over a span where the Core reports but has no
+ * total_out reading its outlets are not known and the slot books no grid there (an understatement, logged); over a span
+ * with no reading of the Core's own at all (it came back inside the window) its intake is booked as a dark slot's.
  *
  * Each instant of a slot's intake is booked once, by the bridge or by the reporting path, whatever either watermark does.
  * The reporting grid keeps its own watermark (BATTERY_SOURCES_REPORTING_KEY's ts) and advances it only at a rollup where
@@ -33,7 +39,7 @@
  * included) are the Core's own meters, one device and one clock, joined step-wise on their row instants; a span with
  * PV and no output reading books nothing; 0 when the sun is down at both ends of the window. These are AC and PV
  * terminal figures: while a Core reports, grid + solar exceed Battery Energy In (the packs' DC count) by the Core's
- * charger, converter and standby losses.
+ * charger, converter and standby losses (its own outlets' load is taken off both).
  *
  * PER PANEL, per rollup, the slots' grid together is held to the panel main's import over the same span (Grid Import
  * (Home)'s series), less the grid booked for the panel's dark slots over that span at earlier rollups (a reporting window
@@ -127,6 +133,67 @@ export function pvIntoPackWh(
     coveredMs += b - a;
   }
   return { wh, coveredMs, noOutMs };
+}
+
+/**
+ * v1.216.2 (review rv4-docs-2) — a reporting Core's own outlets, over [sinceMs, untilMs]: the part of their load its own PV
+ * did not cover, ∫ max(0, max(0, totalOut − acOut) − pv), each series held step-wise from its rows (each for less than
+ * `maxHoldMs`) and joined on the union of their row instants, as pvIntoPackWh. That load is AC intake (or pack energy)
+ * passed straight out, never stored, so the slot's intake less it is what can have gone into the packs. total_out is every
+ * output of the Core, ac_out its AC output to the panel: the difference is its own outlets. An ac_out or pv_total with no
+ * reading counts as 0 (the most the outlets could have taken). The window splits three ways (each list in order, no two
+ * spans of one list touching): `known`, a total_out reading in force; `missing`, none, though another reading of the
+ * Core's own is (it reports, its outlets not known: the caller books no grid there); the rest, none of the three (the
+ * Core is dark there: the caller books the slot as a dark slot's, whose outlets nothing sees). PURE; each series ascending
+ * by ts, fetched from before `sinceMs`.
+ */
+export function outletsUncovered(
+  pv: readonly Pt[],
+  acOut: readonly Pt[],
+  totalOut: readonly Pt[],
+  sinceMs: number,
+  untilMs: number,
+  maxHoldMs = SOURCES_MAX_HOLD_MS,
+): { wh: number; known: Array<[number, number]>; missing: Array<[number, number]> } {
+  const known: Array<[number, number]> = [];
+  const missing: Array<[number, number]> = [];
+  if (!(untilMs > sinceMs)) return { wh: 0, known, missing };
+  // The edges: the window's start, every row instant inside it, and the instant each row's hold runs out.
+  const at = new Set<number>([sinceMs]);
+  for (const series of [pv, acOut, totalOut]) {
+    for (const row of series) for (const t of [row.ts, row.ts + maxHoldMs]) if (t > sinceMs && t < untilMs) at.add(t);
+  }
+  const edges = [...at].sort((a, b) => a - b);
+  edges.push(untilMs);
+  // The value in force at t: the last row at or before it, if it is less than maxHoldMs old (each series walked once).
+  const held = (series: readonly Pt[]) => {
+    let i = -1;
+    return (t: number): number | null => {
+      while (i + 1 < series.length && series[i + 1].ts <= t) i++;
+      if (i < 0) return null;
+      const row = series[i];
+      return t - row.ts < maxHoldMs && Number.isFinite(row.value) ? row.value : null;
+    };
+  };
+  const into = (list: Array<[number, number]>, a: number, b: number): void => {
+    const prev = list[list.length - 1];
+    if (prev && prev[1] === a) prev[1] = b;
+    else list.push([a, b]);
+  };
+  const atPv = held(pv), atAc = held(acOut), atTot = held(totalOut);
+  let wh = 0;
+  for (let i = 0; i + 1 < edges.length; i++) {
+    const a = edges[i], b = edges[i + 1];
+    const tot = atTot(a), ac = atAc(a), pvW = atPv(a);
+    if (tot == null) {
+      if (ac != null || pvW != null) into(missing, a, b);
+      continue;
+    }
+    const outlets = Math.max(0, tot - Math.max(0, ac ?? 0));
+    wh += (Math.max(0, outlets - Math.max(0, pvW ?? 0)) * (b - a)) / 3_600_000;
+    into(known, a, b);
+  }
+  return { wh, known, missing };
 }
 
 /** A reporting Core's solar over its own window: what went into its battery from PV, never more than PV Production counted
@@ -295,11 +362,13 @@ export interface BatterySourcesDebug {
   /** The dark slots' windows (the energy bridge): Battery Energy In, and the part booked as neither. null: the bridge held
    *  its window or failed (nothing booked for dark slots). */
   dark: { inWh: number; gridWh: number; solarWh: number; unattributedWh: number } | null;
-  /** The reporting Cores: the slots' AC intake before the cap, from `gridSinceMs` (the reporting grid's watermark) over the
+  /** The reporting Cores: the slots' grid before the cap, from `gridSinceMs` (the reporting grid's watermark) over the
    *  parts of the window each slot's bridge windows leave — both
    *  null when it held (Grid Import (Home) or the energy bridge held its window, or the bridge failed: the merged window is
-   *  booked once both advance) — and the solar booked from their own meters (null: PV Production did not advance). */
-  reporting: { gridWh: number | null; gridSinceMs: number | null; solarWh: number | null };
+   *  booked once both advance) — and the solar booked from their own meters (null: PV Production did not advance).
+   *  v1.216.2: `gridWh` is each slot's AC intake less its Core's own outlets' share its PV did not cover (`outletsWh`), over
+   *  the spans with a total_out reading; `noOutletWh`: the intake over spans with none, booked as no grid (null where held). */
+  reporting: { gridWh: number | null; gridSinceMs: number | null; solarWh: number | null; outletsWh: number | null; noOutletWh: number | null };
   /** Per panel with intake: the slots' intake, the panel main's import over the span (null: no reading), the grid booked
    *  for its dark slots over the same span at earlier rollups that held the reporting grid (taken off the main's import
    *  before the cap), the cut. */
@@ -308,9 +377,10 @@ export interface BatterySourcesDebug {
   episodes: Array<{ kind: string; label: string; sinceMs: number; rollups: number; wh: number }>;
   /** Since this process started, over the rollups whose write succeeded: what the two counters booked, and what was split
    *  into neither — inferred solar beside AC intake, intake cut at a panel main, and the Battery Energy In of windows a
-   *  Core's own meters counted (their grid share unmetered; their solar is booked from those meters) — plus the rollups at
-   *  which a panel's cap was skipped (no reading of its main). */
-  sinceBootWh: { grid: number; solar: number; notSplit: { inferredBesideIntake: number; cut: number; ownGrid: number }; capSkippedRollups: number };
+   *  Core's own meters counted (their grid share unmetered; their solar is booked from those meters), and (v1.216.2) a
+   *  reporting slot's intake over spans with no total_out reading of its Core's — plus the rollups at which a panel's cap
+   *  was skipped (no reading of its main). */
+  sinceBootWh: { grid: number; solar: number; notSplit: { inferredBesideIntake: number; cut: number; ownGrid: number; noOutlet: number }; capSkippedRollups: number };
   /** The last failure message, null after a write that succeeded. */
   lastError: string | null;
 }

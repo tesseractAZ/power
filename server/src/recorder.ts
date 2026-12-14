@@ -37,8 +37,8 @@ import {
 } from './energyBridge.js';
 // v1.216.0 — the battery's charge split by source: Battery Energy from Grid and Battery Energy from Solar.
 import {
-  BATTERY_FROM_GRID_KEY, BATTERY_FROM_SOLAR_KEY, BATTERY_SOURCES_REPORTING_KEY, SOURCES_CUT_LOG_WH,
-  darkWindowSources, pvIntoPackWh, reportingCoreSolar, capPanelGrid, createSourcesEpisodes, sourcesPanelLabel, sourcesKwh,
+  BATTERY_FROM_GRID_KEY, BATTERY_FROM_SOLAR_KEY, BATTERY_SOURCES_REPORTING_KEY, SOURCES_CUT_LOG_WH, SOURCES_EPS_WH,
+  darkWindowSources, pvIntoPackWh, outletsUncovered, reportingCoreSolar, capPanelGrid, createSourcesEpisodes, sourcesPanelLabel, sourcesKwh,
   addSpan, spansOutside, type SourcesGridEntry, type BatterySourcesDebug,
 } from './batterySources.js';
 // v1.207.0 — the energy bridge's capacity input: per-Core capacity ratios from a tracker of this thread's own.
@@ -4157,9 +4157,9 @@ export function createRecorder(
   let lastSourcesError: string | null = null;
   let lastSourcesDebug: BatterySourcesDebug | null = null;
   /** Since this process started, over the rollups whose write succeeded (the debug endpoint's sinceBootWh). */
-  const sourcesSinceBoot: BatterySourcesDebug['sinceBootWh'] = { grid: 0, solar: 0, notSplit: { inferredBesideIntake: 0, cut: 0, ownGrid: 0 }, capSkippedRollups: 0 };
+  const sourcesSinceBoot: BatterySourcesDebug['sinceBootWh'] = { grid: 0, solar: 0, notSplit: { inferredBesideIntake: 0, cut: 0, ownGrid: 0, noOutlet: 0 }, capSkippedRollups: 0 };
   const emptySourcesDebug = (atMs: number): BatterySourcesDebug => ({
-    atMs, state: 'not-created', gridWh: 0, solarWh: 0, dark: null, reporting: { gridWh: null, gridSinceMs: null, solarWh: null }, panels: [], episodes: [],
+    atMs, state: 'not-created', gridWh: 0, solarWh: 0, dark: null, reporting: { gridWh: null, gridSinceMs: null, solarWh: null, outletsWh: null, noOutletWh: null }, panels: [], episodes: [],
     sinceBootWh: sourcesSinceBoot, lastError: lastSourcesError,
   });
   /** Per slot (`panel#slot`), the spans the energy bridge metered it over: each of its windows, booked or not, own-meter
@@ -4363,6 +4363,8 @@ export function createRecorder(
     // the bridge meters it.
     const reportingBooks = ghAdvanced && dark != null;
     let reportingBookedWh = 0;
+    let outletsWh = 0;
+    let noOutletWh = 0;
     if (reportingBooks) {
       // The watermark is the reporting row's ts, unless Grid Import (Home) advanced past these rows' last write (an older
       // release ran, or a write failed): that span is not booked, as for every part of the two counters.
@@ -4391,14 +4393,35 @@ export function createRecorder(
         if (parts.length === 0) continue;
         reportingNow.add(k);
         const pts = energyPoints(panel.sn, `src${src.slot}_w`, parts[0][0] - LIFETIME_ROLLUP_LOOKBACK_MS, now);
-        const ac = { acInWh: 0, coverageMs: 0 };
+        // v1.216.2 (review rv4-docs-2) — the Core's own meters over the same parts, one device and one clock: its own outlets'
+        // load its PV did not cover passed through from the intake and never entered the packs (outletsUncovered). The two
+        // clocks meet only as window energies, part by part: grid = max(0, intake − the intake over spans where the Core
+        // reports with no total_out reading (its outlets not known there: no grid, an understatement, never the gross
+        // intake) − that load, up to the intake over the spans with a reading). A span with no reading of its own at all is
+        // one where the Core is dark (it came back inside this window; the bridge's windows end at the rollup before): its
+        // intake is booked as a dark slot's is, whose outlets nothing sees. The part's intake is integrated whole (sub-spans
+        // are not additive across a row gap): the sub-spans only size what is taken off it.
+        const ownFrom = parts[0][0] - LIFETIME_ROLLUP_LOOKBACK_MS;
+        const own = { pv: energyPoints(sn, 'pv_total', ownFrom, now), acOut: energyPoints(sn, 'ac_out', ownFrom, now), totalOut: energyPoints(sn, 'total_out', ownFrom, now) };
+        const inOver = (spans: ReadonlyArray<[number, number]>): number => spans.reduce((a, [x, y]) => a + slotAcEnergy(pts, x, y).acInWh, 0);
+        const ac = { gridWh: 0, coverageMs: 0, outletsWh: 0, missingMs: 0, missingInWh: 0 };
         for (const [a, b] of parts) {
           const part = slotAcEnergy(pts, a, b);
-          ac.acInWh += part.acInWh;
           ac.coverageMs += part.coverageMs;
+          const o = outletsUncovered(own.pv, own.acOut, own.totalOut, a, b);
+          const known = o.known.length === 1 && o.known[0][0] === a && o.known[0][1] === b ? part.acInWh : o.wh > 0 ? inOver(o.known) : 0;
+          const missingIn = inOver(o.missing);
+          const outlets = Math.min(o.wh, known);
+          ac.gridWh += Math.max(0, part.acInWh - missingIn - outlets);
+          ac.outletsWh += outlets;
+          ac.missingInWh += missingIn;
+          ac.missingMs += o.missing.reduce((x, [m, n]) => x + n - m, 0);
         }
-        gridEntries.push({ panelSn: panel.sn, slot: src.slot, gridWh: ac.acInWh, sinceMs: parts[0][0], reporting: true });
-        intakeWh += ac.acInWh;
+        const slotGridWh = ac.gridWh;
+        gridEntries.push({ panelSn: panel.sn, slot: src.slot, gridWh: slotGridWh, sinceMs: parts[0][0], reporting: true });
+        intakeWh += slotGridWh;
+        outletsWh += ac.outletsWh;
+        noOutletWh += ac.missingInWh;
         const label = bridgeSlotLabel(devices, panel.sn, src.slot);
         if (ac.coverageMs <= 0) {
           sourcesEpisodes.note('reporting-unmetered', k, now, label,
@@ -4406,11 +4429,24 @@ export function createRecorder(
         } else {
           sourcesEpisodes.close('reporting-unmetered', k, (e) => `battery sources: ${label} — the slot is metered again; ${e.rollups} rollup(s) booked no grid for it`);
         }
+        // Only a span with intake shows what the missing reading cost; a window with no such span ends the episode.
+        if (ac.missingMs > 0 && ac.missingInWh > SOURCES_EPS_WH) {
+          sourcesEpisodes.note('reporting-no-outlet', k, now, label,
+            `battery sources: ${label} — no total output reading of its Core's own for ${Math.round(ac.missingMs / 60_000)} min while it reports: the slot's AC intake then (${sourcesKwh(ac.missingInWh)} kWh) is not booked as grid while that lasts (what its own outlets took of it is not known)`,
+            ac.missingInWh);
+        } else if (ac.missingMs <= 0) {
+          sourcesEpisodes.close('reporting-no-outlet', k, (e) => `battery sources: ${label} — its Core's total output reads again; ${e.rollups} rollup(s) booked no grid for the slot's intake without it (${sourcesKwh(e.wh)} kWh)`);
+        }
       }
       for (const k of sourcesEpisodes.keys('reporting-unmetered')) {
         if (!reportingNow.has(k)) sourcesEpisodes.close('reporting-unmetered', k, (e) => `battery sources: ${e.label} — no reporting Core's window at the slot now; ${e.rollups} rollup(s) booked no grid for it`);
       }
+      for (const k of sourcesEpisodes.keys('reporting-no-outlet')) {
+        if (!reportingNow.has(k)) sourcesEpisodes.close('reporting-no-outlet', k, (e) => `battery sources: ${e.label} — no reporting Core's window at the slot now; ${e.rollups} rollup(s) booked no grid for the slot's intake without its Core's total output (${sourcesKwh(e.wh)} kWh)`);
+      }
       debug.reporting.gridWh = intakeWh;
+      debug.reporting.outletsWh = outletsWh;
+      debug.reporting.noOutletWh = noOutletWh;
     }
 
     // REPORTING CORES, SOLAR: over PV Production's own window for each Core whose PV it counted, a Core in Battery Energy
@@ -4544,6 +4580,7 @@ export function createRecorder(
       sourcesSinceBoot.notSplit.inferredBesideIntake += dark?.unattributed.reduce((a, u) => a + u.wh, 0) ?? 0;
       sourcesSinceBoot.notSplit.cut += cutWh;
       sourcesSinceBoot.notSplit.ownGrid += dark?.own.reduce((a, o) => a + o.inWh, 0) ?? 0;
+      sourcesSinceBoot.notSplit.noOutlet += noOutletWh;
       sourcesSinceBoot.capSkippedRollups += capSkipped;
     }
   };

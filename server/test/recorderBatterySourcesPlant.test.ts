@@ -22,7 +22,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { loadPlant, MIN, PANEL, PANEL2, CORES } from './helpers/energyBridgePlant.js';
 
-const { Plant, cleanup } = await loadPlant('ef-battery-sources-plant-');
+const { Plant: PlantBase, cleanup } = await loadPlant('ef-battery-sources-plant-');
+/** v1.216.2 — the plant with the Cores' own output rows (ac_out, total_out) at 0 W, as the recorder's gate writes them with
+ *  the other readings of a Core that reports: Battery Energy from Grid books no grid for a reporting slot whose Core has
+ *  no total_out reading (review rv4-docs-2). A test of missing output rows sets them to null. */
+class Plant extends PlantBase {
+  override coreAcOut: number[] | null = [0, 0, 0];
+  override coreTotalOut: number[] | null = [0, 0, 0];
+}
 const { slotAcEnergy } = await import('../src/energyBridge.js');
 test.after(cleanup);
 

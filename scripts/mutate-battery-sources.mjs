@@ -462,6 +462,56 @@ const MUTANTS = [
     to: '        /* MUTANT */',
     why: 'Once its Core goes dark the slot has no reporting window to read: the episode would stay open, saying a reporting Core has no slot reading, for as long as the Core stays dark.',
   },
+  // ── v1.216.2 (review rv4-docs-2): a reporting Core's own outlets ──────────────────────────────────────────────────────
+  {
+    id: 'BSRC-lxv. ★★★ a reporting slot books its gross AC intake, what the Core passed to its own outlets included',
+    file: REC, tests: [T_REC],
+    find: '          const outlets = Math.min(o.wh, known);',
+    to: '          const outlets = 0; /* MUTANT */',
+    why: 'Outlet load carried by the intake never enters the packs: three Cores each passing 1 kW to their outlets would book 9 kWh from Grid in an hour while Battery Energy In adds 6.',
+  },
+  {
+    id: 'BSRC-lxvi. ★★★ a span where the Core reports with no total_out reading books the slot\'s gross intake',
+    file: REC, tests: [T_REC],
+    find: '          const missingIn = inOver(o.missing);',
+    to: '          const missingIn = 0; /* MUTANT */',
+    why: 'With its outlets not known, the intake there may be outlet load: booking it whole is the overstatement the fix removes; the slot books no grid there and says so.',
+  },
+  {
+    id: 'BSRC-lxvii. ★★ the Core\'s own PV does not serve its outlets first',
+    file: BS, tests: [T_UNIT, T_REC],
+    find: '    wh += (Math.max(0, outlets - Math.max(0, pvW ?? 0)) * (b - a)) / 3_600_000;',
+    to: '    wh += (outlets * (b - a)) / 3_600_000; /* MUTANT */',
+    why: 'Outlet load the Core\'s solar carried would be taken off the slot\'s intake too: in daylight the grid that did reach the packs would be understated.',
+  },
+  {
+    id: 'BSRC-lxviii. ★★ the AC output to the panel is counted as the Core\'s own outlets',
+    file: BS, tests: [T_UNIT],
+    find: '    const outlets = Math.max(0, tot - Math.max(0, ac ?? 0));',
+    to: '    const outlets = Math.max(0, tot); /* MUTANT */',
+    why: 'total_out includes the AC output to the panel, which the slot reading already nets: a Core delivering to the panel would have that taken off its intake as well.',
+  },
+  {
+    id: 'BSRC-lxix. ★★ a span with no reading of the Core\'s own at all is booked as one with no total_out reading',
+    file: BS, tests: [T_UNIT, T_REC, T_PLANT],
+    find: '      if (ac != null || pvW != null) into(missing, a, b);',
+    to: '      into(missing, a, b); /* MUTANT */',
+    why: 'A Core that comes back inside a window has no reading before its return: the part of that window the bridge left to the reporting path would book no grid, losing each hand-off\'s intake and logging a missing reading at every return.',
+  },
+  {
+    id: 'BSRC-lxx. ★★ a total_out reading counts however old it is',
+    file: BS, tests: [T_UNIT, T_REC],
+    find: '      return t - row.ts < maxHoldMs && Number.isFinite(row.value) ? row.value : null;',
+    to: '      return Number.isFinite(row.value) ? row.value : null; /* MUTANT */',
+    why: 'A Core whose total_out stopped would have its last value stand in for its outlets forever, and the slot\'s intake would be booked against it.',
+  },
+  {
+    id: 'BSRC-lxxi. ★★ the missing-reading episode stays open after the reading is back',
+    file: REC, tests: [T_REC],
+    find: '        } else if (ac.missingMs <= 0) {',
+    to: '        } else if (ac.missingMs < 0) { /* MUTANT */',
+    why: 'The log would never say the total_out reading returned, nor total what the slot did not book without it.',
+  },
   // ── publication ────────────────────────────────────────────────────────────────────────────────────────────────────
   {
     id: 'BSRC-xxxv. ★★ the MQTT state publishes each counter under the other\'s field',

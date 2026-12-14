@@ -16,7 +16,14 @@ import {
   loadPlant, near, MIN, PANEL, PANEL2, PANEL2_NAME, CORES, CORE4,
 } from './helpers/energyBridgePlant.js';
 
-const { Plant, cleanup } = await loadPlant('ef-battery-sources-');
+const { Plant: PlantBase, cleanup } = await loadPlant('ef-battery-sources-');
+/** v1.216.2 — the plant with the Cores' own output rows (ac_out, total_out) at 0 W, as the recorder's gate writes them with
+ *  the other readings of a Core that reports: Battery Energy from Grid books no grid for a reporting slot whose Core has
+ *  no total_out reading (review rv4-docs-2). A test of missing output rows sets them to null. */
+class Plant extends PlantBase {
+  override coreAcOut: number[] | null = [0, 0, 0];
+  override coreTotalOut: number[] | null = [0, 0, 0];
+}
 const { BRIDGE_DWELL_MS } = await import('../src/energyBridge.js');
 test.after(cleanup);
 
@@ -460,6 +467,8 @@ test('★★★ (critique 2) a panel shadow while the Cores report a night charg
 test('★★★ (critique 3) heartbeat-spaced output rows (every 5 min, offset): from Solar = ∫(pv − out), no span reported without an output', () => {
   const p = new Plant(DAY);
   try {
+    p.coreAcOut = null; // the output rows are written by hand below
+    p.coreTotalOut = null;
     p.corePv = [2_000, 2_000, 2_000];
     p.gridHomeW = 400;
     p.establishHeld();
@@ -849,6 +858,8 @@ test('★★ (review F2) a cut moving across 50 Wh a rollup does not flap: one o
 test('★★ (review F4) a Core with no output rows across sunset: the no-output episode stays open (no PV says nothing about the readings)', () => {
   const p = new Plant(Date.parse('2026-12-12T16:00:00-07:00'));
   try {
+    p.coreAcOut = null; // no output rows
+    p.coreTotalOut = null;
     p.corePv = [800, 800, 800];
     p.gridHomeW = 400;
     p.establishHeld();
@@ -1177,4 +1188,71 @@ test('★★ (review rv3-C) the bridge\'s spans after the reporting watermark co
 
 test('★★ (review rv3-B) the grid booked while the reporting grid holds commits with the two counters: a failed write of it advances neither', () => {
   recordsFailAtHold('battery_sources_booked');
+});
+
+/* ── review rv4-docs-2: a reporting Core's own outlets are not battery charge ─────────────────────────────────────────── */
+
+test('★★★ (review rv4-docs-2) a reporting Core passing AC from its slot to its own outlets: from Grid books what went into its packs, not the outlets\' share', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    reportingNightCharge(p); // each slot takes 3 kW; the main imports 9.4 kW, so the cap cuts nothing
+    p.coreAcOut = [0, 0, 0];
+    p.coreTotalOut = [1_000, 1_000, 1_000]; // each Core's own outlets draw 1 kW of it
+    p.coreBatW = [-2_000, -2_000, -2_000]; // so each Core's packs take 2 kW (no losses in this plant)
+    p.run(10);
+    const t0 = p.totals();
+    p.run(60);
+    const t1 = p.totals();
+    near(t1.chg - t0.chg, 6_000, 1, 'precondition: Battery Energy In 6 kWh');
+    near(t1.fromGrid - t0.fromGrid, 6_000, 0.5, 'from Grid: the 6 kWh that went into the packs, not the 9 kWh the slots took');
+    assert.equal(t1.fromSolar - t0.fromSolar, 0, 'no solar at night');
+    const rep = p.rec.batteryLifetimeDebug().batterySources?.reporting;
+    near(rep?.outletsWh ?? Number.NaN, 3 * 1_000 * 5 / 60, 0.01, 'the outlets\' share on the endpoint');
+    assert.deepEqual(lines(p).filter((l) => !l.includes('count from')), [], 'nothing to report');
+  } finally { p.close(); }
+});
+
+test('★★ (review rv4-docs-2) in daylight the Core\'s own solar serves its outlets first: from Grid books the intake less only the outlets\' share solar did not cover', () => {
+  const p = new Plant(DAY);
+  try {
+    p.corePv = [600, 600, 600];
+    p.sourceWatts = [3_000, 3_000, 3_000];
+    p.coreAcIn = [3_000, 3_000, 3_000];
+    p.coreAcOut = [0, 0, 0];
+    p.coreTotalOut = [1_000, 1_000, 1_000];
+    p.coreBatW = [-2_600, -2_600, -2_600]; // 3 kW in + 0.6 kW of solar − 1 kW to the outlets
+    p.gridHomeW = 9_400;
+    p.establishHeld();
+    p.run(10);
+    const t0 = p.totals();
+    p.run(30);
+    const t1 = p.totals();
+    near(t1.fromGrid - t0.fromGrid, 3 * 2_600 * 30 / 60, 0.5, 'the intake less the 400 W of outlets solar did not cover');
+    assert.equal(t1.fromSolar - t0.fromSolar, 0, 'all of the solar served the outlets');
+    near((t1.fromGrid - t0.fromGrid) + (t1.fromSolar - t0.fromSolar), t1.chg - t0.chg, 1, 'together, Battery Energy In (no losses in this plant)');
+  } finally { p.close(); }
+});
+
+test('★★★ (review rv4-docs-2) a reporting Core with no reading of its total output: its slot books no grid over that span (not the gross intake), said once a slot', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    reportingNightCharge(p);
+    p.run(10);
+    const g0 = g(p);
+    const n0 = p.logs.length;
+    // The total_out rows stop after minute 10: the last one counts for 10 more minutes, then the outlets are not known.
+    p.coreTotalOut = null;
+    p.run(30);
+    near(g(p) - g0, 3 * 3_000 * 10 / 60, 0.5, 'the ten minutes the last reading holds; nothing after');
+    assert.deepEqual(lines(p, n0), [1, 2, 3].map((n) => `battery sources: slot ${n} — no total output reading of its Core's own for 5 min while it reports: the slot's AC intake then (0.250 kWh) is not booked as grid while that lasts (what its own outlets took of it is not known)`));
+    const n1 = p.logs.length;
+    // The readings are back at minute 41: the first minute of that window still has none.
+    p.coreTotalOut = [0, 0, 0];
+    p.run(10);
+    near(g(p) - g0, 3 * 3_000 * (10 + 9) / 60, 0.5, 'booked again from the first reading');
+    assert.deepEqual(lines(p, n1), [1, 2, 3].map((n) => `battery sources: slot ${n} — its Core's total output reads again; 5 rollup(s) booked no grid for the slot's intake without it (1.050 kWh)`));
+    noSerials(lines(p));
+  } finally { p.close(); }
 });

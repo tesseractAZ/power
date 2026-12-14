@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  darkSlotSources, pvIntoPackWh, reportingCoreSolar, capPanelGrid, darkWindowSources, createSourcesEpisodes, sourcesPanelLabel,
+  darkSlotSources, pvIntoPackWh, outletsUncovered, reportingCoreSolar, capPanelGrid, darkWindowSources, createSourcesEpisodes, sourcesPanelLabel,
   addSpan, spansOutside, SOURCES_EPS_WH, SOURCES_MAX_HOLD_MS,
 } from '../src/batterySources.js';
 import { windowSplit, type BridgeBasis, type BridgeRollupResult, type BridgeSlotWindow } from '../src/energyBridge.js';
@@ -117,6 +117,41 @@ test('T9 pvIntoPack: a reading held past 10 min stops counting', () => {
   const s = pvIntoPackWh(series([[0, 2_000], [10, 2_000], [20, 2_000]]), series([[0, 500]]), [], T0, T0 + 30 * MIN);
   near(s.wh, (1_500 * 10) / 60, 1e-9, 'the output held ten minutes only');
   assert.equal(s.noOutMs, 20 * MIN);
+});
+
+test('T9b (review rv4-docs-2) outletsUncovered: the Core\'s own outlets (total_out less ac_out) its PV did not cover, over the spans with a total_out reading only', () => {
+  const H = 60 * MIN;
+  // 1 kW at the Core's own outlets, no PV, an hour: 1 kWh, and the whole window has a reading.
+  const r = outletsUncovered([], series([[0, 0]]), series([[0, 1_000]]), T0, T0 + H, H + MIN);
+  near(r.wh, 1_000, 1e-9, 'the outlets');
+  assert.deepEqual([r.known, r.missing], [[[T0, T0 + H]], []]);
+  // The AC output to the panel is not an outlet: of 1.5 kW out, 0.5 kW goes to the panel.
+  near(outletsUncovered([], series([[0, 500]]), series([[0, 1_500]]), T0, T0 + H, H + MIN).wh, 1_000, 1e-9, 'less ac_out');
+  // ac_out above total_out (a total_out row late to rise): no outlets, never negative.
+  assert.equal(outletsUncovered([], series([[0, 1_200]]), series([[0, 900]]), T0, T0 + H, H + MIN).wh, 0);
+  // The Core's PV serves its outlets first: 600 W of PV leaves 400 W of a 1 kW load to the intake; PV above it leaves none.
+  near(outletsUncovered(series([[0, 600]]), series([[0, 0]]), series([[0, 1_000]]), T0, T0 + H, H + MIN).wh, 400, 1e-9, 'PV first');
+  assert.equal(outletsUncovered(series([[0, 2_000]]), series([[0, 0]]), series([[0, 1_000]]), T0, T0 + H, H + MIN).wh, 0);
+  // No ac_out or pv_total reading counts as 0: the most the outlets could have taken.
+  near(outletsUncovered([], [], series([[0, 1_000]]), T0, T0 + H, H + MIN).wh, 1_000, 1e-9, 'no ac_out, no PV');
+  // Step-wise on the union of the row instants, the value at the start from a row before the window.
+  near(outletsUncovered(series([[-3, 0], [20, 300]]), series([[-4, 0]]), series([[-2, 1_000], [40, 0]]), T0, T0 + H, H + MIN).wh,
+    (1_000 * 20 + 700 * 20) / 60, 1e-9, 'steps');
+  // A reading counts for 10 min at most. Every reading of the Core's own stops at minute 0: 10 min known, then the Core is
+  // dark (neither list).
+  const dark = outletsUncovered(series([[0, 0]]), series([[0, 0]]), series([[0, 1_000]]), T0, T0 + 30 * MIN);
+  near(dark.wh, (1_000 * 10) / 60, 1e-9, 'ten minutes');
+  assert.deepEqual([dark.known, dark.missing], [[[T0, T0 + 10 * MIN]], []]);
+  // total_out stops while PV (or ac_out) reads on: the Core reports, its outlets not known there.
+  const gone = outletsUncovered(series([[0, 0], [10, 0], [20, 0]]), [], series([[0, 1_000]]), T0, T0 + 30 * MIN);
+  assert.deepEqual([gone.known, gone.missing], [[[T0, T0 + 10 * MIN]], [[T0 + 10 * MIN, T0 + 30 * MIN]]]);
+  assert.deepEqual(outletsUncovered([], series([[5, 0], [15, 0]]), [], T0, T0 + 30 * MIN).missing, [[T0 + 5 * MIN, T0 + 25 * MIN]], 'ac_out alone');
+  // A gap in every reading in the middle: two known spans, the gap dark.
+  const gap = outletsUncovered(series([[0, 0], [5, 0], [25, 0]]), [], series([[0, 0], [5, 0], [25, 0]]), T0, T0 + 30 * MIN);
+  assert.deepEqual([gap.known, gap.missing], [[[T0, T0 + 15 * MIN], [T0 + 25 * MIN, T0 + 30 * MIN]], []]);
+  // No row of the Core's own at all: dark throughout; an empty window is nothing.
+  assert.deepEqual(outletsUncovered([], [], [], T0, T0 + 30 * MIN), { wh: 0, known: [], missing: [] });
+  assert.deepEqual(outletsUncovered([], [], series([[0, 0]]), T0, T0), { wh: 0, known: [], missing: [] });
 });
 
 test('T10 reporting: sun down at both edges books 0 solar whatever pv_total reads', () => {
