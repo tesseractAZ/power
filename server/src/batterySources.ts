@@ -474,8 +474,10 @@ export interface BatterySourcesDebug {
   panels: Array<{ label: string; gridBeforeCapWh: number; panelGridWh: number | null; importWh: number; heldWh: number; cutWh: number; skipped: boolean }>;
   /** v1.216.2: the dark slots' grid held this rollup for Grid Import (Home) to advance (booked with the reporting grid). */
   heldGridWh: number;
-  /** v1.216.4 (review rv6): the dark slots' grid held from before Grid Import (Home)'s watermark and dropped at this
-   *  rollup, booked by neither path (the rows were behind, or the base not valid). */
+  /** v1.216.4 (review rv6): the dark slots' grid held from before Grid Import (Home)'s watermark that this rollup drops,
+   *  booked by neither path (the rows were behind, or the base not valid). v1.216.5 (review rv7-T6): at a rollup whose
+   *  write fails it carries the figure, but nothing is dropped there: the held rows stay as the last committed write left
+   *  them, and only a rollup whose write commits drops them, logged once. */
   droppedGridWh: number;
   /** The open episodes (a log line each once it opened; a cut's once its energy passed SOURCES_CUT_LOG_WH). */
   episodes: Array<{ kind: string; label: string; sinceMs: number; rollups: number; wh: number }>;

@@ -870,18 +870,32 @@ Import (Home), less a base. While from Grid's row is level with Grid Import (Hom
 one the base was written at, the base is the total when grid was last booked (`battery_sources_main`: panel serial, the
 reporting watermark it was written at, Wh): the cap is what Grid Import (Home) counted since. Otherwise (v1.216.4) the
 base is the total before this rollup and the cap is what Grid Import (Home) counted at this rollup: with the rows behind
-(a write of the counters failed or the split stopped since, a release without them ran, or the clock stepped back), and
-with no valid base (an older release moved the watermark, or the records were not read at start). The main's import over
-the entries' span (`grid_home_w` from the earliest entry's start to now) only lowers the cap, never stands for it. Grid
+(since they were last written, a write of the counters failed or the split stopped at a rollup where Grid Import (Home)
+advanced, a release without them ran, or the clock stepped back), and with no valid base (an older release moved the
+watermark, or the records were not read at start). A write that fails, or a split that stops, at a rollup where Grid
+Import (Home) also held moves neither row: the rows stay level and the base valid, so the next booking holds the dark
+grid held from before it, with the rest, to what Grid Import (Home) counted since the base, which includes the failed
+rollup's import. Nothing is dropped and no line is logged; the cap counted at the booking rollup would be the same, Grid
+Import (Home) having held since the base (v1.216.5, review rv7-F1, corrects v1.216.4's text). On the plant tests (two
+panels, every house Core dark, one feeding another's slot, the second main stalling) 500 Wh are booked where the main
+imported 340 Wh over the windows booked, within the 510 Wh Grid Import (Home) counted since the base, which the run
+without the failure books. It needs dark grid held while Grid Import (Home) holds and the bridge books: a second panel
+whose main stalls, or a main with no reading while the slots read. Where the main has a reading over the entries' span
+(`grid_home_w` from the earliest entry's start to now), its import there only lowers the cap, never stands for it; with
+none there is no cap, whatever Grid Import (Home) counted (below; v1.216.5, review rv7-T5). Grid
 is booked only at a rollup where Grid Import (Home) advanced (the one that books the reporting grid): at one where it
 holds, the dark slots' grid is held uncapped in `battery_sources_pending` (panel serial, slot, watermark, start, end, Wh,
 the window's PV that served the slot's output) and capped with that rollup's entries. Where the base is not the last
 booking's, a held window that starts before Grid Import (Home)'s watermark is dropped, booked by neither path and logged
-once with its grid (`droppedGridWh`): the import counted for it lies partly in a window whose write failed. A dark window
-the bridge held across a failed write is held to the import counted at the booking rollup, which can cut the slot's own
-grid there. Both err low: the cap never exceeds what Grid Import (Home) counted for the windows booked. v1.216.3 checked
-a held window from before a failed write alone, against the main's integral over its own span, grouped by identical
-span: that integral can exceed what Grid Import (Home) counts for a merged window (below), and two held windows with
+once with its grid (`droppedGridWh`) by the rollup whose write commits: the import counted for it lies partly in a
+window whose write failed. A dark window the bridge held across a failed write is held to the import counted at the
+booking rollup, which can cut the slot's own grid there. Both err low. Where the main has a reading, what a panel's
+slots book never exceeds what Grid Import (Home) counted for its main since the last booking (every base is the running
+total at or after that booking, and the total only rises). That is not a bound on the main's import over the windows
+booked: after a failed write at a rollup where Grid Import (Home) held (above), the held grid is booked under a count
+that includes the failed window's import (v1.216.5, review rv7-F1, corrects v1.216.4's text, which gave the windows
+booked as the bound). v1.216.3 checked a held window from before a failed write alone, against the main's integral
+over its own span, grouped by identical span: that integral can exceed what Grid Import (Home) counts for a merged window (below), and two held windows with
 different starts were checked over overlapping spans, so the main's import over the overlap was used twice (on the
 plant tests 750 Wh where Grid Import (Home) counted 625 Wh, and 666.7 Wh where the main imported 566.7 Wh over the
 windows booked). Where the rows fell behind and a held rollup moves the watermark on (`skipTo`), the held grid is kept
@@ -904,8 +918,9 @@ recorded in `battery_sources_booked` (read at start, dropped at the next booking
 cover; v1.216.2–v1.216.3 held the first booking after a return from an older release to the main's import over the span
 alone, which can exceed what Grid Import (Home) counted (1,050 Wh against 1,016.7 Wh on the plant tests). Intake above
 the cap (energy from another Core, or PV crossing the panel's bus; after a failure, also a dark slot's own grid) is cut
-pro rata, reported, and never booked as solar. With no `grid_home_w` row over the span nothing is cut, and the cap is
-reported skipped.
+pro rata, reported, and never booked as solar. With no `grid_home_w` row over the span nothing is cut, whatever Grid
+Import (Home) counted for the panel (`importWh` still gives that count), and the cap is reported skipped (v1.216.5,
+review rv7-T1).
 
 **First run.** Both rows and the watermark are created at 0 in one write at the first rollup with a panel
 (`shp2Panels`) at which the bridge neither held nor failed and PV Production and Grid Import
@@ -978,7 +993,8 @@ it unbooked: 400 Wh on the plant tests). Its empty windows can end a dark slot's
 again once the clock passes the last write (the log only), and from Grid's row steps back to it, so the next rollup
 finds the rows behind Grid Import (Home) (the cap above). Right after a rollup at which Grid Import (Home) held, the
 grid held then is checked against Grid Import (Home)'s import to the clock behind, which can cut it (73.3 Wh on the
-plant tests, a 6-minute step back). Before v1.216.2 the episodes were held in memory per process. A bridge failure's line adds that these
+plant tests, a 6-minute step back on a running host and the same at a crash; none with a 3-minute step back, whose
+rollup is after the last write). Before v1.216.2 the episodes were held in memory per process. A bridge failure's line adds that these
 book nothing for dark slots, nor from Grid a reporting Core's intake, until a bridge rollup succeeds. `GET /api/debug/battery-lifetime` carries the last
 rollup's split as `batterySources` (2.5 below); none of it is in `json_attributes`.
 
@@ -1148,8 +1164,10 @@ outlets) and `noOutletWh` (intake with no `total_out` reading, not booked); null
 main that the cap holds the grid to: since grid was last booked, or, v1.216.4, with the rows behind or no valid base,
 at this rollup; null where not known before v1.216.4) and `heldWh` (dark grid held at earlier
 rollups, booked in this cap), `cutWh`, `skipped`), `heldGridWh` (the dark grid held this rollup
-for Grid Import (Home)), v1.216.4's `droppedGridWh` (dark grid held from before Grid Import (Home)'s watermark and
-dropped at this rollup, booked by neither path), the open `episodes`, this process's
+for Grid Import (Home)), v1.216.4's `droppedGridWh` (dark grid held from before Grid Import (Home)'s watermark that
+this rollup drops, booked by neither path; at a rollup whose write fails it shows the figure, though nothing is dropped
+there: the held rows stay as the last committed write left them, and only a rollup whose write commits drops them,
+logged once; v1.216.5, review rv7-T6), the open `episodes`, this process's
 totals (`sinceBootWh`: `grid`, `solar`, `notSplit` incl. `cut` and `noOutlet`, `capSkippedRollups`) and `lastError`.
 
 #### 2.6 HA Energy Dashboard wiring
