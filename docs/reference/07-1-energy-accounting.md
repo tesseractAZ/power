@@ -822,11 +822,16 @@ solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   ove
 - `grid` keeps its own watermark (`battery_sources_reporting_grid_wh`'s `ts`), moved only at a
   rollup at which Grid Import (Home) and the bridge both advanced (so never past the bridge's): a
   held one holds it, and the merged window books once. From it each slot books the parts its
-  bridge windows leave (`spansOutside` of all its windows, own-meter ones included;
-  `bridge_ledger` read back at start): the two partition the span wherever a window starts, so
-  each instant of a slot's intake is booked once, by one path. Lost at a restart: own-meter
-  windows (no slot reading) and a window whose ledger write failed (booked twice if the watermark
-  lags).
+  bridge windows leave (`spansOutside` of all its windows, own-meter ones included): the two
+  partition the span wherever a window starts, so each instant of a slot's intake is booked once,
+  by one path. A span is dropped once the watermark is at or after its end, not the window's
+  start: after a failed write the window starts at Grid Import (Home)'s watermark, and moves back
+  to its own once a held rollup's write succeeds. The spans after the watermark are rewritten to
+  `battery_sources_spans` (panel serial, slot, start, end) in the transaction that writes the
+  counters, and read back at start, so a restart knows every span the last committed write knew;
+  `bridge_ledger` (the Today card's, written apart) is not read. A crash after a failed write
+  loses that write's spans, whose dark split was not booked either: the reporting path may then
+  book that intake, once.
 - `solar` uses the Core's own meters only (one device, one clock): `pv_total`, `ac_out`
   (`outAc5p8Pwr`) and `total_out` (`wattsOutSum`), step-wise on the union of their row instants
   (`pvIntoPackWh`), each held less than `SOURCES_MAX_HOLD_MS` (10 min), fetched from before the
@@ -837,8 +842,13 @@ solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   ove
   PV Production still counts its held value.
 
 **The cap, per panel per rollup** (`capPanelGrid`): the slots' grid together never exceeds the
-panel main's import over the span (`grid_home_w` from the earliest window start to now). Intake
-above it (energy from another Core, or PV crossing the panel's bus) is cut pro rata, reported,
+panel main's import over the span (`grid_home_w` from the earliest window start to now), less the
+grid booked for the panel's dark slots at earlier rollups that held the reporting grid, over the
+part of the span their windows cover (pro rata to each window's length): a lagging reporting
+window spans those instants again. Those windows and the grid each booked are kept while they end
+after the watermark, in `battery_sources_booked` (panel serial, start, end, Wh), written with the
+counters and read back at start; a rollup whose write failed booked nothing and adds none. Intake
+above the cap (energy from another Core, or PV crossing the panel's bus) is cut pro rata, reported,
 and never booked as solar. With no `grid_home_w` row over the span nothing is cut, and the cap is
 reported skipped.
 
@@ -849,8 +859,9 @@ so a held window from before the rows existed is never booked. Before that the t
 null (unknown); from then on the stored value, through the publish guard (2.4 below), never null again
 (`allLifetimeKeys` keys on the rows' `ts`, not their value).
 
-**One write.** The rows and the watermark advance in one transaction: a failed write advances neither, books
-nothing for that window, and is logged once per message. A failure of the split itself is
+**One write.** The rows, the watermark and the two records after it (`battery_sources_spans`,
+`battery_sources_booked`) are written in one transaction: a failed write advances none of them,
+books nothing for that window, and is logged once per message. A failure of the split itself is
 isolated the same way, after every other counter has advanced.
 
 **Conditions.**
@@ -1037,7 +1048,8 @@ rollup's `state` (`not-created`, `created`, `booked`, `failed`), what it added (
 `solarWh`), the dark slots' split (`dark`: `inWh`, `gridWh`, `solarWh`, `unattributedWh`; null
 when the bridge held or failed), the reporting Cores' intake before the cap from the watermark and solar
 (`reporting`: `gridWh`, `gridSinceMs`, `solarWh`; null where held), each panel's cap (`panels`:
-`label`, `intakeWh`, `panelGridWh`, `cutWh`, `skipped`), the open `episodes`, this process's
+`label`, `intakeWh`, `panelGridWh`, `earlierWh` (the grid booked over the span at earlier rollups,
+taken off `panelGridWh`), `cutWh`, `skipped`), the open `episodes`, this process's
 totals (`sinceBootWh`: `grid`, `solar`, `notSplit` incl. `cut`, `capSkippedRollups`) and `lastError`.
 
 #### 2.6 HA Energy Dashboard wiring

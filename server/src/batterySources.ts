@@ -36,8 +36,10 @@
  * charger, converter and standby losses.
  *
  * PER PANEL, per rollup, the slots' grid together is held to the panel main's import over the same span (Grid Import
- * (Home)'s series): intake above it is energy from another Core or PV crossing the panel's bus, cut pro rata and
- * reported, never booked as solar. Nothing that cannot be attributed is guessed: it is left unsplit and logged.
+ * (Home)'s series), less the grid booked for the panel's dark slots over that span at earlier rollups (a reporting window
+ * that lagged spans their instants again): intake above it is energy from another Core or PV crossing the panel's bus,
+ * cut pro rata and reported, never booked as solar. Nothing that cannot be attributed is guessed: it is left unsplit and
+ * logged.
  */
 import { windowSplit, type BridgeBasis, type BridgeRollupResult } from './energyBridge.js';
 
@@ -134,9 +136,10 @@ export function reportingCoreSolar(x: { pvBookedWh: number; pvIntoPackWh: number
 }
 
 /**
- * Per panel per rollup: the slots' grid together never exceeds the panel main's import over the span. A cut is shared
- * pro rata and reported; it is never given to solar. With no reading of the main (null), nothing is cut and the cap is
- * reported skipped when there was intake to hold to it. PURE.
+ * Per panel per rollup: the slots' grid together never exceeds `panelGridWh`, the panel main's import over the span (less
+ * what earlier rollups booked over it: the recorder's). A cut is shared pro rata and reported; it is never given to solar.
+ * With no reading of the main (null), nothing is cut and the cap is reported skipped when there was intake to hold to it.
+ * PURE.
  */
 export function capPanelGrid(gridWh: readonly number[], panelGridWh: number | null): { booked: number[]; cutWh: number; skipped: boolean } {
   const g = gridWh.map(nn);
@@ -297,8 +300,10 @@ export interface BatterySourcesDebug {
    *  null when it held (Grid Import (Home) or the energy bridge held its window, or the bridge failed: the merged window is
    *  booked once both advance) — and the solar booked from their own meters (null: PV Production did not advance). */
   reporting: { gridWh: number | null; gridSinceMs: number | null; solarWh: number | null };
-  /** Per panel with intake: the slots' intake, the panel main's import over the span (null: no reading), the cut. */
-  panels: Array<{ label: string; intakeWh: number; panelGridWh: number | null; cutWh: number; skipped: boolean }>;
+  /** Per panel with intake: the slots' intake, the panel main's import over the span (null: no reading), the grid booked
+   *  for its dark slots over the same span at earlier rollups that held the reporting grid (taken off the main's import
+   *  before the cap), the cut. */
+  panels: Array<{ label: string; intakeWh: number; panelGridWh: number | null; earlierWh: number; cutWh: number; skipped: boolean }>;
   /** The open episodes (a log line each once it opened; a cut's once its energy passed SOURCES_CUT_LOG_WH). */
   episodes: Array<{ kind: string; label: string; sinceMs: number; rollups: number; wh: number }>;
   /** Since this process started, over the rollups whose write succeeded: what the two counters booked, and what was split

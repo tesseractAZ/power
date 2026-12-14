@@ -215,7 +215,12 @@ The same database also holds the durable night-charge tables `night_charge_ledge
 `night_charge_calibration` (chapter 15 §6), which the retention sweep never touches, and
 `bridge_ledger`: one row per rollup window per home Core the energy bridge metered at its panel
 slot, with what that rollup booked for it, which the Today card reads (chapter 7, the energy
-bridge). It is pruned with the samples retention. Besides
+bridge). It is pruned with the samples retention. Two small tables hold what lies after Battery
+Energy from Grid's reporting watermark, rewritten in the transaction that writes the counters and
+read back at start (chapter 7, 2.2b): `battery_sources_spans` (`panel_sn`, `slot`, `since_ts`,
+`until_ts`), the spans the energy bridge metered each slot over, and `battery_sources_booked`
+(`panel_sn`, `since_ts`, `until_ts`, `wh`), the grid booked for dark slots while the reporting
+grid held. Besides
 hardware serials, `samples.sn` carries three synthetic series: `weather` (GHI/cloud),
 `forecast` (day-ahead archive) and `night_charge` (disposable chart overlay).
 

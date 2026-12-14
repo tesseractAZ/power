@@ -25,6 +25,7 @@ const MQTT = resolve(SERVER, 'src/mqttDiscovery.ts');
 
 const T_UNIT = 'test/batterySources.test.ts';
 const T_REC = 'test/recorderBatterySources.test.ts';
+const T_PLANT = 'test/recorderBatterySourcesPlant.test.ts';
 
 const MUTANTS = [
   // ── the dark split (darkSlotSources, darkWindowSources) ────────────────────────────────────────────────────────────
@@ -288,16 +289,73 @@ const MUTANTS = [
   },
   {
     id: 'BSRC-xxxix. ★★★ the bridge\'s earlier windows are not read back at start',
-    file: REC, tests: [T_REC],
-    find: "'SELECT panel_sn, slot, since_ts, until_ts FROM bridge_ledger WHERE until_ts > ? ORDER BY since_ts'",
-    to: "'SELECT panel_sn, slot, since_ts, until_ts FROM bridge_ledger WHERE 0 AND until_ts > ? ORDER BY since_ts' /* MUTANT */",
+    file: REC, tests: [T_REC, T_PLANT],
+    find: "'SELECT panel_sn, slot, since_ts, until_ts FROM battery_sources_spans'",
+    to: "'SELECT panel_sn, slot, since_ts, until_ts FROM battery_sources_spans WHERE 0' /* MUTANT */",
     why: 'Across a restart the reporting watermark is persisted but the bridge\'s windows after it are not known: booked again when the Cores report.',
+  },
+  // ── review rv3: what lies after the reporting watermark commits with the counters, and is read back at start ────────
+  {
+    id: 'BSRC-lvi. ★★★ the spans are read back from the bridge\'s ledger at start (rv3-C, RS1, RS3)',
+    file: REC, tests: [T_REC, T_PLANT],
+    find: "'SELECT panel_sn, slot, since_ts, until_ts FROM battery_sources_spans'",
+    to: "'SELECT panel_sn, slot, since_ts, until_ts FROM bridge_ledger WHERE until_ts > 0' /* MUTANT */",
+    why: 'The ledger is written apart from the counters and holds no own-meter window: after a restart a window whose ledger write failed, or an own-meter window, is booked again by the reporting slots.',
+  },
+  {
+    id: 'BSRC-lvii. ★★★ the records after the watermark commit apart from the counters',
+    file: REC, tests: [T_REC],
+    find: "        db.prepare('DELETE FROM battery_sources_spans').run();",
+    to: "        db.prepare('COMMIT').run(); db.prepare('BEGIN').run(); /* MUTANT */ db.prepare('DELETE FROM battery_sources_spans').run();",
+    why: 'A failed write of the spans or of the grid booked while the reporting grid held would leave the counters advanced: a restart then reads records that do not match them.',
+  },
+  {
+    id: 'BSRC-lviii. ★★★ the grid booked while the reporting grid held is not read back at start (rv3-B, RS2)',
+    file: REC, tests: [T_REC],
+    find: "    for (const r of db.prepare('SELECT panel_sn, since_ts, until_ts, wh FROM battery_sources_booked ORDER BY since_ts').all()",
+    to: "    for (const r of db.prepare('SELECT panel_sn, since_ts, until_ts, wh FROM battery_sources_booked WHERE 0 ORDER BY since_ts').all() /* MUTANT */",
+    why: 'After a restart at a held rollup the panel main\'s import over the dark slots\' windows would be used again by the reporting slots: the cap allows the same import twice.',
+  },
+  {
+    id: 'BSRC-lix. ★★★ the cap ignores the grid booked over the same span at earlier rollups (rv3-B, RS2)',
+    file: REC, tests: [T_REC],
+    find: '      const cap = capPanelGrid(es.map((e) => e.gridWh), panelGridWh == null ? null : Math.max(0, panelGridWh - earlierWh));',
+    to: '      const cap = capPanelGrid(es.map((e) => e.gridWh), panelGridWh); /* MUTANT */',
+    why: 'A reporting window that lags the bridge\'s spans the dark slots\' windows again: the main\'s import over them would hold both the grid already booked and the reporting slots\' intake.',
+  },
+  {
+    id: 'BSRC-lx. ★★★ the cap takes off an earlier window\'s grid whole, not only where it overlaps the span',
+    file: REC, tests: [T_REC],
+    find: '        const overMs = Math.min(h.untilMs, now) - Math.max(h.sinceMs, spanStart);',
+    to: '        const overMs = h.untilMs - h.sinceMs; /* MUTANT */',
+    why: 'With every slot dark through the held rollup, the slots\' parts of the reporting window start after its windows and the cap\'s span leaves them out: their grid would still be taken off the main\'s import, and grid booked once would be cut.',
+  },
+  {
+    id: 'BSRC-lxi. ★★ the grid of a rollup whose write failed is taken off later caps',
+    file: REC, tests: [T_REC],
+    find: '    const bookedNext = new Map(bookedWhileHeld);',
+    to: '    const bookedNext = bookedWhileHeld; /* MUTANT */',
+    why: 'Nothing was booked for that window, yet the reporting slots would be held below the main\'s import by its grid.',
+  },
+  {
+    id: 'BSRC-lxii. ★★★ the spans are pruned to a reporting window that a failed write moved forward (rv3-A)',
+    file: REC, tests: [T_REC, T_PLANT],
+    find: '      const past = Math.min(since, reportingRow.ts);',
+    to: '      const past = since; /* MUTANT */',
+    why: 'After failed writes the window starts at Grid Import (Home)\'s watermark; once a held rollup\'s write succeeds it starts at the reporting watermark again, and a span dropped meanwhile is booked twice.',
+  },
+  {
+    id: 'BSRC-lxiii. ★★★ a reporting slot is booked on the first part its window leaves, not on every part (T2)',
+    file: REC, tests: [T_REC],
+    find: '        for (const [a, b] of parts) {',
+    to: '        for (const [a, b] of parts.slice(0, 1)) { /* MUTANT */',
+    why: 'A Core dark and back inside one lagging reporting window leaves its slot two parts: the intake after the bridge\'s window would be lost.',
   },
   {
     id: 'BSRC-xli. ★★★ the reporting grid\'s watermark moves at a held rollup',
     file: REC, tests: [T_REC],
-    find: '    if (write(gridRow.wh + gridWh, solarRow.wh + solarWh, reportingBooks ? { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now } : null)) {',
-    to: '    if (write(gridRow.wh + gridWh, solarRow.wh + solarWh, { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now })) { /* MUTANT */',
+    find: '    if (write(gridRow.wh + gridWh, solarRow.wh + solarWh, reportingBooks ? { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now } : null, bookedNext)) {',
+    to: '    if (write(gridRow.wh + gridWh, solarRow.wh + solarWh, { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now }, bookedNext)) { /* MUTANT */',
     why: 'A rollup that held the reporting grid would still move its watermark: the held window is never booked.',
   },
   {
@@ -325,8 +383,8 @@ const MUTANTS = [
   {
     id: 'BSRC-lii. ★★★ the bridge\'s spans are dropped once a rollup passes them, not once the reporting window does',
     file: REC, tests: [T_REC],
-    find: '        const kept = spans.filter(([, e]) => e > since);',
-    to: '        const kept = spans.filter(([, e]) => e > now); /* MUTANT */',
+    find: '        const kept = spans.filter(([, e]) => e > past);',
+    to: '        const kept = spans.filter(([, e]) => e >= now); /* MUTANT */',
     why: 'A reporting window that lags the bridge\'s would no longer leave out the bridge\'s windows inside it: booked twice.',
   },
   {
@@ -348,7 +406,7 @@ const MUTANTS = [
     file: BS, tests: [T_UNIT],
     find: '    if (prev && a <= prev[1]) prev[1] = Math.max(prev[1], b);',
     to: '    if (prev && a <= prev[1]) prev[1] = b; /* MUTANT */',
-    why: 'A bridge window read back from the ledger inside one already recorded would shorten it: the rest would be booked by both paths.',
+    why: 'A bridge window read back at start inside one already recorded would shorten it: the rest would be booked by both paths.',
   },
   // ── review F5: membership ───────────────────────────────────────────────────────────────────────────────────────────
   {
