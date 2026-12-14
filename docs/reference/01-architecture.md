@@ -215,12 +215,18 @@ The same database also holds the durable night-charge tables `night_charge_ledge
 `night_charge_calibration` (chapter 15 §6), which the retention sweep never touches, and
 `bridge_ledger`: one row per rollup window per home Core the energy bridge metered at its panel
 slot, with what that rollup booked for it, which the Today card reads (chapter 7, the energy
-bridge). It is pruned with the samples retention. Two small tables hold what lies after Battery
-Energy from Grid's reporting watermark, rewritten in the transaction that writes the counters and
-read back at start (chapter 7, 2.2b): `battery_sources_spans` (`panel_sn`, `slot`, `since_ts`,
-`until_ts`), the spans the energy bridge metered each slot over, and `battery_sources_booked`
-(`panel_sn`, `since_ts`, `until_ts`, `wh`), the grid booked for dark slots while the reporting
-grid held. Besides
+bridge). It is pruned with the samples retention. Small tables hold what Battery Energy from
+Grid needs across a restart, rewritten in the transaction that writes the counters and read back
+at start (chapter 7, 2.2b): `battery_sources_spans` (`panel_sn`, `slot`, `since_ts`, `until_ts`),
+the spans the energy bridge metered each slot over; `battery_sources_main` (`panel_sn`,
+`mark_ts`, `wh`), the base of each panel's cap; `battery_sources_pending` (`panel_sn`, `slot`,
+`mark_ts`, `since_ts`, `until_ts`, `wh`, `pv_out_wh`), the dark slots' grid held while Grid Import
+(Home) held; and `battery_sources_episodes` (`kind`, `panel_sn`, `slot`, `since_ts`, `rollups`,
+`wh`, `logged`, `written_ts`), the open log episodes (v1.216.2). `battery_sources_main_cum`
+(`panel_sn`, `wh`), Grid Import (Home)'s running total per panel, is written in the transaction
+that writes Grid Import (Home). `battery_sources_booked` (`panel_sn`, `since_ts`, `until_ts`,
+`wh`), the grid v1.216.0–v1.216.1 booked for dark slots while the reporting grid held, is read at
+start and no longer written. Besides
 hardware serials, `samples.sn` carries three synthetic series: `weather` (GHI/cloud),
 `forecast` (day-ahead archive) and `night_charge` (disposable chart overlay).
 

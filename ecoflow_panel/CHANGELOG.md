@@ -1,3 +1,73 @@
+## 1.216.2
+
+### Battery Energy from Grid no longer counts what a reporting Core passes to its own outlets
+
+- **What happened.** While a Core reports, Battery Energy from Grid booked its slot's whole AC intake, and that includes the AC the Core passes straight to its own outlets without storing it. v1.216.1 only documented this. On the plant tests, three reporting Cores each took 3 kW at their slots at night and passed 1 kW of it to their own outlets. Over an hour, from Grid booked 9 kWh, but only 6 kWh went into the packs.
+- **The change.** A reporting Core's grid is now its slot's AC intake less what its own outlets drew of it that its own solar did not cover. The Core's solar serves its outlets first. The outlets' draw is the Core's total output less its AC output to the panel. Each reading counts for at most 10 minutes, as on the solar side. Some spans have readings from the Core but no total output reading. There, the slot's intake is counted as neither grid nor solar, because what the outlets took is not known. The log says so once per slot, with the energy left out, and again when the reading is back. A span with no reading at all from the Core is counted as before.
+- **What does not change.** Battery Energy from Solar, the split while a Core has no reading of its own, every other counter, value, alarm, plan and write, and the options. What is already booked stays.
+- **Detail.** The Entities guide (the Energy counters) and chapter 7 of the reference, "Battery Energy from Grid and from Solar".
+
+### Each panel's check on Battery Energy from Grid uses the import Grid Import (Home) counted
+
+- **What happened.** Each panel's check on the slots' grid integrated the panel main's import afresh over each update's span. When the main's rows have a gap, integrating across a boundary inside it does not give what Grid Import (Home) counted in its two windows. So a charge that stopped or rose inside such a gap could book above the import Grid Import (Home) counted for that main. On the plant tests:
+  - The charge stopped inside a gap while Grid Import (Home) paused: 825 Wh were booked against 591.7 Wh.
+  - The charge rose across a window that lagged: 1,050 Wh were booked against 1,016.7 Wh.
+- **The change.** Grid Import (Home) now keeps a running total for each panel, written in the same transaction as the counter. Each panel's check is what that total grew by since grid was last booked, and never more than the main's import over the span. While Grid Import (Home) pauses, a Core with no reading of its own still charges from the grid. That grid waits in the database and is booked at the next update where Grid Import (Home) advances. At the first update after a return from an earlier release, the check is the main's import over the span, as before. Either way, any grid that v1.216.0 or v1.216.1 booked over that span while the reporting slots' window was held is taken off. A failed write of the running total leaves Grid Import (Home) written, is logged once, and can only lower the check.
+- **What does not change.** Battery Energy from Solar, every other counter, value, alarm, plan and write, and the options. What is already booked stays.
+- **Detail.** The Entities guide (the Energy counters) and chapter 7 of the reference, "Battery Energy from Grid and from Solar".
+
+### The log's battery-source lines carry across a restart
+
+- **What happened.** The lines saying when something is counted as neither, and when that ends, were kept in memory, as v1.216.1 said. After a restart, such as an add-on update, a condition still under way was logged again. Its first line gave the restart as its start, and its end line counted only from the restart. Also, a stop right after an update wrote an end line for every Core with no reading of its own, though the condition went on.
+- **The change.** The conditions under way are written with the two counters and read back at start. A condition that spans a restart or a crash keeps one first line and its start. Its end line counts every update and all its energy. No name is stored; names come from the devices again. Only a panel's serial and a slot number identify a condition, never a Core's serial. A Core's condition is stored at the slot the Core is listed at. A Core listed at no slot is kept in memory only, and is logged again after a restart. After a return from an earlier release, a condition still under way is logged again from the return. A stop right after an update now changes nothing.
+- **What does not change.** The two counters and everything else.
+- **Detail.** The Entities guide (the Energy counters) and chapter 7 of the reference, "Battery Energy from Grid and from Solar".
+
+### Verification
+
+7,697 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+
+**Outlets (rv4-docs-2).**
+- `batterySources.test.ts` gains the outlets' draw left uncovered: with and without readings, solar first, the 10-minute hold.
+- `recorderBatterySources.test.ts` gains three tests, each failing on v1.216.1. Three Cores passing 1 kW each to their own outlets book 6 kWh in the hour, not 9 kWh. In daylight, the Core's solar serves its outlets first. Without a total output reading, the slot's intake books no grid while it lasts, said once per slot with the energy, and books again from the first reading.
+- The test of a Core not yet counted by Battery Energy In now gives that Core a total output reading. Without one, its slot booked no grid whether or not the Core was counted, so the test no longer checked that rule.
+
+**The check (rv4-cap-1).** `recorderBatterySources.test.ts` gains tests for:
+- the two cases above, which held at 591.7 Wh and 1,016.7 Wh where v1.216.1 booked 825 Wh and 1,050 Wh, and a control with no pause;
+- a graceful restart between the paused update and the next;
+- a return from v1.216.1 after it booked such a window, with a Core feeding another across the panel (the main's import used once) and with every Core dark;
+- records left by an earlier release that moved the watermark (not booked twice);
+- a failed write at the paused update (nothing booked later);
+- a failed write of the running total.
+
+**The log lines (rv4-long-episodes-restart).**
+- `recorderBatterySources.test.ts` gains tests for:
+  - an over-import cut that spans a graceful restart and one that spans a crash (one first line, its start, and an end line with every update's total and count);
+  - six hours of a paused panel with three restarts;
+  - a restored condition ended by an update that no longer sees its slot (named again);
+  - a return from a release that keeps none;
+  - what the table holds (no name, no Core serial; a listed Core's condition read back);
+  - a failed write of the conditions, which advances neither counter.
+- `batterySources.test.ts` gains the stored rows and their reading back.
+
+**Where the reporting window starts (review vp1).**
+- `recorderBatterySources.test.ts` gains ten probes:
+  - a failed write, then an update where the energy bridge pauses while Grid Import (Home) advances (two times at which a Core goes dark, each with no stop, a restart and a crash);
+  - the watermark's own write failing once;
+  - a clock step back after a failed write;
+  - a return from an earlier release with the bridge paused;
+  - a stop right after a failed write.
+- `recorderBatterySourcesPlantWatermark.test.ts` (4 tests) runs the randomized plant on fixed seeds of its own, 12 per mode. They are the seeds from 1 to 200 that use its check most. Its stricter check requires each reporting window to start exactly at the last reporting update, or at the last failed update at which Grid Import (Home) advanced. It also requires a paused update's write to leave the watermark there.
+- All 800 runs of seeds 1 to 200 pass under both plant checks.
+
+**Mutants.** `mutate-battery-sources.mjs` (93 mutants) gains 32, all killed:
+- 7 for the outlets;
+- 11 for the check, plus 4 earlier ones re-aimed at it;
+- 12 for the log lines;
+- 2 for where a paused update moves the watermark. The new probes and the stricter plant check kill them; the earlier plant check does not.
+
+**Replay.** Replayed over the recorded bridge ledger from 2026-10-19 to 2026-12-12, every day is unchanged: 494.76 kWh from grid and 1,274.74 kWh from solar. The Cores had no reading of their own over that period, so neither the outlets nor the reporting path appear in it.
+
 ## 1.216.1
 
 ### Battery Energy from Grid no longer books a skipped period at once when the first update after it is held

@@ -810,13 +810,17 @@ can carry grid energy: that share is booked as neither (`unattributedWh`). A win
 not book (`unbridgeable`: no slot reading, a refused or uninferable daylight window) books nothing,
 whatever AC it carries, as Battery Energy In books nothing for it. A window booked from the Core's
 own pack meters (`own`) books no grid (the slot has no reading); its solar comes from the reporting
-path below. A held bridge window books nothing; its windows come back merged.
+path below. A held bridge window books nothing; its windows come back merged. At a rollup where
+Grid Import (Home) holds, a window's grid is held, not booked (the cap below needs the main's
+import over the same span), and booked with the next rollup that books the reporting grid
+(v1.216.2); its solar is booked as usual.
 
 **A reporting Core**, in Battery Energy In's set (`bmsMembersOf`):
 
 ```
-grid  = ∫ max(0, src<slot>_w)                    over the slot's window below, one listing a Core
-solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   over PV Production's window
+grid    = max(0, ∫ max(0, src<slot>_w) − outlets)   per part of the slot's window below, one listing a Core
+outlets = ∫ max(0, max(0, total_out − ac_out) − pv_total)   the Core's own outlets its PV did not cover
+solar   = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   over PV Production's window
 ```
 
 - `grid` keeps its own watermark (`battery_sources_reporting_grid_wh`'s `ts`), moved to the
@@ -835,6 +839,15 @@ solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   ove
   `bridge_ledger` (the Today card's, written apart) is not read. A crash after a failed write
   loses that write's spans, whose dark split was not booked either: the reporting path may then
   book that intake, once.
+- `outlets` (v1.216.2): what the Core passed from its slot to its own outlets (`total_out` less
+  `ac_out`) that its own PV did not cover, from its own rows on its own clock, held as `solar`'s
+  (`outletsUncovered`); it never entered the packs. The slot reading and the Core's rows meet only
+  as energies, part by part (each part integrated whole; `outlets` is taken off up to the intake
+  over the spans with a `total_out` reading). Over a span where the Core reports (a `pv_total` or
+  `ac_out` reading in force) with no `total_out` reading its outlets are not known: that span's
+  intake is booked as no grid (`noOutletWh`), an understatement, and logged. Over a span with no
+  reading of the Core's own at all (it came back inside the window, the bridge's windows ending at
+  the rollup before) the intake is booked as a dark slot's is, whose outlets nothing sees.
 - `solar` uses the Core's own meters only (one device, one clock): `pv_total`, `ac_out`
   (`outAc5p8Pwr`) and `total_out` (`wattsOutSum`), step-wise on the union of their row instants
   (`pvIntoPackWh`), each held less than `SOURCES_MAX_HOLD_MS` (10 min), fetched from before the
@@ -844,16 +857,28 @@ solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   ove
   or not. A Core inside the bridge's dwell is cut at its last reading (`offlineSinceMs`), though
   PV Production still counts its held value.
 
-**The cap, per panel per rollup** (`capPanelGrid`): the slots' grid together never exceeds the
-panel main's import over the span (`grid_home_w` from the earliest window start to now), less the
-grid booked for the panel's dark slots at earlier rollups that held the reporting grid, over the
-part of the span their windows cover (pro rata to each window's length): a lagging reporting
-window spans those instants again. Those windows and the grid each booked are kept while they end
-after the watermark, in `battery_sources_booked` (panel serial, start, end, Wh), written with the
-counters and read back at start; a rollup whose write failed booked nothing and adds none. Intake
-above the cap (energy from another Core, or PV crossing the panel's bus) is cut pro rata, reported,
-and never booked as solar. With no `grid_home_w` row over the span nothing is cut, and the cap is
-reported skipped.
+**The cap, per panel per rollup** (`capPanelGrid`; v1.216.2, review rv4-cap-1): the slots' grid
+together never exceeds the import Grid Import (Home) booked for the panel's main since grid was
+last booked, nor the main's import over the entries' span (`grid_home_w` from the earliest entry's
+start to now). The first is a running total per panel of Grid Import (Home)'s increments
+(`battery_sources_main_cum`, panel serial and Wh), added in the transaction that writes Grid Import
+(Home), less its value when grid was last booked (`battery_sources_main`: panel serial, the
+reporting watermark it was written at, Wh). Grid is booked only at a rollup where Grid Import
+(Home) advanced (the one that books the reporting grid): at one where it holds, the dark slots'
+grid is held uncapped in `battery_sources_pending` (panel serial, slot, watermark, start, end, Wh,
+the window's PV that served the slot's output) and capped with that rollup's entries. Where the
+rows fell behind and a held rollup moves the watermark on (`skipTo`), both are kept under the new
+watermark (nothing was booked since the base). Both are rewritten with the counters and read back
+at start; a rollup whose write failed holds nothing. Before v1.216.2 the cap integrated the main
+afresh over each span and took off, pro rata, the grid booked at rollups that held the reporting
+grid; `integrateWh` is not additive across a boundary inside a row gap, so a charge that changed
+inside one could book above the import Grid Import (Home) booked. Until the base is valid again
+(the watermark is not the one it was written at: the first booking after a return from an older
+release), the cap is the main's import over the span; either way less what v1.216.0–v1.216.1
+recorded in `battery_sources_booked` (read at start, dropped at the next booking), over the part of
+the span its windows cover. Intake above the cap (energy from another Core, or PV crossing the
+panel's bus) is cut pro rata, reported, and never booked as solar. With no `grid_home_w` row over
+the span nothing is cut, and the cap is reported skipped.
 
 **First run.** Both rows and the watermark are created at 0 in one write at the first rollup with a panel
 (`shp2Panels`) at which the bridge neither held nor failed and PV Production and Grid Import
@@ -862,8 +887,9 @@ so a held window from before the rows existed is never booked. Before that the t
 null (unknown); from then on the stored value, through the publish guard (2.4 below), never null again
 (`allLifetimeKeys` keys on the rows' `ts`, not their value).
 
-**One write.** The rows, the watermark and the two records after it (`battery_sources_spans`,
-`battery_sources_booked`) are written in one transaction: a failed write advances none of them,
+**One write.** The rows, the watermark, the records after it (`battery_sources_spans`,
+`battery_sources_main`, `battery_sources_pending`) and the open episodes (`battery_sources_episodes`,
+below) are written in one transaction: a failed write advances none of them,
 books nothing for that window, and is logged once per message. A failure of the split itself is
 isolated the same way, after every other counter has advanced.
 
@@ -871,10 +897,9 @@ isolated the same way, after every other counter has advanced.
 - While every Core is dark: `grid + solar + unattributed` = the bridge's Battery Energy In less
   the cut, and `grid ≤` Grid to Battery Charge (the bridge adds `acIn` there).
 - While a Core reports, both are measured at the Core's AC and PV terminals, so their sum exceeds
-  Battery Energy In (pack DC) by the Core's charger, converter and self-use losses; and `grid` is
-  the slot's gross AC intake, which includes AC the Core passes straight to its own outlets and
-  never enters the pack (solar subtracts the outputs; grid does not). From Grid can exceed Battery
-  Energy In.
+  Battery Energy In (pack DC) by the Core's charger, converter and self-use losses; both leave out
+  what the Core passes to its own outlets (v1.216.2; before it, `grid` was the slot's gross AC
+  intake, outlets included).
 - Never steps back, as every lifetime counter (2.4 below): after a database restore only while the
   `.emit-highwater.json` file beside the database is not restored with it.
 - A period an older release ran is not booked on return: the windows start at the other counters'
@@ -885,12 +910,21 @@ isolated the same way, after every other counter has advanced.
 when it starts and one when a rollup sees it end, never on missing evidence (`createSourcesEpisodes`), with a slot label
 (`bridgeSlotLabel`) or the panel's name, never a serial: a dark window not booked, an own window
 (grid unmetered), inferred solar beside intake (with the share left unsplit), a reporting slot
-with no reading over the window, Cores not listed at a slot, PV with no output reading, the cap
+with no reading over the window, a reporting slot whose Core has no `total_out` reading (v1.216.2;
+its intake then not booked), Cores not listed at a slot, PV with no output reading, the cap
 skipped, a cut (every cut totalled, logged once its episode passes `SOURCES_CUT_LOG_WH`, 50 Wh), and two
 bug detectors (solar above PV Production's increment by more than 1 Wh; the dark split differing
-from the bridge's Battery Energy In by more than 1 Wh). The episodes are held in memory, per process: after a restart
-a condition still under way is logged again, its open line gives the restart as its start, and its end line counts
-rollups and energy from the restart. A bridge failure's line adds that these
+from the bridge's Battery Energy In by more than 1 Wh). The episodes are kept with the counters (v1.216.2, review
+rv4-long-episodes-restart): `battery_sources_episodes` (kind, panel serial or '' for the fleet, slot or 0, start,
+rollups, Wh, whether the open line was logged, and the instant of the write) is rewritten in the counters' transaction
+and read back at start, without a line, while from Grid's row is still the one that write left. A condition under way
+across a restart (graceful or a crash) keeps one open line, its start, and an end line that counts every rollup and its
+energy. Labels are not kept: they are derived again from the devices. A Core's episode is kept at the slot the Core is
+listed at, and moves to the Core listed there at the first rollup that sees it; one listed at no slot stays in memory
+(its key is its serial) and is logged again after a restart. After a release that keeps none ran (an older one), a
+condition still under way is logged again, from the return. A rollup at the instant a write committed (a stop right
+after a rollup) evaluates nothing; before v1.216.2 its empty windows closed every dark slot's episode, and the
+episodes were held in memory per process. A bridge failure's line adds that these
 book nothing for dark slots, nor from Grid a reporting Core's intake, until a bridge rollup succeeds. `GET /api/debug/battery-lifetime` carries the last
 rollup's split as `batterySources` (2.5 below); none of it is in `json_attributes`.
 
@@ -1053,11 +1087,14 @@ in-memory ones `getLifetimeTotals` reads, and the emitted totals are before the 
 v1.216.0 — `batterySources` (2.2b above; absent before this process's first rollup): the last
 rollup's `state` (`not-created`, `created`, `booked`, `failed`), what it added (`gridWh`,
 `solarWh`), the dark slots' split (`dark`: `inWh`, `gridWh`, `solarWh`, `unattributedWh`; null
-when the bridge held or failed), the reporting Cores' intake before the cap from the watermark and solar
-(`reporting`: `gridWh`, `gridSinceMs`, `solarWh`; null where held), each panel's cap (`panels`:
-`label`, `intakeWh`, `panelGridWh`, `earlierWh` (the grid booked over the span at earlier rollups,
-taken off `panelGridWh`), `cutWh`, `skipped`), the open `episodes`, this process's
-totals (`sinceBootWh`: `grid`, `solar`, `notSplit` incl. `cut`, `capSkippedRollups`) and `lastError`.
+when the bridge held or failed), the reporting Cores' grid before the cap from the watermark and solar
+(`reporting`: `gridWh`, `gridSinceMs`, `solarWh`, and v1.216.2's `outletsWh` (taken off for their own
+outlets) and `noOutletWh` (intake with no `total_out` reading, not booked); null where held), each panel's cap (`panels`:
+`label`, `intakeWh`, `panelGridWh`, v1.216.2's `importWh` (what Grid Import (Home) booked for the
+main since grid was last booked; null where not known) and `heldWh` (dark grid held at earlier
+rollups, booked in this cap), `cutWh`, `skipped`), `heldGridWh` (the dark grid held this rollup
+for Grid Import (Home)), the open `episodes`, this process's
+totals (`sinceBootWh`: `grid`, `solar`, `notSplit` incl. `cut` and `noOutlet`, `capSkippedRollups`) and `lastError`.
 
 #### 2.6 HA Energy Dashboard wiring
 

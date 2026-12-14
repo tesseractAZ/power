@@ -37,9 +37,9 @@ import {
 } from './energyBridge.js';
 // v1.216.0 — the battery's charge split by source: Battery Energy from Grid and Battery Energy from Solar.
 import {
-  BATTERY_FROM_GRID_KEY, BATTERY_FROM_SOLAR_KEY, BATTERY_SOURCES_REPORTING_KEY, SOURCES_CUT_LOG_WH,
-  darkWindowSources, pvIntoPackWh, reportingCoreSolar, capPanelGrid, createSourcesEpisodes, sourcesPanelLabel, sourcesKwh,
-  addSpan, spansOutside, type SourcesGridEntry, type BatterySourcesDebug,
+  BATTERY_FROM_GRID_KEY, BATTERY_FROM_SOLAR_KEY, BATTERY_SOURCES_REPORTING_KEY, SOURCES_CUT_LOG_WH, SOURCES_EPS_WH,
+  darkWindowSources, pvIntoPackWh, outletsUncovered, reportingCoreSolar, capPanelGrid, createSourcesEpisodes, sourcesPanelLabel, sourcesKwh,
+  addSpan, spansOutside, type SourcesGridEntry, type BatterySourcesDebug, type SourcesEpisodeRow,
 } from './batterySources.js';
 // v1.207.0 — the energy bridge's capacity input: per-Core capacity ratios from a tracker of this thread's own.
 import { PoolEnergyBasisTracker, defaultPoolEnergyBasisPath, type CoreRatio } from './poolEnergyBasis.js';
@@ -1552,6 +1552,46 @@ export function createRecorder(
       since_ts INTEGER NOT NULL,
       until_ts INTEGER NOT NULL,
       wh REAL NOT NULL
+    );
+    -- v1.216.2 (review rv4-cap-1) — each panel's cap is the import Grid Import (Home) booked for it. Its running
+    -- per-panel total (battery_sources_main_cum), written in the transaction that writes Grid Import (Home); the
+    -- total as it stood when grid was last booked (battery_sources_main, one row per panel and a row with panel_sn ''
+    -- carrying the reporting watermark it was written at, mark_ts); and the dark slots' grid held while Grid Import
+    -- (Home) held (battery_sources_pending), booked when it advances. The last two are rewritten with the two counters.
+    -- battery_sources_booked (v1.216.0–v1.216.1) is read at start for one release's return and no longer written.
+    CREATE TABLE IF NOT EXISTS battery_sources_main_cum (
+      panel_sn TEXT NOT NULL PRIMARY KEY,
+      wh REAL NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS battery_sources_main (
+      panel_sn TEXT NOT NULL PRIMARY KEY,
+      mark_ts INTEGER NOT NULL,
+      wh REAL NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS battery_sources_pending (
+      panel_sn TEXT NOT NULL,
+      slot INTEGER NOT NULL,
+      mark_ts INTEGER NOT NULL,
+      since_ts INTEGER NOT NULL,
+      until_ts INTEGER NOT NULL,
+      wh REAL NOT NULL,
+      pv_out_wh REAL NOT NULL
+    );
+    -- v1.216.2 (review rv4-long-episodes-restart) — the open log episodes of Battery Energy from Grid / from Solar
+    -- (createSourcesEpisodes), rewritten in the transaction that writes the two counters and read back at start when
+    -- written_ts is still from Grid's ts (a release that keeps none ran in between otherwise): a condition under way across
+    -- a restart keeps one open line, its start, and an end line that counts every rollup. The kind, a panel serial ('' for
+    -- the fleet) and a slot (0 for a panel or the fleet); never a label nor a Core's serial.
+    CREATE TABLE IF NOT EXISTS battery_sources_episodes (
+      kind TEXT NOT NULL,
+      panel_sn TEXT NOT NULL,
+      slot INTEGER NOT NULL,
+      since_ts INTEGER NOT NULL,
+      rollups INTEGER NOT NULL,
+      wh REAL NOT NULL,
+      logged INTEGER NOT NULL,
+      written_ts INTEGER NOT NULL,
+      PRIMARY KEY (kind, panel_sn, slot)
     );
   `);
 
@@ -4154,12 +4194,23 @@ export function createRecorder(
   // windows for it leave (bridgedSpans), so each instant of a slot's intake is booked once, by the bridge or by the
   // reporting path, whatever either watermark does.
   const sourcesEpisodes = createSourcesEpisodes(log);
+  // v1.216.2 (review rv4-long-episodes-restart) — the episodes the last committed write kept, read back without a line:
+  // only while from Grid's row is still the one that write left (a release that keeps none, run in between, moved it and
+  // logged its own lines).
+  try {
+    const at = readLifetime(BATTERY_FROM_GRID_KEY).ts;
+    const kept = db.prepare('SELECT kind, panel_sn, slot, since_ts, rollups, wh, logged FROM battery_sources_episodes WHERE written_ts = ? AND written_ts > 0').all(at) as Array<{ kind: string; panel_sn: string; slot: number; since_ts: number; rollups: number; wh: number; logged: number }>;
+    sourcesEpisodes.restore(kept.map((r): SourcesEpisodeRow => ({ kind: String(r.kind), panelSn: String(r.panel_sn), slot: Number(r.slot), sinceMs: Number(r.since_ts), rollups: Number(r.rollups), wh: Number(r.wh), logged: Number(r.logged) === 1 })));
+  } catch (e: any) {
+    log(`battery sources: the log episodes under way at the last stop could not be read (${String(e?.message ?? e)}) — a condition still under way is logged again, from this start`);
+  }
+  const episodesInsertStmt = db.prepare('INSERT INTO battery_sources_episodes (kind, panel_sn, slot, since_ts, rollups, wh, logged, written_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
   let lastSourcesError: string | null = null;
   let lastSourcesDebug: BatterySourcesDebug | null = null;
   /** Since this process started, over the rollups whose write succeeded (the debug endpoint's sinceBootWh). */
-  const sourcesSinceBoot: BatterySourcesDebug['sinceBootWh'] = { grid: 0, solar: 0, notSplit: { inferredBesideIntake: 0, cut: 0, ownGrid: 0 }, capSkippedRollups: 0 };
+  const sourcesSinceBoot: BatterySourcesDebug['sinceBootWh'] = { grid: 0, solar: 0, notSplit: { inferredBesideIntake: 0, cut: 0, ownGrid: 0, noOutlet: 0 }, capSkippedRollups: 0 };
   const emptySourcesDebug = (atMs: number): BatterySourcesDebug => ({
-    atMs, state: 'not-created', gridWh: 0, solarWh: 0, dark: null, reporting: { gridWh: null, gridSinceMs: null, solarWh: null }, panels: [], episodes: [],
+    atMs, state: 'not-created', gridWh: 0, solarWh: 0, dark: null, reporting: { gridWh: null, gridSinceMs: null, solarWh: null, outletsWh: null, noOutletWh: null }, panels: [], heldGridWh: 0, episodes: [],
     sinceBootWh: sourcesSinceBoot, lastError: lastSourcesError,
   });
   /** Per slot (`panel#slot`), the spans the energy bridge metered it over: each of its windows, booked or not, own-meter
@@ -4173,25 +4224,76 @@ export function createRecorder(
   const noteBridgedSpan = (k: string, startMs: number, endMs: number): void => {
     bridgedSpans.set(k, addSpan(bridgedSpans.get(k) ?? [], startMs, endMs));
   };
-  /** A dark slot's window and the grid booked for it after the panel cap. */
+  /** v1.216.0–v1.216.1 — a dark slot's window and the grid booked for it after the panel cap (battery_sources_booked). */
   type BookedWindow = { sinceMs: number; untilMs: number; wh: number };
-  /** Per panel, the dark slots' windows booked at rollups that held the reporting grid, with the grid each booked: the
-   *  rollup that books the reporting grid spans those instants again, and the panel main's import over them was partly
-   *  used. Kept while they end after the reporting watermark; rewritten to battery_sources_booked with each write of the
-   *  counters and read back at start. */
-  let bookedWhileHeld = new Map<string, BookedWindow[]>();
+  /** v1.216.1's dark windows booked at rollups that held the reporting grid, per panel, read at start: used only by the
+   *  first booking after a return from that release (the cap's base not yet written, `capBaseValid`), then dropped. */
+  let legacyBooked = new Map<string, BookedWindow[]>();
+  /** v1.216.2 (review rv4-cap-1) — Grid Import (Home)'s running total per panel, Wh: what it booked for each panel's
+   *  main, added as it advances, in its own transaction (rollupLifetime). Only differences of it are used. */
+  const ghCum = new Map<string, number>();
+  /** The running total as it stood when grid was last booked (`wh`, per panel), and the reporting watermark that write
+   *  left (`markTs`): each panel's cap is what Grid Import (Home) booked since, cum − base. Valid only while the reporting
+   *  watermark is still `markTs` (an older release that ran in between moved it). */
+  let capBase: { markTs: number; wh: Map<string, number> } | null = null;
+  /** A dark slot's grid held while Grid Import (Home) held (the cap needs its import over the same span), uncapped, to be
+   *  booked with the rollup that books the reporting grid. `markTs`: the reporting watermark it was written at (dropped
+   *  when that is not the watermark any more). */
+  type PendingGrid = { panelSn: string; slot: number; markTs: number; sinceMs: number; untilMs: number; wh: number; pvOutWh: number };
+  let pendingGrid: PendingGrid[] = [];
   const spansInsertStmt = db.prepare('INSERT INTO battery_sources_spans (panel_sn, slot, since_ts, until_ts) VALUES (?, ?, ?, ?)');
-  const bookedInsertStmt = db.prepare('INSERT INTO battery_sources_booked (panel_sn, since_ts, until_ts, wh) VALUES (?, ?, ?, ?)');
+  const mainInsertStmt = db.prepare('INSERT INTO battery_sources_main (panel_sn, mark_ts, wh) VALUES (?, ?, ?)');
+  const pendingInsertStmt = db.prepare('INSERT INTO battery_sources_pending (panel_sn, slot, mark_ts, since_ts, until_ts, wh, pv_out_wh) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  const cumUpsertStmt = db.prepare('INSERT INTO battery_sources_main_cum (panel_sn, wh) VALUES (?, ?) ON CONFLICT(panel_sn) DO UPDATE SET wh = excluded.wh');
   try {
     for (const r of db.prepare('SELECT panel_sn, slot, since_ts, until_ts FROM battery_sources_spans').all() as Array<{ panel_sn: string; slot: number; since_ts: number; until_ts: number }>) {
       noteBridgedSpan(`${r.panel_sn}#${r.slot}`, Number(r.since_ts), Number(r.until_ts));
     }
     for (const r of db.prepare('SELECT panel_sn, since_ts, until_ts, wh FROM battery_sources_booked ORDER BY since_ts').all() as Array<{ panel_sn: string; since_ts: number; until_ts: number; wh: number }>) {
-      bookedWhileHeld.set(r.panel_sn, [...(bookedWhileHeld.get(r.panel_sn) ?? []), { sinceMs: Number(r.since_ts), untilMs: Number(r.until_ts), wh: Number(r.wh) }]);
+      legacyBooked.set(r.panel_sn, [...(legacyBooked.get(r.panel_sn) ?? []), { sinceMs: Number(r.since_ts), untilMs: Number(r.until_ts), wh: Number(r.wh) }]);
     }
+    for (const r of db.prepare('SELECT panel_sn, wh FROM battery_sources_main_cum').all() as Array<{ panel_sn: string; wh: number }>) ghCum.set(r.panel_sn, Number(r.wh));
+    const base = db.prepare('SELECT panel_sn, mark_ts, wh FROM battery_sources_main').all() as Array<{ panel_sn: string; mark_ts: number; wh: number }>;
+    const mark = base.find((r) => r.panel_sn === '');
+    if (mark) capBase = { markTs: Number(mark.mark_ts), wh: new Map(base.filter((r) => r.panel_sn !== '' && Number(r.mark_ts) === Number(mark.mark_ts)).map((r) => [r.panel_sn, Number(r.wh)])) };
+    pendingGrid = (db.prepare('SELECT panel_sn, slot, mark_ts, since_ts, until_ts, wh, pv_out_wh FROM battery_sources_pending ORDER BY since_ts').all() as Array<{ panel_sn: string; slot: number; mark_ts: number; since_ts: number; until_ts: number; wh: number; pv_out_wh: number }>)
+      .map((r) => ({ panelSn: r.panel_sn, slot: Number(r.slot), markTs: Number(r.mark_ts), sinceMs: Number(r.since_ts), untilMs: Number(r.until_ts), wh: Number(r.wh), pvOutWh: Number(r.pv_out_wh) }));
   } catch (e: any) {
-    log(`battery sources: the spans and the grid booked after the reporting watermark could not be read (${String(e?.message ?? e)}) — until the reporting grid next books, a reporting slot's grid leaves out only the energy bridge's windows from this start on, and each panel's cap only the grid booked from this start on`);
+    log(`battery sources: the records after the reporting watermark could not be read (${String(e?.message ?? e)}) — until the reporting grid next books, a reporting slot's grid leaves out only the energy bridge's windows from this start on, each panel's cap is the main's import over the span alone, and the dark slots' grid held for Grid Import (Home) before this start is not booked`);
   }
+  /** rollupLifetime — Grid Import (Home)'s increment for each panel's main, added to the running totals in the transaction
+   *  that writes Grid Import (Home) (`write` runs its own statements). A failure of the totals' write leaves them as they
+   *  were (a total that lags only lowers a cap) and is logged once per message; Grid Import (Home) is written either way. */
+  let lastCumError: string | null = null;
+  const writeGridHomeWithCum = (write: () => void, perPanelWh: ReadonlyMap<string, number>): void => {
+    db.prepare('BEGIN').run();
+    try {
+      write();
+      const next = new Map<string, number>();
+      db.prepare('SAVEPOINT battery_sources_cum').run();
+      try {
+        for (const [sn, wh] of perPanelWh) {
+          const v = (ghCum.get(sn) ?? 0) + Math.max(0, Number.isFinite(wh) ? wh : 0);
+          cumUpsertStmt.run(sn, v);
+          next.set(sn, v);
+        }
+        db.prepare('RELEASE battery_sources_cum').run();
+        lastCumError = null;
+      } catch (e: any) {
+        next.clear();
+        db.prepare('ROLLBACK TO battery_sources_cum').run();
+        db.prepare('RELEASE battery_sources_cum').run();
+        const msg = String(e?.message ?? e);
+        if (msg !== lastCumError) log(`battery sources: Grid Import (Home)'s per-panel total could not be written (${msg}) — this window's import is left out of each panel's cap on Battery Energy from Grid (a lower cap, never a higher one)`);
+        lastCumError = msg;
+      }
+      db.prepare('COMMIT').run();
+      for (const [sn, v] of next) ghCum.set(sn, v);
+    } catch (e) {
+      try { db.prepare('ROLLBACK').run(); } catch { /* the transaction is already gone */ }
+      throw e;
+    }
+  };
   type SourcesRollup = {
     snap: FleetSnapshot;
     now: number;
@@ -4202,6 +4304,8 @@ export function createRecorder(
     /** PV Production's and Grid Import (Home)'s rows before this rollup. */
     pvBefore: { wh: number; ts: number };
     ghBefore: { wh: number; ts: number };
+    /** v1.216.2 — Grid Import (Home)'s per-panel running totals before this rollup's increment (ghCum then). */
+    ghCumBefore: ReadonlyMap<string, number>;
   };
   const bookBatterySources = (x: SourcesRollup): void => {
     const { snap, now, br } = x;
@@ -4214,6 +4318,10 @@ export function createRecorder(
         noteBridgedSpan(`${w.panelSn}#${w.slot}`, w.sinceMs, br.untilMs);
       }
     }
+    // v1.216.2 — a second rollup at the instant a write committed (a stop right after a rollup): every window it would
+    // book starts at that instant, and its empty windows see no slot, so it evaluates nothing (no episode is closed on
+    // what it did not see, review rv4-long-episodes-restart).
+    if (readLifetime(BATTERY_FROM_GRID_KEY).ts === now) return;
     const pvAfter = readLifetime('fleet_pv_wh');
     const pvAdvanced = x.pvBefore.ts < now && pvAfter.ts === now;
     const ghAdvanced = x.ghBefore.ts < now && readLifetime('fleet_grid_home_wh').ts === now;
@@ -4222,12 +4330,15 @@ export function createRecorder(
     const reportingRow = readLifetime(BATTERY_SOURCES_REPORTING_KEY);
     const debug = emptySourcesDebug(now);
     lastSourcesDebug = debug;
+    /** The slot a Core is listed at this rollup (set once the listings are read): where its episodes are kept. */
+    let coreSlot = (_sn: string): { panelSn: string; slot: number } | null => null;
     /** The rows in one transaction: a failure advances none, and is logged once per message. `reporting` null: the
      *  reporting grid held, and its row (its watermark) is left as it is; a held rollup after the rows fell behind moves it
      *  on with its wh unchanged (skipTo). With them, what lies after the watermark they leave: the bridge's spans
-     *  (bridgedSpans) and the dark windows booked while the reporting grid held (`booked`, which replaces bookedWhileHeld
-     *  once the write commits). */
-    const write = (gridWh: number, solarWh: number, reporting: { wh: number; ts: number } | null, booked: ReadonlyMap<string, BookedWindow[]>): boolean => {
+     *  (bridgedSpans), and (v1.216.2) the cap's base and the dark grid held for Grid Import (Home) (`cap`, which replace
+     *  capBase and pendingGrid once the write commits; `cap.booked`: grid was booked, so v1.216.1's records are done). */
+    const write = (gridWh: number, solarWh: number, reporting: { wh: number; ts: number } | null,
+      cap: { base: { markTs: number; wh: ReadonlyMap<string, number> } | null; pending: PendingGrid[]; booked: boolean }): boolean => {
       const fail = (e: any): false => {
         const msg = String(e?.message ?? e);
         if (msg !== lastSourcesError) log(`battery sources: the write failed (${msg}) — neither Battery Energy from Grid nor from Solar advanced; this window is not booked`);
@@ -4251,18 +4362,32 @@ export function createRecorder(
           const at = k.lastIndexOf('#');
           for (const [a, b] of spans) if (b > mark) spansInsertStmt.run(k.slice(0, at), Number(k.slice(at + 1)), a, b);
         }
-        db.prepare('DELETE FROM battery_sources_booked').run();
-        for (const [sn, list] of booked) for (const h of list) if (h.untilMs > mark) bookedInsertStmt.run(sn, h.sinceMs, h.untilMs, h.wh);
+        if (cap.base) {
+          db.prepare('DELETE FROM battery_sources_main').run();
+          mainInsertStmt.run('', cap.base.markTs, 0);
+          for (const [sn, wh] of cap.base.wh) mainInsertStmt.run(sn, cap.base.markTs, wh);
+        }
+        db.prepare('DELETE FROM battery_sources_pending').run();
+        for (const h of cap.pending) pendingInsertStmt.run(h.panelSn, h.slot, h.markTs, h.sinceMs, h.untilMs, h.wh, h.pvOutWh);
+        if (cap.booked) db.prepare('DELETE FROM battery_sources_booked').run();
+        db.prepare('DELETE FROM battery_sources_episodes').run();
+        for (const r of sourcesEpisodes.rows(coreSlot)) episodesInsertStmt.run(r.kind, r.panelSn, r.slot, r.sinceMs, r.rollups, r.wh, r.logged ? 1 : 0, now);
         db.prepare('COMMIT').run();
       } catch (e: any) {
         try { db.prepare('ROLLBACK').run(); } catch { /* the transaction is already gone */ }
         return fail(e);
       }
-      bookedWhileHeld = new Map([...booked].map(([sn, list]) => [sn, list.filter((h) => h.untilMs > mark)] as const).filter(([, list]) => list.length > 0));
+      if (cap.base) capBase = { markTs: cap.base.markTs, wh: new Map(cap.base.wh) };
+      pendingGrid = cap.pending.map((h) => ({ ...h }));
+      if (cap.booked) legacyBooked = new Map();
       lastSourcesError = null;
       debug.lastError = null;
       return true;
     };
+    /** v1.216.2 — the cap's base and the held dark grid are what they say only while the reporting watermark is the one
+     *  they were written at (an older release that ran in between moved it, and wrote neither). */
+    const capValid = capBase != null && capBase.markTs === reportingRow.ts;
+    const heldBefore = pendingGrid.filter((h) => h.markTs === reportingRow.ts);
 
     // FIRST RUN: the rows at 0, booking nothing, at the first rollup that has a panel and at which the windows these ride
     // all advanced (the bridge's not held or failed, PV Production's and Grid Import (Home)'s booked). Every later window
@@ -4270,7 +4395,7 @@ export function createRecorder(
     // return merged, from before the rows existed).
     if (gridRow.ts === 0 && solarRow.ts === 0) {
       if (shp2Panels(devices).sns.length === 0 || br == null || br.held === true || !pvAdvanced || !ghAdvanced) return;
-      if (write(0, 0, { wh: 0, ts: now }, new Map())) {
+      if (write(0, 0, { wh: 0, ts: now }, { base: { markTs: now, wh: ghCum }, pending: [], booked: true })) {
         debug.state = 'created';
         log(`battery sources: Battery Energy from Grid and Battery Energy from Solar count from ${new Date(now).toISOString()}, at 0 kWh each — no energy before this instant is booked`);
       }
@@ -4278,6 +4403,14 @@ export function createRecorder(
     }
 
     const panels = allShp2s(devices);
+    // Episodes read back at start carry no label: derived here, from their keys, as the lines that open them derive theirs.
+    sourcesEpisodes.relabel((kind, key) => {
+      if (kind === 'dark-split') return 'dark slots';
+      if (kind === 'solar-over-pv') return 'solar';
+      if (kind === 'not-listed') return 'Core(s)';
+      const at = key.lastIndexOf('#');
+      return at > 0 ? bridgeSlotLabel(devices, key.slice(0, at), Number(key.slice(at + 1))) : sourcesPanelLabel(panels, key);
+    });
     const site = bridgeSite(siteCoordinates());
     const gridEntries: SourcesGridEntry[] = [];
     // The Cores whose packs Battery Energy In counts: a Core outside the set books neither grid nor solar.
@@ -4335,10 +4468,10 @@ export function createRecorder(
       // Bug detector: the dark windows split exactly the bridge's Battery Energy In (less the Cores' own pack meters).
       const ownInWh = dark.own.reduce((a, o) => a + o.inWh, 0);
       if (Math.abs(dark.inWh - (br.chargeWh - ownInWh)) > 1) {
-        sourcesEpisodes.note('invariant', 'dark-split', now, 'dark slots',
+        sourcesEpisodes.note('dark-split', '', now, 'dark slots',
           `battery sources: BUG — the dark slots' split (${sourcesKwh(dark.inWh)} kWh) differs from the energy bridge's Battery Energy In (${sourcesKwh(br.chargeWh - ownInWh)} kWh)`);
       } else {
-        sourcesEpisodes.close('invariant', 'dark-split', (e) => `battery sources: the dark slots' split matches the energy bridge again after ${e.rollups} rollup(s)`);
+        sourcesEpisodes.close('dark-split', '', (e) => `battery sources: the dark slots' split matches the energy bridge again after ${e.rollups} rollup(s)`);
       }
       debug.dark = {
         inWh: dark.inWh,
@@ -4351,6 +4484,10 @@ export function createRecorder(
     const offline = energyBridge.offlineHomeCores(devices, now);
     const listings = connectedSourceListings(devices, now);
     const listingOf = new Map(listings.map((l) => [l.src.sn as string, l]));
+    coreSlot = (sn) => {
+      const l = listingOf.get(sn);
+      return l ? { panelSn: l.panel.sn, slot: l.src.slot } : null;
+    };
 
     // REPORTING CORES, GRID: each listed slot's gross AC intake over the reporting grid's own window, less the spans the
     // bridge metered the slot over. It books only at a rollup where both windows it must not cross advanced: Grid Import
@@ -4363,6 +4500,8 @@ export function createRecorder(
     // the bridge meters it.
     const reportingBooks = ghAdvanced && dark != null;
     let reportingBookedWh = 0;
+    let outletsWh = 0;
+    let noOutletWh = 0;
     if (reportingBooks) {
       // The watermark is the reporting row's ts, unless Grid Import (Home) advanced past these rows' last write (an older
       // release ran, or a write failed): that span is not booked, as for every part of the two counters.
@@ -4391,14 +4530,35 @@ export function createRecorder(
         if (parts.length === 0) continue;
         reportingNow.add(k);
         const pts = energyPoints(panel.sn, `src${src.slot}_w`, parts[0][0] - LIFETIME_ROLLUP_LOOKBACK_MS, now);
-        const ac = { acInWh: 0, coverageMs: 0 };
+        // v1.216.2 (review rv4-docs-2) — the Core's own meters over the same parts, one device and one clock: its own outlets'
+        // load its PV did not cover passed through from the intake and never entered the packs (outletsUncovered). The two
+        // clocks meet only as window energies, part by part: grid = max(0, intake − the intake over spans where the Core
+        // reports with no total_out reading (its outlets not known there: no grid, an understatement, never the gross
+        // intake) − that load, up to the intake over the spans with a reading). A span with no reading of its own at all is
+        // one where the Core is dark (it came back inside this window; the bridge's windows end at the rollup before): its
+        // intake is booked as a dark slot's is, whose outlets nothing sees. The part's intake is integrated whole (sub-spans
+        // are not additive across a row gap): the sub-spans only size what is taken off it.
+        const ownFrom = parts[0][0] - LIFETIME_ROLLUP_LOOKBACK_MS;
+        const own = { pv: energyPoints(sn, 'pv_total', ownFrom, now), acOut: energyPoints(sn, 'ac_out', ownFrom, now), totalOut: energyPoints(sn, 'total_out', ownFrom, now) };
+        const inOver = (spans: ReadonlyArray<[number, number]>): number => spans.reduce((a, [x, y]) => a + slotAcEnergy(pts, x, y).acInWh, 0);
+        const ac = { gridWh: 0, coverageMs: 0, outletsWh: 0, missingMs: 0, missingInWh: 0 };
         for (const [a, b] of parts) {
           const part = slotAcEnergy(pts, a, b);
-          ac.acInWh += part.acInWh;
           ac.coverageMs += part.coverageMs;
+          const o = outletsUncovered(own.pv, own.acOut, own.totalOut, a, b);
+          const known = o.known.length === 1 && o.known[0][0] === a && o.known[0][1] === b ? part.acInWh : o.wh > 0 ? inOver(o.known) : 0;
+          const missingIn = inOver(o.missing);
+          const outlets = Math.min(o.wh, known);
+          ac.gridWh += Math.max(0, part.acInWh - missingIn - outlets);
+          ac.outletsWh += outlets;
+          ac.missingInWh += missingIn;
+          ac.missingMs += o.missing.reduce((x, [m, n]) => x + n - m, 0);
         }
-        gridEntries.push({ panelSn: panel.sn, slot: src.slot, gridWh: ac.acInWh, sinceMs: parts[0][0], reporting: true });
-        intakeWh += ac.acInWh;
+        const slotGridWh = ac.gridWh;
+        gridEntries.push({ panelSn: panel.sn, slot: src.slot, gridWh: slotGridWh, sinceMs: parts[0][0], reporting: true });
+        intakeWh += slotGridWh;
+        outletsWh += ac.outletsWh;
+        noOutletWh += ac.missingInWh;
         const label = bridgeSlotLabel(devices, panel.sn, src.slot);
         if (ac.coverageMs <= 0) {
           sourcesEpisodes.note('reporting-unmetered', k, now, label,
@@ -4406,11 +4566,24 @@ export function createRecorder(
         } else {
           sourcesEpisodes.close('reporting-unmetered', k, (e) => `battery sources: ${label} — the slot is metered again; ${e.rollups} rollup(s) booked no grid for it`);
         }
+        // Only a span with intake shows what the missing reading cost; a window with no such span ends the episode.
+        if (ac.missingMs > 0 && ac.missingInWh > SOURCES_EPS_WH) {
+          sourcesEpisodes.note('reporting-no-outlet', k, now, label,
+            `battery sources: ${label} — no total output reading of its Core's own for ${Math.round(ac.missingMs / 60_000)} min while it reports: the slot's AC intake then (${sourcesKwh(ac.missingInWh)} kWh) is not booked as grid while that lasts (what its own outlets took of it is not known)`,
+            ac.missingInWh);
+        } else if (ac.missingMs <= 0) {
+          sourcesEpisodes.close('reporting-no-outlet', k, (e) => `battery sources: ${label} — its Core's total output reads again; ${e.rollups} rollup(s) booked no grid for the slot's intake without it (${sourcesKwh(e.wh)} kWh)`);
+        }
       }
       for (const k of sourcesEpisodes.keys('reporting-unmetered')) {
         if (!reportingNow.has(k)) sourcesEpisodes.close('reporting-unmetered', k, (e) => `battery sources: ${e.label} — no reporting Core's window at the slot now; ${e.rollups} rollup(s) booked no grid for it`);
       }
+      for (const k of sourcesEpisodes.keys('reporting-no-outlet')) {
+        if (!reportingNow.has(k)) sourcesEpisodes.close('reporting-no-outlet', k, (e) => `battery sources: ${e.label} — no reporting Core's window at the slot now; ${e.rollups} rollup(s) booked no grid for the slot's intake without its Core's total output (${sourcesKwh(e.wh)} kWh)`);
+      }
       debug.reporting.gridWh = intakeWh;
+      debug.reporting.outletsWh = outletsWh;
+      debug.reporting.noOutletWh = noOutletWh;
     }
 
     // REPORTING CORES, SOLAR: over PV Production's own window for each Core whose PV it counted, a Core in Battery Energy
@@ -4440,6 +4613,8 @@ export function createRecorder(
           sunDown: !sunUp(w.sinceMs, site) && !sunUp(until, site),
         });
         const label = l ? bridgeSlotLabel(devices, l.panel.sn, l.src.slot) : 'a Core not listed at a panel slot';
+        // A Core's episode read back at start is under its slot: it is this Core's once the Core is listed there.
+        if (l) sourcesEpisodes.rekey('no-out', `${l.panel.sn}#${l.src.slot}`, w.sn);
         if (into.noOutMs > 0) {
           sourcesEpisodes.note('no-out', w.sn, now, label,
             `battery sources: ${label} — PV with no output reading of its Core's own for ${Math.round(into.noOutMs / 60_000)} min: that PV is not booked as solar while that lasts`);
@@ -4449,31 +4624,48 @@ export function createRecorder(
         }
       }
       if (notListed > 0) {
-        sourcesEpisodes.note('not-listed', 'cores', now, `${notListed} Core(s)`,
+        sourcesEpisodes.note('not-listed', '', now, `${notListed} Core(s)`,
           `battery sources: ${notListed} Core(s) whose PV is counted are not listed at a panel slot: their solar is booked from their own meters, and no grid is booked for them while that lasts`);
       } else if (counted > 0) {
-        sourcesEpisodes.close('not-listed', 'cores', (e) => `battery sources: every Core whose PV is counted is listed at a panel slot again; ${e.rollups} rollup(s) booked no grid for the unlisted`);
+        sourcesEpisodes.close('not-listed', '', (e) => `battery sources: every Core whose PV is counted is listed at a panel slot again; ${e.rollups} rollup(s) booked no grid for the unlisted`);
       }
       debug.reporting.solarWh = reportingSolar;
       solarWh += reportingSolar;
     }
 
-    // THE CAP, per panel: the slots' AC intake together never exceeds the panel main's import over the same span, less the
-    // grid booked for the panel's dark slots at rollups that held the reporting grid over the part of the span their windows
-    // cover (pro rata): a reporting slot's window that lags the bridge's spans those instants again. Intake above it is
-    // energy from another Core or PV crossing the panel's bus: cut, totalled, and never booked as solar. A panel with no slot
-    // window this rollup was not evaluated: its episodes stay as they are.
+    // THE CAP, per panel: the slots' grid together never exceeds the import Grid Import (Home) booked for the panel's main
+    // since grid was last booked (v1.216.2, review rv4-cap-1: its running total less the base the last booking left), nor
+    // the main's import over the entries' own span. Grid is booked only where Grid Import (Home) advanced: while it holds,
+    // the dark slots' grid is held, uncapped (`held`), and booked with every held window at the rollup that books the
+    // reporting grid, under that rollup's cap. Intake above the cap is energy from another Core or PV crossing the panel's
+    // bus: cut, totalled, and never booked as solar. A panel with no slot window this rollup was not evaluated: its episodes
+    // stay as they are. Until the base is valid again (the first booking after a return from an older release), the cap
+    // is the main's import over the span; either way less what v1.216.0–v1.216.1 booked over it at rollups that held the
+    // reporting grid (battery_sources_booked, read at start and dropped at the next booking).
     const byPanel = new Map<string, SourcesGridEntry[]>();
+    const heldNow: PendingGrid[] = [];
     for (const e of gridEntries) {
+      if (!ghAdvanced) {
+        if (e.reporting !== true && e.gridWh > 0) heldNow.push({ panelSn: e.panelSn, slot: e.slot, markTs: reportingRow.ts, sinceMs: e.sinceMs, untilMs: now, wh: e.gridWh, pvOutWh: e.pvOutWh ?? 0 });
+        continue;
+      }
       const list = byPanel.get(e.panelSn) ?? [];
       list.push(e);
       byPanel.set(e.panelSn, list);
     }
+    debug.heldGridWh = heldNow.reduce((a, h) => a + h.wh, 0);
+    const heldBooked = new Map<string, number>();
+    if (reportingBooks) {
+      for (const h of heldBefore) {
+        const list = byPanel.get(h.panelSn) ?? [];
+        list.push({ panelSn: h.panelSn, slot: h.slot, gridWh: h.wh, sinceMs: h.sinceMs, pvOutWh: h.pvOutWh });
+        byPanel.set(h.panelSn, list);
+        heldBooked.set(h.panelSn, (heldBooked.get(h.panelSn) ?? 0) + h.wh);
+      }
+    }
     let gridWh = 0;
     let cutWh = 0;
     let capSkipped = 0;
-    /** This rollup's dark windows with the grid booked for each, per panel (bookedWhileHeld's next record). */
-    const bookedNow = new Map<string, BookedWindow[]>();
     for (const [sn, es] of byPanel) {
       const label = sourcesPanelLabel(panels, sn);
       const intakeWh = es.reduce((a, e) => a + e.gridWh, 0);
@@ -4487,15 +4679,21 @@ export function createRecorder(
       const spanStart = Math.min(...es.map((e) => e.sinceMs));
       const main = integrateWh(energyPoints(sn, 'grid_home_w', spanStart - LIFETIME_ROLLUP_LOOKBACK_MS, now), spanStart, now);
       const panelGridWh = main.samples > 0 ? Math.max(0, main.wh) : null;
-      const earlierWh = (bookedWhileHeld.get(sn) ?? []).reduce((a, h) => {
+      // What Grid Import (Home) booked for this panel since grid was last booked (null: not known, a panel it has no total
+      // for, or no base yet).
+      const cum = ghCum.get(sn);
+      const importWh = capValid && cum != null ? Math.max(0, cum - (capBase!.wh.get(sn) ?? 0)) : null;
+      // After a return from v1.216.0–v1.216.1: the grid it booked at rollups that held the reporting grid, over the part
+      // of the span its windows cover (pro rata), used part of that import, and is taken off, as that release did.
+      const legacyWh = (legacyBooked.get(sn) ?? []).reduce((a, h) => {
         const overMs = Math.min(h.untilMs, now) - Math.max(h.sinceMs, spanStart);
         return a + (overMs > 0 && h.untilMs > h.sinceMs ? (h.wh * overMs) / (h.untilMs - h.sinceMs) : 0);
       }, 0);
-      const cap = capPanelGrid(es.map((e) => e.gridWh), panelGridWh == null ? null : Math.max(0, panelGridWh - earlierWh));
+      const capWh = panelGridWh == null ? null : Math.max(0, (importWh == null ? panelGridWh : Math.min(panelGridWh, importWh)) - legacyWh);
+      const cap = capPanelGrid(es.map((e) => e.gridWh), capWh);
       gridWh += cap.booked.reduce((a, b) => a + b, 0);
       reportingBookedWh += cap.booked.reduce((a, b, i) => a + (es[i].reporting === true ? b : 0), 0);
-      bookedNow.set(sn, es.flatMap((e, i) => (e.reporting === true || !(cap.booked[i] > 0) ? [] : [{ sinceMs: e.sinceMs, untilMs: now, wh: cap.booked[i] }])));
-      debug.panels.push({ label, intakeWh, panelGridWh, earlierWh, cutWh: cap.cutWh, skipped: cap.skipped });
+      debug.panels.push({ label, intakeWh, panelGridWh, importWh, heldWh: heldBooked.get(sn) ?? 0, cutWh: cap.cutWh, skipped: cap.skipped });
       if (cap.skipped) {
         // Without a reading of the main nothing is cut, and whether intake exceeded it is not known: the cut episode stays.
         capSkipped += 1;
@@ -4508,7 +4706,7 @@ export function createRecorder(
         cutWh += cap.cutWh;
         const pvOutWh = es.reduce((a, e) => a + (e.pvOutWh ?? 0), 0);
         sourcesEpisodes.note('cut', sn, now, label,
-          (e) => `battery sources: ${label} — the slots' AC intake (${sourcesKwh(intakeWh)} kWh) exceeds the panel's grid import (${sourcesKwh(panelGridWh ?? 0)} kWh${earlierWh > 0 ? `, less ${sourcesKwh(earlierWh)} kWh booked for its dark slots over the same span at earlier rollups` : ''}) this rollup: ${sourcesKwh(cap.cutWh)} kWh is cut from Battery Energy from Grid and not booked as solar (energy from another Core or solar crossing the panel; the dark slots' output solar served: ${sourcesKwh(pvOutWh)} kWh); ${sourcesKwh(e.wh)} kWh cut over ${e.rollups} rollup(s) since ${new Date(e.sinceMs).toISOString()}`,
+          (e) => `battery sources: ${label} — the slots' AC intake (${sourcesKwh(intakeWh)} kWh) exceeds the panel's grid import (${sourcesKwh(capWh ?? 0)} kWh) this rollup: ${sourcesKwh(cap.cutWh)} kWh is cut from Battery Energy from Grid and not booked as solar (energy from another Core or solar crossing the panel; the dark slots' output solar served: ${sourcesKwh(pvOutWh)} kWh); ${sourcesKwh(e.wh)} kWh cut over ${e.rollups} rollup(s) since ${new Date(e.sinceMs).toISOString()}`,
           cap.cutWh, SOURCES_CUT_LOG_WH);
       } else {
         sourcesEpisodes.close('cut', sn, cutClose);
@@ -4518,16 +4716,14 @@ export function createRecorder(
     // Bug detector: solar never exceeds what PV Production booked in the same rollup.
     const pvIncWh = pvAfter.wh - x.pvBefore.wh;
     if (solarWh > pvIncWh + 1) {
-      sourcesEpisodes.note('invariant', 'solar-over-pv', now, 'solar',
+      sourcesEpisodes.note('solar-over-pv', '', now, 'solar',
         `battery sources: BUG — Battery Energy from Solar would add ${sourcesKwh(solarWh)} kWh where PV Production added ${sourcesKwh(pvIncWh)} kWh`);
     } else {
-      sourcesEpisodes.close('invariant', 'solar-over-pv', (e) => `battery sources: Battery Energy from Solar is within PV Production again after ${e.rollups} rollup(s)`);
+      sourcesEpisodes.close('solar-over-pv', '', (e) => `battery sources: Battery Energy from Solar is within PV Production again after ${e.rollups} rollup(s)`);
     }
 
     gridWh = Math.max(0, gridWh);
     solarWh = Math.max(0, solarWh);
-    const bookedNext = new Map(bookedWhileHeld);
-    for (const [sn, list] of bookedNow) if (list.length > 0) bookedNext.set(sn, [...(bookedNext.get(sn) ?? []), ...list]);
     // v1.216.1 (review rv4 P1) — the rows fell behind Grid Import (Home) (an older release ran, or a write or the split
     // failed) and this rollup holds the reporting grid: its write sets the rows' ts to now, which erases that evidence
     // (`since` above), so the same write moves the reporting watermark to where the next window would have started, Grid
@@ -4535,7 +4731,16 @@ export function createRecorder(
     // two counters.
     const skipTo = !reportingBooks && reportingRow.ts > 0 && gridRow.ts < x.ghBefore.ts && reportingRow.ts < x.ghBefore.ts ? x.ghBefore.ts : null;
     const reportingNext = reportingBooks ? { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now } : skipTo != null ? { wh: reportingRow.wh, ts: skipTo } : null;
-    if (write(gridRow.wh + gridWh, solarRow.wh + solarWh, reportingNext, bookedNext)) {
+    // v1.216.2 — what the cap's records become. Grid booked (the reporting grid books, with every held window): the base is
+    // Grid Import (Home)'s total now, and nothing is held. The watermark moved on (skipTo): the base and the held grid are
+    // kept, under the new watermark (nothing was booked since the base), or, with no valid base, the base is the total as
+    // it stood at the new watermark. Otherwise both stay, with this rollup's held grid added.
+    const capNext = reportingBooks
+      ? { base: { markTs: now, wh: ghCum }, pending: [] as PendingGrid[], booked: true }
+      : skipTo != null
+        ? { base: { markTs: skipTo, wh: capValid ? capBase!.wh : x.ghCumBefore }, pending: [...heldBefore, ...heldNow].map((h) => ({ ...h, markTs: skipTo })), booked: false }
+        : { base: null, pending: [...heldBefore, ...heldNow], booked: false };
+    if (write(gridRow.wh + gridWh, solarRow.wh + solarWh, reportingNext, capNext)) {
       debug.state = 'booked';
       debug.gridWh = gridWh;
       debug.solarWh = solarWh;
@@ -4544,6 +4749,7 @@ export function createRecorder(
       sourcesSinceBoot.notSplit.inferredBesideIntake += dark?.unattributed.reduce((a, u) => a + u.wh, 0) ?? 0;
       sourcesSinceBoot.notSplit.cut += cutWh;
       sourcesSinceBoot.notSplit.ownGrid += dark?.own.reduce((a, o) => a + o.inWh, 0) ?? 0;
+      sourcesSinceBoot.notSplit.noOutlet += noOutletWh;
       sourcesSinceBoot.capSkippedRollups += capSkipped;
     }
   };
@@ -4608,6 +4814,7 @@ export function createRecorder(
     // (Home)'s rows before this rollup, and PV Production's contributor windows as the loop below books them.
     const pvBefore = readLifetime('fleet_pv_wh');
     const ghBefore = readLifetime('fleet_grid_home_wh');
+    const ghCumBefore = new Map(ghCum);
     const pvWindows: Array<{ sn: string; sinceMs: number; untilMs: number }> = [];
 
     // Watt-integrated metrics — fleet + per-circuit keys.
@@ -4622,6 +4829,8 @@ export function createRecorder(
       if (bridgeHeld && bridgeShare) continue;
       let addedWh = 0;
       let holdWindow = false;
+      /** v1.216.2 — Grid Import (Home)'s increment for each panel's main (its running totals, bookBatterySources' cap). */
+      const perPanelWh = new Map<string, number>();
       for (const c of contributors[key] ?? []) {
         // v1.188.1 — a Core handed to the energy bridge counts only up to the hand-off instant
         // (unless the bridge booked nothing for it this window and its own readings arrive).
@@ -4634,6 +4843,7 @@ export function createRecorder(
         const pts = energyPoints(c.sn, c.metric, since - LIFETIME_ROLLUP_LOOKBACK_MS, now);
         const r = integrateWh(pts, since, until);
         addedWh += r.wh;
+        if (key === 'fleet_grid_home_wh') perPanelWh.set(c.sn, (perPanelWh.get(c.sn) ?? 0) + r.wh);
         // v1.188.1 (review) — a panel counter (Panel Load, Grid Import (Home), each circuit) whose
         // series has NO row in this window HOLDS its watermark while the gap can still be bridged:
         // the recorder writes no row while the panel's reading is held (a cloud shadow, a quota
@@ -4659,13 +4869,14 @@ export function createRecorder(
       // (PV / load / grid-in / circuits); clamp to zero so a transient sign
       // flip from a bad sample can't decrement the lifetime counter.
       if (addedWh < 0) addedWh = 0;
-      writeLifetime(key, prev.wh + addedWh, now);
+      if (key === 'fleet_grid_home_wh') writeGridHomeWithCum(() => writeLifetime(key, prev.wh + addedWh, now), perPanelWh);
+      else writeLifetime(key, prev.wh + addedWh, now);
     }
 
     // v1.216.0 — Battery Energy from Grid / from Solar, from the windows just booked. Isolated: a failure is logged once
     // per message and books nothing (neither row advances); every counter above has advanced without it.
     try {
-      bookBatterySources({ snap, now, br, ownInstead, pvWindows, pvBefore, ghBefore });
+      bookBatterySources({ snap, now, br, ownInstead, pvWindows, pvBefore, ghBefore, ghCumBefore });
     } catch (e: any) {
       const msg = String(e?.message ?? e);
       if (msg !== lastSourcesError) log(`battery sources: the split failed (${msg}) — Battery Energy from Grid and from Solar book nothing for this window`);
