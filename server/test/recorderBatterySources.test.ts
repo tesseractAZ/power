@@ -1672,3 +1672,140 @@ test('★★ (review rv4-long-episodes-restart) the episodes commit with the two
     assert.deepEqual([row(p, GRID_KEY), row(p, SOLAR_KEY)], [g0, s0], 'neither counter advanced');
   } finally { p.close(); }
 });
+
+/* ── review vp1: the reporting watermark moved on at a held rollup (skipTo, rv4 P1), probed where the BRIDGE holds, where
+ *    the skip's own write fails, after a clock step-back, and at a stop right after a failed write ──────────────────── */
+
+const sourcesState = (p: P): string | undefined => p.rec.batteryLifetimeDebug().batterySources?.state;
+
+/** The write fails at R1; at R2 the BRIDGE holds (the garage, no main, its Core dark, stalls) while Grid Import (Home)
+ *  advances, and house slot 1's Core goes dark at minute `darkAt` (2: bridged from its dark instant when the merged window
+ *  returns; 4: inside the dwell). `after`: nothing, a graceful restart or a crash right after R2. Truth from R1 on: the house
+ *  9 kW (reporting or bridged) and the garage 1 kW (bridged), each instant once; R1's window not booked. */
+const bridgeHeldSkip = (darkAt: number, after: 'none' | 'restart' | 'crash'): void => {
+  const p = new Plant(NIGHT);
+  try {
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50 };
+    p.establishHeld();
+    reportingNightCharge(p);
+    p.second = { ...p.second, online: false, changedAt: p.clock, w: 1_000 };
+    p.run(10);
+    const g0 = g(p);
+    triggerOn(p, 'vp1a_boom', GRID_KEY);
+    stallSecondAtWindowEnd(p);
+    triggerOff(p, 'vp1a_boom');
+    assert.equal(sourcesState(p), 'failed', 'precondition: R1 failed');
+    const r1 = p.clock;
+    assert.equal(row(p, 'fleet_grid_home_wh')!.ts, r1, 'precondition: Grid Import (Home) advanced at R1');
+    p.run(5, (t, m) => { if (m === darkAt) p.setOnline(false, [CORES[0]], t); });
+    assert.ok(bridgeHeld(p), 'precondition: the bridge held at R2');
+    assert.equal(row(p, 'fleet_grid_home_wh')!.ts, p.clock, 'precondition: Grid Import (Home) advanced at R2');
+    assert.equal(sourcesState(p), 'booked', 'precondition: R2 committed');
+    assert.equal(row(p, REPORTING_KEY)!.ts, r1, 'the reporting watermark moves on to R1');
+    if (after === 'restart') p.restart();
+    if (after === 'crash') p.crash({ keepProjection: true });
+    p.run(5, (_t, m) => { if (m === 1) unstallSecond(p); });
+    assert.ok(!bridgeHeld(p), 'precondition: the bridge booked its merged window at R3');
+    p.run(15);
+    near(g(p) - g0, (10_000 * (p.clock - r1)) / 3_600_000, 0.5, 'from R1 on at 10 kW, each instant once; R1 not booked');
+  } finally { p.close(); }
+};
+
+for (const darkAt of [2, 4]) {
+  for (const after of ['none', 'restart', 'crash'] as const) {
+    test(`★★ (review vp1) a failed write, then the BRIDGE holds while Grid Import (Home) advances: the watermark moves on, each instant once (slot 1 dark at minute ${darkAt}, ${after === 'none' ? 'no stop' : `a ${after}`})`, () => bridgeHeldSkip(darkAt, after));
+  }
+}
+
+test('★★ (review vp1) the write that moves the watermark on fails once, then commits at the next held rollup: from R1 on, once', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50, gridW: 400 };
+    p.establishHeld();
+    reportingNightCharge(p);
+    p.run(10);
+    const g0 = g(p);
+    triggerOn(p, 'vp1b_boom', GRID_KEY);
+    stallSecondAtWindowEnd(p); // R1: fails, Grid Import (Home) advances, the garage stalls at its last minute
+    const r1 = p.clock;
+    assert.equal(row(p, 'fleet_grid_home_wh')!.ts, r1, 'precondition: Grid Import (Home) advanced at R1');
+    p.run(5); // R2: Grid Import (Home) holds, the write fails
+    assert.equal(sourcesState(p), 'failed');
+    assert.ok(row(p, 'fleet_grid_home_wh')!.ts < p.clock, 'precondition: Grid Import (Home) held at R2');
+    triggerOff(p, 'vp1b_boom');
+    p.rec.rollupLifetime(); // again at R2's instant: Grid Import (Home) cannot advance; the write commits
+    assert.equal(sourcesState(p), 'booked');
+    assert.equal(row(p, REPORTING_KEY)!.ts, r1, 'the reporting watermark moves on to R1');
+    p.run(5, (_t, m) => { if (m === 1) unstallSecond(p); });
+    p.run(10);
+    near(g(p) - g0, (9_000 * (p.clock - r1)) / 3_600_000, 0.5, 'from R1 on, once');
+  } finally { p.close(); }
+});
+
+test('★★ (review vp1) the wall clock steps back 12 min right after a failed write: nothing is booked twice, and from R1 on once the clock passes it again', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    reportingNightCharge(p);
+    p.run(10);
+    const g0 = g(p);
+    triggerOn(p, 'vp1c_boom', GRID_KEY);
+    p.run(5);
+    triggerOff(p, 'vp1c_boom');
+    const r1 = p.clock;
+    p.clock -= 12 * MIN;
+    p.run(5);
+    p.run(30);
+    // Minute samples restated during the step-back carry the same power.
+    near(g(p) - g0, (9_000 * (p.clock - r1)) / 3_600_000, 0.5, 'from R1 on, once');
+  } finally { p.close(); }
+});
+
+test('★★ (review vp1) a return from an older release with the BRIDGE held (not Grid Import (Home)) at the first rollup: since the return, once', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50 };
+    p.establishHeld();
+    reportingNightCharge(p);
+    p.second = { ...p.second, online: false, changedAt: p.clock, w: 1_000 };
+    p.run(10);
+    const left = row(p, GRID_KEY)!;
+    const leftSolar = row(p, SOLAR_KEY)!;
+    const leftReporting = row(p, REPORTING_KEY)!;
+    p.run(120);
+    // The older release stops: its final rollup; the garage has stalled at its last minute.
+    p.run(4, (t, m) => { if (m === 4) p.second = { ...p.second!, stalledAt: t }; });
+    p.restart();
+    p.putLifetime(GRID_KEY, left.wh, left.ts);
+    p.putLifetime(SOLAR_KEY, leftSolar.wh, leftSolar.ts);
+    p.putLifetime(REPORTING_KEY, leftReporting.wh, leftReporting.ts);
+    const back = p.clock;
+    p.clock += 90_000;
+    p.minute(p.clock);
+    p.rec.rollupLifetime();
+    assert.ok(bridgeHeld(p), 'precondition: the bridge held the first rollup after the return');
+    assert.equal(row(p, 'fleet_grid_home_wh')!.ts, p.clock, 'precondition: Grid Import (Home) advanced');
+    assert.equal(row(p, REPORTING_KEY)!.ts, back, 'the watermark moves on to the older release\'s last rollup');
+    unstallSecond(p);
+    p.run(15);
+    near(row(p, GRID_KEY)!.wh - left.wh, (10_000 * (p.clock - back)) / 3_600_000, 1, 'since the return, once');
+  } finally { p.close(); }
+});
+
+test('★★ (review vp1) a failed write, then a stop at the same instant: the stop\'s rollup moves the watermark on to it; from there, once', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    reportingNightCharge(p);
+    p.run(10);
+    const g0 = g(p);
+    triggerOn(p, 'vp1e_boom', GRID_KEY);
+    p.run(5);
+    triggerOff(p, 'vp1e_boom');
+    const r1 = p.clock;
+    p.restart(); // its final rollup, at R1's instant
+    assert.equal(row(p, REPORTING_KEY)!.ts, r1, 'the watermark moves on to R1 at the stop');
+    p.run(15);
+    near(g(p) - g0, (9_000 * (p.clock - r1)) / 3_600_000, 0.5, 'from R1 on, once');
+  } finally { p.close(); }
+});

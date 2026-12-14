@@ -26,6 +26,7 @@ const MQTT = resolve(SERVER, 'src/mqttDiscovery.ts');
 const T_UNIT = 'test/batterySources.test.ts';
 const T_REC = 'test/recorderBatterySources.test.ts';
 const T_PLANT = 'test/recorderBatterySourcesPlant.test.ts';
+const T_WATERMARK = 'test/recorderBatterySourcesPlantWatermark.test.ts';
 
 const MUTANTS = [
   // ── the dark split (darkSlotSources, darkWindowSources) ────────────────────────────────────────────────────────────
@@ -674,6 +675,21 @@ const MUTANTS = [
     find: '    if (readLifetime(BATTERY_FROM_GRID_KEY).ts === now) return;',
     to: '    /* MUTANT */',
     why: 'A stop right after a rollup sees no dark slot and closes every dark slot\'s episode with an end line, though the condition goes on.',
+  },
+  // ── review vp1: where a held rollup moves the reporting watermark (skipTo, rv4 P1) ────────────────────────────────────
+  {
+    id: 'BSRC-xcv. ★★ the watermark is moved on only where Grid Import (Home) holds, not where the energy bridge does',
+    file: REC, tests: [T_REC, T_WATERMARK],
+    find: 'const skipTo = !reportingBooks && reportingRow.ts > 0',
+    to: 'const skipTo = !ghAdvanced && reportingRow.ts > 0 /* MUTANT */',
+    why: 'After a failed write, a rollup the bridge holds while Grid Import (Home) advances leaves the reporting watermark behind the failed write: the next booking books that write\'s window too, which no path books.',
+  },
+  {
+    id: 'BSRC-xcvi. ★★★ a held rollup after the rows fell behind moves the reporting watermark to now',
+    file: REC, tests: [T_REC, T_WATERMARK],
+    find: 'skipTo != null ? { wh: reportingRow.wh, ts: skipTo } : null;',
+    to: 'skipTo != null ? { wh: reportingRow.wh, ts: now } : null; /* MUTANT */',
+    why: 'The span from where the next window would have started to the held rollup is then booked by neither path: from Grid loses it.',
   },
   // ── publication ────────────────────────────────────────────────────────────────────────────────────────────────────
   {
