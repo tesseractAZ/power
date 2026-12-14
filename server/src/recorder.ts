@@ -4700,7 +4700,10 @@ export function createRecorder(
     // or no valid base) it is the total before this rollup: the cap is what Grid Import (Home) counted this rollup, a dark
     // window held from before its watermark is dropped, booked by neither path and logged once with its grid (the import
     // counted for it is not known), and the rest is held to this rollup's import, which can cut a dark slot's own grid.
-    // Either way the cap errs only low. The main's import over the entries' own span only lowers it; with no reading of
+    // Either way the bookings never exceed what Grid Import (Home) counted since the last booking. That is not a bound on
+    // the main's import over the windows booked (review rv7): a failed write at a rollup where Grid Import (Home) paused
+    // leaves the rows level, and the grid held from before it is booked under a count that takes in the failed window's
+    // import. Where the main reads over the entries' own span, its import there only lowers the cap; with no reading of
     // the main over the span, the slots' grid is booked without the check. Grid is booked only where Grid Import (Home)
     // advanced: while it holds, the dark slots' grid is held, uncapped (`held`), and booked with the held windows at the
     // rollup that books the reporting grid, under that rollup's cap. Intake above the cap is energy from another Core or PV
