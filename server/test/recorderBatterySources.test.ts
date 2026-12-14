@@ -1483,3 +1483,192 @@ test('★★ (review rv4-cap-1) Grid Import (Home)\'s per-panel total fails to w
     near(g(p) - g0, 3 * 3_000 * 5 / 60, 0.5, 'the next window in full');
   } finally { p.close(); }
 });
+
+/* ── review rv4-long-episodes-restart: an episode under way across a restart keeps one open line, its start, and an end
+ *    line that totals every rollup (battery_sources_episodes, written with the counters, read back at start) ─────────── */
+
+const cutRollup = (p: P): number => cutDbg(p).panels.reduce((a, x) => a + x.cutWh, 0);
+const episodeOf = (p: P, kind: string, label?: string) => cutDbg(p).episodes.find((e) => e.kind === kind && (label == null || e.label === label));
+
+/** A 500 W cut (coreToCore, the main at 1 kW) for an hour, stopped and started again after `beforeStop` rollups: a graceful
+ *  restart, or a crash (the restart then knows what the last committed write knew). The end line's total and rollup count
+ *  against what the rollups cut. */
+const cutAcrossAStop = (stop: 'restart' | 'crash'): void => {
+  const p = new Plant(DAY);
+  try {
+    coreToCore(p);
+    p.establishHeld();
+    p.run(10);
+    const n0 = p.logs.length;
+    let total = 0;
+    let rollups = 0;
+    let since: number | null = null;
+    const step = (each?: (t: number, m: number) => void): void => {
+      p.run(5, each);
+      const c = cutRollup(p);
+      if (c > 0) { total += c; rollups += 1; }
+    };
+    for (let i = 0; i < 6; i++) step((_t, m) => { if (i === 0 && m === 1) p.gridHomeW = 1_000; });
+    since = episodeOf(p, 'cut')!.sinceMs;
+    if (stop === 'restart') p.restart(); else p.crash({ keepProjection: true });
+    step();
+    const ep = episodeOf(p, 'cut')!;
+    assert.equal(ep.sinceMs, since, 'the episode\'s start is kept');
+    assert.equal(ep.rollups, rollups, 'and every rollup it counted');
+    for (let i = 0; i < 5; i++) step();
+    for (let i = 0; i < 3; i++) step((_t, m) => { if (i === 0 && m === 1) p.gridHomeW = 2_000; });
+    assert.equal(episodeOf(p, 'cut'), undefined, 'precondition: the cut ended');
+    const ls = lines(p, n0);
+    assert.equal(ls.filter((l) => l.includes("exceeds the panel's grid import")).length, 1, 'one open line for one episode');
+    const closed = ls.filter((l) => l.includes('no intake above the panel'));
+    assert.equal(closed.length, 1, 'one end line');
+    const m = /; ([\d.]+) kWh cut over (\d+) rollup\(s\)$/.exec(closed[0]);
+    near(Number(m?.[1]) * 1000, total, 0.5, 'the end line totals every rollup\'s cut, before the stop and after it');
+    assert.equal(Number(m?.[2]), rollups, 'over every rollup');
+  } finally { p.close(); }
+};
+
+test('★★★ (review rv4-long-episodes-restart) a cut under way across a graceful restart: one open line, its start kept, and the end line totals every rollup', () => {
+  cutAcrossAStop('restart');
+});
+
+test('★★★ (review rv4-long-episodes-restart) the same across a crash: the episode as the last committed write left it', () => {
+  cutAcrossAStop('crash');
+});
+
+test('★★★ (review rv4-long-episodes-restart) a 6 h house-panel stall with a restart every 2 h: one open line a slot, and the end line counts every rollup of it', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    p.goDark([2_000, 2_000, 2_000]);
+    p.gridHomeW = 6_400;
+    p.run(20);
+    const n0 = p.logs.length;
+    p.panelStale = true;
+    let since: number | null = null;
+    for (let i = 0; i < 3; i++) {
+      p.run(120);
+      const ep = episodeOf(p, 'unmetered', 'slot 1')!;
+      since ??= ep.sinceMs;
+      assert.equal(ep.sinceMs, since, `the start is kept across restart ${i}`);
+      const before = ep.rollups;
+      if (i === 1) p.crash({ keepProjection: true }); else p.restart();
+      p.run(5);
+      assert.equal(episodeOf(p, 'unmetered', 'slot 1')?.rollups, before + 1, 'it counts on (a stop right after a rollup adds none)');
+    }
+    p.panelStale = false;
+    let last = 0;
+    for (let i = 0; i < 4; i++) {
+      last = episodeOf(p, 'unmetered', 'slot 1')?.rollups ?? last;
+      p.run(5);
+    }
+    assert.equal(episodeOf(p, 'unmetered', 'slot 1'), undefined, 'precondition: the slot is booked again');
+    const ls = lines(p, n0).filter((l) => l.startsWith('battery sources: slot 1 —'));
+    assert.equal(ls.filter((l) => l.includes('booked nothing for its window')).length, 1, 'one open line for slot 1');
+    assert.deepEqual(ls.filter((l) => l.includes('books the slot again')),
+      [`battery sources: slot 1 — the energy bridge books the slot again; ${last} rollup(s) booked nothing for it`], 'one end line, counting every rollup');
+  } finally { p.close(); }
+});
+
+test('★★ (review rv4-long-episodes-restart) an episode restored at start is closed by a rollup that does not see its slot: its label is derived again', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    p.goDark([2_000, 2_000, 2_000]);
+    p.gridHomeW = 6_400;
+    p.run(20);
+    const n0 = p.logs.length;
+    p.panelStale = true;
+    p.run(30);
+    p.restart(); // its final rollup, at the instant of the last, sees no slot and closes nothing
+    const n1 = p.logs.length;
+    // Back at once: the slots report, so no dark window meters them; their episodes close on the sweep.
+    p.panelStale = false;
+    p.setOnline(true, CORES, p.clock);
+    p.coreAcIn = [2_000, 2_000, 2_000];
+    p.run(10);
+    const ls = lines(p, n0).filter((l) => l.startsWith('battery sources: slot 1 —') || l.startsWith('battery sources:  —'));
+    assert.equal(ls.filter((l) => l.includes('booked nothing for its window')).length, 1, 'one open line');
+    assert.deepEqual(lines(p, n1).filter((l) => l.includes('does not meter the slot as dark now') || l.includes('books the slot again')).map((l) => l.replace(/^battery sources: (slot \d|) — .*$/, '$1')),
+      ['slot 1', 'slot 2', 'slot 3'], 'one end line a slot, after the restart, each labelled');
+    assert.ok(ls.every((l) => l.startsWith('battery sources: slot 1 —')), `labelled: ${JSON.stringify(ls)}`);
+  } finally { p.close(); }
+});
+
+test('★★★ (review rv4-long-episodes-restart) after a release that does not keep the episodes ran, they are not read back: a condition still under way opens again, from the return', () => {
+  const p = new Plant(DAY);
+  try {
+    coreToCore(p);
+    p.establishHeld();
+    p.run(10);
+    p.run(30, (_t, m) => { if (m === 1) p.gridHomeW = 1_000; });
+    const n0 = p.logs.length;
+    // An older release runs 30 minutes: it books the counters and never writes battery_sources_episodes (simulated by
+    // leaving the table as it is); the cut goes on throughout.
+    for (const ev of ['INSERT', 'DELETE']) p.db.exec(`CREATE TRIGGER old_release_${ev.toLowerCase()} BEFORE ${ev} ON battery_sources_episodes BEGIN SELECT RAISE(IGNORE); END;`);
+    p.run(30);
+    p.rec.close();
+    for (const ev of ['insert', 'delete']) p.db.exec(`DROP TRIGGER old_release_${ev}`);
+    const back = p.clock;
+    p.crash({ keepProjection: true }); // this release again
+    p.run(10);
+    const ep = episodeOf(p, 'cut')!;
+    assert.ok(ep.sinceMs > back, 'the episode counts from the return, not from what the table held before the older release');
+    assert.equal(ep.rollups, 2);
+    assert.equal(lines(p, n0).filter((l) => l.includes("exceeds the panel's grid import")).length, 1, 'its open line is logged again, once its cut passes 50 Wh (the older release logged its own)');
+  } finally { p.close(); }
+});
+
+test('★★★ (review rv4-long-episodes-restart) battery_sources_episodes holds kinds, panel serials, slots, times, counts and energies only: never a label nor a Core\'s serial', () => {
+  const p = new Plant(DAY);
+  const get = p.store.get;
+  let unprojected = false;
+  p.store.get = () => {
+    const snap = get();
+    if (unprojected) snap.devices[PANEL] = { ...snap.devices[PANEL], projection: undefined };
+    return snap;
+  };
+  try {
+    p.corePv = [1_500, 1_500, 1_500];
+    p.coreAcOut = null; // PV with no output reading: an episode per Core
+    p.coreTotalOut = null;
+    p.gridHomeW = 400;
+    p.establishHeld();
+    p.run(10);
+    const listed = p.db.prepare('SELECT kind, panel_sn, slot FROM battery_sources_episodes ORDER BY slot').all() as Array<Record<string, unknown>>;
+    assert.deepEqual(listed.map((r) => [r.kind, r.panel_sn === PANEL, r.slot]), [['no-out', true, 1], ['no-out', true, 2], ['no-out', true, 3]], 'a listed Core\'s episode is kept at its slot');
+    const n1 = p.logs.length;
+    p.restart();
+    p.run(5);
+    assert.equal(lines(p, n1).filter((l) => l.includes('PV with no output reading')).length, 0, 'and read back, the Core\'s again');
+    unprojected = true; // and none listed at a slot: those episodes are keyed by the Core
+    p.run(15);
+    assert.ok(episodeOf(p, 'no-out', 'a Core not listed at a panel slot'), 'precondition: a Core\'s episode');
+    const rows = p.db.prepare('SELECT * FROM battery_sources_episodes').all() as Array<Record<string, unknown>>;
+    assert.deepEqual(rows.map((r) => [r.kind, r.panel_sn, r.slot]), [['not-listed', '', 0]], 'the fleet\'s episode only');
+    assert.deepEqual(Object.keys(rows[0]).sort(), ['kind', 'logged', 'panel_sn', 'rollups', 'since_ts', 'slot', 'wh', 'written_ts']);
+    const n0 = p.logs.length;
+    p.restart();
+    p.run(5);
+    assert.equal(lines(p, n0).filter((l) => l.includes('whose PV is counted are not listed')).length, 0, 'the fleet\'s episode is read back');
+    assert.equal(lines(p, n0).filter((l) => l.includes('PV with no output reading')).length, 3, 'a Core\'s, kept in memory only, opens again');
+  } finally { p.close(); }
+});
+
+test('★★ (review rv4-long-episodes-restart) the episodes commit with the two counters: a failed write of them advances neither', () => {
+  const p = new Plant(DAY);
+  try {
+    coreToCore(p);
+    p.establishHeld();
+    p.run(10);
+    p.run(10, (_t, m) => { if (m === 1) p.gridHomeW = 1_000; });
+    assert.ok(episodeOf(p, 'cut'), 'precondition: an episode under way');
+    const g0 = row(p, GRID_KEY)!;
+    const s0 = row(p, SOLAR_KEY)!;
+    p.db.exec(`CREATE TRIGGER episodes_boom BEFORE INSERT ON battery_sources_episodes BEGIN SELECT RAISE(ABORT, 'injected episodes'); END;`);
+    p.run(5);
+    p.db.exec('DROP TRIGGER episodes_boom');
+    assert.equal(cutDbg(p).state, 'failed');
+    assert.deepEqual([row(p, GRID_KEY), row(p, SOLAR_KEY)], [g0, s0], 'neither counter advanced');
+  } finally { p.close(); }
+});

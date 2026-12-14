@@ -887,8 +887,9 @@ so a held window from before the rows existed is never booked. Before that the t
 null (unknown); from then on the stored value, through the publish guard (2.4 below), never null again
 (`allLifetimeKeys` keys on the rows' `ts`, not their value).
 
-**One write.** The rows, the watermark and the records after it (`battery_sources_spans`,
-`battery_sources_main`, `battery_sources_pending`) are written in one transaction: a failed write advances none of them,
+**One write.** The rows, the watermark, the records after it (`battery_sources_spans`,
+`battery_sources_main`, `battery_sources_pending`) and the open episodes (`battery_sources_episodes`,
+below) are written in one transaction: a failed write advances none of them,
 books nothing for that window, and is logged once per message. A failure of the split itself is
 isolated the same way, after every other counter has advanced.
 
@@ -913,9 +914,17 @@ with no reading over the window, a reporting slot whose Core has no `total_out` 
 its intake then not booked), Cores not listed at a slot, PV with no output reading, the cap
 skipped, a cut (every cut totalled, logged once its episode passes `SOURCES_CUT_LOG_WH`, 50 Wh), and two
 bug detectors (solar above PV Production's increment by more than 1 Wh; the dark split differing
-from the bridge's Battery Energy In by more than 1 Wh). The episodes are held in memory, per process: after a restart
-a condition still under way is logged again, its open line gives the restart as its start, and its end line counts
-rollups and energy from the restart. A bridge failure's line adds that these
+from the bridge's Battery Energy In by more than 1 Wh). The episodes are kept with the counters (v1.216.2, review
+rv4-long-episodes-restart): `battery_sources_episodes` (kind, panel serial or '' for the fleet, slot or 0, start,
+rollups, Wh, whether the open line was logged, and the instant of the write) is rewritten in the counters' transaction
+and read back at start, without a line, while from Grid's row is still the one that write left. A condition under way
+across a restart (graceful or a crash) keeps one open line, its start, and an end line that counts every rollup and its
+energy. Labels are not kept: they are derived again from the devices. A Core's episode is kept at the slot the Core is
+listed at, and moves to the Core listed there at the first rollup that sees it; one listed at no slot stays in memory
+(its key is its serial) and is logged again after a restart. After a release that keeps none ran (an older one), a
+condition still under way is logged again, from the return. A rollup at the instant a write committed (a stop right
+after a rollup) evaluates nothing; before v1.216.2 its empty windows closed every dark slot's episode, and the
+episodes were held in memory per process. A bridge failure's line adds that these
 book nothing for dark slots, nor from Grid a reporting Core's intake, until a bridge rollup succeeds. `GET /api/debug/battery-lifetime` carries the last
 rollup's split as `batterySources` (2.5 below); none of it is in `json_attributes`.
 

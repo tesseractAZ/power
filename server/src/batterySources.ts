@@ -300,12 +300,42 @@ export function darkWindowSources(br: BridgeRollupResult): DarkSourcesBooking {
 /** One open episode of a condition that keeps the counters from splitting something. `logged`: its open line was logged. */
 export interface SourcesEpisode { kind: string; label: string; sinceMs: number; rollups: number; wh: number; logged: boolean }
 
+/** v1.216.2 (review rv4-long-episodes-restart) — an open episode as battery_sources_episodes keeps it across a restart:
+ *  its kind, a panel serial ('' for the fleet) and a slot (0 for a panel or the fleet), its start, rollups, energy and
+ *  whether its open line was logged. Never a label (derived again from the devices) nor a Core's serial. */
+export interface SourcesEpisodeRow { kind: string; panelSn: string; slot: number; sinceMs: number; rollups: number; wh: number; logged: boolean }
+
+/** The kinds keyed by nothing (one episode for the fleet), by a panel's serial, by a Core's serial (placed at its slot to
+ *  be kept, `place`); every other kind is keyed by its slot, `panel#slot`. */
+const FLEET_EPISODE_KINDS: ReadonlySet<string> = new Set(['dark-split', 'solar-over-pv', 'not-listed']);
+const PANEL_EPISODE_KINDS: ReadonlySet<string> = new Set(['cut', 'cap-skipped']);
+const CORE_EPISODE_KINDS: ReadonlySet<string> = new Set(['no-out']);
+
+/** Where an episode is kept: its panel serial and slot, from its kind and key. A Core's episode is placed at the slot
+ *  `coreSlot` lists it at (a key restored at start is that slot already, until `rekey`); null: not kept (a Core listed at
+ *  no slot, whose only key is its serial, or a key of no known shape). PURE. */
+export function sourcesEpisodePlace(kind: string, key: string, coreSlot: (sn: string) => { panelSn: string; slot: number } | null): { panelSn: string; slot: number } | null {
+  if (FLEET_EPISODE_KINDS.has(kind)) return key === '' ? { panelSn: '', slot: 0 } : null;
+  if (PANEL_EPISODE_KINDS.has(kind)) return key !== '' && !key.includes('#') ? { panelSn: key, slot: 0 } : null;
+  if (CORE_EPISODE_KINDS.has(kind) && !key.includes('#')) return coreSlot(key);
+  const at = key.lastIndexOf('#');
+  const slot = Number(key.slice(at + 1));
+  return at > 0 && Number.isInteger(slot) && slot > 0 ? { panelSn: key.slice(0, at), slot } : null;
+}
+
+/** The key a kept episode is restored under (a Core's: its slot's, until the first rollup that lists a Core there moves it
+ *  to that Core, `rekey`). PURE. */
+export const sourcesEpisodeKey = (kind: string, panelSn: string, slot: number): string =>
+  FLEET_EPISODE_KINDS.has(kind) ? '' : PANEL_EPISODE_KINDS.has(kind) ? panelSn : `${panelSn}#${slot}`;
+
 /**
  * One INFO line when a condition starts and one when it ends, per key (a slot, a panel, a Core): a counter that sits
  * flat for a reason says so once, and says when it counts again. An episode ends only where the caller saw the condition
  * end (`close`, with the line for what it saw): a rollup that could not evaluate a key leaves its episode open, so no
  * line claims what the evaluating path did not see. `logAtWh`: the open line waits until the episode's energy passes it
- * (every rollup's energy is still added); an episode whose open line was never logged closes without a line.
+ * (every rollup's energy is still added); an episode whose open line was never logged closes without a line. v1.216.2
+ * (review rv4-long-episodes-restart): the recorder keeps the open episodes with the counters (`rows`) and reads them back
+ * at start (`restore`), so a condition under way across a restart keeps one open line, its start, and its count.
  */
 export function createSourcesEpisodes(log: (m: string) => void) {
   const open = new Map<string, SourcesEpisode>();
@@ -314,7 +344,7 @@ export function createSourcesEpisodes(log: (m: string) => void) {
     note(kind: string, key: string, nowMs: number, label: string, openLine: string | ((e: SourcesEpisode) => string), wh = 0, logAtWh = 0): void {
       const k = `${kind}|${key}`;
       let e = open.get(k);
-      if (e) { e.rollups += 1; e.wh += nn(wh); } else { e = { kind, label, sinceMs: nowMs, rollups: 1, wh: nn(wh), logged: false }; open.set(k, e); }
+      if (e) { e.rollups += 1; e.wh += nn(wh); e.label = label; } else { e = { kind, label, sinceMs: nowMs, rollups: 1, wh: nn(wh), logged: false }; open.set(k, e); }
       if (!e.logged && (logAtWh <= 0 || e.wh > logAtWh)) {
         e.logged = true;
         log(typeof openLine === 'string' ? openLine : openLine(e));
@@ -334,6 +364,39 @@ export function createSourcesEpisodes(log: (m: string) => void) {
     },
     list(): Array<{ kind: string; label: string; sinceMs: number; rollups: number; wh: number }> {
       return [...open.values()].map(({ kind, label, sinceMs, rollups, wh }) => ({ kind, label, sinceMs, rollups, wh }));
+    },
+    /** v1.216.2 — the open episodes to keep (battery_sources_episodes), placed by `sourcesEpisodePlace`; one per place
+     *  (the earliest), so a restored Core episode not yet moved to its Core cannot write its slot twice. */
+    rows(coreSlot: (sn: string) => { panelSn: string; slot: number } | null): SourcesEpisodeRow[] {
+      const out = new Map<string, SourcesEpisodeRow>();
+      for (const [k, e] of open) {
+        const at = sourcesEpisodePlace(e.kind, k.slice(e.kind.length + 1), coreSlot);
+        if (at == null) continue;
+        const id = `${e.kind}|${at.panelSn}|${at.slot}`;
+        const was = out.get(id);
+        if (!was || e.sinceMs < was.sinceMs) out.set(id, { kind: e.kind, panelSn: at.panelSn, slot: at.slot, sinceMs: e.sinceMs, rollups: e.rollups, wh: e.wh, logged: e.logged });
+      }
+      return [...out.values()];
+    },
+    /** v1.216.2 — the episodes kept by the last committed write, read back at start: open again as they were, unlabelled
+     *  until `relabel`, and nothing is logged (an open line logged before the restart is not logged again). */
+    restore(rows: ReadonlyArray<SourcesEpisodeRow>): void {
+      for (const r of rows) {
+        open.set(`${r.kind}|${sourcesEpisodeKey(r.kind, r.panelSn, r.slot)}`, { kind: r.kind, label: '', sinceMs: r.sinceMs, rollups: r.rollups, wh: nn(r.wh), logged: r.logged });
+      }
+    },
+    /** Each restored episode not labelled yet gets `labelOf(kind, key)`'s label (the devices are known at a rollup, not at
+     *  start). */
+    relabel(labelOf: (kind: string, key: string) => string): void {
+      for (const [k, e] of open) if (e.label === '') e.label = labelOf(e.kind, k.slice(e.kind.length + 1));
+    },
+    /** A restored episode under `from` (a Core's, under its slot) moves to `to` (the Core listed there now); where `to` has
+     *  one already, that one stays and `from`'s is dropped. */
+    rekey(kind: string, from: string, to: string): void {
+      const e = open.get(`${kind}|${from}`);
+      if (!e || from === to) return;
+      open.delete(`${kind}|${from}`);
+      if (!open.has(`${kind}|${to}`)) open.set(`${kind}|${to}`, e);
     },
   };
 }

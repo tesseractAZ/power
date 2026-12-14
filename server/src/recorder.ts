@@ -39,7 +39,7 @@ import {
 import {
   BATTERY_FROM_GRID_KEY, BATTERY_FROM_SOLAR_KEY, BATTERY_SOURCES_REPORTING_KEY, SOURCES_CUT_LOG_WH, SOURCES_EPS_WH,
   darkWindowSources, pvIntoPackWh, outletsUncovered, reportingCoreSolar, capPanelGrid, createSourcesEpisodes, sourcesPanelLabel, sourcesKwh,
-  addSpan, spansOutside, type SourcesGridEntry, type BatterySourcesDebug,
+  addSpan, spansOutside, type SourcesGridEntry, type BatterySourcesDebug, type SourcesEpisodeRow,
 } from './batterySources.js';
 // v1.207.0 — the energy bridge's capacity input: per-Core capacity ratios from a tracker of this thread's own.
 import { PoolEnergyBasisTracker, defaultPoolEnergyBasisPath, type CoreRatio } from './poolEnergyBasis.js';
@@ -1576,6 +1576,22 @@ export function createRecorder(
       until_ts INTEGER NOT NULL,
       wh REAL NOT NULL,
       pv_out_wh REAL NOT NULL
+    );
+    -- v1.216.2 (review rv4-long-episodes-restart) — the open log episodes of Battery Energy from Grid / from Solar
+    -- (createSourcesEpisodes), rewritten in the transaction that writes the two counters and read back at start when
+    -- written_ts is still from Grid's ts (a release that keeps none ran in between otherwise): a condition under way across
+    -- a restart keeps one open line, its start, and an end line that counts every rollup. The kind, a panel serial ('' for
+    -- the fleet) and a slot (0 for a panel or the fleet); never a label nor a Core's serial.
+    CREATE TABLE IF NOT EXISTS battery_sources_episodes (
+      kind TEXT NOT NULL,
+      panel_sn TEXT NOT NULL,
+      slot INTEGER NOT NULL,
+      since_ts INTEGER NOT NULL,
+      rollups INTEGER NOT NULL,
+      wh REAL NOT NULL,
+      logged INTEGER NOT NULL,
+      written_ts INTEGER NOT NULL,
+      PRIMARY KEY (kind, panel_sn, slot)
     );
   `);
 
@@ -4178,6 +4194,17 @@ export function createRecorder(
   // windows for it leave (bridgedSpans), so each instant of a slot's intake is booked once, by the bridge or by the
   // reporting path, whatever either watermark does.
   const sourcesEpisodes = createSourcesEpisodes(log);
+  // v1.216.2 (review rv4-long-episodes-restart) — the episodes the last committed write kept, read back without a line:
+  // only while from Grid's row is still the one that write left (a release that keeps none, run in between, moved it and
+  // logged its own lines).
+  try {
+    const at = readLifetime(BATTERY_FROM_GRID_KEY).ts;
+    const kept = db.prepare('SELECT kind, panel_sn, slot, since_ts, rollups, wh, logged FROM battery_sources_episodes WHERE written_ts = ? AND written_ts > 0').all(at) as Array<{ kind: string; panel_sn: string; slot: number; since_ts: number; rollups: number; wh: number; logged: number }>;
+    sourcesEpisodes.restore(kept.map((r): SourcesEpisodeRow => ({ kind: String(r.kind), panelSn: String(r.panel_sn), slot: Number(r.slot), sinceMs: Number(r.since_ts), rollups: Number(r.rollups), wh: Number(r.wh), logged: Number(r.logged) === 1 })));
+  } catch (e: any) {
+    log(`battery sources: the log episodes under way at the last stop could not be read (${String(e?.message ?? e)}) — a condition still under way is logged again, from this start`);
+  }
+  const episodesInsertStmt = db.prepare('INSERT INTO battery_sources_episodes (kind, panel_sn, slot, since_ts, rollups, wh, logged, written_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
   let lastSourcesError: string | null = null;
   let lastSourcesDebug: BatterySourcesDebug | null = null;
   /** Since this process started, over the rollups whose write succeeded (the debug endpoint's sinceBootWh). */
@@ -4291,6 +4318,10 @@ export function createRecorder(
         noteBridgedSpan(`${w.panelSn}#${w.slot}`, w.sinceMs, br.untilMs);
       }
     }
+    // v1.216.2 — a second rollup at the instant a write committed (a stop right after a rollup): every window it would
+    // book starts at that instant, and its empty windows see no slot, so it evaluates nothing (no episode is closed on
+    // what it did not see, review rv4-long-episodes-restart).
+    if (readLifetime(BATTERY_FROM_GRID_KEY).ts === now) return;
     const pvAfter = readLifetime('fleet_pv_wh');
     const pvAdvanced = x.pvBefore.ts < now && pvAfter.ts === now;
     const ghAdvanced = x.ghBefore.ts < now && readLifetime('fleet_grid_home_wh').ts === now;
@@ -4299,6 +4330,8 @@ export function createRecorder(
     const reportingRow = readLifetime(BATTERY_SOURCES_REPORTING_KEY);
     const debug = emptySourcesDebug(now);
     lastSourcesDebug = debug;
+    /** The slot a Core is listed at this rollup (set once the listings are read): where its episodes are kept. */
+    let coreSlot = (_sn: string): { panelSn: string; slot: number } | null => null;
     /** The rows in one transaction: a failure advances none, and is logged once per message. `reporting` null: the
      *  reporting grid held, and its row (its watermark) is left as it is; a held rollup after the rows fell behind moves it
      *  on with its wh unchanged (skipTo). With them, what lies after the watermark they leave: the bridge's spans
@@ -4337,6 +4370,8 @@ export function createRecorder(
         db.prepare('DELETE FROM battery_sources_pending').run();
         for (const h of cap.pending) pendingInsertStmt.run(h.panelSn, h.slot, h.markTs, h.sinceMs, h.untilMs, h.wh, h.pvOutWh);
         if (cap.booked) db.prepare('DELETE FROM battery_sources_booked').run();
+        db.prepare('DELETE FROM battery_sources_episodes').run();
+        for (const r of sourcesEpisodes.rows(coreSlot)) episodesInsertStmt.run(r.kind, r.panelSn, r.slot, r.sinceMs, r.rollups, r.wh, r.logged ? 1 : 0, now);
         db.prepare('COMMIT').run();
       } catch (e: any) {
         try { db.prepare('ROLLBACK').run(); } catch { /* the transaction is already gone */ }
@@ -4368,6 +4403,14 @@ export function createRecorder(
     }
 
     const panels = allShp2s(devices);
+    // Episodes read back at start carry no label: derived here, from their keys, as the lines that open them derive theirs.
+    sourcesEpisodes.relabel((kind, key) => {
+      if (kind === 'dark-split') return 'dark slots';
+      if (kind === 'solar-over-pv') return 'solar';
+      if (kind === 'not-listed') return 'Core(s)';
+      const at = key.lastIndexOf('#');
+      return at > 0 ? bridgeSlotLabel(devices, key.slice(0, at), Number(key.slice(at + 1))) : sourcesPanelLabel(panels, key);
+    });
     const site = bridgeSite(siteCoordinates());
     const gridEntries: SourcesGridEntry[] = [];
     // The Cores whose packs Battery Energy In counts: a Core outside the set books neither grid nor solar.
@@ -4425,10 +4468,10 @@ export function createRecorder(
       // Bug detector: the dark windows split exactly the bridge's Battery Energy In (less the Cores' own pack meters).
       const ownInWh = dark.own.reduce((a, o) => a + o.inWh, 0);
       if (Math.abs(dark.inWh - (br.chargeWh - ownInWh)) > 1) {
-        sourcesEpisodes.note('invariant', 'dark-split', now, 'dark slots',
+        sourcesEpisodes.note('dark-split', '', now, 'dark slots',
           `battery sources: BUG — the dark slots' split (${sourcesKwh(dark.inWh)} kWh) differs from the energy bridge's Battery Energy In (${sourcesKwh(br.chargeWh - ownInWh)} kWh)`);
       } else {
-        sourcesEpisodes.close('invariant', 'dark-split', (e) => `battery sources: the dark slots' split matches the energy bridge again after ${e.rollups} rollup(s)`);
+        sourcesEpisodes.close('dark-split', '', (e) => `battery sources: the dark slots' split matches the energy bridge again after ${e.rollups} rollup(s)`);
       }
       debug.dark = {
         inWh: dark.inWh,
@@ -4441,6 +4484,10 @@ export function createRecorder(
     const offline = energyBridge.offlineHomeCores(devices, now);
     const listings = connectedSourceListings(devices, now);
     const listingOf = new Map(listings.map((l) => [l.src.sn as string, l]));
+    coreSlot = (sn) => {
+      const l = listingOf.get(sn);
+      return l ? { panelSn: l.panel.sn, slot: l.src.slot } : null;
+    };
 
     // REPORTING CORES, GRID: each listed slot's gross AC intake over the reporting grid's own window, less the spans the
     // bridge metered the slot over. It books only at a rollup where both windows it must not cross advanced: Grid Import
@@ -4566,6 +4613,8 @@ export function createRecorder(
           sunDown: !sunUp(w.sinceMs, site) && !sunUp(until, site),
         });
         const label = l ? bridgeSlotLabel(devices, l.panel.sn, l.src.slot) : 'a Core not listed at a panel slot';
+        // A Core's episode read back at start is under its slot: it is this Core's once the Core is listed there.
+        if (l) sourcesEpisodes.rekey('no-out', `${l.panel.sn}#${l.src.slot}`, w.sn);
         if (into.noOutMs > 0) {
           sourcesEpisodes.note('no-out', w.sn, now, label,
             `battery sources: ${label} — PV with no output reading of its Core's own for ${Math.round(into.noOutMs / 60_000)} min: that PV is not booked as solar while that lasts`);
@@ -4575,10 +4624,10 @@ export function createRecorder(
         }
       }
       if (notListed > 0) {
-        sourcesEpisodes.note('not-listed', 'cores', now, `${notListed} Core(s)`,
+        sourcesEpisodes.note('not-listed', '', now, `${notListed} Core(s)`,
           `battery sources: ${notListed} Core(s) whose PV is counted are not listed at a panel slot: their solar is booked from their own meters, and no grid is booked for them while that lasts`);
       } else if (counted > 0) {
-        sourcesEpisodes.close('not-listed', 'cores', (e) => `battery sources: every Core whose PV is counted is listed at a panel slot again; ${e.rollups} rollup(s) booked no grid for the unlisted`);
+        sourcesEpisodes.close('not-listed', '', (e) => `battery sources: every Core whose PV is counted is listed at a panel slot again; ${e.rollups} rollup(s) booked no grid for the unlisted`);
       }
       debug.reporting.solarWh = reportingSolar;
       solarWh += reportingSolar;
@@ -4667,10 +4716,10 @@ export function createRecorder(
     // Bug detector: solar never exceeds what PV Production booked in the same rollup.
     const pvIncWh = pvAfter.wh - x.pvBefore.wh;
     if (solarWh > pvIncWh + 1) {
-      sourcesEpisodes.note('invariant', 'solar-over-pv', now, 'solar',
+      sourcesEpisodes.note('solar-over-pv', '', now, 'solar',
         `battery sources: BUG — Battery Energy from Solar would add ${sourcesKwh(solarWh)} kWh where PV Production added ${sourcesKwh(pvIncWh)} kWh`);
     } else {
-      sourcesEpisodes.close('invariant', 'solar-over-pv', (e) => `battery sources: Battery Energy from Solar is within PV Production again after ${e.rollups} rollup(s)`);
+      sourcesEpisodes.close('solar-over-pv', '', (e) => `battery sources: Battery Energy from Solar is within PV Production again after ${e.rollups} rollup(s)`);
     }
 
     gridWh = Math.max(0, gridWh);

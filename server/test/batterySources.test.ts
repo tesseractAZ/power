@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   darkSlotSources, pvIntoPackWh, outletsUncovered, reportingCoreSolar, capPanelGrid, darkWindowSources, createSourcesEpisodes, sourcesPanelLabel,
-  addSpan, spansOutside, SOURCES_EPS_WH, SOURCES_MAX_HOLD_MS,
+  addSpan, spansOutside, sourcesEpisodePlace, sourcesEpisodeKey, SOURCES_EPS_WH, SOURCES_MAX_HOLD_MS,
 } from '../src/batterySources.js';
 import { windowSplit, type BridgeBasis, type BridgeRollupResult, type BridgeSlotWindow } from '../src/energyBridge.js';
 
@@ -302,6 +302,57 @@ test('createSourcesEpisodes: one line when a condition starts, one when the call
   ep.close('unmetered', 'P#1', (e) => `close ${e.rollups}`);
   assert.deepEqual(lines, ['open 1', 'close 2']);
   assert.deepEqual(ep.list(), []);
+});
+
+test('(review rv4-long-episodes-restart) createSourcesEpisodes: the rows kept hold a place, never a label nor a Core\'s serial; read back, they log nothing and count on', () => {
+  const lines: string[] = [];
+  const ep = createSourcesEpisodes((m) => lines.push(m));
+  const listed = (sn: string) => (sn === 'CORE-A' ? { panelSn: 'P', slot: 2 } : null);
+  ep.note('unmetered', 'P#1', T0, 'Garage slot 1', 'open unmetered');
+  ep.note('cut', 'P', T0, 'Garage', 'open cut', 60, 50);
+  ep.note('not-listed', '', T0, '2 Core(s)', 'open not-listed');
+  ep.note('no-out', 'CORE-A', T0, 'Garage slot 2', 'open A');
+  ep.note('no-out', 'CORE-B', T0, 'a Core not listed at a panel slot', 'open B');
+  ep.note('cut', 'P', T0 + 5 * MIN, 'Garage', 'open cut', 10, 50);
+  const rows = ep.rows(listed);
+  assert.deepEqual(rows.map((r) => [r.kind, r.panelSn, r.slot, r.rollups, r.wh, r.logged]), [
+    ['unmetered', 'P', 1, 1, 0, true],
+    ['cut', 'P', 0, 2, 70, true],
+    ['not-listed', '', 0, 1, 0, true],
+    ['no-out', 'P', 2, 1, 0, true],
+  ], 'a Core listed at no slot is not kept');
+  assert.ok(!JSON.stringify(rows).includes('CORE-') && !JSON.stringify(rows).includes('Garage'), 'no Core serial, no label');
+
+  const back: string[] = [];
+  const ep2 = createSourcesEpisodes((m) => back.push(m));
+  ep2.restore(rows);
+  assert.deepEqual(ep2.list().map((e) => e.label), ['', '', '', ''], 'unlabelled until relabel');
+  ep2.relabel((kind, key) => `${kind}@${key}`);
+  assert.deepEqual(ep2.list().map((e) => e.label), ['unmetered@P#1', 'cut@P', 'not-listed@', 'no-out@P#2']);
+  ep2.rekey('no-out', 'P#2', 'CORE-A');
+  ep2.note('unmetered', 'P#1', T0 + 10 * MIN, 'Garage slot 1', 'open unmetered');
+  ep2.note('no-out', 'CORE-A', T0 + 10 * MIN, 'Garage slot 2', 'open A');
+  ep2.note('cut', 'P', T0 + 10 * MIN, 'Garage', 'open cut', 5, 50);
+  assert.deepEqual(back, [], 'nothing logged again');
+  ep2.close('cut', 'P', (e) => `close ${e.wh} over ${e.rollups} since ${e.sinceMs - T0}`);
+  ep2.close('no-out', 'CORE-A', (e) => `close A ${e.rollups}`);
+  assert.deepEqual(back, ['close 75 over 3 since 0', 'close A 2'], 'the end lines count every rollup, from the true start');
+
+  // A restored Core's episode not yet moved to its Core, beside one the Core opened since: one row for the place (the
+  // earliest), never two (the table's key), and the move keeps the Core's own.
+  const ep3 = createSourcesEpisodes(() => {});
+  ep3.restore([{ kind: 'no-out', panelSn: 'P', slot: 2, sinceMs: T0, rollups: 4, wh: 0, logged: true }]);
+  ep3.note('no-out', 'CORE-A', T0 + MIN, 'slot 2', 'open');
+  assert.deepEqual(ep3.rows(listed).map((r) => [r.kind, r.panelSn, r.slot, r.sinceMs - T0]), [['no-out', 'P', 2, 0]]);
+  ep3.rekey('no-out', 'P#2', 'CORE-A');
+  assert.deepEqual(ep3.list().map((e) => [e.kind, e.rollups]), [['no-out', 1]]);
+
+  assert.deepEqual(sourcesEpisodePlace('dark-split', 'x', listed), null, 'a key of no known shape is not kept');
+  assert.deepEqual(sourcesEpisodePlace('cut', 'P#1', listed), null);
+  assert.deepEqual(sourcesEpisodePlace('unmetered', 'CORE-A', listed), null);
+  assert.equal(sourcesEpisodeKey('no-out', 'P', 2), 'P#2');
+  assert.equal(sourcesEpisodeKey('cap-skipped', 'P', 0), 'P');
+  assert.equal(sourcesEpisodeKey('solar-over-pv', '', 0), '');
 });
 
 test('createSourcesEpisodes: with a threshold the open line waits for the episode\'s energy to pass it, then states the total; every rollup adds; an episode never logged closes silently', () => {
