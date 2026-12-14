@@ -605,7 +605,9 @@ test('★★ (review F5) a Core not yet in Battery Energy In’s set books neith
     // A fourth Core joins on a second panel, reporting 1.2 kW of solar into its battery while its slot takes 1.2 kW from the
     // panel; the pool's set takes it in only once the change has held.
     p.second = { online: true, projected: true, fullCapMah: 57_000, w: 1_200, pct: 50, gridW: 1_600 };
-    p.run(5, (t) => { p.sample(CORE4, 'pv_total', 1_200, t); p.sample(CORE4, 'ac_in', 1_200, t); p.sample(CORE4, 'ac_out', 0, t); });
+    // Its own output rows too (v1.216.2: a reporting slot whose Core has no total_out reading books no grid, so without one
+    // the slot's grid would be 0 whether or not the set takes it in).
+    p.run(5, (t) => { p.sample(CORE4, 'pv_total', 1_200, t); p.sample(CORE4, 'ac_in', 1_200, t); p.sample(CORE4, 'ac_out', 0, t); p.sample(CORE4, 'total_out', 0, t); });
     near(p.totals().chg, in0, 1e-9, 'precondition: Battery Energy In does not count its packs yet');
     near(s(p), s0, 1e-9, 'no solar before its packs are counted');
     near(g(p), g0, 1e-9, 'no grid either');
