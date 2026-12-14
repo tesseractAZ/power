@@ -41,11 +41,12 @@
  * terminal figures: while a Core reports, grid + solar exceed Battery Energy In (the packs' DC count) by the Core's
  * charger, converter and standby losses (its own outlets' load is taken off both).
  *
- * PER PANEL, per rollup, the slots' grid together is held to the panel main's import over the same span (Grid Import
- * (Home)'s series), less the grid booked for the panel's dark slots over that span at earlier rollups (a reporting window
- * that lagged spans their instants again): intake above it is energy from another Core or PV crossing the panel's bus,
- * cut pro rata and reported, never booked as solar. Nothing that cannot be attributed is guessed: it is left unsplit and
- * logged.
+ * PER PANEL, per rollup, the slots' grid together is held to the import Grid Import (Home) booked for the panel's main
+ * since grid was last booked (v1.216.2, review rv4-cap-1), and to the main's import over the entries' span: intake above
+ * it is energy from another Core or PV crossing the panel's bus, cut pro rata and reported, never booked as solar. Grid is
+ * booked only at a rollup where Grid Import (Home) advanced: where it holds, the dark slots' grid waits for it (so a
+ * lagging reporting window and the dark windows it spans share one cap). Nothing that cannot be attributed is guessed:
+ * it is left unsplit and logged.
  */
 import { windowSplit, type BridgeBasis, type BridgeRollupResult } from './energyBridge.js';
 
@@ -369,10 +370,12 @@ export interface BatterySourcesDebug {
    *  v1.216.2: `gridWh` is each slot's AC intake less its Core's own outlets' share its PV did not cover (`outletsWh`), over
    *  the spans with a total_out reading; `noOutletWh`: the intake over spans with none, booked as no grid (null where held). */
   reporting: { gridWh: number | null; gridSinceMs: number | null; solarWh: number | null; outletsWh: number | null; noOutletWh: number | null };
-  /** Per panel with intake: the slots' intake, the panel main's import over the span (null: no reading), the grid booked
-   *  for its dark slots over the same span at earlier rollups that held the reporting grid (taken off the main's import
-   *  before the cap), the cut. */
-  panels: Array<{ label: string; intakeWh: number; panelGridWh: number | null; earlierWh: number; cutWh: number; skipped: boolean }>;
+  /** Per panel with intake: the slots' intake, the panel main's import over the span (null: no reading), what Grid Import
+   *  (Home) booked for the panel since grid was last booked (`importWh`, v1.216.2; null: not known), the dark slots' grid
+   *  held at earlier rollups and booked in this cap (`heldWh`), the cut. */
+  panels: Array<{ label: string; intakeWh: number; panelGridWh: number | null; importWh: number | null; heldWh: number; cutWh: number; skipped: boolean }>;
+  /** v1.216.2: the dark slots' grid held this rollup for Grid Import (Home) to advance (booked with the reporting grid). */
+  heldGridWh: number;
   /** The open episodes (a log line each once it opened; a cut's once its energy passed SOURCES_CUT_LOG_WH). */
   episodes: Array<{ kind: string; label: string; sinceMs: number; rollups: number; wh: number }>;
   /** Since this process started, over the rollups whose write succeeded: what the two counters booked, and what was split
