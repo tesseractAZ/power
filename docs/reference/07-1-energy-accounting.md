@@ -812,8 +812,8 @@ whatever AC it carries, as Battery Energy In books nothing for it. A window book
 own pack meters (`own`) books no grid (the slot has no reading); its solar comes from the reporting
 path below. A held bridge window books nothing; its windows come back merged. At a rollup where
 Grid Import (Home) holds, a window's grid is held, not booked (the cap below needs the main's
-import over the same span), and booked with the next rollup that books the reporting grid
-(v1.216.2); its solar is booked as usual.
+import over the same span), and booked with the next rollup that books the reporting grid, one at
+which Grid Import (Home) and the bridge both advance (v1.216.2); its solar is booked as usual.
 
 **A reporting Core**, in Battery Energy In's set (`bmsMembersOf`):
 
@@ -873,9 +873,26 @@ reporting watermark it was written at, Wh). Grid is booked only at a rollup wher
 (Home) advanced (the one that books the reporting grid): at one where it holds, the dark slots'
 grid is held uncapped in `battery_sources_pending` (panel serial, slot, watermark, start, end, Wh,
 the window's PV that served the slot's output) and capped with that rollup's entries. Where the
-rows fell behind and a held rollup moves the watermark on (`skipTo`), both are kept under the new
-watermark (nothing was booked since the base). Both are rewritten with the counters and read back
-at start; a rollup whose write failed holds nothing. Before v1.216.2 the cap integrated the main
+rows fell behind and a held rollup moves the watermark on (`skipTo`), the held grid is kept under the
+new watermark and the base becomes the running total as it stood there (v1.216.3, review rv5-docs-1;
+v1.216.2 kept the older base, whose span takes in the failed write's window). A held window from
+before the booking window's start (the reporting watermark, or Grid Import (Home)'s while the rows
+are behind) is checked alone, per span, against the main's import over its own span (a window with
+no main row there booked unchecked); the rest are checked together. Without this a held window from
+before a failed write was checked with the rest over a span that took in the failed write's window,
+whose import nobody booked: intake from another Core could book as grid (666.7 Wh where the main
+imported 566.7 Wh over the windows booked). Both records are rewritten with the counters and read
+back at start; a rollup whose write failed holds nothing. A panel with no running total (every write
+of it failed) has a cap of 0 while the base is valid (v1.216.3, review rv5-cap-1; v1.216.2 fell back
+to the main's import over the span, which the total exists to bound). A failure confined to the
+total's write (its own savepoint) leaves Grid Import (Home) written, is logged once per message, and
+only lowers the cap; one that ends the whole transaction (`SQLITE_FULL`, an I/O error, a trigger's
+`RAISE(ROLLBACK)`) writes neither: the rollup fails with that error (v1.216.3, review rv5-cap-2;
+v1.216.2 reported the lost savepoint instead), and the next rollup writes both over the merged
+window. Going back to v1.216.0 or v1.216.1 loses the dark grid held at the last rollup before it
+(at most the 30-minute hold): that release does not read `battery_sources_pending`, the bridge's
+watermark is already past those windows, and on return the watermark it moved no longer matches the
+rows, which are dropped. An under-count, never a double count. Before v1.216.2 the cap integrated the main
 afresh over each span and took off, pro rata, the grid booked at rollups that held the reporting
 grid; `integrateWh` is not additive across a boundary inside a row gap, so a charge that changed
 inside one could book above the import Grid Import (Home) booked. Until the base is valid again
@@ -1097,7 +1114,7 @@ rollup's `state` (`not-created`, `created`, `booked`, `failed`), what it added (
 when the bridge held or failed), the reporting Cores' grid before the cap from the watermark and solar
 (`reporting`: `gridWh`, `gridSinceMs`, `solarWh`, and v1.216.2's `outletsWh` (taken off for their own
 outlets) and `noOutletWh` (intake with no `total_out` reading, not booked); null where held), each panel's cap (`panels`:
-`label`, `intakeWh`, `panelGridWh`, v1.216.2's `importWh` (what Grid Import (Home) booked for the
+`label`, `gridBeforeCapWh` (the slots' grid before the check, the figure in the cut and cap-skipped lines; `intakeWh` before v1.216.3), `panelGridWh`, v1.216.2's `importWh` (what Grid Import (Home) booked for the
 main since grid was last booked; null where not known) and `heldWh` (dark grid held at earlier
 rollups, booked in this cap), `cutWh`, `skipped`), `heldGridWh` (the dark grid held this rollup
 for Grid Import (Home)), the open `episodes`, this process's

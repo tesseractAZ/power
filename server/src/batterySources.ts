@@ -439,10 +439,14 @@ export interface BatterySourcesDebug {
    *  v1.216.2: `gridWh` is each slot's AC intake less its Core's own outlets' share its PV did not cover (`outletsWh`), over
    *  the spans with a total_out reading; `noOutletWh`: the intake over spans with none, booked as no grid (null where held). */
   reporting: { gridWh: number | null; gridSinceMs: number | null; solarWh: number | null; outletsWh: number | null; noOutletWh: number | null };
-  /** Per panel with intake: the slots' intake, the panel main's import over the span (null: no reading), what Grid Import
-   *  (Home) booked for the panel since grid was last booked (`importWh`, v1.216.2; null: not known), the dark slots' grid
-   *  held at earlier rollups and booked in this cap (`heldWh`), the cut. */
-  panels: Array<{ label: string; intakeWh: number; panelGridWh: number | null; importWh: number | null; heldWh: number; cutWh: number; skipped: boolean }>;
+  /** Per panel with grid to check: the slots' grid before the check (`gridBeforeCapWh`; v1.216.3, review rv5-docs-5, named
+   *  `intakeWh` before: a reporting slot's AC intake less its Core's outlets' share and less the intake over spans with no
+   *  total_out reading, a dark slot's split grid, and the held dark windows booked in this cap), the panel main's import
+   *  over the span (null: no reading), what Grid Import (Home) booked for the panel since grid was last booked
+   *  (`importWh`, v1.216.2; null: not known), the dark slots' grid held at earlier rollups and booked in this cap
+   *  (`heldWh`), the cut. v1.216.3 (review rv5-docs-1): a held window from before the booking window's start is checked
+   *  alone, against the main over its own span, in an entry of its own (`importWh` null, all of it `heldWh`). */
+  panels: Array<{ label: string; gridBeforeCapWh: number; panelGridWh: number | null; importWh: number | null; heldWh: number; cutWh: number; skipped: boolean }>;
   /** v1.216.2: the dark slots' grid held this rollup for Grid Import (Home) to advance (booked with the reporting grid). */
   heldGridWh: number;
   /** The open episodes (a log line each once it opened; a cut's once its energy passed SOURCES_CUT_LOG_WH). */

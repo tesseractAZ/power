@@ -514,7 +514,7 @@ test('★★★ (critique 6) mid-day, one Core exports its PV across the panel t
     assert.equal(cut.length, 0, 'already open');
     const open = lines(p).filter((l) => l.includes("exceeds the panel's grid import"));
     assert.equal(open.length, 1);
-    assert.ok(open[0].startsWith('battery sources: the panel — the slots\' AC intake (0.125 kWh) exceeds the panel\'s grid import (0.000 kWh) this rollup: 0.125 kWh is cut from Battery Energy from Grid and not booked as solar'), open[0]);
+    assert.ok(open[0].startsWith('battery sources: the panel — the slots\' grid before the check (0.125 kWh) exceeds the panel\'s grid import (0.000 kWh) this rollup: 0.125 kWh is cut from Battery Energy from Grid and not booked as solar'), open[0]);
     assert.ok(open[0].endsWith(`; 0.125 kWh cut over 1 rollup(s) since ${new Date(DAY + 5 * MIN + 5 * MIN).toISOString()}`), open[0]);
     const dbg = p.rec.batteryLifetimeDebug().batterySources!;
     near(dbg.panels[0].cutWh, 125, 0.01, 'the cut on the endpoint');
@@ -1447,7 +1447,7 @@ const chargeRisesAcrossALaggingWindow = (restartAtHold: boolean): void => {
     // Before: capped by the house main integrated merged over [t0, t2] (1116.7 Wh), 1050 Wh booked against the 1016.7 Wh
     // Grid Import (Home) booked for it in two windows.
     near(houseImport, 1_016.7, 0.1, 'precondition: the house main\'s import as Grid Import (Home) booked it');
-    near(house.intakeWh - house.cutWh, houseImport, 0.5, 'the house slots\' grid: that import, not more');
+    near(house.gridBeforeCapWh - house.cutWh, houseImport, 0.5, 'the house slots\' grid: that import, not more');
     near(house.cutWh, 1_050 - houseImport, 0.5, 'the rest is cut');
     near(house.importWh ?? Number.NaN, houseImport, 0.5, 'the cap reads it');
     near(g(p) - g0, houseImport + 1_000 * 10 / 60, 0.5, 'with the garage\'s dark slot (no main: not capped)');
@@ -1514,7 +1514,7 @@ test('★★ (review rv4-cap-1) the same with every Core dark: v1.216.1\'s windo
   near(r.next, 3 * 2_000 * 5 / 60, 0.5, 'and the next');
 });
 
-test('★★★ (review rv4-cap-1) after a release that wrote none of the cap\'s records ran (its watermark moved): the dark grid held before it is not booked on return', () => {
+test('★★★ (review rv4-cap-1, rv5-cap-3) after a release that wrote none of the cap\'s records ran (its watermark moved): the dark grid held before it is booked by neither, an under-count', () => {
   const p = new Plant(NIGHT);
   try {
     p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50, gridW: 400 };
@@ -1527,9 +1527,13 @@ test('★★★ (review rv4-cap-1) after a release that wrote none of the cap\'s
     const cap = ['battery_sources_main', 'battery_sources_pending', 'battery_sources_main_cum'];
     const stale = cap.map((t) => [t, p.db.prepare(`SELECT * FROM ${t}`).all() as Array<Record<string, unknown>>] as const);
     assert.equal(stale[1][1].length, 3, 'precondition: three dark windows held');
-    // R2: the older release (v1.216.1) books both windows and moves the reporting watermark; it does not know these tables.
+    // R2: the older release (v1.216.0–v1.216.1) does not read these tables: it books its own window only (the bridge's
+    // watermark is past the held one) and moves the reporting watermark. This release stands in for it with the held grid
+    // gone (review rv5-cap-3: standing in with it booked both windows, which v1.216.1 never does).
+    p.db.exec('DELETE FROM battery_sources_pending');
+    p.crash({ keepProjection: true });
     p.run(5, (_t, m) => { if (m === 1) unstallSecond(p); });
-    near(g(p) - g0, 3 * 2_000 * 10 / 60, 0.5, 'precondition: both windows booked');
+    near(g(p) - g0, 3 * 2_000 * 5 / 60, 0.5, 'precondition: the older release books R2\'s window alone');
     for (const [t, rows] of stale) {
       p.db.exec(`DELETE FROM ${t}`);
       for (const r of rows) {
@@ -1539,7 +1543,7 @@ test('★★★ (review rv4-cap-1) after a release that wrote none of the cap\'s
     }
     p.crash({ keepProjection: true }); // this release again, over the records as it left them at R1
     p.run(5);
-    near(g(p) - g0, 3 * 2_000 * 15 / 60, 0.5, 'R3\'s window once: the windows held at R1 are not booked again');
+    near(g(p) - g0, 3 * 2_000 * 10 / 60, 0.5, 'R2\'s and R3\'s windows: the windows held at R1 are booked by neither release');
   } finally { p.close(); }
 });
 
@@ -1908,5 +1912,206 @@ test('★★ (review vp1) a failed write, then a stop at the same instant: the s
     assert.equal(row(p, REPORTING_KEY)!.ts, r1, 'the watermark moves on to R1 at the stop');
     p.run(15);
     near(g(p) - g0, (9_000 * (p.clock - r1)) / 3_600_000, 0.5, 'from R1 on, once');
+  } finally { p.close(); }
+});
+
+/* ── review rv5 (the cap): held grid behind a failed write, a total never written, a failure that ends the transaction,
+ *    when held grid is booked ────────────────────────────────────────────────────────────────────────────────────────── */
+
+/** rv5-docs-1 — the crossFeed plant: slot 1's Core, dark, takes 3 kW from the grid; slot 3's Core supplies 2 kW that slot
+ *  2's (reporting) takes; the house main imports 3.4 kW. R1: the garage (with a main) stalls, Grid Import (Home) holds,
+ *  slot 1's dark grid is held. R2: Grid Import (Home) advances; the write that would book the held grid fails. `heldR3`:
+ *  R3 holds again (the rows behind, its write moves the watermark on: skipTo) and R4 books; otherwise R3 books. From Grid
+ *  from R0 on. */
+const heldThenFailedWrite = (heldR3: boolean): { booked: number; r2: string | undefined; r3: string | undefined } => {
+  const p = new Plant(NIGHT);
+  try {
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50, gridW: 400 };
+    p.establishHeld();
+    p.sourceWatts = [3_000, 2_000, -2_000];
+    p.coreAcIn = [0, 2_000, 0];
+    p.gridHomeW = 3_400;
+    p.setOnline(false, [CORES[0]], p.clock);
+    p.run(15);
+    stallSecondAtWindowEnd(p); // R0
+    const g0 = g(p);
+    const gh0 = row(p, 'fleet_grid_home_wh')!;
+    p.run(5); // R1
+    assert.equal(row(p, 'fleet_grid_home_wh')!.ts, gh0.ts, 'precondition: Grid Import (Home) held at R1');
+    near(p.rec.batteryLifetimeDebug().batterySources!.heldGridWh, 3_000 * 5 / 60, 0.5, 'precondition: slot 1\'s dark grid held at R1');
+    triggerOn(p, 'rv5_r2_boom', GRID_KEY);
+    p.run(5, (t, m) => { if (m === 1) unstallSecond(p); if (heldR3 && m === 5) p.second = { ...p.second!, stalledAt: t }; }); // R2
+    const r2 = p.rec.batteryLifetimeDebug().batterySources?.state;
+    triggerOff(p, 'rv5_r2_boom');
+    let r3: string | undefined;
+    if (heldR3) {
+      const gh2 = row(p, 'fleet_grid_home_wh')!;
+      p.run(5); // R3
+      assert.equal(row(p, 'fleet_grid_home_wh')!.ts, gh2.ts, 'precondition: Grid Import (Home) held at R3');
+      r3 = p.rec.batteryLifetimeDebug().batterySources?.state;
+      p.run(5, (_t, m) => { if (m === 1) unstallSecond(p); }); // R4 books
+    } else {
+      p.run(5); // R3 books
+    }
+    return { booked: g(p) - g0, r2, r3 };
+  } finally { p.close(); }
+};
+
+test('★★★ (review rv5-docs-1) held dark grid, then a failed write at the rollup that would book it: the held window is checked alone against the main over its own span, not with the rest over a span that takes in the failed write\'s window', () => {
+  const r = heldThenFailedWrite(false);
+  assert.equal(r.r2, 'failed', 'precondition: the write failed at R2');
+  // Booked: [R0, R1] (slot 1, held) and [R2, R3] (slot 1 dark, slot 2 reporting). The main over each is 3.4 kW × 5 min
+  // (283.3 Wh); R2's window, whose write failed, is booked by neither. Slot 1's 250 Wh fits [R0, R1]'s; at R3 the 416.7 Wh
+  // of entries (slot 2's from slot 3's Core) is cut to [R2, R3]'s import. Before: capped together over [R0, R3], 666.7 Wh.
+  near(r.booked, 3_000 * 5 / 60 + 3_400 * 5 / 60, 0.5, 'within the main\'s import over the windows booked');
+});
+
+test('★★★ (review rv5-docs-1) the same with a held rollup after the failed write (skipTo): the held window from before the new watermark is still checked alone', () => {
+  const r = heldThenFailedWrite(true);
+  assert.equal(r.r2, 'failed', 'precondition: the write failed at R2');
+  assert.equal(r.r3, 'booked', 'precondition: R3 held and committed');
+  // Booked: [R0, R1] (slot 1, held, alone: 250 Wh) and [R2, R4] (slot 1 held at R3 and booked at R4, slot 2 reporting):
+  // 833.3 Wh of entries cut to the 566.7 Wh the main imported over [R2, R4]. Before: checked together over [R0, R4],
+  // 1,083.3 Wh.
+  near(r.booked, 3_000 * 5 / 60 + 3_400 * 10 / 60, 0.5, 'within the main\'s import over the windows booked');
+});
+
+test('★★★ (review rv5-docs-1) a failed write, then a rollup the bridge holds while Grid Import (Home) advances (skipTo) across a house row gap: the window that books is held to the import Grid Import (Home) booked since the new watermark', () => {
+  const p = new Plant(NIGHT);
+  try {
+    // The lagging window of chargeRisesAcrossALaggingWindow, after a failed write: R1's window is booked by neither path.
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50 };
+    p.establishHeld();
+    reportingNightCharge(p, 1_000); // main 3.4 kW
+    p.second = { ...p.second, online: false, changedAt: p.clock, w: 1_000 };
+    p.run(10); // R0
+    const g0 = g(p);
+    triggerOn(p, 'rv5_skip_boom', GRID_KEY);
+    stallSecondAtWindowEnd(p); // R1: the write fails; the garage stalls at its last minute
+    assert.equal(sourcesState(p), 'failed', 'precondition: R1\'s write failed');
+    triggerOff(p, 'rv5_skip_boom');
+    const t0 = p.clock;
+    p.run(5, (_t, m) => { if (m >= 4) p.panelStale = true; }); // R2: the bridge holds, Grid Import (Home) advances
+    assert.ok(bridgeHeld(p), 'precondition: the bridge held at R2');
+    assert.equal(row(p, REPORTING_KEY)!.ts, t0, 'precondition: the watermark moved on to R1 (skipTo)');
+    const t1 = p.clock;
+    p.run(5, (_t, m) => { if (m === 1) { p.panelStale = false; unstallSecond(p); reportingNightCharge(p, 3_000); } }); // R3
+    const t2 = p.clock;
+    const houseImport = houseImportAsBooked(p, [[t0, t1], [t1, t2]]);
+    near(houseImport, 1_016.7, 0.1, 'precondition: the house main\'s import as Grid Import (Home) booked it');
+    const house = p.rec.batteryLifetimeDebug().batterySources!.panels.find((x) => x.label !== 'Garage panel')!;
+    // v1.216.2 kept R0's base at the skip: the cap allowed R1's import too, and the merged integral (1,116.7 Wh) bound.
+    near(house.gridBeforeCapWh - house.cutWh, houseImport, 0.5, 'the house slots\' grid: that import, not more');
+    near(house.importWh ?? Number.NaN, houseImport, 0.5, 'the cap reads the import since the new watermark');
+    near(g(p) - g0, houseImport + 1_000 * 10 / 60, 0.5, 'with the garage\'s dark slot over [R1, R3] (no main: not capped; R1\'s window went with its write)');
+  } finally { p.close(); }
+});
+
+test('★★ (review rv5-docs-1) the bridge holds at the rollup whose write fails: a dark slot\'s window across both is held to the main\'s import over both, not the import since Grid Import (Home)\'s watermark', () => {
+  const p = new Plant(NIGHT);
+  try {
+    // The crossFeed house: slot 1's Core, dark, takes 3 kW from the grid; slot 3's supplies 2 kW that slot 2's takes; the
+    // main imports 3.4 kW. The garage (no main) meters its dark Core at 1 kW.
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50 };
+    p.establishHeld();
+    p.sourceWatts = [3_000, 2_000, -2_000];
+    p.coreAcIn = [0, 2_000, 0];
+    p.gridHomeW = 3_400;
+    p.setOnline(false, [CORES[0]], p.clock);
+    p.second = { ...p.second, online: false, changedAt: p.clock, w: 1_000 };
+    p.run(15);
+    stallSecondAtWindowEnd(p); // R0
+    const g0 = g(p);
+    const t0 = p.clock;
+    triggerOn(p, 'rv5_b_boom', GRID_KEY);
+    p.run(5); // R1: the bridge holds, Grid Import (Home) advances, the write fails
+    assert.ok(bridgeHeld(p), 'precondition: the bridge held at R1');
+    assert.equal(sourcesState(p), 'failed', 'precondition: R1\'s write failed');
+    triggerOff(p, 'rv5_b_boom');
+    p.run(5, (_t, m) => { if (m === 1) unstallSecond(p); }); // R2: both advance, the rows behind
+    const t2 = p.clock;
+    // Booked: slot 1's dark window [R0, R2] (500 Wh, the bridge held at R1) and slot 2's reporting window [R1, R2]
+    // (166.7 Wh from slot 3's Core). The main imported 566.7 Wh over [R0, R2]: the cap is that, so slot 1's grid is booked
+    // whole and 100 Wh of slot 2's intake is cut. Capped at the import since Grid Import (Home)'s watermark (283.3 Wh, R1's
+    // window only) slot 1's own grid would be cut.
+    near(houseImportAsBooked(p, [[t0, t2]]), 3_400 * 10 / 60, 0.5, 'precondition: the main over [R0, R2]');
+    near(g(p) - g0, 3_400 * 10 / 60 + 1_000 * 10 / 60, 0.5, 'the house held to the main over the windows booked, with the garage\'s dark slot');
+  } finally { p.close(); }
+});
+
+test('★★ (review rv5-cap-1) Grid Import (Home)\'s per-panel total never written: the cap is the 0 it holds, never the main\'s fresh integral', () => {
+  const p = new Plant(NIGHT);
+  try {
+    for (const ev of ['INSERT', 'UPDATE']) p.db.exec(`CREATE TRIGGER rv5_cum_${ev.toLowerCase()} BEFORE ${ev} ON battery_sources_main_cum BEGIN SELECT RAISE(ABORT, 'injected cum'); END;`);
+    // The lagging window of chargeRisesAcrossALaggingWindow: the fresh integral over it (1,116.7 Wh) exceeds what Grid
+    // Import (Home) booked (1,016.7 Wh).
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50 };
+    p.establishHeld();
+    reportingNightCharge(p, 1_000);
+    p.second = { ...p.second, online: false, changedAt: p.clock, w: 1_000 };
+    p.run(10);
+    stallSecondAtWindowEnd(p);
+    const t0 = p.clock;
+    p.run(5, (_t, m) => { if (m >= 4) p.panelStale = true; });
+    assert.ok(bridgeHeld(p), 'precondition: the bridge held');
+    const t1 = p.clock;
+    p.run(5, (_t, m) => { if (m === 1) { p.panelStale = false; unstallSecond(p); reportingNightCharge(p, 3_000); } });
+    const t2 = p.clock;
+    assert.equal((p.db.prepare('SELECT COUNT(*) AS n FROM battery_sources_main_cum').get() as { n: number }).n, 0, 'precondition: no total was ever written');
+    const house = p.rec.batteryLifetimeDebug().batterySources!.panels.find((x) => x.label !== 'Garage panel')!;
+    near(house.importWh ?? Number.NaN, 0, 1e-9, 'the cap reads the total it has: none');
+    assert.ok(house.gridBeforeCapWh - house.cutWh <= houseImportAsBooked(p, [[t0, t1], [t1, t2]]) + 0.5, 'never above what Grid Import (Home) booked');
+    near(house.gridBeforeCapWh - house.cutWh, 0, 0.5, 'a lower cap, as the log line says');
+    assert.equal(p.logs.filter((l) => l.includes('per-panel total could not be written (injected cum)')).length, 1, 'said once');
+  } finally { p.close(); }
+});
+
+test('★★ (review rv5-cap-2, rv5-docs-4) a running-total failure that ends the transaction: the rollup fails with that error itself, writes no part of it, and the next books every counter as if it had not happened', () => {
+  const KEYS = ['fleet_grid_home_wh', 'circuit_1_wh', GRID_KEY, 'fleet_battery_charge_wh', 'fleet_pv_wh', 'fleet_grid_import_wh'];
+  const runIt = (inject: boolean): { thrown: string | null; ghHeld: boolean; out: Record<string, number | null> } => {
+    const p = new Plant(NIGHT);
+    try {
+      p.establishHeld();
+      reportingNightCharge(p);
+      p.run(10);
+      const gh0 = row(p, 'fleet_grid_home_wh')!;
+      if (inject) for (const ev of ['INSERT', 'UPDATE']) p.db.exec(`CREATE TRIGGER rv5_cum_rb_${ev.toLowerCase()} BEFORE ${ev} ON battery_sources_main_cum BEGIN SELECT RAISE(ROLLBACK, 'injected cum rollback'); END;`);
+      let thrown: string | null = null;
+      try { p.run(5); } catch (e: any) { thrown = String(e?.message ?? e); }
+      const ghHeld = row(p, 'fleet_grid_home_wh')!.ts === gh0.ts;
+      if (inject) for (const ev of ['insert', 'update']) p.db.exec(`DROP TRIGGER rv5_cum_rb_${ev}`);
+      p.clock = gh0.ts + 5 * MIN;
+      p.run(10);
+      return { thrown, ghHeld, out: Object.fromEntries(KEYS.map((k) => [k, row(p, k)?.wh ?? null])) };
+    } finally { p.close(); }
+  };
+  const ctl = runIt(false);
+  const bad = runIt(true);
+  assert.equal(ctl.thrown, null, 'precondition: the control runs through');
+  assert.match(bad.thrown ?? '', /injected cum rollback/, 'the error that ended the transaction, not the savepoint it took with it');
+  assert.ok(bad.ghHeld, 'Grid Import (Home) is not written at that rollup (the transaction is gone)');
+  for (const k of KEYS) near(Number(bad.out[k]), Number(ctl.out[k]), 0.5, `${k}: the next rollup books it all`);
+});
+
+test('★ (review rv5-cap-4) the dark grid held while Grid Import (Home) held is booked at the next rollup where both it and the energy bridge advance', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50, gridW: 400 };
+    p.establishHeld();
+    darkNightCharge(p); // 3 × 2 kW, the main 6.4 kW: no cut
+    p.run(10);
+    stallSecondAtWindowEnd(p);
+    const g0 = g(p);
+    const gh0 = row(p, 'fleet_grid_home_wh')!;
+    p.run(5, (_t, m) => { if (m === 4) p.panelStale = true; }); // R1: Grid Import (Home) holds; the bridge books minutes 1-3
+    assert.equal(row(p, 'fleet_grid_home_wh')!.ts, gh0.ts, 'precondition: Grid Import (Home) held at R1');
+    const held = p.rec.batteryLifetimeDebug().batterySources!.heldGridWh;
+    assert.ok(held > 0, 'precondition: dark grid held at R1');
+    p.run(5, (_t, m) => { if (m === 1) unstallSecond(p); }); // R2: Grid Import (Home) advances, the house still stale
+    assert.ok(row(p, 'fleet_grid_home_wh')!.ts > gh0.ts, 'precondition: Grid Import (Home) advanced at R2');
+    assert.ok(bridgeHeld(p), 'precondition: the bridge held at R2');
+    near(g(p) - g0, 0, 0.5, 'R2: still held (the bridge did not advance)');
+    p.run(5, (_t, m) => { if (m === 1) p.panelStale = false; }); // R3: both advance
+    near(g(p) - g0, 3 * 2_000 * 15 / 60, 0.5, 'R3: the held grid with the rest, once');
   } finally { p.close(); }
 });

@@ -438,8 +438,8 @@ const MUTANTS = [
   {
     id: 'BSRC-xlvi. ★★★ a cut at or below 50 Wh in a rollup is neither totalled nor kept open',
     file: REC, tests: [T_REC],
-    find: '      if (cap.cutWh > 0) {',
-    to: '      if (cap.cutWh > SOURCES_CUT_LOG_WH) { /* MUTANT */',
+    find: '      if (panelCutWh > 0) {',
+    to: '      if (panelCutWh > SOURCES_CUT_LOG_WH) { /* MUTANT */',
     why: 'The episode would close while energy is still cut, flapping each rollup across 50 Wh, and its total would leave those cuts out.',
   },
   {
@@ -545,16 +545,16 @@ const MUTANTS = [
   {
     id: 'BSRC-lxxvi. ★★ the watermark moved on (skipTo) drops the dark grid held before it',
     file: REC, tests: [T_REC],
-    find: '        ? { base: { markTs: skipTo, wh: capValid ? capBase!.wh : x.ghCumBefore }, pending: [...heldBefore, ...heldNow].map((h) => ({ ...h, markTs: skipTo })), booked: false }',
-    to: '        ? { base: { markTs: skipTo, wh: capValid ? capBase!.wh : x.ghCumBefore }, pending: [], booked: false } /* MUTANT */',
+    find: '        ? { base: { markTs: skipTo, wh: x.ghCumBefore }, pending: [...heldBefore, ...heldNow].map((h) => ({ ...h, markTs: skipTo })), booked: false }',
+    to: '        ? { base: { markTs: skipTo, wh: x.ghCumBefore }, pending: [], booked: false } /* MUTANT */',
     why: 'The bridge\'s window inside the lag, held at its rollup, would never be booked: v1.216.1 booked it there.',
   },
   {
-    id: 'BSRC-lxxvii. ★★ the watermark moved on (skipTo) moves the cap\'s base past the dark grid still held',
+    id: 'BSRC-lxxvii. ★★★ the watermark moved on (skipTo) keeps the older base (rv5-docs-1; v1.216.2 kept it)',
     file: REC, tests: [T_REC],
-    find: '        ? { base: { markTs: skipTo, wh: capValid ? capBase!.wh : x.ghCumBefore },',
-    to: '        ? { base: { markTs: skipTo, wh: x.ghCumBefore }, /* MUTANT */',
-    why: 'The held window\'s import would be left out of the cap that books it: grid booked once would be cut.',
+    find: '        ? { base: { markTs: skipTo, wh: x.ghCumBefore },',
+    to: '        ? { base: { markTs: skipTo, wh: capValid ? capBase!.wh : x.ghCumBefore }, /* MUTANT */',
+    why: 'The cap that books after the skip would allow the import of the window whose write failed, which nobody booked: across a house row gap the merged integral binds instead, and the slots book above the import Grid Import (Home) booked since the new watermark (1050 against 1016.7 Wh).',
   },
   {
     id: 'BSRC-lxxviii. ★★★ Grid Import (Home)\'s per-panel running total is never written',
@@ -587,7 +587,7 @@ const MUTANTS = [
   {
     id: 'BSRC-lxxxii. ★★ a failed write of the running total fails Grid Import (Home)',
     file: REC, tests: [T_REC],
-    find: "        db.prepare('ROLLBACK TO battery_sources_cum').run();",
+    find: "        if (!undoSavepoint('battery_sources_cum')) throw e;",
     to: "        throw e; /* MUTANT */",
     why: 'Grid Import (Home), a published counter, would stop at a failure of a record kept only for the cap.',
   },
@@ -719,6 +719,49 @@ const MUTANTS = [
     find: '          const outlets = Math.min(o.wh, known);',
     to: '          const outlets = o.wh; /* MUTANT */',
     why: 'Outlet load carried by AC the Core took at its own input while its slot was idle would be taken off the slot\'s intake over a span with no reading of the Core\'s own (a Core back inside the window).',
+  },
+  // ── v1.216.3 (review rv5 the cap): held grid behind a failed write, a total never written, a failure that ends the transaction ──
+  {
+    id: 'BSRC-ci. ★★★ a held window from before the booking window is checked with the rest, not alone (rv5-docs-1)',
+    file: REC, tests: [T_REC],
+    find: '        if (h.sinceMs < winStart) {',
+    to: '        if (false) { /* MUTANT */',
+    why: 'Checked under the import since the rows fell behind, a held window from before them has no import to fit in: grid the main imported is cut (283.3 Wh booked where 533.3 was imported over the windows booked).',
+  },
+  {
+    id: 'BSRC-cii. ★★ with the rows behind the rest is held to the import since Grid Import (Home)\'s watermark (rv5-docs-1, the verifier\'s step 3)',
+    file: REC, tests: [T_REC],
+    find: '        importWh = capValid ? Math.max(0, cum - (capBase!.wh.get(sn) ?? 0)) : null;',
+    to: '        importWh = rowsBehind ? Math.max(0, cum - (x.ghCumBefore.get(sn) ?? 0)) : capValid ? Math.max(0, cum - (capBase!.wh.get(sn) ?? 0)) : null; /* MUTANT */',
+    why: 'A dark window the bridge held across the failed write would be held to one window\'s import: its own grid, which the main imported, cut (450 Wh booked against 733.3).',
+  },
+  {
+    id: 'BSRC-ciii. ★★ the booking window starts at the reporting watermark with the rows behind (rv5-docs-1)',
+    file: REC, tests: [T_REC],
+    find: '    const winStart = reportingRow.ts > 0 && !rowsBehind ? reportingRow.ts : x.ghBefore.ts;',
+    to: '    const winStart = reportingRow.ts > 0 ? reportingRow.ts : x.ghBefore.ts; /* MUTANT */',
+    why: 'No held window would be checked alone after a failed write: the one from before it has no import to fit in, and the main\'s import over it is cut.',
+  },
+  {
+    id: 'BSRC-civ. ★★ a per-panel total never written leaves the cap to the main\'s fresh integral (rv5-cap-1; v1.216.2)',
+    file: REC, tests: [T_REC],
+    find: '        importWh = capValid ? Math.max(0, cum - (capBase!.wh.get(sn) ?? 0)) : null;',
+    to: '        importWh = capValid && ghCum.has(sn) ? Math.max(0, cum - (capBase!.wh.get(sn) ?? 0)) : null; /* MUTANT */',
+    why: 'When every write of the total failed, the cap would be the fresh integral over a lagging window, above what Grid Import (Home) booked: a higher cap where the log line says lower.',
+  },
+  {
+    id: 'BSRC-cv. ★★ a failure that ended the transaction is hidden behind its lost savepoint (rv5-cap-2)',
+    file: REC, tests: [T_REC],
+    find: "        if (!undoSavepoint('battery_sources_cum')) throw e;",
+    to: "        db.prepare('ROLLBACK TO battery_sources_cum').run(); db.prepare('RELEASE battery_sources_cum').run(); /* MUTANT */",
+    why: 'The rollup would fail with \'no such savepoint\', the error that ended the transaction never logged.',
+  },
+  {
+    id: 'BSRC-cvi. ★★ a failure that ended the transaction is said once and the rollup goes on (rv5-cap-2)',
+    file: REC, tests: [T_REC],
+    find: '    } catch {\n      return false;\n    }\n  };',
+    to: '    } catch {\n      return true; /* MUTANT */\n    }\n  };',
+    why: 'The rollup would go on to a COMMIT with no transaction and fail on that, the error that ended the transaction only in the per-panel total\'s line.',
   },
   // ── publication ────────────────────────────────────────────────────────────────────────────────────────────────────
   {
