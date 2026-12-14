@@ -107,6 +107,12 @@ While a Core connected to the panel has no reading of its own (it is cloud-offli
 | `sensor.power_grid_to_battery_charge` | `ecoflow_grid_import_lifetime_kwh` | Grid energy into the Cores' AC inputs, the battery-charging share; a Core with no reading of its own counts from its panel slot (diagnostic) | kWh |
 | `sensor.power_battery_energy_in` | `ecoflow_battery_charge_lifetime_kwh` | Energy into the batteries; while a Core has no reading of its own, its share counted at the panel | kWh |
 | `sensor.power_battery_energy_out` | `ecoflow_battery_discharge_lifetime_kwh` | Energy out of the batteries; while a Core has no reading of its own, its share counted at the panel | kWh |
+| `sensor.power_battery_energy_from_grid` | `ecoflow_battery_from_grid_lifetime_kwh` | The batteries' charge from the grid: each panel slot's AC intake, held to the panel main's import | kWh |
+| `sensor.power_battery_energy_from_solar` | `ecoflow_battery_from_solar_lifetime_kwh` | The batteries' charge from solar: each Core's solar less its outputs; while a Core has no reading of its own, its share counted at the panel | kWh |
+
+Battery Energy from Grid and Battery Energy from Solar split the batteries' charge by source, each from the meter that measures it, never as what is left of Battery Energy In. Both read unknown until the first update at which a panel is present and the counters they follow (Battery Energy In's panel share, PV Production and Grid Import (Home)) have all advanced; they count from 0 at that instant, and nothing before it is counted. While a Core has no reading of its own, its share of Battery Energy In is split: the slot's AC intake that stayed in the battery is grid, and the rest is the solar counted at the slot, which serves the slot's output first; at night all of it is grid. Where that solar was inferred from the charge level while the slot also took AC in, the inferred figure can carry grid energy, so that share is counted as neither. While a Core reports, grid is its slot's AC intake (each moment counted once: a span the panel counted while the Core had no reading of its own is left out, and the slot reading counts the rest, also when Grid Import (Home) pauses), and solar is its own solar less its outputs (its AC output to the panel and its own outlets), never more than PV Production counted for it and 0 at night. Those are measured at the Cores' AC and solar terminals, so while the Cores report the two together read above Battery Energy In by the Cores' charging and conversion losses, and Battery Energy from Grid can read above it; only while every Core has no reading of its own do the two, with the share counted as neither, add up to Battery Energy In (less any intake taken off at the panel main, below), with Battery Energy from Grid at most Grid to Battery Charge. On each panel the slots' grid together never exceeds the panel main's import over the same span: AC intake above it is energy from another Core, or solar crossing the panel, and is taken off grid without being counted as solar. Counted in neither: a window the panel counts nothing for (no slot reading, a refused or uninferable daylight window), the grid of a Core counting from its own meters while its slot has no reading, solar while the Core has no output reading of its own, intake above the panel main's import, and a pause in the panel's readings that Grid Import (Home) does not fill in either. A Core counts in neither until Battery Energy In counts its packs. The add-on log says when each of these starts and when an update sees it end; intake taken off at a panel main is totalled every update, logged once it passes 0.05 kWh, and the end line gives the total. Like every counter here they never step down, also after a database restore, as long as the `.emit-highwater.json` file beside the database is not restored with it.
+
+Going back to a release without these two counters leaves both entities on their last value, with a template warning in Home Assistant's log at each update, and their retained discovery configs on the broker. To remove them, publish an empty retained payload to `homeassistant/sensor/ecoflow_battery_from_grid_lifetime_kwh/config` and `homeassistant/sensor/ecoflow_battery_from_solar_lifetime_kwh/config` (with another `MQTT_DISCOVERY_PREFIX`, that prefix in place of `homeassistant`) from **Settings → Devices & services → MQTT → Configure → Publish a packet**, with Retain on. Their stored totals stay in the add-on's database; upgrading again counts on from them, and the time in between is not counted.
 
 ## Cost and carbon
 
@@ -256,23 +262,31 @@ sensor, consumption is that sensor.
 | Electricity grid → Add grid connection: Energy imported from grid | `ecoflow_grid_to_home_lifetime_kwh` | `ecoflow_grid_home_watts`, Type of power measurement Standard (positive is import) | Use an entity with current price: `ecoflow_grid_price_now`. Power publishes no export counter |
 | Solar panels | `ecoflow_pv_lifetime_kwh` | `ecoflow_fleet_pv_watts` | |
 | Home consumption (optional, Home Assistant 2026.11 and later) | `ecoflow_load_lifetime_kwh` | `ecoflow_panel_load_watts` | Only when every load in the home is on the panel's circuits: Home Assistant takes this meter as the whole home's consumption, in the Now tab and the kWh views |
-| Home battery storage: Only total in and out | Energy charged into the battery: `ecoflow_battery_charge_lifetime_kwh`; Energy discharged from the battery: `ecoflow_battery_discharge_lifetime_kwh` | `ecoflow_fleet_battery_net_watts`, Standard (positive is discharging) | Battery state of charge sensor: `ecoflow_backup_pool` (Home Assistant 2026.6 and later) |
+| Home battery storage: Only total in and out | Energy charged into the battery: `ecoflow_battery_charge_lifetime_kwh`; Energy discharged from the battery: `ecoflow_battery_discharge_lifetime_kwh` | `ecoflow_fleet_battery_net_watts`, Standard (positive is discharging) | Battery state of charge sensor: `ecoflow_backup_pool` (Home Assistant 2026.6 and later). Battery Energy from Grid and Battery Energy from Solar go in no setting (below) |
 | Individual electrical devices | `ecoflow_circuit_<ch>_lifetime_kwh` per circuit | `ecoflow_circuit_<ch>_watts`, the same `<ch>` | |
 
-Choose **Only total in and out** for the battery. Power publishes only the grid share of the
-charge (Grid to Battery Charge) and no solar-to-battery or battery-to-home counter, so
-**Separately for grid, solar, and home** would leave the solar charge out, and that mode does
-not accept Battery Net. In this mode Home
-Assistant estimates where the battery's energy came from per hour in the day view, and per day
-or month in longer views, so overnight grid charging can show as solar charging in the week,
-month and year views.
+Choose **Only total in and out** for the battery and keep it there. Power publishes the charge
+by source (Battery Energy from Grid and Battery Energy from Solar) but no power sensor per
+direction: **Separately for grid, solar, and home** takes the battery's power only as one sensor
+per direction and refuses Battery Net, so the battery would leave the Now tab. In Only total in
+and out Home Assistant estimates where the battery's energy came from per hour in the day view,
+and per day or month in longer views, so overnight grid charging can show as solar charging in
+the week, month and year views.
+
+Home Assistant 2026.12 and later lists Battery Energy from Grid and Battery Energy from Solar
+among the suggested meters below from their first update, as it lists every energy counter not
+on the dashboard, for every administrator until they are on it or dismissed. Do not use **Add
+as** on them: Battery charging opens a new battery, which counts the same charge a second time,
+and the other choices are not what they measure. Dismiss them, or leave them listed; a dismissed
+meter can be shown and restored from the same card, and dismissing one changes nothing else.
 
 **Settings check.** On Home Assistant 2026.3 and later, Power reads these settings 90 seconds
 after the add-on starts and every 6 hours, with the entity registry entries they name, and
 checks its own entities against the table above. It finds an entity of Power's in a place
 another belongs (Grid to Battery Charge as the grid's import, Backup Reserve Floor as the
 battery's state of charge, one circuit's power sensor on another circuit, a battery measured
-per direction), and one meter counted twice, a live counter beside its (EcoFlow ledger) series
+per direction, Battery Energy from Grid or Battery Energy from Solar in any setting), and one
+meter counted twice, a live counter beside its (EcoFlow ledger) series
 included. Home Consumption under Individual devices is in place only as the upstream device of
 the circuits, each circuit's **Upstream device** set to it; a circuit left beside it is counted
 twice, since Home Consumption already counts it. Other integrations' entities, prices, the

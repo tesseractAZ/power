@@ -27,8 +27,8 @@ the devices and the plant limits name the options that now set them. A passage n
 it stood in the single-file manual.
 
 Section numbers are chapter-local. A `§N` or `§N.M` inside a chapter means that chapter's own numbered
-heading unless it names another chapter (`§15.8b` is section 8b of chapter 15). Chapters 2, 8 and 15 are
-split into parts, and their section numbers run on across the parts, except that chapter 15's part 3
+heading unless it names another chapter (`§15.8b` is section 8b of chapter 15). Chapters 2, 7, 8 and 15
+are split into parts, and their section numbers run on across the parts, except that chapter 15's part 3
 (§6–7) prints after part 2 (§8–8b) and before part 4 (§9–13).
 
 ## Chapters
@@ -41,7 +41,8 @@ split into parts, and their section numbers run on across the parts, except that
 - [4. Physics-Based & Bayesian Model Tier](04-physics-and-bayes.md)
 - [5. Runway, Depletion & Battery-SoC Alarms (safety-critical)](05-runway-and-soc-alarms.md)
 - [6. Battery & PV Health Engines (SoH, EOL, pack-risk, resistance, RTE, thermal, soiling)](06-health-engines.md)
-- [7. Energy Accounting, Self-Consumption, Cost & Dispatch](07-energy-and-cost.md)
+- [7. Energy Accounting, Self-Consumption, Cost & Dispatch, part 1 — sections 0–2: the energy integrator, self-consumption, the lifetime energy accumulators, the Energy Dashboard wiring](07-1-energy-accounting.md)
+- [7. Energy Accounting, Self-Consumption, Cost & Dispatch, part 2 — sections 3–10: carbon, the TOU tariff cost, the dispatch plans, clipping, curtailment, on-peak grid-to-battery detection](07-2-cost-and-dispatch.md)
 - [8. Alerts, Anomaly Detection, Incidents & Learning Loop, part 1 — sections 1–3: the alert taxonomy, threshold alerts, the learned-alert families](08-1-alerts.md)
 - [8. Alerts, Anomaly Detection, Incidents & Learning Loop, part 2 — sections 4–14: the alert monitor, notification delivery, outcome capture, repair issues, resolve integrity](08-2-alert-monitor.md)
 - [9. The Online Learning Loop (shadow models, online regression, model health)](09-learning-loop.md)
@@ -76,7 +77,7 @@ id is the same in its new file.
 | `#4-physics-based--bayesian-model-tier` | [04-physics-and-bayes.md](04-physics-and-bayes.md#4-physics-based--bayesian-model-tier) |
 | `#5-runway-depletion--battery-soc-alarms-safety-critical` | [05-runway-and-soc-alarms.md](05-runway-and-soc-alarms.md#5-runway-depletion--battery-soc-alarms-safety-critical) |
 | `#6-battery--pv-health-engines-soh-eol-pack-risk-resistance-rte-thermal-soiling` | [06-health-engines.md](06-health-engines.md#6-battery--pv-health-engines-soh-eol-pack-risk-resistance-rte-thermal-soiling) |
-| `#7-energy-accounting-self-consumption-cost--dispatch` | [07-energy-and-cost.md](07-energy-and-cost.md#7-energy-accounting-self-consumption-cost--dispatch) |
+| `#7-energy-accounting-self-consumption-cost--dispatch` | [07-1-energy-accounting.md](07-1-energy-accounting.md#7-energy-accounting-self-consumption-cost--dispatch) |
 | `#8-alerts-anomaly-detection-incidents--learning-loop` | [08-1-alerts.md](08-1-alerts.md#8-alerts-anomaly-detection-incidents--learning-loop) |
 | `#9-the-online-learning-loop-shadow-models-online-regression-model-health` | [09-learning-loop.md](09-learning-loop.md#9-the-online-learning-loop-shadow-models-online-regression-model-health) |
 | `#10-audible-broadcast-chimes--text-to-speech` | [10-audible-broadcast.md](10-audible-broadcast.md#10-audible-broadcast-chimes--text-to-speech) |

@@ -393,7 +393,12 @@ Every entity, its unique_id, meaning and unit:
   `ecoflow_panel_load_watts`) only when every load in the home is on the panel's circuits: Home
   Assistant takes it as the whole home's consumption. Each circuit's energy
   sensor can be an individual device, with the same circuit's power sensor. Every energy counter
-  only rises.
+  only rises. Battery Energy from Grid (`ecoflow_battery_from_grid_lifetime_kwh`) and Battery
+  Energy from Solar (`ecoflow_battery_from_solar_lifetime_kwh`) split the batteries' charge by
+  source, unknown until they start counting from 0; keep the battery on Only total in and out
+  (Power publishes no power sensor per direction), and do not use **Add as** on them in the
+  suggested meters (a new battery would count the same charge twice): dismiss them or leave them
+  listed. The settings check below reports either one in any Energy setting.
 - **Settings check.** Every 6 hours Power reads the Energy settings (Home Assistant 2026.3 and
   later) and names, once, in a notification, any of its entities in the wrong place or counted
   twice. Energy Settings Problem (`ecoflow_energy_settings_problem`) lists what is still open,
@@ -407,7 +412,7 @@ Every entity, its unique_id, meaning and unit:
   each check. When the Core reports again, the jump in its
   own counters is absorbed, not booked in one hour. Once energy has been counted this way, or a
   Core has left or joined the panel, do not go back to a release that does not count it: Home
-  Assistant would book the step as a negative hour, a meter reset or energy ([why](https://github.com/tesseractAZ/power/blob/main/docs/reference/07-energy-and-cost.md#22-the-two-accumulation-paths)).
+  Assistant would book the step as a negative hour, a meter reset or energy ([why](https://github.com/tesseractAZ/power/blob/main/docs/reference/07-1-energy-accounting.md#22-the-two-accumulation-paths)).
 - **Gap-free history.** Each morning Power imports EcoFlow's own daily energy record into Home
   Assistant's statistics as series named "(EcoFlow ledger)"; pick those for history without the
   gaps restarts leave, each in place of the live counter of the same flow, never beside it

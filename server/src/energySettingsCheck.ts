@@ -74,16 +74,21 @@ export const LEDGER = {
 export const LEDGER_TWIN: Readonly<Record<string, string>> = {
   [LEDGER.grid]: U.gridE, [LEDGER.solar]: U.pvE, [LEDGER.home]: U.homeE, [LEDGER.batOut]: U.batOut,
 };
-/** Power's energy counter that belongs in no Energy setting: Grid to Battery Charge counts only the grid energy
- *  into the Cores' AC inputs. The role-coverage test holds every other energy counter to an accepted place. */
-export const NOT_IN_ENERGY: readonly string[] = ['ecoflow_grid_import_lifetime_kwh'];
+/** Power's energy counters that belong in no Energy setting. Grid to Battery Charge counts only the grid energy into the
+ *  Cores' AC inputs. Battery Energy from Grid and Battery Energy from Solar split the batteries' charge by source, which
+ *  only a battery measured per direction takes, and the battery is measured Only total in and out (PER_DIRECTION): in a
+ *  per-direction battery they are wrong for that reason, anywhere else as another meter's energy. The role-coverage test
+ *  holds every other energy counter to an accepted place. */
+export const NOT_IN_ENERGY: readonly string[] = ['ecoflow_grid_import_lifetime_kwh', 'ecoflow_battery_from_grid_lifetime_kwh', 'ecoflow_battery_from_solar_lifetime_kwh'];
 
 const NO_EXPORT = 'Power publishes no export counter, so none of its entities belongs here.';
 const NO_RETURN = 'Power publishes no separate grid-return power sensor; set Grid Power (Home) as Standard.';
 const SIGN = 'It already uses Home Assistant\'s sign; set it as Standard.';
 const TWO_SENSOR_BAT = 'Power publishes no separate charge and discharge power sensors; set Battery Net as Standard.';
-/** docs/guide/entities.md, Energy Dashboard wiring: the battery is measured Only total in and out. */
-export const PER_DIRECTION = 'Power counts the grid share of the charge (Grid to Battery Charge) but no solar charge, so a battery measured per direction leaves the solar charge out. Measure it as Only total in and out with Battery Energy In and Battery Energy Out.';
+/** docs/guide/entities.md, Energy Dashboard wiring: the battery is measured Only total in and out. Power counts the charge
+ *  by source (Battery Energy from Grid and from Solar), but publishes no power sensor per direction, the only power a
+ *  battery measured per direction takes. */
+export const PER_DIRECTION = 'Power publishes no battery power sensor per direction, the only power a battery measured per direction takes (not Battery Net), so the battery would leave the Now tab. Measure it as Only total in and out with Battery Energy In and Battery Energy Out.';
 const NOT_GAS = 'None of Power\'s entities measures gas.';
 const DEVICE_EXPECT = 'Individual devices take the panel circuits\' energy counters; Home Consumption belongs here only as the upstream device of the circuits.';
 const ENERGY = ['energy'];

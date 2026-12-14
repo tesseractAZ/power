@@ -84,14 +84,14 @@ ecoflow_panel/availability                  (online/offline; LWT = offline)
 
 #### Entity categories
 
-`SENSORS[]` (88) and `BINARY_SENSORS[]` (14), plus the four alarm-priority switches, the End All
+`SENSORS[]` (90) and `BINARY_SENSORS[]` (14), plus the four alarm-priority switches, the End All
 Maintenance button (v1.197.0) and two dynamic sensors per SHP2 circuit (energy and power; 24 on a
 12-channel panel). Selected groups:
 
 - **Power flow:** `fleet_pv_watts`, `panel_load_watts`, `ac_import_watts`,
   `fleet_battery_net_watts`, `grid_home_watts` (SHP2 `gridWatt`). Fleet PV and Battery
   Net count each connected home Core once (the energy bridge, `Recorder.bridgedFleetFlow`;
-  [chapter 7, path (c)](07-energy-and-cost.md#22-the-two-accumulation-paths)). A Core
+  [chapter 7, path (c)](07-1-energy-accounting.md#22-the-two-accumulation-paths)). A Core
   with a reading of its own counts at its own figures, even one the cloud lists offline
   whose MQTT data still arrives. A dark Core is metered at its panel slot: no reading of its
   own for at least 3 min, cloud-offline or listed online on a frozen meter or with no
@@ -161,7 +161,10 @@ that *charged the batteries*; a **diagnostic** sub-metric, near-zero on a solar 
 `grid_to_home_lifetime_kwh` (SHP2-main `gridWatt` — the **true** whole-home grid import,
 the sensor for Energy → Electricity grid → a grid connection's "Energy imported from grid"
 (one object per connection since Home Assistant 2026.3)), `battery_charge_lifetime_kwh`,
-`battery_discharge_lifetime_kwh`. The two lifetime CO2 counters (`carbon_lifetime_kg`,
+`battery_discharge_lifetime_kwh`, and the battery's charge by source,
+`battery_from_grid_lifetime_kwh` and `battery_from_solar_lifetime_kwh` (v1.215.0: null until the
+recorder creates their rows, then from 0 at that instant; the meters and formulas are in
+[the energy reference](07-1-energy-accounting.md#22b-battery-energy-from-grid-and-from-solar-v12150)). The two lifetime CO2 counters (`carbon_lifetime_kg`,
 `carbon_lifetime_miles`) are also `total_increasing`. The tariff readouts are `measurement`
 (waived USD readouts; see Table invariants), and the per-circuit lifetime counters are
 described below.
@@ -264,7 +267,10 @@ is the guard against a write. One 20 s timer covers each session.
   class and the entity's class is not one it accepts, the key is not judged: Home Assistant
   reports it, and the OFF reason names it (`classSkippedClause`, at most five) instead of counting
   it among the placements found in place. A battery measured per direction accepts nothing of
-  Power's (Power counts the grid share of the charge but no solar charge). A device entry accepts
+  Power's (Power publishes no battery power sensor per direction, the only power that mode takes,
+  so the battery would leave the Now tab). Grid to Battery Charge, Battery Energy from Grid and
+  Battery Energy from Solar are accepted nowhere (`NOT_IN_ENERGY`): in a per-direction battery the
+  finding gives that reason, elsewhere it names the entity that belongs there. A device entry accepts
   a circuit energy counter, and Home Consumption or its ledger series only as the upstream device
   of another entry (whose `included_in_stat` names it). Once it is, every circuit counter's entry
   must reach it through `included_in_stat`, directly or through other entries (the walk bounded
@@ -401,7 +407,7 @@ all. So:
 |---|---|---|
 | availability `online` | **reconnects only**, first (v1.187.10) | a retained LWT `offline` holds every entity unavailable regardless of what follows (live: 9+ h, 2026-07-12). On the process's first connect it is asserted by the state cycle, right after the fresh payload (see Availability + expiry) |
 | `clearLegacyDiscovery()` | **no — once** | empty payloads to *retired* config topics need saying once; repeating them forever is traffic that never stops |
-| `publishDiscovery()` | yes | 107 retained publishes of unchanged payloads (88 sensors, 14 binary sensors, 4 switches, 1 button); HA re-processes them as no-ops |
+| `publishDiscovery()` | yes | 109 retained publishes of unchanged payloads (90 sensors, 14 binary sensors, 4 switches, 1 button); HA re-processes them as no-ops |
 | invalidate circuit signature | yes | the per-circuit configs are retained on the same broker and vanish with the same store |
 | `publishedCircuitChannels` | **never reset** | not a latch — it is the *orphan ledger*, the memory of which circuits to clear a config topic for. Reset it and a removed circuit's retained config sits on the broker forever with nothing left to remove it |
 | switch subscriptions | yes | MQTT subscriptions do not survive a clean-session reconnect |

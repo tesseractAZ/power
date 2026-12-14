@@ -215,7 +215,12 @@ The same database also holds the durable night-charge tables `night_charge_ledge
 `night_charge_calibration` (chapter 15 §6), which the retention sweep never touches, and
 `bridge_ledger`: one row per rollup window per home Core the energy bridge metered at its panel
 slot, with what that rollup booked for it, which the Today card reads (chapter 7, the energy
-bridge). It is pruned with the samples retention. Besides
+bridge). It is pruned with the samples retention. Two small tables hold what lies after Battery
+Energy from Grid's reporting watermark, rewritten in the transaction that writes the counters and
+read back at start (chapter 7, 2.2b): `battery_sources_spans` (`panel_sn`, `slot`, `since_ts`,
+`until_ts`), the spans the energy bridge metered each slot over, and `battery_sources_booked`
+(`panel_sn`, `since_ts`, `until_ts`, `wh`), the grid booked for dark slots while the reporting
+grid held. Besides
 hardware serials, `samples.sn` carries three synthetic series: `weather` (GHI/cloud),
 `forecast` (day-ahead archive) and `night_charge` (disposable chart overlay).
 
@@ -518,7 +523,12 @@ Two kinds of lifetime keys:
      Its slot's bridged PV and AC input are added to `fleet_pv_wh` / `fleet_grid_import_wh`,
      and its bridged battery energy (`bridge_battery_charge_wh` / `_discharge_wh`) rides on
      top of the two battery totals, never folded into the floors ([chapter 7, path
-     (c)](07-energy-and-cost.md#22-the-two-accumulation-paths)).
+     (c)](07-1-energy-accounting.md#22-the-two-accumulation-paths)).
+   - v1.215.0 — after the watt loop, `fleet_battery_from_grid_wh` /
+     `fleet_battery_from_solar_wh` split the battery's charge by source over the windows the
+     other keys just booked, both rows in one transaction, created at 0 on the first rollup
+     with a panel ([chapter 7, "Battery Energy from Grid and from
+     Solar"](07-1-energy-accounting.md#22b-battery-energy-from-grid-and-from-solar-v12150)).
 2. **BMS coulomb-counter keys**: `fleet_battery_charge_wh` /
    `fleet_battery_discharge_wh`, stored as monotone `max(BMS, persistedFloor)`.
    The old discharge≤charge clamp was **removed** in v0.45.0 — over an open
@@ -543,7 +553,7 @@ Two kinds of lifetime keys:
    The step down was not honest: HA books a reading below 0.9 × the previous one as a
    meter reset, the whole new reading again (about 12,043 kWh of Battery Energy In by
    2026-09-07), and a step up as energy. A Core joining counts from the re-seed, whose
-   negative shift absorbs its packs' history ([chapter 7, path (b)](07-energy-and-cost.md#22-the-two-accumulation-paths)).
+   negative shift absorbs its packs' history ([chapter 7, path (b)](07-1-energy-accounting.md#22-the-two-accumulation-paths)).
 
    **v1.98.0 — the gap invariant.** Keying the repair on a fingerprint CHANGE was insufficient: v1.96.0 wrote the fingerprint on first observation without repairing, so on every later boot the fingerprint matched and the branch (with v1.97.0's first-run repair inside it) was unreachable — the freeze survived both releases. The floor/live gap is therefore now checked DIRECTLY: when the floor sits more than `BMS_RESEED_MIN_GAP_WH` (50 kWh) above the live sum for `BMS_RESEED_SUSTAINED_ROLLUPS` (2, ~10 min) consecutive rollups, it is re-seeded, at most once per process. Requiring persistence is what makes it safe — a genuinely-offline device cannot open that gap, because held-carry keeps its last-known Wh in the live sum for exactly that reason. The fingerprint path is kept for explicit membership changes, where it repairs immediately instead of waiting out the dwell. v1.193.0 — this re-seed too carries the published counters by a basis shift, so Home Assistant sees no step.
 
@@ -581,7 +591,7 @@ negligible against a forever-accumulating total.
 Every published counter passes the publish guard (`guardLifetimeEmit`, v1.193.0): it
 never emits below the last value, holds a dip of up to 5 kWh and continues from the last
 value past it (a basis shift and one WARN line); a read integrates each panel series up
-to its newest reading only ([chapter 7, the publish guard](07-energy-and-cost.md#24-the-published-counter-guard-guardlifetimeemit)).
+to its newest reading only ([chapter 7, the publish guard](07-1-energy-accounting.md#24-the-published-counter-guard-guardlifetimeemit)).
 
 #### 4.7 Telemetry-gap detection
 
