@@ -1,5 +1,5 @@
 /**
- * v1.215.0 — Battery Energy from Grid / from Solar, driven through the REAL recorder (test/helpers/energyBridgePlant.ts).
+ * v1.216.0 — Battery Energy from Grid / from Solar, driven through the REAL recorder (test/helpers/energyBridgePlant.ts).
  *
  * The two counters ride the windows the other lifetime counters book: the energy bridge's dark-slot windows, PV
  * Production's contributor windows (a reporting Core's solar from its own pv_total less its outputs) and Grid Import
@@ -181,6 +181,45 @@ test('R5 ★★ a period an older release ran (rows left behind) is not booked o
     p.run(5);
     near(row(p, GRID_KEY)!.wh - left.wh, 750, 0.01, 'one window, not two hours');
   } finally { p.close(); }
+});
+
+/** Review rv4 P1: R5's older release runs two hours and stops 20 s after its last rollup; this release's first rollup comes
+ *  90 s later (a restart and the 30 s first-rollup delay) with no panel row yet, so Grid Import (Home) holds it. Its write
+ *  must not erase that the rows fell behind: the next booking rollup starts where the return did. */
+const downgradeThenHeldReturn = (dark: boolean): void => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    if (dark) darkNightCharge(p); else reportingNightCharge(p);
+    p.run(10);
+    const left = row(p, GRID_KEY)!;
+    const leftSolar = row(p, SOLAR_KEY)!;
+    const leftReporting = row(p, REPORTING_KEY)!;
+    p.run(120); // the older release: the other counters advance; it does not know these rows or their records
+    p.clock += 20_000;
+    p.restart(); // its graceful stop: a final rollup
+    p.putLifetime(GRID_KEY, left.wh, left.ts);
+    p.putLifetime(SOLAR_KEY, leftSolar.wh, leftSolar.ts);
+    p.putLifetime(REPORTING_KEY, leftReporting.wh, leftReporting.ts);
+    p.db.exec('DELETE FROM battery_sources_spans; DELETE FROM battery_sources_booked;');
+    const back = p.clock;
+    const gi0 = p.totals().gridImport;
+    p.clock += 90_000;
+    p.rec.rollupLifetime();
+    assert.ok(row(p, 'fleet_grid_home_wh')!.ts < p.clock, 'precondition: Grid Import (Home) held the first rollup after the return');
+    p.run(10);
+    const booked = row(p, GRID_KEY)!.wh - left.wh;
+    near(booked, ((dark ? 6_000 : 9_000) * (p.clock - back)) / 3_600_000, 0.5, 'the windows since the return, once; not the older release\'s two hours');
+    if (dark) assert.ok(booked <= p.totals().gridImport - gi0 + 0.5, 'no more than Grid to Battery Charge since the return');
+  } finally { p.close(); }
+};
+
+test('R5b ★★★ (review rv4 P1) the older release\'s period is not booked when Grid Import (Home) holds the first rollup after the return: Cores reporting', () => {
+  downgradeThenHeldReturn(false);
+});
+
+test('R5b ★★★ (review rv4 P1) the same with the Cores dark: from Grid stays within Grid to Battery Charge since the return', () => {
+  downgradeThenHeldReturn(true);
 });
 
 test('R7/R15 ★★★ a refused daylight window with slot intake books 0/0 (its intake is not grid); the slot logs one open and one close line', () => {
@@ -873,7 +912,7 @@ test('★★ (review F4) a reporting slot with no reading whose Core then goes d
 
 /* ── review rv3: each instant once and the cap held across failed writes, restarts and a lagging reporting window ─────── */
 
-test('★★★ (review rv3-A) two failed writes after the reporting window lagged, then a held rollup: the window starts at its old watermark again and the bridge\'s span inside it is not booked twice', () => {
+test('★★★ (review rv3-A, rv4 P1) two failed writes after the reporting window lagged, then a held rollup: neither failed write\'s window is booked, and the bridge\'s span inside the lag once', () => {
   const p = new Plant(NIGHT);
   try {
     p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50, gridW: 400 };
@@ -893,13 +932,37 @@ test('★★★ (review rv3-A) two failed writes after the reporting window lagg
     stallSecondAtWindowEnd(p);
     triggerOff(p, 'rv3a_boom');
     assert.equal(p.rec.batteryLifetimeDebug().batterySources?.state, 'failed', 'precondition: the write failed at R3');
-    // R4: Grid Import (Home) holds; the write succeeds with the reporting row as it is.
+    // R4: Grid Import (Home) holds; the write succeeds and moves the reporting watermark to Grid Import (Home)'s R3.
     p.run(5);
-    assert.equal(row(p, REPORTING_KEY)!.ts, r0.ts, 'precondition: the reporting watermark is still R0');
+    assert.equal(row(p, REPORTING_KEY)!.ts, r0.ts + 15 * MIN, 'the reporting watermark moves to where the next window starts: R3');
     // R5: everything advances.
     p.run(5, (_t, m) => { if (m === 1) unstallSecond(p); });
-    assert.equal(p.rec.batteryLifetimeDebug().batterySources?.reporting.gridSinceMs, r0.ts, 'the reporting window starts at R0 again');
-    near(g(p) - g0, 3 * 3_000 * 25 / 60, 0.5, 'twenty-five minutes at 9 kW, each instant once');
+    assert.equal(p.rec.batteryLifetimeDebug().batterySources?.reporting.gridSinceMs, r0.ts + 15 * MIN, 'the reporting window starts at R3');
+    near(g(p) - g0, 3_000 * 4 / 60 + 3 * 3_000 * 10 / 60, 0.5, 'the bridge\'s span once, then R3 to R5 at 9 kW: neither failed write\'s window');
+  } finally { p.close(); }
+});
+
+test('★★★ (review rv4 P1) a failed write, then a rollup Grid Import (Home) holds: the failed write\'s window is still not booked', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50, gridW: 400 };
+    p.establishHeld();
+    reportingNightCharge(p);
+    p.run(10);
+    const g0 = row(p, GRID_KEY)!.wh;
+    // R1: the write fails; Grid Import (Home) advances. The garage panel stalls at its end.
+    triggerOn(p, 'rv4_boom', GRID_KEY);
+    stallSecondAtWindowEnd(p);
+    triggerOff(p, 'rv4_boom');
+    assert.equal(p.rec.batteryLifetimeDebug().batterySources?.state, 'failed', 'precondition: the write failed at R1');
+    const r1 = p.clock;
+    // R2: Grid Import (Home) holds (the garage's gap); this write succeeds.
+    p.run(5);
+    assert.ok(row(p, 'fleet_grid_home_wh')!.ts < p.clock, 'precondition: Grid Import (Home) held at R2');
+    assert.equal(row(p, REPORTING_KEY)!.ts, r1, 'the reporting watermark moves to where the next window starts: R1');
+    // R3: everything advances.
+    p.run(5, (_t, m) => { if (m === 1) unstallSecond(p); });
+    near(row(p, GRID_KEY)!.wh - g0, (9_000 * (p.clock - r1)) / 3_600_000, 0.5, 'from R1 on, once: not the failed write\'s window');
   } finally { p.close(); }
 });
 

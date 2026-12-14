@@ -1,5 +1,5 @@
 /**
- * v1.215.0 — BATTERY ENERGY FROM GRID and BATTERY ENERGY FROM SOLAR: the battery's charge split by source, each part
+ * v1.216.0 — BATTERY ENERGY FROM GRID and BATTERY ENERGY FROM SOLAR: the battery's charge split by source, each part
  * booked from the meter that measures it, never as a remainder of Battery Energy In. Two lifetime counters
  * (`fleet_battery_from_grid_wh`, `fleet_battery_from_solar_wh`; energy, total_increasing, kWh) for Home Assistant
  * 2026.12's per-direction home battery. The recorder books them at each lifetime rollup (recorder.ts

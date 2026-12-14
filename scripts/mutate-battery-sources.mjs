@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * mutate-battery-sources.mjs — committed mutation harness for v1.215.0's Battery Energy from Grid and Battery Energy
+ * mutate-battery-sources.mjs — committed mutation harness for v1.216.0's Battery Energy from Grid and Battery Energy
  * from Solar (server/src/batterySources.ts, recorder.ts bookBatterySources).
  *
  * WHY COMMITTED: the two counters feed Home Assistant's per-direction home battery, and a wrong split does not look
@@ -337,13 +337,9 @@ const MUTANTS = [
     to: '    const bookedNext = bookedWhileHeld; /* MUTANT */',
     why: 'Nothing was booked for that window, yet the reporting slots would be held below the main\'s import by its grid.',
   },
-  {
-    id: 'BSRC-lxii. ★★★ the spans are pruned to a reporting window that a failed write moved forward (rv3-A)',
-    file: REC, tests: [T_REC, T_PLANT],
-    find: '      const past = Math.min(since, reportingRow.ts);',
-    to: '      const past = since; /* MUTANT */',
-    why: 'After failed writes the window starts at Grid Import (Home)\'s watermark; once a held rollup\'s write succeeds it starts at the reporting watermark again, and a span dropped meanwhile is booked twice.',
-  },
+  // BSRC-lxii (the spans pruned to `since`, rv3-A) is retired in v1.216.1: since skipTo (rv4 P1) a held rollup's write moves
+  // the reporting watermark to Grid Import (Home)'s, so no reporting window starts before an earlier rollup's `since`, and
+  // pruning the spans to `since` instead of to the watermark changes nothing (an equivalent mutant).
   {
     id: 'BSRC-lxiii. ★★★ a reporting slot is booked on the first part its window leaves, not on every part (T2)',
     file: REC, tests: [T_REC],
@@ -354,8 +350,8 @@ const MUTANTS = [
   {
     id: 'BSRC-xli. ★★★ the reporting grid\'s watermark moves at a held rollup',
     file: REC, tests: [T_REC],
-    find: '    if (write(gridRow.wh + gridWh, solarRow.wh + solarWh, reportingBooks ? { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now } : null, bookedNext)) {',
-    to: '    if (write(gridRow.wh + gridWh, solarRow.wh + solarWh, { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now }, bookedNext)) { /* MUTANT */',
+    find: '    const reportingNext = reportingBooks ? { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now } : skipTo != null ? { wh: reportingRow.wh, ts: skipTo } : null;',
+    to: '    const reportingNext = { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now }; /* MUTANT */',
     why: 'A rollup that held the reporting grid would still move its watermark: the held window is never booked.',
   },
   {
@@ -364,6 +360,13 @@ const MUTANTS = [
     find: '      const since = reportingRow.ts > 0 && gridRow.ts >= x.ghBefore.ts ? reportingRow.ts : x.ghBefore.ts === 0 ? Math.max(now - 60_000, 0) : x.ghBefore.ts;',
     to: '      const since = reportingRow.ts > 0 ? reportingRow.ts : x.ghBefore.ts === 0 ? Math.max(now - 60_000, 0) : x.ghBefore.ts; /* MUTANT */',
     why: 'After an older release ran, or a write failed, the reporting slots\' intake over that whole period would be booked at once.',
+  },
+  {
+    id: 'BSRC-lxiv. ★★★ a held rollup after the rows fell behind leaves the reporting watermark where it was (rv4 P1)',
+    file: REC, tests: [T_REC],
+    find: '    const skipTo = !reportingBooks && reportingRow.ts > 0 && gridRow.ts < x.ghBefore.ts && reportingRow.ts < x.ghBefore.ts ? x.ghBefore.ts : null;',
+    to: '    const skipTo = null as number | null; /* MUTANT */',
+    why: 'Its write sets the rows\' ts to now, so the next booking rollup starts at the old reporting watermark: an older release\'s whole period, or a failed write\'s window, is booked in one update.',
   },
   // ── re-review N1/N1b: a reporting slot is booked on exactly what the bridge's windows leave ─────────────────────────
   {

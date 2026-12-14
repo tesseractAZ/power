@@ -524,11 +524,11 @@ Two kinds of lifetime keys:
      and its bridged battery energy (`bridge_battery_charge_wh` / `_discharge_wh`) rides on
      top of the two battery totals, never folded into the floors ([chapter 7, path
      (c)](07-1-energy-accounting.md#22-the-two-accumulation-paths)).
-   - v1.215.0 — after the watt loop, `fleet_battery_from_grid_wh` /
+   - v1.216.0 — after the watt loop, `fleet_battery_from_grid_wh` /
      `fleet_battery_from_solar_wh` split the battery's charge by source over the windows the
      other keys just booked, both rows in one transaction, created at 0 on the first rollup
      with a panel ([chapter 7, "Battery Energy from Grid and from
-     Solar"](07-1-energy-accounting.md#22b-battery-energy-from-grid-and-from-solar-v12150)).
+     Solar"](07-1-energy-accounting.md#22b-battery-energy-from-grid-and-from-solar-v12160)).
 2. **BMS coulomb-counter keys**: `fleet_battery_charge_wh` /
    `fleet_battery_discharge_wh`, stored as monotone `max(BMS, persistedFloor)`.
    The old discharge≤charge clamp was **removed** in v0.45.0 — over an open

@@ -779,7 +779,7 @@ from its first window (the energy before it is absorbed at the hand-over; the ve
 > Assistant books a step down of 10 % or more as a meter reset, a smaller one as a negative
 > hour, and a step up as energy. Do not roll back past v1.193.0 after a pool change.
 
-#### 2.2b Battery Energy from Grid and from Solar (v1.215.0)
+#### 2.2b Battery Energy from Grid and from Solar (v1.216.0)
 
 Home Assistant 2026.12's home battery can be measured per direction (`BatterySourceType`:
 `stat_energy_from_grid`, `stat_energy_from_solar`, `stat_energy_to_home`, `stat_energy_to_grid`).
@@ -819,14 +819,17 @@ grid  = ∫ max(0, src<slot>_w)                    over the slot's window below,
 solar = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   over PV Production's window
 ```
 
-- `grid` keeps its own watermark (`battery_sources_reporting_grid_wh`'s `ts`), moved only at a
-  rollup at which Grid Import (Home) and the bridge both advanced (so never past the bridge's): a
-  held one holds it, and the merged window books once. From it each slot books the parts its
+- `grid` keeps its own watermark (`battery_sources_reporting_grid_wh`'s `ts`), moved to the
+  rollup's instant only at a rollup at which Grid Import (Home) and the bridge both advanced (so
+  never past the bridge's): a held one holds it, and the merged window books once. While from
+  Grid's row is behind Grid Import (Home)'s (an older release ran, or a write or the split failed),
+  the window starts at Grid Import (Home)'s watermark, and a held rollup's write moves the watermark
+  there (`skipTo`, v1.216.1), booking nothing: the span it passes is booked by neither path. From the window's start each slot books the parts its
   bridge windows leave (`spansOutside` of all its windows, own-meter ones included): the two
   partition the span wherever a window starts, so each instant of a slot's intake is booked once,
   by one path. A span is dropped once the watermark is at or after its end, not the window's
-  start: after a failed write the window starts at Grid Import (Home)'s watermark, and moves back
-  to its own once a held rollup's write succeeds. The spans after the watermark are rewritten to
+  start: after a failed write the window starts at Grid Import (Home)'s watermark, past its own,
+  which moves there only when a write commits. The spans after the watermark are rewritten to
   `battery_sources_spans` (panel serial, slot, start, end) in the transaction that writes the
   counters, and read back at start, so a restart knows every span the last committed write knew;
   `bridge_ledger` (the Today card's, written apart) is not read. A crash after a failed write
@@ -868,13 +871,15 @@ isolated the same way, after every other counter has advanced.
 - While every Core is dark: `grid + solar + unattributed` = the bridge's Battery Energy In less
   the cut, and `grid ≤` Grid to Battery Charge (the bridge adds `acIn` there).
 - While a Core reports, both are measured at the Core's AC and PV terminals, so their sum exceeds
-  Battery Energy In (pack DC) by the Core's charger, converter and self-use losses, and from Grid
-  can exceed Battery Energy In.
+  Battery Energy In (pack DC) by the Core's charger, converter and self-use losses; and `grid` is
+  the slot's gross AC intake, which includes AC the Core passes straight to its own outlets and
+  never enters the pack (solar subtracts the outputs; grid does not). From Grid can exceed Battery
+  Energy In.
 - Never steps back, as every lifetime counter (2.4 below): after a database restore only while the
   `.emit-highwater.json` file beside the database is not restored with it.
 - A period an older release ran is not booked on return: the windows start at the other counters'
-  rows, which that release advanced (the watermark only while from Grid's row is not behind Grid
-  Import (Home)'s).
+  rows, which that release advanced; the reporting grid's at Grid Import (Home)'s while from Grid's
+  row is behind it, where the first held rollup's write also moves its watermark.
 
 **Episodes.** Each condition that keeps the counters from splitting something logs one INFO line
 when it starts and one when a rollup sees it end, never on missing evidence (`createSourcesEpisodes`), with a slot label
@@ -883,7 +888,9 @@ when it starts and one when a rollup sees it end, never on missing evidence (`cr
 with no reading over the window, Cores not listed at a slot, PV with no output reading, the cap
 skipped, a cut (every cut totalled, logged once its episode passes `SOURCES_CUT_LOG_WH`, 50 Wh), and two
 bug detectors (solar above PV Production's increment by more than 1 Wh; the dark split differing
-from the bridge's Battery Energy In by more than 1 Wh). A bridge failure's line adds that these
+from the bridge's Battery Energy In by more than 1 Wh). The episodes are held in memory, per process: after a restart
+a condition still under way is logged again, its open line gives the restart as its start, and its end line counts
+rollups and energy from the restart. A bridge failure's line adds that these
 book nothing for dark slots, nor from Grid a reporting Core's intake, until a bridge rollup succeeds. `GET /api/debug/battery-lifetime` carries the last
 rollup's split as `batterySources` (2.5 below); none of it is in `json_attributes`.
 
@@ -1010,7 +1017,7 @@ alert counts.
   "grid_to_home_lifetime_kwh": 0,       // fleet_grid_home_wh (SHP2 main)
   "battery_charge_lifetime_kwh": 0,
   "battery_discharge_lifetime_kwh": 0,
-  "battery_from_grid_lifetime_kwh": 0,  // v1.215.0 (2.2b): null until the rows exist
+  "battery_from_grid_lifetime_kwh": 0,  // v1.216.0 (2.2b): null until the rows exist
   "battery_from_solar_lifetime_kwh": 0,
   "battery_baseline_deficit_kwh": 0,    // DISPLAY-ONLY: discharge − charge, measured (no shift)
   "details": { "<key>": { "persistedWh", "pendingWh", "watermarkMs", "shiftWh", "heldWh" } }
@@ -1043,7 +1050,7 @@ per slot with its basis and the reason a window was not booked (`lastRollup`). T
 `details.persistedWh` of `/api/lifetime-energy`) include the bridge rows and (v1.193.0)
 the basis shift, which `charge.shiftWh` / `discharge.shiftWh` report; the floors are the
 in-memory ones `getLifetimeTotals` reads, and the emitted totals are before the guard.
-v1.215.0 — `batterySources` (2.2b above; absent before this process's first rollup): the last
+v1.216.0 — `batterySources` (2.2b above; absent before this process's first rollup): the last
 rollup's `state` (`not-created`, `created`, `booked`, `failed`), what it added (`gridWh`,
 `solarWh`), the dark slots' split (`dark`: `inWh`, `gridWh`, `solarWh`, `unattributedWh`; null
 when the bridge held or failed), the reporting Cores' intake before the cap from the watermark and solar
@@ -1055,7 +1062,11 @@ totals (`sinceBootWh`: `grid`, `solar`, `notSplit` incl. `cut`, `capSkippedRollu
 #### 2.6 HA Energy Dashboard wiring
 
 All eight counters publish `device_class: energy, state_class: total_increasing`
-MQTT sensors so they slot directly into HA's Energy Dashboard:
+MQTT sensors, so Home Assistant offers each as a meter. Five have a place in the Energy settings
+(the Entities guide's wiring table): PV Production, Grid Import (Home), Battery Energy In, Battery
+Energy Out and, optionally, Home Consumption. Grid to Battery Charge, Battery Energy from Grid and
+Battery Energy from Solar belong in none: Power's Energy settings check reports them in any setting
+where Home Assistant's own check does not already report their device class.
 
 | MQTT `unique_id` | HA name | Value key |
 |---|---|---|

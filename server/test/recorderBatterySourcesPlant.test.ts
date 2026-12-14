@@ -1,5 +1,5 @@
 /**
- * v1.215.0 (review rv3) — Battery Energy from Grid on a randomized plant, driven through the REAL recorder
+ * v1.216.0 (review rv3) — Battery Energy from Grid on a randomized plant, driven through the REAL recorder
  * (test/helpers/energyBridgePlant.ts), with fixed seeds: every instant of each slot's intake is booked at most once, by the
  * energy bridge while its Core is dark or by the reporting path while it reports, and in the clean mode exactly once.
  *

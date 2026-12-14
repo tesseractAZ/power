@@ -28,14 +28,14 @@ export type { HeldSpan, HeldScanSummary } from './heldSamples.js';
 import {
   createEnergyBridge, ownEnergyUntil, handsBack, coreReports, slotPvWatts, bridgeSite,
   projectedPackKeys, projectionPacksComplete,
-  // v1.215.0 — Battery Energy from Grid / from Solar (batterySources.ts): the slot meter, the day/night test, the slot's label.
+  // v1.216.0 — Battery Energy from Grid / from Solar (batterySources.ts): the slot meter, the day/night test, the slot's label.
   slotAcEnergy, sunUp, bridgeSlotLabel,
   // v1.190.2 — the bridge's windows, recorded for the Today card (bridge_ledger).
   bridgeLedgerRows, bridgeLedgerRowOf, BRIDGE_LEDGER_SELECT_SQL, BRIDGE_CHARGE_KEY,
   type BridgedFleetFlow, type BridgeRollupResult, type EnergyBridgeDebug, type OnlineFlow,
   type BridgeLedger, type BridgeLedgerRow, type BridgeLedgerSqlRow, type BridgeCoreRatio,
 } from './energyBridge.js';
-// v1.215.0 — the battery's charge split by source: Battery Energy from Grid and Battery Energy from Solar.
+// v1.216.0 — the battery's charge split by source: Battery Energy from Grid and Battery Energy from Solar.
 import {
   BATTERY_FROM_GRID_KEY, BATTERY_FROM_SOLAR_KEY, BATTERY_SOURCES_REPORTING_KEY, SOURCES_CUT_LOG_WH,
   darkWindowSources, pvIntoPackWh, reportingCoreSolar, capPanelGrid, createSourcesEpisodes, sourcesPanelLabel, sourcesKwh,
@@ -676,7 +676,7 @@ export interface BatteryLifetimeDebug {
    *  include, the packs whose jump will be absorbed on return, the trusted PV fields, per-Core
    *  bridged energy, each dark slot's power basis, and the last rollup window. */
   bridge: EnergyBridgeDebug;
-  /** v1.215.0 — Battery Energy from Grid / from Solar: the last rollup's split (batterySources.ts). Absent before the first
+  /** v1.216.0 — Battery Energy from Grid / from Solar: the last rollup's split (batterySources.ts). Absent before the first
    *  rollup of this process. */
   batterySources?: BatterySourcesDebug;
 }
@@ -1536,7 +1536,7 @@ export function createRecorder(
       PRIMARY KEY (sn, until_ts)
     );
     CREATE INDEX IF NOT EXISTS idx_bridge_ledger_until ON bridge_ledger (until_ts);
-    -- v1.215.0 — Battery Energy from Grid's two records of what lies after the reporting grid's watermark
+    -- v1.216.0 — Battery Energy from Grid's two records of what lies after the reporting grid's watermark
     -- (bookBatterySources), rewritten in the transaction that writes the two counters and read back at start:
     -- the spans the energy bridge metered each slot over (own-meter windows included), and the grid each dark
     -- slot's window booked at a rollup that held the reporting grid. Rows that end at or before the watermark
@@ -3265,7 +3265,7 @@ export function createRecorder(
   /** Resolve the active list of lifetime keys (fixed fleet keys + dynamic per-circuit). */
   const allLifetimeKeys = (snap: FleetSnapshot): string[] => {
     const keys: string[] = [...LIFETIME_KEYS];
-    // v1.215.0 — the battery's charge by source, once its rows exist (bookBatterySources creates both at 0 in one write):
+    // v1.216.0 — the battery's charge by source, once its rows exist (bookBatterySources creates both at 0 in one write):
     // before that the two fields publish null, which Home Assistant reads as unknown, not as 0 kWh.
     if (readLifetime(BATTERY_FROM_GRID_KEY).ts > 0 || readLifetime(BATTERY_FROM_SOLAR_KEY).ts > 0) keys.push(BATTERY_FROM_GRID_KEY, BATTERY_FROM_SOLAR_KEY);
     const shp2 = findShp2(snap.devices); // v1.185.0 — the house panel
@@ -4145,7 +4145,7 @@ export function createRecorder(
     return true;
   };
 
-  // ─── v1.215.0 — Battery Energy from Grid / from Solar (batterySources.ts) ─────────────────────────────────────────────
+  // ─── v1.216.0 — Battery Energy from Grid / from Solar (batterySources.ts) ─────────────────────────────────────────────
   // Two lifetime rows, booked at each rollup from the windows the other counters just booked: the energy bridge's dark-slot
   // windows (darkWindowSources) and PV Production's contributor windows (a reporting Core's solar, from its own meters).
   // A reporting Core's grid (its panel slot's AC intake) has a window of its own (BATTERY_SOURCES_REPORTING_KEY's ts) that
@@ -4223,9 +4223,10 @@ export function createRecorder(
     const debug = emptySourcesDebug(now);
     lastSourcesDebug = debug;
     /** The rows in one transaction: a failure advances none, and is logged once per message. `reporting` null: the
-     *  reporting grid held, and its row (its watermark) is left as it is. With them, what lies after the watermark they
-     *  leave: the bridge's spans (bridgedSpans) and the dark windows booked while the reporting grid held (`booked`, which
-     *  replaces bookedWhileHeld once the write commits). */
+     *  reporting grid held, and its row (its watermark) is left as it is; a held rollup after the rows fell behind moves it
+     *  on with its wh unchanged (skipTo). With them, what lies after the watermark they leave: the bridge's spans
+     *  (bridgedSpans) and the dark windows booked while the reporting grid held (`booked`, which replaces bookedWhileHeld
+     *  once the write commits). */
     const write = (gridWh: number, solarWh: number, reporting: { wh: number; ts: number } | null, booked: ReadonlyMap<string, BookedWindow[]>): boolean => {
       const fail = (e: any): false => {
         const msg = String(e?.message ?? e);
@@ -4368,9 +4369,8 @@ export function createRecorder(
       const since = reportingRow.ts > 0 && gridRow.ts >= x.ghBefore.ts ? reportingRow.ts : x.ghBefore.ts === 0 ? Math.max(now - 60_000, 0) : x.ghBefore.ts;
       debug.reporting.gridSinceMs = since;
       // The bridge's spans that end at or before the reporting watermark are past: no reporting window starts before it.
-      // `since` is not that bound: after a failed write it can start at Grid Import (Home)'s watermark, past these rows', and
-      // move back to the reporting watermark once a held rollup's write succeeds, so a span it passed is kept until the
-      // watermark does.
+      // After a failed write `since` starts at Grid Import (Home)'s watermark, past the reporting watermark, which moves
+      // there only when a write commits (this rollup's, or a held one's: skipTo below), so a span is kept until it does.
       const past = Math.min(since, reportingRow.ts);
       for (const [k, spans] of bridgedSpans) {
         const kept = spans.filter(([, e]) => e > past);
@@ -4528,7 +4528,14 @@ export function createRecorder(
     solarWh = Math.max(0, solarWh);
     const bookedNext = new Map(bookedWhileHeld);
     for (const [sn, list] of bookedNow) if (list.length > 0) bookedNext.set(sn, [...(bookedNext.get(sn) ?? []), ...list]);
-    if (write(gridRow.wh + gridWh, solarRow.wh + solarWh, reportingBooks ? { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now } : null, bookedNext)) {
+    // v1.216.1 (review rv4 P1) — the rows fell behind Grid Import (Home) (an older release ran, or a write or the split
+    // failed) and this rollup holds the reporting grid: its write sets the rows' ts to now, which erases that evidence
+    // (`since` above), so the same write moves the reporting watermark to where the next window would have started, Grid
+    // Import (Home)'s watermark before this rollup. The span it passes is booked by neither path, as for every part of the
+    // two counters.
+    const skipTo = !reportingBooks && reportingRow.ts > 0 && gridRow.ts < x.ghBefore.ts && reportingRow.ts < x.ghBefore.ts ? x.ghBefore.ts : null;
+    const reportingNext = reportingBooks ? { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now } : skipTo != null ? { wh: reportingRow.wh, ts: skipTo } : null;
+    if (write(gridRow.wh + gridWh, solarRow.wh + solarWh, reportingNext, bookedNext)) {
       debug.state = 'booked';
       debug.gridWh = gridWh;
       debug.solarWh = solarWh;
@@ -4597,7 +4604,7 @@ export function createRecorder(
      *  the Cores' own rows and the bridge's slots over the same span. */
     const bridgeHeld = br?.held === true;
 
-    // v1.215.0 — what Battery Energy from Grid / from Solar ride on (bookBatterySources): PV Production's and Grid Import
+    // v1.216.0 — what Battery Energy from Grid / from Solar ride on (bookBatterySources): PV Production's and Grid Import
     // (Home)'s rows before this rollup, and PV Production's contributor windows as the loop below books them.
     const pvBefore = readLifetime('fleet_pv_wh');
     const ghBefore = readLifetime('fleet_grid_home_wh');
@@ -4655,7 +4662,7 @@ export function createRecorder(
       writeLifetime(key, prev.wh + addedWh, now);
     }
 
-    // v1.215.0 — Battery Energy from Grid / from Solar, from the windows just booked. Isolated: a failure is logged once
+    // v1.216.0 — Battery Energy from Grid / from Solar, from the windows just booked. Isolated: a failure is logged once
     // per message and books nothing (neither row advances); every counter above has advanced without it.
     try {
       bookBatterySources({ snap, now, br, ownInstead, pvWindows, pvBefore, ghBefore });
