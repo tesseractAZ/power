@@ -376,6 +376,45 @@ test('(review rv4-long-episodes-restart) createSourcesEpisodes: the rows kept ho
   assert.equal(sourcesEpisodeKey('solar-over-pv', '', 0), '');
 });
 
+test('(review rv5-ep-2) createSourcesEpisodes: a rollup\'s lines wait for its write; one that did not commit logs none and leaves the episodes as they were', () => {
+  const lines: string[] = [];
+  const ep = createSourcesEpisodes((m) => lines.push(m));
+  ep.note('cut', 'P', T0, 'Garage', 'open cut', 60, 50);
+  ep.note('unmetered', 'P#1', T0, 'slot 1', 'open unmetered');
+  assert.deepEqual(lines, ['open cut', 'open unmetered'], 'outside a rollup, at once');
+  ep.hold();
+  ep.close('cut', 'P', (e) => `close cut ${e.rollups}`);
+  ep.note('unmetered', 'P#1', T0 + 5 * MIN, 'slot 1', 'open unmetered');
+  ep.note('own-grid', 'P#2', T0 + 5 * MIN, 'slot 2', 'open own');
+  assert.deepEqual(lines, ['open cut', 'open unmetered'], 'held');
+  ep.release(false);
+  assert.deepEqual(lines, ['open cut', 'open unmetered'], 'dropped');
+  assert.deepEqual(ep.list().map((e) => [e.kind, e.rollups]), [['cut', 1], ['unmetered', 1]], 'as before the rollup');
+  ep.hold();
+  ep.close('cut', 'P', (e) => `close cut ${e.rollups}`);
+  ep.note('own-grid', 'P#2', T0 + 10 * MIN, 'slot 2', 'open own');
+  ep.release(true);
+  assert.deepEqual(lines, ['open cut', 'open unmetered', 'close cut 1', 'open own'], 'logged once the write commits');
+  assert.deepEqual(ep.list().map((e) => e.kind), ['unmetered', 'own-grid']);
+  ep.release(false);
+  assert.deepEqual(ep.list().map((e) => e.kind), ['unmetered', 'own-grid'], 'a release with no hold changes nothing');
+});
+
+test('(review rv5-ep-5) createSourcesEpisodes: with the places listed, only a listed panel\'s episodes are kept, and a Core\'s only at a slot that lists a Core', () => {
+  const ep = createSourcesEpisodes(() => {});
+  const coreSlot = (sn: string) => (sn === 'CORE-A' ? { panelSn: 'P', slot: 2 } : null);
+  ep.note('cut', 'P', T0, 'Garage', 'open cut');
+  ep.note('cap-skipped', 'GONE', T0, 'panel', 'open skipped');
+  ep.note('unmetered', 'GONE#1', T0, 'slot 1', 'open unmetered');
+  ep.note('dark-split', '', T0, 'dark slots', 'open split');
+  ep.note('no-out', 'CORE-A', T0, 'slot 2', 'open A');
+  ep.restore([{ kind: 'no-out', panelSn: 'P', slot: 3, sinceMs: T0, rollups: 2, wh: 0, logged: true }]);
+  const place = (r: { kind: string; panelSn: string; slot: number }) => [r.kind, r.panelSn, r.slot];
+  assert.deepEqual(ep.rows(coreSlot).map(place).sort(), [['cap-skipped', 'GONE', 0], ['cut', 'P', 0], ['dark-split', '', 0], ['no-out', 'P', 2], ['no-out', 'P', 3], ['unmetered', 'GONE', 1]].sort(), 'without a list: every place');
+  assert.deepEqual(ep.rows(coreSlot, { panels: new Set(['P']), coreSlots: new Set(['P#2']) }).map(place).sort(),
+    [['cut', 'P', 0], ['dark-split', '', 0], ['no-out', 'P', 2]].sort(), 'a panel not listed, and a slot that lists no Core, are not kept');
+});
+
 test('createSourcesEpisodes: with a threshold the open line waits for the episode\'s energy to pass it, then states the total; every rollup adds; an episode never logged closes silently', () => {
   const lines: string[] = [];
   const ep = createSourcesEpisodes((m) => lines.push(m));

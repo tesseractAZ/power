@@ -1578,10 +1578,13 @@ export function createRecorder(
       pv_out_wh REAL NOT NULL
     );
     -- v1.216.2 (review rv4-long-episodes-restart) — the open log episodes of Battery Energy from Grid / from Solar
-    -- (createSourcesEpisodes), rewritten in the transaction that writes the two counters and read back at start when
-    -- written_ts is still from Grid's ts (a release that keeps none ran in between otherwise): a condition under way across
-    -- a restart keeps one open line, its start, and an end line that counts every rollup. The kind, a panel serial ('' for
-    -- the fleet) and a slot (0 for a panel or the fleet); never a label nor a Core's serial.
+    -- (createSourcesEpisodes), rewritten under a savepoint of their own in the transaction that writes the two counters
+    -- (v1.216.3, review rv5-ep-3), and read back at start while written_ts is still from Grid's ts and (v1.216.3, review
+    -- rv5-ep-1) gh_ts still Grid Import (Home)'s: a release that ran in between moved one of them (one without the two
+    -- counters, v1.215.0 or earlier, moves only Grid Import (Home)'s), and a row v1.216.2 wrote has gh_ts 0. A condition
+    -- under way across a restart keeps one open line, its start, and an end line that counts every rollup. The kind, a
+    -- panel serial ('' for the fleet) and a slot (0 for a panel or the fleet); never a label nor a Core's serial. gh_ts
+    -- has a default, so v1.216.2's INSERT (it names its eight columns) still runs on the table after a downgrade.
     CREATE TABLE IF NOT EXISTS battery_sources_episodes (
       kind TEXT NOT NULL,
       panel_sn TEXT NOT NULL,
@@ -1591,9 +1594,17 @@ export function createRecorder(
       wh REAL NOT NULL,
       logged INTEGER NOT NULL,
       written_ts INTEGER NOT NULL,
+      gh_ts INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (kind, panel_sn, slot)
     );
   `);
+
+  // v1.216.3 (review rv5-ep-1) — battery_sources_episodes as v1.216.2 created it has no gh_ts: added here, before any
+  // statement that names it is prepared, and only when it is missing (a second start adds nothing). Its default, 0, is
+  // never a Grid Import (Home) ts the read-back matches: the rows v1.216.2 wrote are not read back.
+  if (!(db.prepare('PRAGMA table_info(battery_sources_episodes)').all() as Array<{ name: string }>).some((c) => c.name === 'gh_ts')) {
+    db.exec('ALTER TABLE battery_sources_episodes ADD COLUMN gh_ts INTEGER NOT NULL DEFAULT 0');
+  }
 
   // v1.39.0 migration — CREATE TABLE IF NOT EXISTS does not evolve columns on
   // an existing DB, so add the plan's ACTUAL resolved charge window columns
@@ -4195,17 +4206,24 @@ export function createRecorder(
   // reporting path, whatever either watermark does.
   const sourcesEpisodes = createSourcesEpisodes(log);
   // v1.216.2 (review rv4-long-episodes-restart) — the episodes the last committed write kept, read back without a line:
-  // only while from Grid's row is still the one that write left (a release that keeps none, run in between, moved it and
-  // logged its own lines).
+  // only while from Grid's row and (v1.216.3, review rv5-ep-1) Grid Import (Home)'s are still the ones that write left. A
+  // release that ran in between moved one: v1.216.0–v1.216.1 both, logging their own lines; one without the two counters
+  // (v1.215.0 or earlier) Grid Import (Home)'s only, while the conditions went on unlogged. A condition still under way is
+  // then logged again, from this start.
   try {
     const at = readLifetime(BATTERY_FROM_GRID_KEY).ts;
-    const kept = db.prepare('SELECT kind, panel_sn, slot, since_ts, rollups, wh, logged FROM battery_sources_episodes WHERE written_ts = ? AND written_ts > 0').all(at) as Array<{ kind: string; panel_sn: string; slot: number; since_ts: number; rollups: number; wh: number; logged: number }>;
+    const ghAt = readLifetime('fleet_grid_home_wh').ts;
+    const kept = db.prepare('SELECT kind, panel_sn, slot, since_ts, rollups, wh, logged FROM battery_sources_episodes WHERE written_ts = ? AND written_ts > 0 AND gh_ts = ? AND gh_ts > 0').all(at, ghAt) as Array<{ kind: string; panel_sn: string; slot: number; since_ts: number; rollups: number; wh: number; logged: number }>;
     sourcesEpisodes.restore(kept.map((r): SourcesEpisodeRow => ({ kind: String(r.kind), panelSn: String(r.panel_sn), slot: Number(r.slot), sinceMs: Number(r.since_ts), rollups: Number(r.rollups), wh: Number(r.wh), logged: Number(r.logged) === 1 })));
   } catch (e: any) {
     log(`battery sources: the log episodes under way at the last stop could not be read (${String(e?.message ?? e)}) — a condition still under way is logged again, from this start`);
   }
-  const episodesInsertStmt = db.prepare('INSERT INTO battery_sources_episodes (kind, panel_sn, slot, since_ts, rollups, wh, logged, written_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  const episodesInsertStmt = db.prepare('INSERT INTO battery_sources_episodes (kind, panel_sn, slot, since_ts, rollups, wh, logged, written_ts, gh_ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
   let lastSourcesError: string | null = null;
+  /** v1.216.3 (review rv5-ep-3) — the last failure of the episodes' own write (logged once per message). */
+  let lastEpisodesError: string | null = null;
+  /** v1.216.3 (review rv5-ep-2) — the counters' write committed in this rollup (its episode lines are logged then). */
+  let sourcesCommitted = false;
   let lastSourcesDebug: BatterySourcesDebug | null = null;
   /** Since this process started, over the rollups whose write succeeded (the debug endpoint's sinceBootWh). */
   const sourcesSinceBoot: BatterySourcesDebug['sinceBootWh'] = { grid: 0, solar: 0, notSplit: { inferredBesideIntake: 0, cut: 0, ownGrid: 0, noOutlet: 0 }, capSkippedRollups: 0 };
@@ -4330,10 +4348,11 @@ export function createRecorder(
         noteBridgedSpan(`${w.panelSn}#${w.slot}`, w.sinceMs, br.untilMs);
       }
     }
-    // v1.216.2 — a second rollup at the instant a write committed (a stop right after a rollup): every window it would
-    // book starts at that instant, and its empty windows see no slot, so it evaluates nothing (no episode is closed on
-    // what it did not see, review rv4-long-episodes-restart).
-    if (readLifetime(BATTERY_FROM_GRID_KEY).ts === now) return;
+    // v1.216.2 — a rollup at or (v1.216.3, review rv5-ep-4) before the instant the last write committed: every window it
+    // would book is empty, and its empty windows see no slot, so it evaluates nothing (no episode is closed on what it did
+    // not see, review rv4-long-episodes-restart) and from Grid's row never steps back. The same instant comes only from a
+    // test clock; a clock behind the last write, from a host whose clock runs from a saved time until it syncs.
+    if (readLifetime(BATTERY_FROM_GRID_KEY).ts >= now) return;
     const pvAfter = readLifetime('fleet_pv_wh');
     const pvAdvanced = x.pvBefore.ts < now && pvAfter.ts === now;
     const ghAdvanced = x.ghBefore.ts < now && readLifetime('fleet_grid_home_wh').ts === now;
@@ -4382,13 +4401,34 @@ export function createRecorder(
         db.prepare('DELETE FROM battery_sources_pending').run();
         for (const h of cap.pending) pendingInsertStmt.run(h.panelSn, h.slot, h.markTs, h.sinceMs, h.untilMs, h.wh, h.pvOutWh);
         if (cap.booked) db.prepare('DELETE FROM battery_sources_booked').run();
-        db.prepare('DELETE FROM battery_sources_episodes').run();
-        for (const r of sourcesEpisodes.rows(coreSlot)) episodesInsertStmt.run(r.kind, r.panelSn, r.slot, r.sinceMs, r.rollups, r.wh, r.logged ? 1 : 0, now);
+        // v1.216.3 (review rv5-ep-3) — the episodes, a record for the log only, under a savepoint of their own: a fault
+        // confined to them leaves the table as the last good write left it (its written_ts then matches no later row, so
+        // a restart logs the conditions under way again) and the counters are written; one that ends the transaction
+        // fails the write with its own error. Kept with Grid Import (Home)'s ts (review rv5-ep-1), and only for a place
+        // still listed (review rv5-ep-5).
+        db.prepare('SAVEPOINT battery_sources_episodes').run();
+        try {
+          db.prepare('DELETE FROM battery_sources_episodes').run();
+          const ghTs = readLifetime('fleet_grid_home_wh').ts;
+          const listed = {
+            panels: new Set(allShp2s(devices).map((d) => d.sn)),
+            coreSlots: new Set(connectedSourceListings(devices, now).map((l) => `${l.panel.sn}#${l.src.slot}`)),
+          };
+          for (const r of sourcesEpisodes.rows(coreSlot, listed)) episodesInsertStmt.run(r.kind, r.panelSn, r.slot, r.sinceMs, r.rollups, r.wh, r.logged ? 1 : 0, now, ghTs);
+          db.prepare('RELEASE battery_sources_episodes').run();
+          lastEpisodesError = null;
+        } catch (e: any) {
+          if (!undoSavepoint('battery_sources_episodes')) throw e;
+          const msg = String(e?.message ?? e);
+          if (msg !== lastEpisodesError) log(`battery sources: the log episodes could not be written (${msg}) — the two counters are written; a condition under way at a restart is logged again, from that start`);
+          lastEpisodesError = msg;
+        }
         db.prepare('COMMIT').run();
       } catch (e: any) {
         try { db.prepare('ROLLBACK').run(); } catch { /* the transaction is already gone */ }
         return fail(e);
       }
+      sourcesCommitted = true;
       if (cap.base) capBase = { markTs: cap.base.markTs, wh: new Map(cap.base.wh) };
       pendingGrid = cap.pending.map((h) => ({ ...h }));
       if (cap.booked) legacyBooked = new Map();
@@ -4936,7 +4976,11 @@ export function createRecorder(
     }
 
     // v1.216.0 — Battery Energy from Grid / from Solar, from the windows just booked. Isolated: a failure is logged once
-    // per message and books nothing (neither row advances); every counter above has advanced without it.
+    // per message and books nothing (neither row advances); every counter above has advanced without it. v1.216.3 (review
+    // rv5-ep-2): the episodes move on only with a write that commits; otherwise they stay as the last one left them, and
+    // the rollup's episode lines are not logged.
+    sourcesCommitted = false;
+    sourcesEpisodes.hold();
     try {
       bookBatterySources({ snap, now, br, ownInstead, pvWindows, pvBefore, ghBefore, ghCumBefore });
     } catch (e: any) {
@@ -4944,6 +4988,8 @@ export function createRecorder(
       if (msg !== lastSourcesError) log(`battery sources: the split failed (${msg}) — Battery Energy from Grid and from Solar book nothing for this window`);
       lastSourcesError = msg;
       lastSourcesDebug = { ...(lastSourcesDebug ?? emptySourcesDebug(now)), atMs: now, state: 'failed', gridWh: 0, solarWh: 0, lastError: msg };
+    } finally {
+      sourcesEpisodes.release(sourcesCommitted);
     }
 
     // BMS-sourced battery counters — store max(BMS, persistedFloor). rollup:true so

@@ -18,8 +18,8 @@
 
 ### The log's battery-source lines carry across a restart
 
-- **What happened.** The lines saying when something is counted as neither, and when that ends, were kept in memory, as v1.216.1 said. After a restart, such as an add-on update, a condition still under way was logged again. Its first line gave the restart as its start, and its end line counted only from the restart. Also, a stop right after an update wrote an end line for every Core with no reading of its own, though the condition went on.
-- **The change.** The conditions under way are written with the two counters and read back at start. A condition that spans a restart or a crash keeps one first line and its start. Its end line counts every update and all its energy. No name is stored; names come from the devices again. Only a panel's serial and a slot number identify a condition, never a Core's serial. A Core's condition is stored at the slot the Core is listed at. A Core listed at no slot is kept in memory only, and is logged again after a restart. After a return from an earlier release, a condition still under way is logged again from the return. A stop right after an update now changes nothing.
+- **What happened.** The lines saying when something is counted as neither, and when that ends, were kept in memory, as v1.216.1 said. After a restart, such as an add-on update, a condition still under way was logged again. Its first line gave the restart as its start, and its end line counted only from the restart.
+- **The change.** The conditions under way are written with the two counters and read back at start. A condition that spans a restart or a crash keeps one first line and its start. Its end line counts every update and all its energy. No name is stored; names come from the devices again. Only a panel's serial and a slot number identify a condition, never a Core's serial. A Core's condition is stored at the slot the Core is listed at. A Core listed at no slot is kept in memory only, and is logged again after a restart. After a return from v1.216.0 or v1.216.1, a condition still under way is logged again from the return; after a return from a release without the two counters (v1.215.0 or earlier) it kept its earlier start and count, and no line was logged from the return. An update at the very instant of the last one, which only a test clock produces, changes nothing.
 - **What does not change.** The two counters and everything else.
 - **Detail.** The Entities guide (the Energy counters) and chapter 7 of the reference, "Battery Energy from Grid and from Solar".
 
@@ -56,7 +56,7 @@
   - the watermark's own write failing once;
   - a clock step back after a failed write;
   - a return from an earlier release with the bridge paused;
-  - a stop right after a failed write.
+  - a stop at the same instant as a failed write.
 - `recorderBatterySourcesPlantWatermark.test.ts` (4 tests) runs the randomized plant on fixed seeds of its own, 12 per mode. They are the seeds from 1 to 200 that use its check most. Its stricter check requires each reporting window to start exactly at the last reporting update, or at the last failed update at which Grid Import (Home) advanced. It also requires a paused update's write to leave the watermark there.
 - All 800 runs of seeds 1 to 200 pass under both plant checks.
 

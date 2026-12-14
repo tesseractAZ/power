@@ -345,7 +345,29 @@ export const sourcesEpisodeKey = (kind: string, panelSn: string, slot: number): 
  */
 export function createSourcesEpisodes(log: (m: string) => void) {
   const open = new Map<string, SourcesEpisode>();
+  /** v1.216.3 (review rv5-ep-2) — between `hold` and `release`: the lines held, and the episodes as they were. */
+  let held: { lines: string[]; was: Map<string, SourcesEpisode> } | null = null;
+  const emit = (m: string): void => { if (held) held.lines.push(m); else log(m); };
   return {
+    /** v1.216.3 (review rv5-ep-2) — a rollup starts: its lines wait for `release`, and the episodes as they are now are
+     *  kept to go back to. */
+    hold(): void {
+      held = { lines: [], was: new Map([...open].map(([k, e]) => [k, { ...e }])) };
+    },
+    /** The rollup's write committed: its lines are logged. It did not (it failed, or the rollup wrote nothing): its lines
+     *  are dropped and the episodes are as the last committed write left them, so what the table keeps and what was
+     *  logged never part (a crash then reads back no state the log has moved past). */
+    release(committed: boolean): void {
+      const h = held;
+      held = null;
+      if (!h) return;
+      if (committed) {
+        for (const m of h.lines) log(m);
+      } else {
+        open.clear();
+        for (const [k, e] of h.was) open.set(k, e);
+      }
+    },
     /** The condition holds for `key` this rollup: open its episode, or add the rollup and its energy to the open one. */
     note(kind: string, key: string, nowMs: number, label: string, openLine: string | ((e: SourcesEpisode) => string), wh = 0, logAtWh = 0): void {
       const k = `${kind}|${key}`;
@@ -353,7 +375,7 @@ export function createSourcesEpisodes(log: (m: string) => void) {
       if (e) { e.rollups += 1; e.wh += nn(wh); e.label = label; } else { e = { kind, label, sinceMs: nowMs, rollups: 1, wh: nn(wh), logged: false }; open.set(k, e); }
       if (!e.logged && (logAtWh <= 0 || e.wh > logAtWh)) {
         e.logged = true;
-        log(typeof openLine === 'string' ? openLine : openLine(e));
+        emit(typeof openLine === 'string' ? openLine : openLine(e));
       }
     },
     /** The caller saw the condition end for `key`: its episode closes with `line` (logged only if its open line was). */
@@ -362,7 +384,7 @@ export function createSourcesEpisodes(log: (m: string) => void) {
       const e = open.get(k);
       if (!e) return;
       open.delete(k);
-      if (e.logged) log(line(e));
+      if (e.logged) emit(line(e));
     },
     /** The keys of the open episodes of `kind`. */
     keys(kind: string): string[] {
@@ -372,12 +394,15 @@ export function createSourcesEpisodes(log: (m: string) => void) {
       return [...open.values()].map(({ kind, label, sinceMs, rollups, wh }) => ({ kind, label, sinceMs, rollups, wh }));
     },
     /** v1.216.2 — the open episodes to keep (battery_sources_episodes), placed by `sourcesEpisodePlace`; one per place
-     *  (the earliest), so a restored Core episode not yet moved to its Core cannot write its slot twice. */
-    rows(coreSlot: (sn: string) => { panelSn: string; slot: number } | null): SourcesEpisodeRow[] {
+     *  (the earliest), so a restored Core episode not yet moved to its Core cannot write its slot twice. v1.216.3 (review
+     *  rv5-ep-5): with `listed`, only at a panel still listed, and a Core's only at a slot that lists a Core: an episode no
+     *  rollup can close (a panel removed, a Core taken from its slot) lasts until the next restart, not for ever. */
+    rows(coreSlot: (sn: string) => { panelSn: string; slot: number } | null, listed?: { panels: ReadonlySet<string>; coreSlots: ReadonlySet<string> }): SourcesEpisodeRow[] {
       const out = new Map<string, SourcesEpisodeRow>();
       for (const [k, e] of open) {
         const at = sourcesEpisodePlace(e.kind, k.slice(e.kind.length + 1), coreSlot);
         if (at == null) continue;
+        if (listed && at.panelSn !== '' && (!listed.panels.has(at.panelSn) || (CORE_EPISODE_KINDS.has(e.kind) && !listed.coreSlots.has(`${at.panelSn}#${at.slot}`)))) continue;
         const id = `${e.kind}|${at.panelSn}|${at.slot}`;
         const was = out.get(id);
         if (!was || e.sinceMs < was.sinceMs) out.set(id, { kind: e.kind, panelSn: at.panelSn, slot: at.slot, sinceMs: e.sinceMs, rollups: e.rollups, wh: e.wh, logged: e.logged });
@@ -445,7 +470,8 @@ export interface BatterySourcesDebug {
    *  over the span (null: no reading), what Grid Import (Home) booked for the panel since grid was last booked
    *  (`importWh`, v1.216.2; null: not known), the dark slots' grid held at earlier rollups and booked in this cap
    *  (`heldWh`), the cut. v1.216.3 (review rv5-docs-1): a held window from before the booking window's start is checked
-   *  alone, against the main over its own span, in an entry of its own (`importWh` null, all of it `heldWh`). */
+   *  alone, against the main over its own span: its grid is in `gridBeforeCapWh` and `heldWh`, the main over its span in
+   *  `panelGridWh`, its cut in `cutWh`; `importWh` is the rest's. */
   panels: Array<{ label: string; gridBeforeCapWh: number; panelGridWh: number | null; importWh: number | null; heldWh: number; cutWh: number; skipped: boolean }>;
   /** v1.216.2: the dark slots' grid held this rollup for Grid Import (Home) to advance (booked with the reporting grid). */
   heldGridWh: number;
