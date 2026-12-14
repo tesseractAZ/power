@@ -91,7 +91,7 @@ Maintenance button (v1.197.0) and two dynamic sensors per SHP2 circuit (energy a
 - **Power flow:** `fleet_pv_watts`, `panel_load_watts`, `ac_import_watts`,
   `fleet_battery_net_watts`, `grid_home_watts` (SHP2 `gridWatt`). Fleet PV and Battery
   Net count each connected home Core once (the energy bridge, `Recorder.bridgedFleetFlow`;
-  [chapter 7, path (c)](07-energy-and-cost.md#22-the-two-accumulation-paths)). A Core
+  [chapter 7, path (c)](07-1-energy-accounting.md#22-the-two-accumulation-paths)). A Core
   with a reading of its own counts at its own figures, even one the cloud lists offline
   whose MQTT data still arrives. A dark Core is metered at its panel slot: no reading of its
   own for at least 3 min, cloud-offline or listed online on a frozen meter or with no
@@ -164,7 +164,7 @@ the sensor for Energy → Electricity grid → a grid connection's "Energy impor
 `battery_discharge_lifetime_kwh`, and the battery's charge by source,
 `battery_from_grid_lifetime_kwh` and `battery_from_solar_lifetime_kwh` (v1.215.0: null until the
 recorder creates their rows, then from 0 at that instant; the meters and formulas are in
-[the energy reference](07-energy-and-cost.md#22b-battery-energy-from-grid-and-from-solar-v12150)). The two lifetime CO2 counters (`carbon_lifetime_kg`,
+[the energy reference](07-1-energy-accounting.md#22b-battery-energy-from-grid-and-from-solar-v12150)). The two lifetime CO2 counters (`carbon_lifetime_kg`,
 `carbon_lifetime_miles`) are also `total_increasing`. The tariff readouts are `measurement`
 (waived USD readouts; see Table invariants), and the per-circuit lifetime counters are
 described below.

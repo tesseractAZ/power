@@ -412,7 +412,7 @@ Every entity, its unique_id, meaning and unit:
   each check. When the Core reports again, the jump in its
   own counters is absorbed, not booked in one hour. Once energy has been counted this way, or a
   Core has left or joined the panel, do not go back to a release that does not count it: Home
-  Assistant would book the step as a negative hour, a meter reset or energy ([why](https://github.com/tesseractAZ/power/blob/main/docs/reference/07-energy-and-cost.md#22-the-two-accumulation-paths)).
+  Assistant would book the step as a negative hour, a meter reset or energy ([why](https://github.com/tesseractAZ/power/blob/main/docs/reference/07-1-energy-accounting.md#22-the-two-accumulation-paths)).
 - **Gap-free history.** Each morning Power imports EcoFlow's own daily energy record into Home
   Assistant's statistics as series named "(EcoFlow ledger)"; pick those for history without the
   gaps restarts leave, each in place of the live counter of the same flow, never beside it

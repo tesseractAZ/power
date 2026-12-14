@@ -651,7 +651,7 @@ the two MPPT fields when either is reported, else `pvChargeWatts`), `src<n>_pv_h
 `src<n>_pv_lv_w` and `src<n>_in_w`. The PV fields read 0 at night on 2026-10-16; whether they
 populate in daylight had not been observed, so the bridge reads them only for a slot whose
 field has passed its check against the inferred lower bound ([chapter 7, path
-(c)](07-energy-and-cost.md#22-the-two-accumulation-paths)). `sourceWatts[k]` (`backupInfo.chWatt`) pairs with
+(c)](07-1-energy-accounting.md#22-the-two-accumulation-paths)). `sourceWatts[k]` (`backupInfo.chWatt`) pairs with
 `Energy{k+1}Info`, checked live against `outputPower`.
 
 **The pool reader (v1.208.0).** `ecoflow/poolDiag.ts` `poolDiagFromRaw(raw)` reads, from one REST body and for the pool-out tracker, the recorder and the change log ([chapter 8](08-1-alerts.md#22-alerts-emitted-id--condition--severity)): the raw pool trio with its coherence verdict and the `pd303_mc` copy of the capacity; per slot `isConnect`, `hwConnect`, `isAcOpen`, `isEnable`, `isPowerOutput`, `isGridCharge`, `isMpptCharge`, `emsChgFlag`, `chargeLimit`, `multPackNum`, `errorCodeNum`, `devInfo.fullCap`, `devInfo.ratePower`, `devInfo.type`, `outputPower`, `lcdInputWatts`, the slot's `backupInfo.chWatt` and `ch<n>EnableSet`; per channel `ctrlSta`, `backupIsReady`, `forceChargeSta`, `wakeUpChargeSta` and the two backup relay counts when sent; and for the panel the three error lists (backup, master, hall), `masterRlyErrFlg`, `ntcOverTempErr`, `powerSta`, the two stop reasons, `sysCurRunningState`, `gridSta`, the four relay states and the four master relay counts. A missing key is null. An error-list entry is accepted as base64, a byte array, hex or a number, and printed as spaced hex bytes with its index; its element form is not established, and one that cannot be decoded is reported as unrecognised. At most 64 non-empty entries of a list are kept (the panel sends lists of 20), and all of them are counted.
@@ -843,7 +843,7 @@ exclude spares. (The reference plant's own roster is recorded in
   reads. `fleetBatteryNetDisplay` prefers each pack's fresh MQTT `liveFlow`. The Battery Net
   sensor and `/api/ha-state` `fleet_battery_net_watts` read it with each home Core counted
   once by what it delivers (`Recorder.bridgedFleetFlow`, [chapter 7, path
-  (c)](07-energy-and-cost.md#22-the-two-accumulation-paths)): a frozen projection listed
+  (c)](07-1-energy-accounting.md#22-the-two-accumulation-paths)): a frozen projection listed
   online is taken out, a Core the cloud lists offline whose own data still arrives is added,
   and every dark home slot is metered at the panel. The ±50 W charge/discharge timer gate
   (`backupTimerGate`, while every home Core reports) reads it alone. `panelLoad` sums every
