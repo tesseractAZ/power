@@ -1,34 +1,69 @@
+## 1.216.5
+
+### The 1.216.4 entry, corrected
+
+The ## 1.216.4 entry below is corrected in place, as are the Replay lines of the 1.216.3 and 1.216.2 entries. Nothing is booked differently: this release changes text and tests only.
+
+- **The check's bound.** Where the main has a reading over the span, Battery Energy from Grid never books more than Grid Import (Home) counted for the panel's main since the last booking. That is not a bound on the main's import over the windows booked: after a failed write, another Core's intake can be counted as grid within it. The entry said the counter never books more than Grid Import (Home) counted, and measured the cases against its count for the windows booked. Its heading said the check errs only low. Chapter 7 gave the windows booked as the bound.
+- **Held grid after a failed write.** Grid held from before a failed write is either dropped or booked at a later update, within that bound where the main has a reading. Which one depends on the updates that follow. The entry, the Entities guide and chapter 7 had such grid dropped and logged after any failed write; they now say only this. The drop line covers only grid held under the current watermark: grid left held across an older release, or not read back at start, can be lost without it.
+  - On the rv7-F1 plant test the write fails at an update where Grid Import (Home) also paused, and the next update books. The held grid is booked with the rest: 500 Wh where the main imported 340 Wh over the windows booked, within the 510 Wh Grid Import (Home) counted since the last booking. The run without the failure booked 510 Wh, and v1.216.3 booked the same 500 Wh. Nothing is dropped and no line is logged.
+- **A span with no reading of the main.** The check is off there, whatever Grid Import (Home) counted. "Never more than Grid Import (Home) counted" and "the main's import can only lower the check" now say they hold where the main has a reading.
+- **The guard.** 73.3 Wh is cut on two plant tests, not one: a 6-minute step back right after an update at which Grid Import (Home) paused, on a running host and at a crash. The entry no longer says that the update after a step back is held to the import counted at it, or that an update behind the last write books the bridge's window in both counters; it gives the second as the plant tests' figure.
+- **The replay.** It runs the split alone, not the check or the guard, so it cannot show the check unchanged. The entry now gives the reason the live path is unchanged: with every write committed, the rows stay level and the base valid, and the check is the one v1.216.3 applied. The Replay lines of the 1.216.3 and 1.216.2 entries now say the same.
+- **The figures.**
+  - For each of the four cases under "What happened", the entry now names the bound it crossed. The first booked above what Grid Import (Home) counted since the last booking. The second stayed within that count (850 Wh) but booked above the main's import over the windows booked (566.7 Wh). The third and fourth booked above what Grid Import (Home) counted for the windows booked. The entry said all four booked above what Grid Import (Home) counted for the main.
+  - Of the 450 Wh booked where the energy bridge paused at the failed update, 283.3 Wh is the import counted at the booking update. The other 166.7 Wh is a dark slot on a panel without a main, booked without the check.
+  - In the list of cases that over-counted, two figures are Grid Import (Home)'s count since the last booking, which takes in the failed window. The rest are its count for the windows booked. The entry now says which.
+  - 1,050 Wh after two failed writes is the slots' grid before the check, not what the packs took.
+- **`droppedGridWh`.** It gives the held grid that update's check leaves out. Nothing is dropped at an update whose write fails.
+- **Detail.** The Entities guide (the Energy counters) and chapter 7 of the reference, "Battery Energy from Grid and from Solar", are corrected the same way. So are the debug page's description of `droppedGridWh` and the comments on the check in the source. In the guide's list of what is counted in neither, three items now name only what always is: solar while a Core that reports has no output reading, intake above Grid Import (Home)'s count for the panel main where the main has a reading, and held grid an update drops.
+
+### Verification
+
+7,738 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+
+- `recorderBatterySources.test.ts` gains five tests. Each passes on v1.216.4's code, which this release does not change:
+  - rv7-F1: the counters' write fails at an update where Grid Import (Home) also paused, and the next update books. 500 Wh are booked, within the 510 Wh Grid Import (Home) counted since the last booking; the main imported 340 Wh over the windows booked. Nothing is dropped and no line is logged. With the per-update rule forced in place of the check's base, both rv7-F1 tests pass unchanged.
+  - rv7-F1, the control: with no failure, 510 Wh are booked.
+  - rv7-T2: a 6-minute step back right after an update at which Grid Import (Home) paused, on a running host and at a crash. Battery Energy from Grid books 6,326.7 Wh against Battery Energy In's 6,400.0 Wh, 73.3 Wh short. Both tests fail with v1.216.3's guard, which books 6,400 Wh in both counters there.
+  - rv7-T2, the control: a 3-minute step back books 6,700 Wh in both.
+- Two rv6 tests now also assert the figures the 1.216.4 entry gives: the dark slots held with different starts, Grid Import (Home)'s 850 Wh since the last booking and the main's 566.7 Wh over the windows v1.216.3 booked; two failed writes, the slots' 1,050 Wh before the check.
+- Only the rv7-T2 test at a crash leaves Grid Import (Home) out of the plant's read check. After that crash, with the clock behind, Grid Import (Home)'s published total steps down (80 Wh on that test), a known issue outside this release.
+- `check-mutant-anchors.mjs`: all 7,480 anchors resolve. The only source changes are comments.
+
 ## 1.216.4
 
-### Each panel's check on Battery Energy from Grid now errs only low
+### Each panel's check on Battery Energy from Grid stays within Grid Import (Home)'s count where the main reads
 
-- **What happened.** v1.216.3 checked dark-slot grid held from before a failed write on its own, against the main's import over that window's own span. Such windows were grouped only when their spans were identical. Four cases booked above what Grid Import (Home) counted for the main:
-  - The main's import over a window's own span can exceed what Grid Import (Home) counts for a merged update across a row gap. On the plant tests 750 Wh were booked where Grid Import (Home) counted 625 Wh. With a paused update after the failed one, 750 Wh were booked against 658.3 Wh.
-  - Two dark slots held at one update can start at different times. Their spans then overlap, and the main's import over the overlap was used twice: 666.7 Wh booked where the main imported 566.7 Wh over the windows booked.
-  - Two failed writes in a row, the second at an update where the energy bridge paused. The rest of the update was held to the import since the last booking, which takes in the first failed window, so the main's import over the merged span set the limit: 1,050 Wh against 1,016.7 Wh. v1.216.2 booked the same.
-  - The first booking after a release without the check's records ran was held to the main's import over the span alone: 1,050 Wh against 1,016.7 Wh.
+- **What happened.** v1.216.3 checked dark-slot grid held from before a failed write on its own, against the main's import over that window's own span. Such windows were grouped only when their spans were identical. Four cases booked above a bound on the plant tests. The first booked above what Grid Import (Home) counted since the last booking, a count that takes in the failed window. The second stayed within that count, but booked above the main's import over the windows booked, from its readings. The third and fourth booked above what Grid Import (Home) counted for the windows booked:
+  - The main's import over a window's own span can exceed what Grid Import (Home) counts for a merged update across a row gap. 750 Wh were booked where Grid Import (Home) counted 625 Wh since the last booking. With a paused update after the failed one, 750 Wh were booked against 658.3 Wh.
+  - Two dark slots held at one update can start at different times. Their spans then overlap, and the main's import over the overlap was used twice: 666.7 Wh booked where the main imported 566.7 Wh over the windows booked. Grid Import (Home) counted 850 Wh since the last booking.
+  - Two failed writes in a row, the second at an update where the energy bridge paused. The rest of the update was held to the import since the last booking, which takes in the first failed window, so the main's import over the merged span set the limit: 1,050 Wh booked, against the 1,016.7 Wh Grid Import (Home) counted for the windows booked. v1.216.2 booked the same.
+  - The first booking after a release without the check's records ran was held to the main's import over the span alone: 1,050 Wh booked, against the 1,016.7 Wh Grid Import (Home) counted for the windows booked.
 - **The change.** The check now has one rule:
-  - While Battery Energy from Grid's row is level with Grid Import (Home)'s and the check's base is the one the last booking wrote, the slots' grid is held to what Grid Import (Home) counted for the panel's main since that booking, as before.
-  - Otherwise it is held to what Grid Import (Home) counted at the update that books. That is the case after a write failed or the split stopped, after an older release ran, and after the clock stepped back. Dark-slot grid held from before Grid Import (Home)'s last update is then not booked, and the log says so once, with its energy. A dark window the energy bridge held across a failed write is held to that update's import, which can cut the slot's own grid.
-  - The main's import over the span can only lower the check, never stand in for it. A running total never written counts as 0.
+  - While Battery Energy from Grid's row is level with Grid Import (Home)'s and the check's base holds, the slots' grid is held to what Grid Import (Home) counted for the panel's main since the base, as before. The base is the count at the last booking, or where an update last moved the watermark on.
+  - Otherwise it is held to what Grid Import (Home) counted at the update that books. Dark-slot grid held under the current watermark from before Grid Import (Home)'s last update is then not booked, and the log says so once, with its energy. Grid left held under an older release's watermark, or whose records could not be read at start, can be lost without that line. The rest is held to that update's import, which can cut a slot's own grid. The row falls behind when a write fails or the split stops at an update where Grid Import (Home) advances, and can after an older release runs or the clock steps back. The base no longer holds after an older release moved the watermark, or when the check's records could not be read at start.
+  - After a failed write, grid held from before it is either dropped or booked at a later update, within what Grid Import (Home) counted since the last booking where the main has a reading. Which one depends on the updates that follow.
+  - Where the main has a reading over the span, its import there can only lower the check, never stand in for it. A running total never written counts as 0.
   - The separate check of held windows and its grouping by span are removed.
-  - Over a span with no reading of the main, the slots' grid is still booked without the check, as before.
-- **What it costs.** After a failed write the counter can book less than the grid the packs took, never more than Grid Import (Home) counted. On the plant tests:
-  - 283.3 Wh where the packs took 500 Wh from the grid; v1.216.3 booked 533.3 Wh.
-  - 0 Wh where they took 750 Wh; v1.216.3 booked 750 Wh, above Grid Import (Home)'s 625 Wh.
-  - 733.3 Wh after two failed writes, where they took 1,050 Wh.
-- **The log and the debug page.** A new line says when held grid is not booked, and gives its energy. The line logged when the check's records cannot be read at start now names the new rule. On the debug page each panel's `importWh` is always a figure; before, it was null where not known. A new field, `droppedGridWh`, gives the grid dropped at that update.
-- **What does not change.** The check while every write succeeds, no older release runs and the clock does not step back. That covers the live path with every Core dark: the replay below is unchanged. Also unchanged: Battery Energy from Solar, every other counter, value, alarm, plan and write, and the options. What is already booked stays.
+  - Over a span with no reading of the main, the slots' grid is still booked without the check, as before, whatever Grid Import (Home) counted.
+- **A failed write while Grid Import (Home) pauses.** A write that fails, or a split that stops, at an update where Grid Import (Home) also paused moves neither row: the rows stay level and the base holds. On the rv7-F1 plant test (two panels, every house Core dark, one feeding another's slot, the garage main stalling) the write fails at such an update and the next update books. The grid held from before the failure is booked with the rest: 500 Wh where the main imported 340 Wh over the windows booked. That is within the 510 Wh Grid Import (Home) counted since the last booking, a count that takes in the failed update's import. The run without the failure booked 510 Wh. Nothing is dropped and no line is logged. The per-update rule books the same there, and so did v1.216.3. The test holds dark grid while Grid Import (Home) pauses and the energy bridge books, as when a second panel's main stalls.
+- **What it costs.** After a failed write the counter can book less than the grid the packs took. Where the main has a reading, it never books more than Grid Import (Home) counted since the last booking. That is not a bound on the main's import over the windows booked: after a failed write, another Core's intake can be counted as grid within it (above). On the plant tests:
+  - rv5-docs-1's first case: 283.3 Wh where the packs took 500 Wh from the grid; v1.216.3 booked 533.3 Wh.
+  - rv4-cap-1's first case with a failed write: 0 Wh where they took 750 Wh; v1.216.3 booked 750 Wh, above the 625 Wh Grid Import (Home) counted since the last booking.
+  - Two failed writes: 733.3 Wh, where the slots' grid before the check was 1,050 Wh; v1.216.3 booked all of it, above the 1,016.7 Wh Grid Import (Home) counted for the windows booked.
+- **The log and the debug page.** A new line says when an update drops held grid, and gives its energy. Grid left held across an older release, or whose records cannot be read at start, can be lost without it. The line logged when the check's records cannot be read at start now names the new rule. On the debug page each panel's `importWh` is always a figure; before, it was null where not known. A new field, `droppedGridWh`, gives the held grid that update's check leaves out. Nothing is dropped at an update whose write fails.
+- **What does not change.** The check while every write succeeds, no older release runs and the clock does not step back. That covers the live path with every Core dark: with every write committed the rows stay level and the base valid, and the check is the one v1.216.3 applied. The replay below runs the split alone, not the check or the guard, so it does not show this. Also unchanged: Battery Energy from Solar, every other counter, value, alarm, plan and write, and the options. What is already booked stays.
 - **Detail.** The Entities guide (the Energy counters) and chapter 7 of the reference, "Battery Energy from Grid and from Solar".
 
 ### An update with the clock behind the last write is evaluated again
 
 - **What happened.** v1.216.3 skipped every update at or before the time of the last write. Right after an update at which the energy bridge paused, such an update can still have the bridge's window to book. Battery Energy In booked it and neither source counter did. On the plant tests 400 Wh were lost for good (6,500 Wh against 6,900 Wh).
-- **The change.** As in v1.216.2, an update evaluates nothing only when it falls at the very instant of the last write, which only a test clock gives. An update behind that write books the bridge's window in both counters (6,900 Wh against 6,900 Wh).
+- **The change.** As in v1.216.2, an update evaluates nothing only when it falls at the very instant of the last write, which only a test clock gives. An update behind that write is evaluated. On the rv6-ep4 plant tests it books the bridge's window in both counters (6,900 Wh against 6,900 Wh).
 - **What it costs.**
   - The log: such an update can end a dark slot's condition while it goes on. The condition is logged again once the clock passes the last write.
-  - Battery Energy from Grid's row steps back to the update's time, and the next update is held to what Grid Import (Home) counted at it (the check above).
-  - Right after an update at which Grid Import (Home) paused, the grid held then is checked against Grid Import (Home)'s import only up to the clock behind, which can cut it. On the plant tests a 6-minute step back cut 73.3 Wh.
+  - Battery Energy from Grid's row steps back to the update's time, which can leave it behind Grid Import (Home)'s (the check above).
+  - On the rv7-T2 plant tests, a 6-minute step back right after an update at which Grid Import (Home) paused cut 73.3 Wh of the grid held then, on a running host and the same at a crash.
 - **Detail.** Chapter 7 of the reference, "Battery Energy from Grid and from Solar".
 
 ### The 1.216.3 entry, corrected
@@ -57,12 +92,12 @@ The ## 1.216.3 entry below is corrected in place:
   - two dark slots held with different starts: 283.3 Wh, both held windows dropped (666.7 Wh);
   - two failed writes: 733.3 Wh, within the 1,016.7 Wh counted (1,050 Wh);
   - no valid base: 733.3 Wh (1,050 Wh).
-- Four earlier tests now assert the new figures, each the import Grid Import (Home) counted at the booking update:
+- Four earlier tests now assert the new figures, each held to the import Grid Import (Home) counted at the booking update:
   - the two cases of rv5-docs-1: 283.3 Wh and 566.7 Wh, against 533.3 Wh and 816.7 Wh;
-  - the energy bridge paused at the failed update: 450 Wh, against 733.3 Wh;
+  - the energy bridge paused at the failed update: 450 Wh, against 733.3 Wh. That is 283.3 Wh for the house, the import counted at the booking update, and 166.7 Wh for the garage's dark slot, on a panel without a main, booked without the check;
   - two failed writes after a lagging window, then a paused update: 1,566.7 Wh, against 1,700 Wh.
 
-**The cases that over-counted (rv4 to rv6)**, booked against Grid Import (Home)'s count for the windows booked:
+**The cases that over-counted (rv4 to rv6)**, booked against what Grid Import (Home) counted for the windows booked. Two of them, rv5-docs-1's second case and the second rv6 case, give its count since the last booking instead. There it counted a window booked merged with the failed one, which neither path books, so the figure is larger:
 - rv4-cap-1's two cases: 591.7 against 591.7 Wh, and 1,016.7 against 1,016.7 Wh (unchanged);
 - rv5-docs-1's two cases: 283.3 against 283.3 Wh, and 566.7 against 1,133.3 Wh;
 - a running total never written: 0 Wh (unchanged);
@@ -71,7 +106,7 @@ The ## 1.216.3 entry below is corrected in place:
 **The guard (rv6-ep4-guard-window).**
 - `recorderBatterySources.test.ts` gains three tests: a 6-minute step back right after an update at which the energy bridge paused, on a running host and at a crash (6,900 Wh against 6,900 Wh). Both fail on v1.216.3, which booked 6,500 Wh. The third is a control: a 3-minute step back.
 - The four tests of a clock behind the last write now assert that the update is evaluated: an end line per dark slot, and Battery Energy from Grid's row stepped back, its value unchanged. They also assert that the condition is logged again, and that Battery Energy from Grid equals Battery Energy In.
-- Both guards were measured on every clock-behind case: neither over-counts. The guard of v1.216.3 under-counts 400 Wh on two of them, and this one 73.3 Wh on one.
+- Both guards were measured on every clock-behind case: neither over-counts. The guard of v1.216.3 under-counts 400 Wh on two of them, and this one 73.3 Wh on two: a 6-minute step back right after an update at which Grid Import (Home) paused, on a running host and at a crash. A probe measured that figure; no test of this release asserts it.
 
 **Mutants.** `mutate-battery-sources.mjs` (119 mutants), all killed:
 - 2 are retired with the code they mutated: BSRC-ci (the separate check) and BSRC-ciii (where it started);
@@ -82,7 +117,7 @@ The ## 1.216.3 entry below is corrected in place:
 
 **Plant sweep.** All 800 runs of seeds 1 to 200 pass under both plant checks.
 
-**Replay.** Replayed over the recorded bridge ledger from 2026-10-19 to 2026-12-12, every day is unchanged: 494.76 kWh from grid and 1,274.74 kWh from solar.
+**Replay.** Replayed over the recorded bridge ledger from 2026-10-19 to 2026-12-12, the split of every day is unchanged: 494.76 kWh from grid and 1,274.74 kWh from solar. The replay runs the split alone, without the recorder: those are the split's figures before any check, and it covers neither the check nor the guard.
 
 ## 1.216.3
 
@@ -170,7 +205,7 @@ The test that pinned the old coupling (a failed write of the conditions advances
 
 **Plant sweep.** All 800 runs of seeds 1 to 200 pass under both plant checks.
 
-**Replay.** Replayed over the recorded bridge ledger from 2026-10-19 to 2026-12-12, every day is unchanged: 494.76 kWh from grid and 1,274.74 kWh from solar.
+**Replay.** Replayed over the recorded bridge ledger from 2026-10-19 to 2026-12-12, the split of every day is unchanged: 494.76 kWh from grid and 1,274.74 kWh from solar. The replay runs the split alone, without the recorder: those are the split's figures before any check, and it covers neither the check nor the guard.
 
 ## 1.216.2
 
@@ -240,7 +275,7 @@ The test that pinned the old coupling (a failed write of the conditions advances
 - 12 for the log lines;
 - 2 for where a paused update moves the watermark. The new probes and the stricter plant check kill them; the earlier plant check does not.
 
-**Replay.** Replayed over the recorded bridge ledger from 2026-10-19 to 2026-12-12, every day is unchanged: 494.76 kWh from grid and 1,274.74 kWh from solar. The Cores had no reading of their own over that period, so neither the outlets nor the reporting path appear in it.
+**Replay.** Replayed over the recorded bridge ledger from 2026-10-19 to 2026-12-12, the split of every day is unchanged: 494.76 kWh from grid and 1,274.74 kWh from solar. The Cores had no reading of their own over that period, so neither the outlets nor the reporting path appear in it. The replay runs the split alone, without the recorder: those are the split's figures before any check, and it covers neither the check nor the guard.
 
 ## 1.216.1
 

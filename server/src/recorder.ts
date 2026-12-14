@@ -4693,21 +4693,26 @@ export function createRecorder(
       solarWh += reportingSolar;
     }
 
-    // THE CAP, per panel (v1.216.4, review rv6): the slots' grid together never exceeds an import Grid Import (Home)
-    // counted for the panel's main, a difference of its running total (`ghCum`, a missing one 0) from a base. The base is
-    // the total the last booking left (or a skipTo, below) while the rows are level with Grid Import (Home) and the
-    // watermark is the one it was written at: the cap is what Grid Import (Home) counted since. Otherwise (the rows behind,
-    // or no valid base) it is the total before this rollup: the cap is what Grid Import (Home) counted this rollup, a dark
-    // window held from before its watermark is dropped, booked by neither path and logged once with its grid (the import
-    // counted for it is not known), and the rest is held to this rollup's import, which can cut a dark slot's own grid.
-    // Either way the cap errs only low. The main's import over the entries' own span only lowers it; with no reading of
-    // the main over the span, the slots' grid is booked without the check. Grid is booked only where Grid Import (Home)
-    // advanced: while it holds, the dark slots' grid is held, uncapped (`held`), and booked with the held windows at the
-    // rollup that books the reporting grid, under that rollup's cap. Intake above the cap is energy from another Core or PV
-    // crossing the panel's bus: cut, totalled, and never booked as solar. A panel with no slot window this rollup was not
-    // evaluated: its episodes stay as they are. After a return from v1.216.0–v1.216.1, the cap is also less what that
-    // release booked over the span at rollups that held the reporting grid (battery_sources_booked, read at start and
-    // dropped at the next booking).
+    // THE CAP, per panel (v1.216.4, review rv6): where the main reads over the span, the slots' grid together never
+    // exceeds an import Grid Import (Home) counted for the panel's main, a difference of its running total (`ghCum`, a
+    // missing one 0) from a base. The base is the total the last booking left (or a skipTo, below) while the rows are
+    // level with Grid Import (Home) and the watermark is the one it was written at: the cap is what Grid Import (Home)
+    // counted since. Otherwise (the rows behind, or no valid base) it is the total before this rollup: the cap is what
+    // Grid Import (Home) counted this rollup, a rollup that books drops a dark window held from before its watermark
+    // (booked by neither path, logged once with its grid when the write commits: the import counted for it is not known;
+    // only windows held under the current reporting watermark are seen, so older ones are lost without that line),
+    // and the rest is held to this rollup's import, which can cut a dark slot's own grid. Either way, where the main reads
+    // over the span, the bookings never exceed what Grid Import (Home) counted since the last booking. That is not a bound
+    // on the main's import over the windows booked (review rv7): a failed write at a rollup where Grid Import (Home)
+    // paused leaves the rows level and the base valid, so grid held from before it can be booked under a count that takes
+    // in the failed window's import. Where the main reads over the entries' own span, its import there only lowers the
+    // cap; with no reading of the main over the span, the slots' grid is booked without the check. Grid is booked only
+    // where Grid Import (Home) advanced: while it holds, the dark slots' grid is held, uncapped (`held`), for the rollup
+    // that books the reporting grid, which caps it with its own entries or drops it (above). Intake above the cap is
+    // energy from another Core or PV crossing the panel's bus: cut, totalled, and never booked as solar. A panel with no
+    // slot window this rollup was not evaluated: its episodes stay as they are. After a return from v1.216.0–v1.216.1,
+    // the cap is also less what that release booked over the span at rollups that held the reporting grid
+    // (battery_sources_booked, read at start and dropped at the next booking).
     const byPanel = new Map<string, SourcesGridEntry[]>();
     const heldNow: PendingGrid[] = [];
     for (const e of gridEntries) {
@@ -4804,12 +4809,12 @@ export function createRecorder(
     // two counters.
     const skipTo = !reportingBooks && reportingRow.ts > 0 && gridRow.ts < x.ghBefore.ts && reportingRow.ts < x.ghBefore.ts ? x.ghBefore.ts : null;
     const reportingNext = reportingBooks ? { wh: reportingRow.wh + Math.max(0, reportingBookedWh), ts: now } : skipTo != null ? { wh: reportingRow.wh, ts: skipTo } : null;
-    // v1.216.2 — what the cap's records become. Grid booked (the reporting grid books, with every held window): the base is
-    // Grid Import (Home)'s total now, and nothing is held. The watermark moved on (skipTo): the base is the total as it
-    // stood at the new watermark (v1.216.3, review rv5-docs-1: never the older base, whose span covers the failed write's
-    // window), and the held grid is kept under the new watermark: when it is booked, a window of it from before then is
-    // held, with the rest, to the import since the new watermark (v1.216.4: an under-count, never more). Otherwise both
-    // stay, with this rollup's held grid added.
+    // v1.216.2 — what the cap's records become. Grid booked (the reporting grid books, with the held windows not dropped):
+    // the base is Grid Import (Home)'s total now, and nothing is held. The watermark moved on (skipTo): the base is the
+    // total as it stood at the new watermark (v1.216.3, review rv5-docs-1: never the older base, whose span covers the
+    // failed write's window), and the held grid is kept under the new watermark: when it is booked, a window of it from
+    // before then is held, with the rest, to the import since the new watermark (v1.216.4: never more than that import).
+    // Otherwise both stay, with this rollup's held grid added.
     const capNext = reportingBooks
       ? { base: { markTs: now, wh: ghCum }, pending: [] as PendingGrid[], booked: true }
       : skipTo != null
