@@ -1,3 +1,36 @@
+## 1.216.5
+
+### The 1.216.4 entry, corrected
+
+The ## 1.216.4 entry below is corrected in place. Nothing is booked differently: this release changes text and tests only.
+
+- **The check's bound.** Where the main has a reading, Battery Energy from Grid never books more than Grid Import (Home) counted for the panel's main since the last booking. The entry said the check never exceeds what Grid Import (Home) counted for the windows booked, and its heading said the check errs only low. Neither holds after a failed write at an update where Grid Import (Home) also paused:
+  - The rows stay level and the base valid, so the per-update rule does not apply. It applies only after a failed write at an update where Grid Import (Home) advanced.
+  - The next booking holds the grid held from before the failure to a count that includes the failed update's import. That grid is booked, not dropped, and no line is logged. The entry had such grid dropped and logged after any failed write; the Entities guide listed it as counted in neither.
+  - On the plant tests 500 Wh were booked where the main imported 340 Wh over the windows booked. Grid Import (Home) counted 510 Wh since the last booking, and the run without the failure booked 510 Wh. v1.216.3 booked the same.
+- **A span with no reading of the main.** The check is off there, whatever Grid Import (Home) counted. "Never more than Grid Import (Home) counted" and "the main's import can only lower the check" now say they hold where the main has a reading.
+- **The guard.** 73.3 Wh is cut on two plant tests, not one: a 6-minute step back right after an update at which Grid Import (Home) paused, on a running host and at a crash.
+- **The replay.** It runs the split alone, not the check or the guard, so it cannot show the check unchanged. The entry now gives the reason the live path is unchanged: with every write committed, the rows stay level and the base valid, and the check is the one v1.216.3 applied.
+- **The figures.**
+  - Of the 450 Wh booked where the energy bridge paused at the failed update, 283.3 Wh is the import counted at the booking update. The other 166.7 Wh is a dark slot on a panel without a main, booked without the check.
+  - Of the four cases v1.216.3 over-counted, the second is bounded by the main's import over the windows booked (566.7 Wh), not by Grid Import (Home)'s count (850 Wh since the last booking).
+  - In the list of cases that over-counted, two figures are Grid Import (Home)'s count since the last booking, which takes in the failed window. The rest are its count for the windows booked. The entry now says which.
+  - 1,050 Wh after two failed writes is the slots' grid before the check, not what the packs took.
+- **`droppedGridWh`.** At an update whose write fails it shows a figure, but nothing is dropped there. The held grid stays, and only an update whose write commits drops it, logged once.
+- **Detail.** The Entities guide (the Energy counters) and chapter 7 of the reference, "Battery Energy from Grid and from Solar", are corrected the same way. So are the debug page's description of `droppedGridWh` and the comment on the check in the source.
+
+### Verification
+
+7,738 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+
+- `recorderBatterySources.test.ts` gains five tests. Each passes on v1.216.4's code, which this release does not change:
+  - rv7-F1: the counters' write fails at an update where Grid Import (Home) also paused. 500 Wh are booked, within the 510 Wh Grid Import (Home) counted since the last booking; the main imported 340 Wh over the windows booked. Nothing is dropped and no line is logged. With the per-update rule forced in place of the check's base, both rv7-F1 tests pass unchanged.
+  - rv7-F1, the control: with no failure, 510 Wh are booked.
+  - rv7-T2: a 6-minute step back right after an update at which Grid Import (Home) paused, on a running host and at a crash. Battery Energy from Grid reads 6,326.7 Wh against Battery Energy In's 6,400.0 Wh, 73.3 Wh short. Both tests fail with v1.216.3's guard, which books 6,400 Wh in both counters there.
+  - rv7-T2, the control: a 3-minute step back books 6,700 Wh in both.
+- The rv7-T2 tests leave Grid Import (Home) out of the plant's read check. Its pending energy runs to the clock, and the step back shrinks it while Grid Import (Home) pauses.
+- `check-mutant-anchors.mjs`: all 7,480 anchors resolve. The only source changes are comments.
+
 ## 1.216.4
 
 ### Each panel's check on Battery Energy from Grid stays within Grid Import (Home)'s count where the main reads
