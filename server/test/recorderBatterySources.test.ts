@@ -2150,8 +2150,11 @@ test('★★★ (review rv6-span-group) two dark slots held at one rollup with d
     p.run(15);
     stallSecondAtWindowEnd(p); // R0
     const g0 = g(p);
+    const c0 = houseCum(p);
+    const t0 = p.clock;
     const n0 = p.logs.length;
     p.run(5, (t, m) => { if (m === 1) p.setOnline(false, [CORES[1]], t); }); // R1: Grid Import (Home) holds
+    const t1 = p.clock;
     const held = (p.db.prepare('SELECT since_ts FROM battery_sources_pending ORDER BY slot').all() as Array<{ since_ts: number }>).map((h) => Number(h.since_ts));
     assert.ok(held.length === 2 && held[0] !== held[1], 'precondition: two held windows with different starts');
     triggerOn(p, 'rv6_span_boom', GRID_KEY);
@@ -2162,8 +2165,11 @@ test('★★★ (review rv6-span-group) two dark slots held at one rollup with d
     const t2 = p.clock;
     p.run(5); // R3 books
     // v1.216.3 checked the two held windows apart over overlapping spans (383.3 Wh held against 283.3 Wh of import over
-    // [R0, R1]) and booked 666.7 Wh. Both are dropped; R3's 416.7 Wh of entries are held to what Grid Import (Home) counted
-    // at R3.
+    // [R0, R1]) and booked 666.7 Wh: above the main's import over the windows it booked, [R0, R1] and [R2, R3], though
+    // within what Grid Import (Home) counted since R0, the last booking. Both are dropped; R3's 416.7 Wh of entries are
+    // held to what Grid Import (Home) counted at R3.
+    near(houseCum(p) - c0, 850, 0.1, 'precondition: Grid Import (Home) counted 850 Wh since the last booking (R0)');
+    near(houseImportAsBooked(p, [[t0, t1], [t2, p.clock]]), 566.7, 0.1, 'precondition: the main imported 566.7 Wh over [R0, R1] and [R2, R3]');
     near(houseCum(p) - c2, houseImportAsBooked(p, [[t2, p.clock]]), 0.1, 'precondition: the count at R3 is the main over [R2, R3]');
     near(g(p) - g0, houseCum(p) - c2, 0.5, 'booked: the import counted at R3, not more');
     near(cutDbg(p).droppedGridWh, 250 + 2_000 * 4 / 60, 0.5, 'both held windows dropped');
@@ -2203,6 +2209,7 @@ test('★★★ (review rv6-step3-two-failures) two failed writes, the second at
     // The house's dark window [R1, R3] comes back merged. v1.216.2 and v1.216.3 held it to the import since R0's base
     // (1,300 Wh, R1's lost window in it), so the merged fresh integral bound: 1,050 Wh. The rows are behind: it is held
     // to what Grid Import (Home) counted at R3, cutting some of the slots' own [R1, R2] grid (an under-count).
+    near(house.gridBeforeCapWh, 1_050, 0.5, 'the slots\' grid before the check: 1,050 Wh');
     near(house.importWh, houseCum(p) - c2, 0.5, 'the cap: the import counted at R3');
     near(house.gridBeforeCapWh - house.cutWh, houseCum(p) - c2, 0.5, 'booked: that import');
     assert.ok(house.gridBeforeCapWh - house.cutWh <= counted + 0.5, 'never above what Grid Import (Home) counted for [R1, R3]');
@@ -2696,9 +2703,10 @@ test('★★ (review rv6-ep4-guard-window) control: a step back of 3 min (the ne
   near(r.fromGrid, r.bridgeIn, 1, 'from Grid = Battery Energy In');
 });
 
-/** rv7-T2 — the plant's read check sums each row and its energy pending to the clock. A step back while Grid Import
- *  (Home) pauses shrinks its pending energy (what that publishes is the subject of its own review finding): here the
- *  check leaves Grid Import (Home) out, and holds every other counter, from Grid included. */
+/** rv7-T2 at a crash — the plant's read check holds every published total non-decreasing. After the crash, with the
+ *  clock behind, Grid Import (Home)'s published total steps down (80 Wh on this test), the subject of its own review
+ *  finding, outside this release: only that test leaves Grid Import (Home) out of the check, which holds every other
+ *  counter, from Grid included. */
 class GridHomeUnreadPlant extends Plant {
   override read(keys: Parameters<Plant['read']>[0] = ['chg', 'dsg', 'pv', 'gridImport', 'fromGrid', 'fromSolar']): ReturnType<Plant['read']> {
     return super.read(keys.filter((k) => k !== 'gridHome'));
@@ -2708,7 +2716,7 @@ class GridHomeUnreadPlant extends Plant {
  *  R_k Grid Import (Home) pauses while the bridge books the house slots: their grid is held. The clock then steps back
  *  `backMin` minutes (`crash`: at a crash) and the garage resumes. */
 const stepBackAfterAGridImportPause = (backMin: number, crash: boolean): { fromGrid: number; bridgeIn: number; held: number; drops: number } => {
-  const p = new GridHomeUnreadPlant(NIGHT);
+  const p = crash ? new GridHomeUnreadPlant(NIGHT) : new Plant(NIGHT);
   try {
     p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50, gridW: 400 };
     p.establishHeld();
