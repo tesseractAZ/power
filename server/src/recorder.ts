@@ -4699,7 +4699,8 @@ export function createRecorder(
     // level with Grid Import (Home) and the watermark is the one it was written at: the cap is what Grid Import (Home)
     // counted since. Otherwise (the rows behind, or no valid base) it is the total before this rollup: the cap is what
     // Grid Import (Home) counted this rollup, a rollup that books drops a dark window held from before its watermark
-    // (booked by neither path, logged once with its grid when the write commits: the import counted for it is not known),
+    // (booked by neither path, logged once with its grid when the write commits: the import counted for it is not known;
+    // only windows held under the current reporting watermark are seen, so older ones are lost without that line),
     // and the rest is held to this rollup's import, which can cut a dark slot's own grid. Either way, where the main reads
     // over the span, the bookings never exceed what Grid Import (Home) counted since the last booking. That is not a bound
     // on the main's import over the windows booked (review rv7): a failed write at a rollup where Grid Import (Home)

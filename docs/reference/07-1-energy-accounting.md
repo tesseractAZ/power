@@ -883,12 +883,13 @@ it holds, the dark slots' grid is held uncapped in `battery_sources_pending` (pa
 end, Wh, the window's PV that served the slot's output) for the rollup that books. Where the cap is that rollup's
 import (the rows behind, or no valid base), it drops a held window that starts before Grid Import (Home)'s watermark,
 whose import is not known: booked by neither path, and logged once with its grid when the write commits
-(`droppedGridWh`); a rollup whose write fails drops nothing. The rest is held to that import, which can cut a slot's
+(`droppedGridWh`); a rollup whose write fails drops nothing. Only windows held under the current reporting watermark
+are seen there: windows held under an older release's watermark, or not read back at start, are lost without that line. The rest is held to that import, which can cut a slot's
 own grid (a dark window the bridge held, for one). Where the main has a reading, what a panel's slots book never
 exceeds what Grid Import (Home) counted for its main since the last booking (every base is the running total at or
 after that booking, and the total only rises). That is not a bound on the main's import over the windows booked, and
 after a failed write another Core's intake can be counted as grid within it. After a failed write, the dark grid held
-from before it is either dropped (logged when it is) or booked at a later rollup, within that bound where the main has
+from before it is either dropped or booked at a later rollup, within that bound where the main has
 a reading, depending on the rollups that follow (v1.216.5, reviews rv7-F1 and rv8; v1.216.4's text gave the windows
 booked as the bound and had that grid dropped after any failed write). On the rv7-F1 plant test (two panels, every
 house Core dark, one feeding another's slot, the second main stalling; the write fails at a rollup where Grid Import
