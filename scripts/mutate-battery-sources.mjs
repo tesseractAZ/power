@@ -481,8 +481,8 @@ const MUTANTS = [
   {
     id: 'BSRC-lxvii. ★★ the Core\'s own PV does not serve its outlets first',
     file: BS, tests: [T_UNIT, T_REC],
-    find: '    wh += (Math.max(0, outlets - Math.max(0, pvW ?? 0)) * (b - a)) / 3_600_000;',
-    to: '    wh += (outlets * (b - a)) / 3_600_000; /* MUTANT */',
+    find: '    const uncovered = Math.max(0, outlets - Math.max(0, pvW ?? 0));',
+    to: '    const uncovered = outlets; /* MUTANT */',
     why: 'Outlet load the Core\'s solar carried would be taken off the slot\'s intake too: in daylight the grid that did reach the packs would be understated.',
   },
   {
@@ -690,6 +690,35 @@ const MUTANTS = [
     find: 'skipTo != null ? { wh: reportingRow.wh, ts: skipTo } : null;',
     to: 'skipTo != null ? { wh: reportingRow.wh, ts: now } : null; /* MUTANT */',
     why: 'The span from where the next window would have started to the held rollup is then booked by neither path: from Grid loses it.',
+  },
+  // ── v1.216.3 (review rv5-outlets): the outlets' take-off is capped by the Core's own AC input, step by step ─────────────
+  {
+    id: 'BSRC-xcvii. ★★★ the outlets\' load is taken off whatever the Core\'s own AC input was (rv5-outlets-1)',
+    file: BS, tests: [T_UNIT, T_REC],
+    find: '    wh += ((inW == null ? uncovered : Math.min(uncovered, Math.max(0, inW))) * (b - a)) / 3_600_000;',
+    to: '    wh += (uncovered * (b - a)) / 3_600_000; /* MUTANT */',
+    why: 'Outlet load the Core\'s battery fed while its slot was idle or exporting would be taken off a grid charge in the same window: from Grid would read below what the packs took from the grid.',
+  },
+  {
+    id: 'BSRC-xcviii. ★★★ the recorder passes no ac_in series to the outlets\' take-off (rv5-outlets-1)',
+    file: REC, tests: [T_REC],
+    find: '          const o = outletsUncovered(own.pv, own.acOut, own.totalOut, own.acIn, a, b);',
+    to: '          const o = outletsUncovered(own.pv, own.acOut, own.totalOut, [], a, b); /* MUTANT */',
+    why: 'The cap would never apply on a real install: battery-fed outlet load would again be taken off a grid charge in the same window.',
+  },
+  {
+    id: 'BSRC-xcix. ★★ an ac_in with no reading caps the outlets\' take-off at 0 (rv5-outlets-1)',
+    file: BS, tests: [T_UNIT],
+    find: '    wh += ((inW == null ? uncovered : Math.min(uncovered, Math.max(0, inW))) * (b - a)) / 3_600_000;',
+    to: '    wh += ((inW == null ? 0 : Math.min(uncovered, Math.max(0, inW))) * (b - a)) / 3_600_000; /* MUTANT */',
+    why: 'A Core reporting with no ac_in row would have nothing taken off for its outlets: their pass-through would be booked as grid.',
+  },
+  {
+    id: 'BSRC-c. ★★ the outlets\' take-off is not clipped to the intake over the spans with a total_out reading (rv5-outlets-2)',
+    file: REC, tests: [T_REC],
+    find: '          const outlets = Math.min(o.wh, known);',
+    to: '          const outlets = o.wh; /* MUTANT */',
+    why: 'Outlet load carried by AC the Core took at its own input while its slot was idle would be taken off the slot\'s intake over a span with no reading of the Core\'s own (a Core back inside the window).',
   },
   // ── publication ────────────────────────────────────────────────────────────────────────────────────────────────────
   {

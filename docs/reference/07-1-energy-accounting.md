@@ -819,7 +819,7 @@ import over the same span), and booked with the next rollup that books the repor
 
 ```
 grid    = max(0, ∫ max(0, src<slot>_w) − outlets)   per part of the slot's window below, one listing a Core
-outlets = ∫ max(0, max(0, total_out − ac_out) − pv_total)   the Core's own outlets its PV did not cover
+outlets = ∫ min(max(0, max(0, total_out − ac_out) − pv_total), ac_in)   the Core's own outlets its PV did not cover, up to its AC input
 solar   = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   over PV Production's window
 ```
 
@@ -841,13 +841,19 @@ solar   = min(∫ pv_total, ∫ max(0, pv_total − max(ac_out, total_out)))   o
   book that intake, once.
 - `outlets` (v1.216.2): what the Core passed from its slot to its own outlets (`total_out` less
   `ac_out`) that its own PV did not cover, from its own rows on its own clock, held as `solar`'s
-  (`outletsUncovered`); it never entered the packs. The slot reading and the Core's rows meet only
+  (`outletsUncovered`); it never entered the packs. Since v1.216.3 (review rv5-outlets-1) each step's
+  load is capped by the Core's own AC input then (`ac_in`, `inAc5p8Pwr` + `inAcC20Pwr`, the same
+  device and clock; no reading leaves it uncapped), so outlet load its battery fed while the slot was
+  idle or exporting is not taken off a grid charge elsewhere in the window; before it, such load was
+  taken off and from Grid could read below Battery Energy In. The cap assumes `ac_in` includes the
+  share passed straight through to the outlets, as Grid to Battery Charge does. The slot reading and the Core's rows meet only
   as energies, part by part (each part integrated whole; `outlets` is taken off up to the intake
   over the spans with a `total_out` reading). Over a span where the Core reports (a `pv_total` or
   `ac_out` reading in force) with no `total_out` reading its outlets are not known: that span's
   intake is booked as no grid (`noOutletWh`), an understatement, and logged. Over a span with no
   reading of the Core's own at all (it came back inside the window, the bridge's windows ending at
-  the rollup before) the intake is booked as a dark slot's is, whose outlets nothing sees.
+  the rollup before) its gross AC intake is booked as grid, as before v1.216.2 (its outlets are not
+  seen there; not a dark slot's split, which nets the slot's AC output).
 - `solar` uses the Core's own meters only (one device, one clock): `pv_total`, `ac_out`
   (`outAc5p8Pwr`) and `total_out` (`wattsOutSum`), step-wise on the union of their row instants
   (`pvIntoPackWh`), each held less than `SOURCES_MAX_HOLD_MS` (10 min), fetched from before the
@@ -898,8 +904,9 @@ isolated the same way, after every other counter has advanced.
   the cut, and `grid ≤` Grid to Battery Charge (the bridge adds `acIn` there).
 - While a Core reports, both are measured at the Core's AC and PV terminals, so their sum exceeds
   Battery Energy In (pack DC) by the Core's charger, converter and self-use losses; both leave out
-  what the Core passes to its own outlets (v1.216.2; before it, `grid` was the slot's gross AC
-  intake, outlets included).
+  what the Core passes from its AC input to its own outlets (v1.216.2; before it, `grid` was the
+  slot's gross AC intake, outlets included). A dark Core's own outlets are not seen: their draw is in
+  Battery Energy In and split with it (at night, as grid).
 - Never steps back, as every lifetime counter (2.4 below): after a database restore only while the
   `.emit-highwater.json` file beside the database is not restored with it.
 - A period an older release ran is not booked on return: the windows start at the other counters'

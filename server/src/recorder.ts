@@ -4531,21 +4531,22 @@ export function createRecorder(
         reportingNow.add(k);
         const pts = energyPoints(panel.sn, `src${src.slot}_w`, parts[0][0] - LIFETIME_ROLLUP_LOOKBACK_MS, now);
         // v1.216.2 (review rv4-docs-2) — the Core's own meters over the same parts, one device and one clock: its own outlets'
-        // load its PV did not cover passed through from the intake and never entered the packs (outletsUncovered). The two
-        // clocks meet only as window energies, part by part: grid = max(0, intake − the intake over spans where the Core
-        // reports with no total_out reading (its outlets not known there: no grid, an understatement, never the gross
-        // intake) − that load, up to the intake over the spans with a reading). A span with no reading of its own at all is
-        // one where the Core is dark (it came back inside this window; the bridge's windows end at the rollup before): its
-        // intake is booked as a dark slot's is, whose outlets nothing sees. The part's intake is integrated whole (sub-spans
-        // are not additive across a row gap): the sub-spans only size what is taken off it.
+        // load its PV did not cover, up to its own AC input at each step (v1.216.3, review rv5-outlets-1: load its battery
+        // fed is not intake), passed through from the intake and never entered the packs (outletsUncovered). The two clocks
+        // meet only as window energies, part by part: grid = max(0, intake − the intake over spans where the Core reports
+        // with no total_out reading (its outlets not known there: no grid, an understatement, never the gross intake) − that
+        // load, up to the intake over the spans with a reading). A span with no reading of its own at all is one where the
+        // Core is dark (it came back inside this window; the bridge's windows end at the rollup before): its gross AC intake
+        // is booked as grid there, as before v1.216.2, its outlets not seen (review rv5-outlets-3). The part's intake is
+        // integrated whole (sub-spans are not additive across a row gap): the sub-spans only size what is taken off it.
         const ownFrom = parts[0][0] - LIFETIME_ROLLUP_LOOKBACK_MS;
-        const own = { pv: energyPoints(sn, 'pv_total', ownFrom, now), acOut: energyPoints(sn, 'ac_out', ownFrom, now), totalOut: energyPoints(sn, 'total_out', ownFrom, now) };
+        const own = { pv: energyPoints(sn, 'pv_total', ownFrom, now), acOut: energyPoints(sn, 'ac_out', ownFrom, now), totalOut: energyPoints(sn, 'total_out', ownFrom, now), acIn: energyPoints(sn, 'ac_in', ownFrom, now) };
         const inOver = (spans: ReadonlyArray<[number, number]>): number => spans.reduce((a, [x, y]) => a + slotAcEnergy(pts, x, y).acInWh, 0);
         const ac = { gridWh: 0, coverageMs: 0, outletsWh: 0, missingMs: 0, missingInWh: 0 };
         for (const [a, b] of parts) {
           const part = slotAcEnergy(pts, a, b);
           ac.coverageMs += part.coverageMs;
-          const o = outletsUncovered(own.pv, own.acOut, own.totalOut, a, b);
+          const o = outletsUncovered(own.pv, own.acOut, own.totalOut, own.acIn, a, b);
           const known = o.known.length === 1 && o.known[0][0] === a && o.known[0][1] === b ? part.acInWh : o.wh > 0 ? inOver(o.known) : 0;
           const missingIn = inOver(o.missing);
           const outlets = Math.min(o.wh, known);

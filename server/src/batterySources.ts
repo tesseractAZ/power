@@ -138,20 +138,24 @@ export function pvIntoPackWh(
 
 /**
  * v1.216.2 (review rv4-docs-2) — a reporting Core's own outlets, over [sinceMs, untilMs]: the part of their load its own PV
- * did not cover, ∫ max(0, max(0, totalOut − acOut) − pv), each series held step-wise from its rows (each for less than
- * `maxHoldMs`) and joined on the union of their row instants, as pvIntoPackWh. That load is AC intake (or pack energy)
- * passed straight out, never stored, so the slot's intake less it is what can have gone into the packs. total_out is every
- * output of the Core, ac_out its AC output to the panel: the difference is its own outlets. An ac_out or pv_total with no
- * reading counts as 0 (the most the outlets could have taken). The window splits three ways (each list in order, no two
- * spans of one list touching): `known`, a total_out reading in force; `missing`, none, though another reading of the
- * Core's own is (it reports, its outlets not known: the caller books no grid there); the rest, none of the three (the
- * Core is dark there: the caller books the slot as a dark slot's, whose outlets nothing sees). PURE; each series ascending
- * by ts, fetched from before `sinceMs`.
+ * did not cover that its own AC input carried, ∫ min(max(0, max(0, totalOut − acOut) − pv), acIn), each series held
+ * step-wise from its rows (each for less than `maxHoldMs`) and joined on the union of their row instants, as pvIntoPackWh.
+ * That load is AC intake passed straight out, never stored, so the slot's intake less it is what can have gone into the
+ * packs. total_out is every output of the Core, ac_out its AC output to the panel: the difference is its own outlets. An
+ * ac_out or pv_total with no reading counts as 0 (the most the outlets could have taken). v1.216.3 (review rv5-outlets-1):
+ * at each step the load is capped by the Core's AC input then (ac_in, same device, same clock), so outlet load its battery
+ * fed (no AC input) is never taken off an intake elsewhere in the window; an ac_in with no reading leaves it uncapped (the
+ * most). The window splits three ways (each list in order, no two spans of one list touching): `known`, a total_out
+ * reading in force; `missing`, none, though another reading of the Core's own is (it reports, its outlets not known: the
+ * caller books no grid there); the rest, none of the three (the Core is dark there: the caller books the slot's gross AC
+ * intake there as grid, as before v1.216.2, its outlets not seen). PURE; each series ascending by ts, fetched from before
+ * `sinceMs`.
  */
 export function outletsUncovered(
   pv: readonly Pt[],
   acOut: readonly Pt[],
   totalOut: readonly Pt[],
+  acIn: readonly Pt[],
   sinceMs: number,
   untilMs: number,
   maxHoldMs = SOURCES_MAX_HOLD_MS,
@@ -161,7 +165,7 @@ export function outletsUncovered(
   if (!(untilMs > sinceMs)) return { wh: 0, known, missing };
   // The edges: the window's start, every row instant inside it, and the instant each row's hold runs out.
   const at = new Set<number>([sinceMs]);
-  for (const series of [pv, acOut, totalOut]) {
+  for (const series of [pv, acOut, totalOut, acIn]) {
     for (const row of series) for (const t of [row.ts, row.ts + maxHoldMs]) if (t > sinceMs && t < untilMs) at.add(t);
   }
   const edges = [...at].sort((a, b) => a - b);
@@ -181,7 +185,7 @@ export function outletsUncovered(
     if (prev && prev[1] === a) prev[1] = b;
     else list.push([a, b]);
   };
-  const atPv = held(pv), atAc = held(acOut), atTot = held(totalOut);
+  const atPv = held(pv), atAc = held(acOut), atTot = held(totalOut), atIn = held(acIn);
   let wh = 0;
   for (let i = 0; i + 1 < edges.length; i++) {
     const a = edges[i], b = edges[i + 1];
@@ -191,7 +195,9 @@ export function outletsUncovered(
       continue;
     }
     const outlets = Math.max(0, tot - Math.max(0, ac ?? 0));
-    wh += (Math.max(0, outlets - Math.max(0, pvW ?? 0)) * (b - a)) / 3_600_000;
+    const uncovered = Math.max(0, outlets - Math.max(0, pvW ?? 0));
+    const inW = atIn(a);
+    wh += ((inW == null ? uncovered : Math.min(uncovered, Math.max(0, inW))) * (b - a)) / 3_600_000;
     into(known, a, b);
   }
   return { wh, known, missing };

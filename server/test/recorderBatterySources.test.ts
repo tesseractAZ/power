@@ -1266,6 +1266,105 @@ test('★★★ (review rv4-docs-2) a reporting Core with no reading of its tota
   } finally { p.close(); }
 });
 
+/* ── review rv5-outlets: the outlets' draw taken off is what the Core's own AC input could have carried, step by step ─── */
+
+/** The Cores report. Before the charge: each slot idle, each Core's own outlets draw `idleOutletsW` from its battery
+ *  (total_out, ac_out 0, ac_in 0, packs discharging). At minute `chargeAt` of the window the panel charges each Core at 3 kW;
+ *  it passes 1 kW of it to its own outlets, so its packs take 2 kW. `secondStall`: the window is a 10-min merged one (Grid
+ *  Import (Home) held at its first rollup). From Grid over the window and the next, and Battery Energy In. */
+const outletsBeforeACharge = (idleOutletsW: number, chargeAt: number, secondStall: boolean): { grid: number; chg: number; solar: number } => {
+  const p = new Plant(NIGHT);
+  try {
+    if (secondStall) p.second = { online: true, projected: true, fullCapMah: 57_000, w: 0, pct: 50, gridW: 400 };
+    p.establishHeld();
+    p.sourceWatts = [0, 0, 0]; p.coreAcIn = [0, 0, 0]; p.coreAcOut = [0, 0, 0];
+    p.coreTotalOut = [idleOutletsW, idleOutletsW, idleOutletsW];
+    p.coreBatW = [idleOutletsW, idleOutletsW, idleOutletsW];
+    p.gridHomeW = 400;
+    p.run(10);
+    if (secondStall) stallSecondAtWindowEnd(p);
+    const t0 = p.totals();
+    p.run(secondStall ? 10 : 5, (_t, m) => {
+      if (secondStall && m === 6) unstallSecond(p);
+      if (m === chargeAt) {
+        p.sourceWatts = [3_000, 3_000, 3_000]; p.coreAcIn = [3_000, 3_000, 3_000];
+        p.coreTotalOut = [1_000, 1_000, 1_000];
+        p.coreBatW = [-2_000, -2_000, -2_000];
+        p.gridHomeW = 9_400;
+      }
+    });
+    p.run(5);
+    const t1 = p.totals();
+    return { grid: t1.fromGrid - t0.fromGrid, chg: t1.chg - t0.chg, solar: t1.fromSolar - t0.fromSolar };
+  } finally { p.close(); }
+};
+
+test('★★★ (review rv5-outlets-1) outlets fed from the battery before a charge starts inside the window are not taken off the grid charge', () => {
+  const fromBattery = outletsBeforeACharge(1_000, 3, false);
+  const outletsOff = outletsBeforeACharge(0, 3, false);
+  near(fromBattery.chg, outletsOff.chg, 1, 'precondition: the packs took the same charge (Battery Energy In)');
+  assert.equal(fromBattery.solar, 0);
+  assert.ok(outletsOff.grid > 500, 'precondition: the charge books grid');
+  near(fromBattery.grid, outletsOff.grid, 0.5, 'from Grid does not depend on what the battery fed the outlets before the charge');
+});
+
+test('★★★ (review rv5-outlets-1) the same in a 10-min merged reporting window (Grid Import (Home) held once): eight minutes of battery-fed outlets leave the 2-min charge whole', () => {
+  const fromBattery = outletsBeforeACharge(1_000, 9, true);
+  const outletsOff = outletsBeforeACharge(0, 9, true);
+  near(fromBattery.chg, outletsOff.chg, 1, 'precondition: the packs took the same charge (Battery Energy In)');
+  assert.ok(outletsOff.grid > 100, 'precondition: the charge books grid');
+  near(fromBattery.grid, outletsOff.grid, 0.5, 'from Grid does not depend on what the battery fed the outlets before the charge');
+});
+
+test('★★ (review rv5-outlets-1) export to the panel with the outlets on the battery, then a grid charge inside one window: only the charge\'s pass-through is taken off', () => {
+  const run = (exportOutletsW: number): number => {
+    const p = new Plant(NIGHT);
+    try {
+      p.establishHeld();
+      p.sourceWatts = [-2_000, -2_000, -2_000]; p.coreAcIn = [0, 0, 0]; p.coreAcOut = [2_000, 2_000, 2_000];
+      p.coreTotalOut = [2_000 + exportOutletsW, 2_000 + exportOutletsW, 2_000 + exportOutletsW];
+      p.coreBatW = [2_000 + exportOutletsW, 2_000 + exportOutletsW, 2_000 + exportOutletsW];
+      p.gridHomeW = 400;
+      p.run(10);
+      const g0 = g(p);
+      p.run(5, (_t, m) => {
+        if (m === 3) {
+          p.sourceWatts = [3_000, 3_000, 3_000]; p.coreAcIn = [3_000, 3_000, 3_000]; p.coreAcOut = [0, 0, 0];
+          p.coreTotalOut = [300, 300, 300]; p.coreBatW = [-2_700, -2_700, -2_700]; p.gridHomeW = 9_400;
+        }
+      });
+      p.run(5);
+      return g(p) - g0;
+    } finally { p.close(); }
+  };
+  near(run(300), run(0), 0.5, 'the 300 W the outlets drew from the battery while exporting is not taken off the charge');
+});
+
+test('★★ (review rv5-outlets-2) a Core back inside the window whose outlets pass through AC it takes at its own input: the slot\'s intake before is not reduced by them', () => {
+  const p = new Plant(NIGHT);
+  try {
+    p.establishHeld();
+    p.sourceWatts = [3_000, 0, 0]; p.coreAcIn = [0, 0, 0]; p.coreBatW = [0, 0, 0]; p.gridHomeW = 3_400;
+    p.setOnline(false, [CORES[0]], p.clock);
+    p.run(20);
+    const r0 = p.clock;
+    // Minute 3: Core 1 reports again; its slot is idle, and its own outlets draw 1 kW that it takes at its own AC input
+    // (not the slot's): over that span the slot's intake is 0, so nothing of it went to the outlets.
+    p.run(5, (t, m) => {
+      if (m === 3) {
+        p.setOnline(true, [CORES[0]], t);
+        p.sourceWatts = [0, 0, 0]; p.coreAcIn = [1_000, 0, 0]; p.coreAcOut = [0, 0, 0];
+        p.coreTotalOut = [1_000, 0, 0]; p.coreBatW = [0, 0, 0]; p.gridHomeW = 1_400;
+      }
+    });
+    const rep = p.rec.batteryLifetimeDebug().batterySources?.reporting;
+    assert.equal(rep?.gridSinceMs, r0, 'precondition: the reporting window is [R0, R0 + 5]');
+    // The span before the Core's readings: rows of 3 kW at R0 .. R0 + 2, then 0 at R0 + 3 (a trapezoid over the last minute).
+    near(rep?.gridWh ?? Number.NaN, 3_000 * 2 / 60 + 1_500 / 60, 0.5, 'slot 1 books that span\'s whole intake');
+    near(rep?.outletsWh ?? Number.NaN, 0, 0.01, 'nothing is taken off for outlets the slot did not feed');
+  } finally { p.close(); }
+});
+
 /* ── review rv4-cap-1: each panel's cap is the import Grid Import (Home) booked for its main ─────────────────────────── */
 
 /** The house main's import as Grid Import (Home) booked it: its rows integrated over each window it advanced over. */
