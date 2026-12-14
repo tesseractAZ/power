@@ -24,7 +24,7 @@ const METERS = [
   'ecoflow_grid_to_home_lifetime_kwh',
   'ecoflow_battery_charge_lifetime_kwh',
   'ecoflow_battery_discharge_lifetime_kwh',
-  // v1.215.0 — the batteries' charge by source: counters that only rise, offered by Home Assistant as meters like the rest.
+  // v1.216.0 — the batteries' charge by source: counters that only rise, offered by Home Assistant as meters like the rest.
   'ecoflow_battery_from_grid_lifetime_kwh',
   'ecoflow_battery_from_solar_lifetime_kwh',
 ];

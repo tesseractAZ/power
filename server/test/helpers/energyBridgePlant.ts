@@ -28,7 +28,7 @@
  * fourth Core (CORE4, packs with a design capacity): its slot series are written each minute like the house panel's, and its
  * Core reports (content and arrival clocks at the plant's clock) while `second.online`. null (the default): one panel.
  * Test serials are placeholders.
- * v1.215.0 — BATTERY ENERGY FROM GRID / FROM SOLAR. `gridHomeW` is the house panel main's import (its grid_home_w series,
+ * v1.216.0 — BATTERY ENERGY FROM GRID / FROM SOLAR. `gridHomeW` is the house panel main's import (its grid_home_w series,
  * 0 by default) and `second.gridW` the second panel's (none by default); `coreAcOut` / `coreTotalOut` the Cores' own output
  * meters (ac_out, total_out; none by default); `second.sn` lists a house Core at the second panel's slot (a stale source
  * list); `sources()` reads the two counters as published (null while unknown), and `read()` holds them non-decreasing.
@@ -58,14 +58,14 @@ export const PANEL2_NAME = 'Garage panel';
  *  and percent. */
 export interface SecondPanel {
   online: boolean; changedAt?: number; projected: boolean; fullCapMah: number; w: number; pct: number;
-  /** v1.215.0 — the panel main's import (W): its grid_home_w series, written only when set. */
+  /** v1.216.0 — the panel main's import (W): its grid_home_w series, written only when set. */
   gridW?: number;
-  /** v1.215.0 — the Core its slot 1 lists (default CORE4): a house Core here is a second listing of it (a stale source
+  /** v1.216.0 — the Core its slot 1 lists (default CORE4): a house Core here is a second listing of it (a stale source
    *  list), and no CORE4 is added. */
   sn?: string;
-  /** v1.215.0 — its reading this much older than the plant's clock (default 0: fresh). */
+  /** v1.216.0 — its reading this much older than the plant's clock (default 0: fresh). */
   staleMs?: number;
-  /** v1.215.0 (review) — a quota stall since this instant: its reading dates from then, and no row of its series is written
+  /** v1.216.0 (review) — a quota stall since this instant: its reading dates from then, and no row of its series is written
    *  (the gate writes none for a reading that is not fresh). */
   stalledAt?: number;
 }
@@ -187,11 +187,11 @@ export async function loadPlant(prefix: string) {
     /** Each Core's own MPPT and AC-input power, W: recorded each minute while it reports. */
     corePv = [0, 0, 0];
     coreAcIn = [0, 0, 0];
-    /** v1.215.0 — each Core's AC output to the panel (outAc5p8Pwr) and all its outputs (wattsOutSum), W: recorded each
+    /** v1.216.0 — each Core's AC output to the panel (outAc5p8Pwr) and all its outputs (wattsOutSum), W: recorded each
      *  minute while it reports, when set (null: no such rows). */
     coreAcOut: number[] | null = null;
     coreTotalOut: number[] | null = null;
-    /** v1.215.0 — the house panel main's import, W (its grid_home_w series). */
+    /** v1.216.0 — the house panel main's import, W (its grid_home_w series). */
     gridHomeW = 0;
     /** DC battery power per Core, W (positive = discharging): moves its true registers each minute. */
     coreBatW: number[] | null = null;
@@ -399,7 +399,7 @@ export async function loadPlant(prefix: string) {
         gridHome: v('fleet_grid_home_wh'), fromGrid: v('fleet_battery_from_grid_wh'), fromSolar: v('fleet_battery_from_solar_wh'),
       };
     }
-    /** v1.215.0 — Battery Energy from Grid / from Solar as published (Wh), null while unknown (no row yet). */
+    /** v1.216.0 — Battery Energy from Grid / from Solar as published (Wh), null while unknown (no row yet). */
     sources(): { fromGrid: number | null; fromSolar: number | null } {
       const t = this.rec.getLifetimeTotals();
       const v = (k: string) => (t[k] ? t[k].persistedWh + t[k].pendingWh : null);

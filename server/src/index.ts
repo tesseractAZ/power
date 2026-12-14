@@ -1268,7 +1268,7 @@ app.get('/api/lifetime-energy', async (req, reply) => {
     grid_to_home_lifetime_kwh: live('fleet_grid_home_wh'),
     battery_charge_lifetime_kwh: live('fleet_battery_charge_wh'),
     battery_discharge_lifetime_kwh: live('fleet_battery_discharge_wh'),
-    // v1.215.0 — the battery's charge by source (null until the recorder creates their rows).
+    // v1.216.0 — the battery's charge by source (null until the recorder creates their rows).
     battery_from_grid_lifetime_kwh: live('fleet_battery_from_grid_wh'),
     battery_from_solar_lifetime_kwh: live('fleet_battery_from_solar_wh'),
     // v0.56.0 — DISPLAY-ONLY annotation (does NOT touch the total_increasing counters). The coulomb

@@ -1,5 +1,5 @@
 /**
- * v1.215.0 — Battery Energy from Grid / from Solar: the pure parts (batterySources.ts).
+ * v1.216.0 — Battery Energy from Grid / from Solar: the pure parts (batterySources.ts).
  *
  * Home Assistant 2026.12's per-direction home battery takes the battery's charge by source. The two counters book each
  * part from the meter that measures it: a dark slot's window is split from the energy bridge's own figures (the slot's AC

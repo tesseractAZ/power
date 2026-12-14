@@ -162,9 +162,9 @@ that *charged the batteries*; a **diagnostic** sub-metric, near-zero on a solar 
 the sensor for Energy → Electricity grid → a grid connection's "Energy imported from grid"
 (one object per connection since Home Assistant 2026.3)), `battery_charge_lifetime_kwh`,
 `battery_discharge_lifetime_kwh`, and the battery's charge by source,
-`battery_from_grid_lifetime_kwh` and `battery_from_solar_lifetime_kwh` (v1.215.0: null until the
+`battery_from_grid_lifetime_kwh` and `battery_from_solar_lifetime_kwh` (v1.216.0: null until the
 recorder creates their rows, then from 0 at that instant; the meters and formulas are in
-[the energy reference](07-1-energy-accounting.md#22b-battery-energy-from-grid-and-from-solar-v12150)). The two lifetime CO2 counters (`carbon_lifetime_kg`,
+[the energy reference](07-1-energy-accounting.md#22b-battery-energy-from-grid-and-from-solar-v12160)). The two lifetime CO2 counters (`carbon_lifetime_kg`,
 `carbon_lifetime_miles`) are also `total_increasing`. The tariff readouts are `measurement`
 (waived USD readouts; see Table invariants), and the per-circuit lifetime counters are
 described below.
@@ -270,7 +270,9 @@ is the guard against a write. One 20 s timer covers each session.
   Power's (Power publishes no battery power sensor per direction, the only power that mode takes,
   so the battery would leave the Now tab). Grid to Battery Charge, Battery Energy from Grid and
   Battery Energy from Solar are accepted nowhere (`NOT_IN_ENERGY`): in a per-direction battery the
-  finding gives that reason, elsewhere it names the entity that belongs there. A device entry accepts
+  finding gives that reason; elsewhere it names the entity of Power's that belongs there, or says
+  that none does. In a power, flow-rate or water setting Home Assistant's own check reports the
+  wrong device class, and Power leaves it to that check. A device entry accepts
   a circuit energy counter, and Home Consumption or its ledger series only as the upstream device
   of another entry (whose `included_in_stat` names it). Once it is, every circuit counter's entry
   must reach it through `included_in_stat`, directly or through other entries (the walk bounded

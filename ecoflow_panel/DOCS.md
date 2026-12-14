@@ -398,7 +398,8 @@ Every entity, its unique_id, meaning and unit:
   source, unknown until they start counting from 0; keep the battery on Only total in and out
   (Power publishes no power sensor per direction), and do not use **Add as** on them in the
   suggested meters (a new battery would count the same charge twice): dismiss them or leave them
-  listed. The settings check below reports either one in any Energy setting.
+  listed. The settings check below reports either one in any Energy setting where Home Assistant's
+  own check does not already report its device class.
 - **Settings check.** Every 6 hours Power reads the Energy settings (Home Assistant 2026.3 and
   later) and names, once, in a notification, any of its entities in the wrong place or counted
   twice. Energy Settings Problem (`ecoflow_energy_settings_problem`) lists what is still open,
