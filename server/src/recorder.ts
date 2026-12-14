@@ -4228,7 +4228,7 @@ export function createRecorder(
   /** Since this process started, over the rollups whose write succeeded (the debug endpoint's sinceBootWh). */
   const sourcesSinceBoot: BatterySourcesDebug['sinceBootWh'] = { grid: 0, solar: 0, notSplit: { inferredBesideIntake: 0, cut: 0, ownGrid: 0, noOutlet: 0 }, capSkippedRollups: 0 };
   const emptySourcesDebug = (atMs: number): BatterySourcesDebug => ({
-    atMs, state: 'not-created', gridWh: 0, solarWh: 0, dark: null, reporting: { gridWh: null, gridSinceMs: null, solarWh: null, outletsWh: null, noOutletWh: null }, panels: [], heldGridWh: 0, episodes: [],
+    atMs, state: 'not-created', gridWh: 0, solarWh: 0, dark: null, reporting: { gridWh: null, gridSinceMs: null, solarWh: null, outletsWh: null, noOutletWh: null }, panels: [], heldGridWh: 0, droppedGridWh: 0, episodes: [],
     sinceBootWh: sourcesSinceBoot, lastError: lastSourcesError,
   });
   /** Per slot (`panel#slot`), the spans the energy bridge metered it over: each of its windows, booked or not, own-meter
@@ -4277,7 +4277,7 @@ export function createRecorder(
     pendingGrid = (db.prepare('SELECT panel_sn, slot, mark_ts, since_ts, until_ts, wh, pv_out_wh FROM battery_sources_pending ORDER BY since_ts').all() as Array<{ panel_sn: string; slot: number; mark_ts: number; since_ts: number; until_ts: number; wh: number; pv_out_wh: number }>)
       .map((r) => ({ panelSn: r.panel_sn, slot: Number(r.slot), markTs: Number(r.mark_ts), sinceMs: Number(r.since_ts), untilMs: Number(r.until_ts), wh: Number(r.wh), pvOutWh: Number(r.pv_out_wh) }));
   } catch (e: any) {
-    log(`battery sources: the records after the reporting watermark could not be read (${String(e?.message ?? e)}) — until the reporting grid next books, a reporting slot's grid leaves out only the energy bridge's windows from this start on, each panel's cap is the main's import over the span alone, and the dark slots' grid held for Grid Import (Home) before this start is not booked`);
+    log(`battery sources: the records after the reporting watermark could not be read (${String(e?.message ?? e)}) — until the reporting grid next books, a reporting slot's grid leaves out only the energy bridge's windows from this start on, each panel's cap is the import Grid Import (Home) counted at that update, and the dark slots' grid held for Grid Import (Home) before this start is not booked`);
   }
   /** ROLLBACK TO and RELEASE savepoint `name`; false when the transaction it was in is gone: an error that ends the whole
    *  transaction (SQLITE_FULL, IOERR or NOMEM may; a trigger's RAISE(ROLLBACK) does) takes its savepoints with it. */
@@ -4348,11 +4348,15 @@ export function createRecorder(
         noteBridgedSpan(`${w.panelSn}#${w.slot}`, w.sinceMs, br.untilMs);
       }
     }
-    // v1.216.2 — a rollup at or (v1.216.3, review rv5-ep-4) before the instant the last write committed: every window it
-    // would book is empty, and its empty windows see no slot, so it evaluates nothing (no episode is closed on what it did
-    // not see, review rv4-long-episodes-restart) and from Grid's row never steps back. The same instant comes only from a
-    // test clock; a clock behind the last write, from a host whose clock runs from a saved time until it syncs.
-    if (readLifetime(BATTERY_FROM_GRID_KEY).ts >= now) return;
+    // v1.216.2 — a rollup at the instant the last write committed (only a test clock gives one): every window it would book
+    // starts at that instant, and its empty windows see no slot, so it evaluates nothing (no episode is closed on what it
+    // did not see, review rv4-long-episodes-restart). Not one behind it (v1.216.4, review rv6-ep4-guard-window; v1.216.3
+    // skipped those too): with the clock behind the last write (a host whose clock runs from a saved time until it
+    // syncs), the energy bridge's window can still be one to book (it held at the last write, so its watermark is
+    // earlier), and Battery Energy In books it. Such a rollup is evaluated: its empty windows can end a condition still
+    // under way, which the next rollup that sees it logs again (the log only), and from Grid's row steps back to it (the
+    // next rollup can then find the rows behind Grid Import (Home), and holds its windows to the import counted then).
+    if (readLifetime(BATTERY_FROM_GRID_KEY).ts === now) return;
     const pvAfter = readLifetime('fleet_pv_wh');
     const pvAdvanced = x.pvBefore.ts < now && pvAfter.ts === now;
     const ghAdvanced = x.ghBefore.ts < now && readLifetime('fleet_grid_home_wh').ts === now;
@@ -4440,10 +4444,9 @@ export function createRecorder(
      *  they were written at (an older release that ran in between moved it, and wrote neither). */
     const capValid = capBase != null && capBase.markTs === reportingRow.ts;
     const heldBefore = pendingGrid.filter((h) => h.markTs === reportingRow.ts);
-    /** v1.216.3 (review rv5-docs-1) — the rows behind Grid Import (Home) (an older release ran, or a write or the split failed
-     *  since): the reporting window starts at Grid Import (Home)'s watermark, and the booking window with it (`winStart`). */
+    /** The rows behind Grid Import (Home): an older release ran, a write failed or the split stopped, or the clock stepped
+     *  back (the guard above), since. */
     const rowsBehind = gridRow.ts < x.ghBefore.ts;
-    const winStart = reportingRow.ts > 0 && !rowsBehind ? reportingRow.ts : x.ghBefore.ts;
 
     // FIRST RUN: the rows at 0, booking nothing, at the first rollup that has a panel and at which the windows these ride
     // all advanced (the bridge's not held or failed, PV Production's and Grid Import (Home)'s booked). Every later window
@@ -4690,15 +4693,21 @@ export function createRecorder(
       solarWh += reportingSolar;
     }
 
-    // THE CAP, per panel: the slots' grid together never exceeds the import Grid Import (Home) booked for the panel's main
-    // since grid was last booked (v1.216.2, review rv4-cap-1: its running total less the base the last booking left), nor
-    // the main's import over the entries' own span. Grid is booked only where Grid Import (Home) advanced: while it holds,
-    // the dark slots' grid is held, uncapped (`held`), and booked with every held window at the rollup that books the
-    // reporting grid, under that rollup's cap. Intake above the cap is energy from another Core or PV crossing the panel's
-    // bus: cut, totalled, and never booked as solar. A panel with no slot window this rollup was not evaluated: its episodes
-    // stay as they are. Until the base is valid again (the first booking after a return from an older release), the cap
-    // is the main's import over the span; either way less what v1.216.0–v1.216.1 booked over it at rollups that held the
-    // reporting grid (battery_sources_booked, read at start and dropped at the next booking).
+    // THE CAP, per panel (v1.216.4, review rv6): the slots' grid together never exceeds an import Grid Import (Home)
+    // counted for the panel's main, a difference of its running total (`ghCum`, a missing one 0) from a base. The base is
+    // the total the last booking left (or a skipTo, below) while the rows are level with Grid Import (Home) and the
+    // watermark is the one it was written at: the cap is what Grid Import (Home) counted since. Otherwise (the rows behind,
+    // or no valid base) it is the total before this rollup: the cap is what Grid Import (Home) counted this rollup, a dark
+    // window held from before its watermark is dropped, booked by neither path and logged once with its grid (the import
+    // counted for it is not known), and the rest is held to this rollup's import, which can cut a dark slot's own grid.
+    // Either way the cap errs only low. The main's import over the entries' own span only lowers it; with no reading of
+    // the main over the span, the slots' grid is booked without the check. Grid is booked only where Grid Import (Home)
+    // advanced: while it holds, the dark slots' grid is held, uncapped (`held`), and booked with the held windows at the
+    // rollup that books the reporting grid, under that rollup's cap. Intake above the cap is energy from another Core or PV
+    // crossing the panel's bus: cut, totalled, and never booked as solar. A panel with no slot window this rollup was not
+    // evaluated: its episodes stay as they are. After a return from v1.216.0–v1.216.1, the cap is also less what that
+    // release booked over the span at rollups that held the reporting grid (battery_sources_booked, read at start and
+    // dropped at the next booking).
     const byPanel = new Map<string, SourcesGridEntry[]>();
     const heldNow: PendingGrid[] = [];
     for (const e of gridEntries) {
@@ -4711,17 +4720,14 @@ export function createRecorder(
       byPanel.set(e.panelSn, list);
     }
     debug.heldGridWh = heldNow.reduce((a, h) => a + h.wh, 0);
+    const fromBase = capValid && !rowsBehind;
+    const capFrom = fromBase ? capBase!.wh : x.ghCumBefore;
     const heldBooked = new Map<string, number>();
-    /** v1.216.3 (review rv5-docs-1) — the held windows from before the booking window's start (`winStart`), by panel and
-     *  span: each is checked alone, against the main's import over its own span. The import since grid was last booked
-     *  (cum − base) also covers any window whose write failed since, whose grid nobody booked: a held window from before
-     *  such a window, checked with the rest under it, could book intake from another Core as grid. */
-    const heldAlone = new Map<string, PendingGrid[]>();
+    let droppedWh = 0;
     if (reportingBooks) {
       for (const h of heldBefore) {
-        if (h.sinceMs < winStart) {
-          const k = `${h.panelSn}|${h.sinceMs}|${h.untilMs}`;
-          heldAlone.set(k, [...(heldAlone.get(k) ?? []), h]);
+        if (!fromBase && h.sinceMs < x.ghBefore.ts) {
+          droppedWh += h.wh;
           continue;
         }
         const list = byPanel.get(h.panelSn) ?? [];
@@ -4730,17 +4736,15 @@ export function createRecorder(
         heldBooked.set(h.panelSn, (heldBooked.get(h.panelSn) ?? 0) + h.wh);
       }
     }
+    debug.droppedGridWh = droppedWh;
     let gridWh = 0;
     let cutWh = 0;
     let capSkipped = 0;
-    for (const sn of new Set([...byPanel.keys(), ...[...heldAlone.values()].map((hs) => hs[0].panelSn)])) {
-      const es = byPanel.get(sn) ?? [];
-      const alone = [...heldAlone.values()].filter((hs) => hs[0].panelSn === sn);
-      const aloneWh = alone.reduce((a, hs) => a + hs.reduce((b, h) => b + h.wh, 0), 0);
+    for (const [sn, es] of byPanel) {
       const label = sourcesPanelLabel(panels, sn);
       // The slots' grid before the check (review rv5-docs-5): a reporting slot's intake less its Core's outlets' share and
       // less the intake over spans with no total_out reading, a dark slot's split grid, and the held dark windows.
-      const gridBeforeCapWh = es.reduce((a, e) => a + e.gridWh, 0) + aloneWh;
+      const gridBeforeCapWh = es.reduce((a, e) => a + e.gridWh, 0);
       const cutClose = (e: { wh: number; rollups: number }): string =>
         `battery sources: ${label} — no intake above the panel's grid import this rollup; ${sourcesKwh(e.wh)} kWh cut over ${e.rollups} rollup(s)`;
       if (!(gridBeforeCapWh > 0)) {
@@ -4748,55 +4752,23 @@ export function createRecorder(
         sourcesEpisodes.close('cut', sn, cutClose);
         continue;
       }
-      /** What the checks held the slots' grid to (the cut line's figure), the cut, whether a check had no reading of the
-       *  main, and the main's import over the spans checked (null: no reading over any). */
-      let checkedWh = 0;
-      let panelCutWh = 0;
-      let skipped = false;
-      let panelGridSum: number | null = null;
-      let importWh: number | null = null;
-      if (es.length > 0) {
-        const spanStart = Math.min(...es.map((e) => e.sinceMs));
-        const main = integrateWh(energyPoints(sn, 'grid_home_w', spanStart - LIFETIME_ROLLUP_LOOKBACK_MS, now), spanStart, now);
-        const panelGridWh = main.samples > 0 ? Math.max(0, main.wh) : null;
-        // What Grid Import (Home) booked for this panel since grid was last booked: its running total less the base the
-        // last booking left (null: no valid base). A missing total is 0 while the base is valid (v1.216.3, review rv5-cap-1:
-        // only failed writes of it leave none; a lower cap, never the fresh integral). With the rows behind, the held
-        // windows from before them are checked alone above, so the rest starts at Grid Import (Home)'s watermark, where
-        // the main's integral is the import it booked; or earlier, a dark window the bridge held across the failed write,
-        // whose import since the base is the one to hold it to (review rv5-docs-1: not the import since that watermark,
-        // which would cut its grid).
-        const cum = ghCum.get(sn) ?? 0;
-        importWh = capValid ? Math.max(0, cum - (capBase!.wh.get(sn) ?? 0)) : null;
-        // After a return from v1.216.0–v1.216.1: the grid it booked at rollups that held the reporting grid, over the part
-        // of the span its windows cover (pro rata), used part of that import, and is taken off, as that release did.
-        const legacyWh = (legacyBooked.get(sn) ?? []).reduce((a, h) => {
-          const overMs = Math.min(h.untilMs, now) - Math.max(h.sinceMs, spanStart);
-          return a + (overMs > 0 && h.untilMs > h.sinceMs ? (h.wh * overMs) / (h.untilMs - h.sinceMs) : 0);
-        }, 0);
-        const capWh = panelGridWh == null ? null : Math.max(0, (importWh == null ? panelGridWh : Math.min(panelGridWh, importWh)) - legacyWh);
-        const cap = capPanelGrid(es.map((e) => e.gridWh), capWh);
-        gridWh += cap.booked.reduce((a, b) => a + b, 0);
-        reportingBookedWh += cap.booked.reduce((a, b, i) => a + (es[i].reporting === true ? b : 0), 0);
-        checkedWh += capWh ?? 0;
-        panelCutWh += cap.cutWh;
-        skipped ||= cap.skipped;
-        panelGridSum = panelGridWh;
-      }
-      for (const hs of alone) {
-        const { sinceMs: a, untilMs: b } = hs[0];
-        const m = integrateWh(energyPoints(sn, 'grid_home_w', a - LIFETIME_ROLLUP_LOOKBACK_MS, b), a, b);
-        const own = m.samples > 0 ? Math.max(0, m.wh) : null;
-        const cap = capPanelGrid(hs.map((h) => h.wh), own);
-        gridWh += cap.booked.reduce((x1, y1) => x1 + y1, 0);
-        checkedWh += own ?? 0;
-        panelCutWh += cap.cutWh;
-        skipped ||= cap.skipped;
-        if (own != null) panelGridSum = (panelGridSum ?? 0) + own;
-      }
-      debug.panels.push({ label, gridBeforeCapWh, panelGridWh: panelGridSum, importWh, heldWh: (heldBooked.get(sn) ?? 0) + aloneWh, cutWh: panelCutWh, skipped });
-      cutWh += panelCutWh;
-      if (skipped) {
+      const spanStart = Math.min(...es.map((e) => e.sinceMs));
+      const main = integrateWh(energyPoints(sn, 'grid_home_w', spanStart - LIFETIME_ROLLUP_LOOKBACK_MS, now), spanStart, now);
+      const panelGridWh = main.samples > 0 ? Math.max(0, main.wh) : null;
+      const importWh = Math.max(0, (ghCum.get(sn) ?? 0) - (capFrom.get(sn) ?? 0));
+      // After a return from v1.216.0–v1.216.1: the grid it booked at rollups that held the reporting grid, over the part
+      // of the span its windows cover (pro rata), used part of that import, and is taken off, as that release did.
+      const legacyWh = (legacyBooked.get(sn) ?? []).reduce((a, h) => {
+        const overMs = Math.min(h.untilMs, now) - Math.max(h.sinceMs, spanStart);
+        return a + (overMs > 0 && h.untilMs > h.sinceMs ? (h.wh * overMs) / (h.untilMs - h.sinceMs) : 0);
+      }, 0);
+      const capWh = panelGridWh == null ? null : Math.max(0, Math.min(panelGridWh, importWh) - legacyWh);
+      const cap = capPanelGrid(es.map((e) => e.gridWh), capWh);
+      gridWh += cap.booked.reduce((a, b) => a + b, 0);
+      reportingBookedWh += cap.booked.reduce((a, b, i) => a + (es[i].reporting === true ? b : 0), 0);
+      debug.panels.push({ label, gridBeforeCapWh, panelGridWh, importWh, heldWh: heldBooked.get(sn) ?? 0, cutWh: cap.cutWh, skipped: cap.skipped });
+      cutWh += cap.cutWh;
+      if (cap.skipped) {
         // Without a reading of the main nothing is cut, and whether intake exceeded it is not known: the cut episode stays.
         capSkipped += 1;
         sourcesEpisodes.note('cap-skipped', sn, now, label,
@@ -4804,11 +4776,11 @@ export function createRecorder(
         continue;
       }
       sourcesEpisodes.close('cap-skipped', sn, (e) => `battery sources: ${label} — the panel's grid import reads again; ${e.rollups} rollup(s) booked the slots' intake unchecked`);
-      if (panelCutWh > 0) {
-        const pvOutWh = es.reduce((a, e) => a + (e.pvOutWh ?? 0), 0) + alone.reduce((a, hs) => a + hs.reduce((b, h) => b + h.pvOutWh, 0), 0);
+      if (cap.cutWh > 0) {
+        const pvOutWh = es.reduce((a, e) => a + (e.pvOutWh ?? 0), 0);
         sourcesEpisodes.note('cut', sn, now, label,
-          (e) => `battery sources: ${label} — the slots' grid before the check (${sourcesKwh(gridBeforeCapWh)} kWh) exceeds the panel's grid import (${sourcesKwh(checkedWh)} kWh) this rollup: ${sourcesKwh(panelCutWh)} kWh is cut from Battery Energy from Grid and not booked as solar (energy from another Core or solar crossing the panel; the dark slots' output solar served: ${sourcesKwh(pvOutWh)} kWh); ${sourcesKwh(e.wh)} kWh cut over ${e.rollups} rollup(s) since ${new Date(e.sinceMs).toISOString()}`,
-          panelCutWh, SOURCES_CUT_LOG_WH);
+          (e) => `battery sources: ${label} — the slots' grid before the check (${sourcesKwh(gridBeforeCapWh)} kWh) exceeds the panel's grid import (${sourcesKwh(capWh ?? 0)} kWh) this rollup: ${sourcesKwh(cap.cutWh)} kWh is cut from Battery Energy from Grid and not booked as solar (energy from another Core or solar crossing the panel; the dark slots' output solar served: ${sourcesKwh(pvOutWh)} kWh); ${sourcesKwh(e.wh)} kWh cut over ${e.rollups} rollup(s) since ${new Date(e.sinceMs).toISOString()}`,
+          cap.cutWh, SOURCES_CUT_LOG_WH);
       } else {
         sourcesEpisodes.close('cut', sn, cutClose);
       }
@@ -4835,8 +4807,9 @@ export function createRecorder(
     // v1.216.2 — what the cap's records become. Grid booked (the reporting grid books, with every held window): the base is
     // Grid Import (Home)'s total now, and nothing is held. The watermark moved on (skipTo): the base is the total as it
     // stood at the new watermark (v1.216.3, review rv5-docs-1: never the older base, whose span covers the failed write's
-    // window), and the held grid is kept under the new watermark: a window of it from before then is checked alone when it
-    // is booked. Otherwise both stay, with this rollup's held grid added.
+    // window), and the held grid is kept under the new watermark: when it is booked, a window of it from before then is
+    // held, with the rest, to the import since the new watermark (v1.216.4: an under-count, never more). Otherwise both
+    // stay, with this rollup's held grid added.
     const capNext = reportingBooks
       ? { base: { markTs: now, wh: ghCum }, pending: [] as PendingGrid[], booked: true }
       : skipTo != null
@@ -4846,6 +4819,7 @@ export function createRecorder(
       debug.state = 'booked';
       debug.gridWh = gridWh;
       debug.solarWh = solarWh;
+      if (droppedWh > 0) log(`battery sources: the dark slots' grid held from before Grid Import (Home)'s last update (${sourcesKwh(droppedWh)} kWh) is not booked: the import Grid Import (Home) counted for it is not known (since it was held, the rows fell behind Grid Import (Home): a write failed, the split stopped, an older release ran or the clock stepped back; or the cap's base was not valid)`);
       sourcesSinceBoot.grid += gridWh;
       sourcesSinceBoot.solar += solarWh;
       sourcesSinceBoot.notSplit.inferredBesideIntake += dark?.unattributed.reduce((a, u) => a + u.wh, 0) ?? 0;
