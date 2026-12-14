@@ -320,7 +320,7 @@ const MUTANTS = [
   {
     id: 'BSRC-lix. ★★★ the cap is the main\'s import integrated afresh over the span, not what Grid Import (Home) booked (rv4-cap-1)',
     file: REC, tests: [T_REC],
-    find: '      const capWh = panelGridWh == null ? null : Math.max(0, (importWh == null ? panelGridWh : Math.min(panelGridWh, importWh)) - legacyWh);',
+    find: '      const capWh = panelGridWh == null ? null : Math.max(0, Math.min(panelGridWh, importWh) - legacyWh);',
     to: '      const capWh = panelGridWh == null ? null : Math.max(0, panelGridWh - legacyWh); /* MUTANT */',
     why: 'integrateWh is not additive across a boundary inside a row gap: a lagging reporting window capped by a merged integral books above the import Grid Import (Home) booked in two windows (1050 against 1016.7 Wh), for good.',
   },
@@ -438,8 +438,8 @@ const MUTANTS = [
   {
     id: 'BSRC-xlvi. ★★★ a cut at or below 50 Wh in a rollup is neither totalled nor kept open',
     file: REC, tests: [T_REC],
-    find: '      if (panelCutWh > 0) {',
-    to: '      if (panelCutWh > SOURCES_CUT_LOG_WH) { /* MUTANT */',
+    find: '      if (cap.cutWh > 0) {',
+    to: '      if (cap.cutWh > SOURCES_CUT_LOG_WH) { /* MUTANT */',
     why: 'The episode would close while energy is still cut, flapping each rollup across 50 Wh, and its total would leave those cuts out.',
   },
   {
@@ -536,11 +536,11 @@ const MUTANTS = [
     why: 'The base would stay at the first booking: no longer valid once the watermark moves, the cap falls back to a fresh integral over each span, and the import Grid Import (Home) booked stops binding.',
   },
   {
-    id: 'BSRC-lxxv. ★★★ dark grid held before a release that wrote none of the cap\'s records ran is booked on return',
+    id: 'BSRC-lxxv. ★★ dark grid held before a release that wrote none of the cap\'s records ran is read back as held (v1.216.4: re-aimed)',
     file: REC, tests: [T_REC],
     find: '    const heldBefore = pendingGrid.filter((h) => h.markTs === reportingRow.ts);',
     to: '    const heldBefore = pendingGrid; /* MUTANT */',
-    why: 'That release booked those windows itself and moved the watermark past them: they would be booked twice.',
+    why: 'Rows whose watermark the older release moved would be taken for this release\'s held grid. Since v1.216.4 the drop takes them out of the count at the return where Grid Import (Home) advanced past them, but logs them as grid this release held and dropped; they were lost at the downgrade. (Before v1.216.4 they were booked a second time.)',
   },
   {
     id: 'BSRC-lxxvi. ★★ the watermark moved on (skipTo) drops the dark grid held before it',
@@ -672,7 +672,7 @@ const MUTANTS = [
   {
     id: 'BSRC-xciv. ★★★ a second rollup at the instant a write committed evaluates its empty windows',
     file: REC, tests: [T_REC],
-    find: '    if (readLifetime(BATTERY_FROM_GRID_KEY).ts >= now) return;',
+    find: '    if (readLifetime(BATTERY_FROM_GRID_KEY).ts === now) return;',
     to: '    /* MUTANT */',
     why: 'A rollup at the instant of the last write (a test clock\'s stop) sees no dark slot and closes every dark slot\'s episode with an end line, though the condition goes on.',
   },
@@ -721,32 +721,20 @@ const MUTANTS = [
     why: 'Outlet load carried by AC the Core took at its own input while its slot was idle would be taken off the slot\'s intake over a span with no reading of the Core\'s own (a Core back inside the window).',
   },
   // ── v1.216.3 (review rv5 the cap): held grid behind a failed write, a total never written, a failure that ends the transaction ──
+  // BSRC-ci and BSRC-ciii are retired in v1.216.4 (review rv6): the held-alone check and the booking window's start they
+  // mutated are removed. BSRC-cii, which added the verifier's step 3, is inverted: the step is the code now.
   {
-    id: 'BSRC-ci. ★★★ a held window from before the booking window is checked with the rest, not alone (rv5-docs-1)',
+    id: 'BSRC-cii. ★★★ with the rows behind the rest is held to the import since the base, not the import counted at the booking rollup (v1.216.3; rv6-step3-two-failures)',
     file: REC, tests: [T_REC],
-    find: '        if (h.sinceMs < winStart) {',
-    to: '        if (false) { /* MUTANT */',
-    why: 'Checked under the import since the rows fell behind, a held window from before them has no import to fit in: grid the main imported is cut (283.3 Wh booked where 533.3 was imported over the windows booked).',
-  },
-  {
-    id: 'BSRC-cii. ★★ with the rows behind the rest is held to the import since Grid Import (Home)\'s watermark (rv5-docs-1, the verifier\'s step 3)',
-    file: REC, tests: [T_REC],
-    find: '        importWh = capValid ? Math.max(0, cum - (capBase!.wh.get(sn) ?? 0)) : null;',
-    to: '        importWh = rowsBehind ? Math.max(0, cum - (x.ghCumBefore.get(sn) ?? 0)) : capValid ? Math.max(0, cum - (capBase!.wh.get(sn) ?? 0)) : null; /* MUTANT */',
-    why: 'A dark window the bridge held across the failed write would be held to one window\'s import: its own grid, which the main imported, cut (450 Wh booked against 733.3).',
-  },
-  {
-    id: 'BSRC-ciii. ★★ the booking window starts at the reporting watermark with the rows behind (rv5-docs-1)',
-    file: REC, tests: [T_REC],
-    find: '    const winStart = reportingRow.ts > 0 && !rowsBehind ? reportingRow.ts : x.ghBefore.ts;',
-    to: '    const winStart = reportingRow.ts > 0 ? reportingRow.ts : x.ghBefore.ts; /* MUTANT */',
-    why: 'No held window would be checked alone after a failed write: the one from before it has no import to fit in, and the main\'s import over it is cut.',
+    find: '    const capFrom = fromBase ? capBase!.wh : x.ghCumBefore;',
+    to: '    const capFrom = capValid ? capBase!.wh : x.ghCumBefore; /* MUTANT */',
+    why: 'The import since the base takes in a failed write\'s window that no slot booked: after two failed writes the merged fresh integral binds, and a lagging dark window books above what Grid Import (Home) counted for it (1,050 Wh against 1,016.7).',
   },
   {
     id: 'BSRC-civ. ★★ a per-panel total never written leaves the cap to the main\'s fresh integral (rv5-cap-1; v1.216.2)',
     file: REC, tests: [T_REC],
-    find: '        importWh = capValid ? Math.max(0, cum - (capBase!.wh.get(sn) ?? 0)) : null;',
-    to: '        importWh = capValid && ghCum.has(sn) ? Math.max(0, cum - (capBase!.wh.get(sn) ?? 0)) : null; /* MUTANT */',
+    find: '      const importWh = Math.max(0, (ghCum.get(sn) ?? 0) - (capFrom.get(sn) ?? 0));',
+    to: '      const importWh = ghCum.has(sn) ? Math.max(0, (ghCum.get(sn) ?? 0) - (capFrom.get(sn) ?? 0)) : Infinity; /* MUTANT */',
     why: 'When every write of the total failed, the cap would be the fresh integral over a lagging window, above what Grid Import (Home) booked: a higher cap where the log line says lower.',
   },
   {
@@ -814,11 +802,11 @@ const MUTANTS = [
     why: 'A lasting fault would log the same line every 5 minutes.',
   },
   {
-    id: 'BSRC-cxiv. ★★ a rollup behind the last write evaluates the empty windows (rv5-ep-4)',
+    id: 'BSRC-cxiv. ★★★ a rollup behind the last write is skipped (v1.216.3, rv5-ep-4; inverted in v1.216.4, rv6-ep4-guard-window)',
     file: REC, tests: [T_REC],
-    find: '    if (readLifetime(BATTERY_FROM_GRID_KEY).ts >= now) return;',
-    to: '    if (readLifetime(BATTERY_FROM_GRID_KEY).ts === now) return; /* MUTANT */',
-    why: 'A start with the clock behind the last write would close every dark slot\'s episode while the stall goes on, and from Grid\'s row would step back.',
+    find: '    if (readLifetime(BATTERY_FROM_GRID_KEY).ts === now) return;',
+    to: '    if (readLifetime(BATTERY_FROM_GRID_KEY).ts >= now) return; /* MUTANT */',
+    why: 'Right after a rollup at which the energy bridge held, a rollup with the clock behind the last write books the bridge\'s window into Battery Energy In and nothing into either counter: 400 Wh lost for good.',
   },
   {
     id: 'BSRC-cxv. ★★ the episodes are kept for places no longer listed (rv5-ep-5)',
@@ -854,6 +842,42 @@ const MUTANTS = [
     find: '(!listed.panels.has(at.panelSn) || ',
     to: '(false || /* MUTANT */ ',
     why: 'A removed panel\'s episode would be kept for ever.',
+  },
+  // ── v1.216.4 (review rv6): the cap errs in one direction ────────────────────────────────────────────────────────────
+  {
+    id: 'BSRC-cxx. ★★★ with the rows behind, a held window from before Grid Import (Home)\'s watermark is booked with the rest (rv6-heldalone-fresh)',
+    file: REC, tests: [T_REC],
+    find: '        if (!fromBase && h.sinceMs < x.ghBefore.ts) {',
+    to: '        if (false) { /* MUTANT */',
+    why: 'The import counted for it lies in a window whose write failed: it would take the booking rollup\'s import, and what the log calls a drop would not be one.',
+  },
+  {
+    id: 'BSRC-cxxi. ★★ a held window from before Grid Import (Home)\'s watermark is dropped while the rows are level (rv6)',
+    file: REC, tests: [T_REC],
+    find: '        if (!fromBase && h.sinceMs < x.ghBefore.ts) {',
+    to: '        if (h.sinceMs < x.ghBefore.ts) { /* MUTANT */',
+    why: 'After a skip re-bases the cap, the held windows kept under the new watermark would be dropped, a further under-count the base does not call for.',
+  },
+  {
+    id: 'BSRC-cxxii. ★★ the dropped grid is not said (rv6)',
+    file: REC, tests: [T_REC],
+    find: '      if (droppedWh > 0) log(`battery sources: the dark slots\' grid held from before',
+    to: '      if (false /* MUTANT */) log(`battery sources: the dark slots\' grid held from before',
+    why: 'Grid the counters never book would vanish without a line: the log would not explain why from Grid reads below Battery Energy In.',
+  },
+  {
+    id: 'BSRC-cxxiii. ★★★ with the rows behind, the cap counts from Grid Import (Home)\'s total after this rollup (rv6)',
+    file: REC, tests: [T_REC],
+    find: '    const capFrom = fromBase ? capBase!.wh : x.ghCumBefore;',
+    to: '    const capFrom = fromBase ? capBase!.wh : ghCum; /* MUTANT */',
+    why: 'The cap would be 0 at every booking rollup with the rows behind: the slots\' grid there cut whole.',
+  },
+  {
+    id: 'BSRC-cxxiv. ★★★ with no valid base and the rows level, the cap counts from nothing: the main\'s merged integral binds (v1.216.3; rv6)',
+    file: REC, tests: [T_REC],
+    find: '    const capFrom = fromBase ? capBase!.wh : x.ghCumBefore;',
+    to: '    const capFrom = fromBase ? capBase!.wh : rowsBehind ? x.ghCumBefore : new Map<string, number>(); /* MUTANT */',
+    why: 'After an older release moved the watermark, a lagging reporting window would be held only to the main\'s fresh integral over it, which books above what Grid Import (Home) counted (1,050 Wh against 1,016.7).',
   },
   // ── publication ────────────────────────────────────────────────────────────────────────────────────────────────────
   {

@@ -210,8 +210,9 @@ export function reportingCoreSolar(x: { pvBookedWh: number; pvIntoPackWh: number
 }
 
 /**
- * Per panel per rollup: the slots' grid together never exceeds `panelGridWh`, the panel main's import over the span (less
- * what earlier rollups booked over it: the recorder's). A cut is shared pro rata and reported; it is never given to solar.
+ * Per panel per rollup: the slots' grid together never exceeds `panelGridWh`, the cap the recorder sets (v1.216.4: an
+ * import Grid Import (Home) counted for the panel's main, lowered by the main's import over the span and by what an older
+ * release booked over it). A cut is shared pro rata and reported; it is never given to solar.
  * With no reading of the main (null), nothing is cut and the cap is reported skipped when there was intake to hold to it.
  * PURE.
  */
@@ -467,14 +468,15 @@ export interface BatterySourcesDebug {
   /** Per panel with grid to check: the slots' grid before the check (`gridBeforeCapWh`; v1.216.3, review rv5-docs-5, named
    *  `intakeWh` before: a reporting slot's AC intake less its Core's outlets' share and less the intake over spans with no
    *  total_out reading, a dark slot's split grid, and the held dark windows booked in this cap), the panel main's import
-   *  over the span (null: no reading), what Grid Import (Home) booked for the panel since grid was last booked
-   *  (`importWh`, v1.216.2; null: not known), the dark slots' grid held at earlier rollups and booked in this cap
-   *  (`heldWh`), the cut. v1.216.3 (review rv5-docs-1): a held window from before the booking window's start is checked
-   *  alone, against the main over its own span: its grid is in `gridBeforeCapWh` and `heldWh`, the main over its span in
-   *  `panelGridWh`, its cut in `cutWh`; `importWh` is the rest's. */
-  panels: Array<{ label: string; gridBeforeCapWh: number; panelGridWh: number | null; importWh: number | null; heldWh: number; cutWh: number; skipped: boolean }>;
+   *  over the span (null: no reading), the import Grid Import (Home) counted for the panel that the cap holds it to
+   *  (`importWh`, v1.216.2; v1.216.4, review rv6: since the base, or, with the rows behind or no valid base, this
+   *  rollup's), the dark slots' grid held at earlier rollups and booked in this cap (`heldWh`), the cut. */
+  panels: Array<{ label: string; gridBeforeCapWh: number; panelGridWh: number | null; importWh: number; heldWh: number; cutWh: number; skipped: boolean }>;
   /** v1.216.2: the dark slots' grid held this rollup for Grid Import (Home) to advance (booked with the reporting grid). */
   heldGridWh: number;
+  /** v1.216.4 (review rv6): the dark slots' grid held from before Grid Import (Home)'s watermark and dropped at this
+   *  rollup, booked by neither path (the rows were behind, or the base not valid). */
+  droppedGridWh: number;
   /** The open episodes (a log line each once it opened; a cut's once its energy passed SOURCES_CUT_LOG_WH). */
   episodes: Array<{ kind: string; label: string; sinceMs: number; rollups: number; wh: number }>;
   /** Since this process started, over the rollups whose write succeeded: what the two counters booked, and what was split
