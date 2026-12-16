@@ -3,6 +3,7 @@ import type { CurtailmentReport } from '../types';
 import { usePolled, useNow } from '../usePolled';
 import { pollStale } from '../freshness';
 import { StaleNote } from '../components/StaleNote';
+import { curtailmentView, type CurtailmentWire, type CurtailmentView } from './curtailmentText';
 
 const CURTAILMENT_POLL_MS = 60_000;
 import { HUES, UI } from '../theme';
@@ -20,10 +21,15 @@ import { HUES, UI } from '../theme';
  *
  * Re-polls every 60s — matches the server's curtailment cache TTL so
  * we're not duplicating work.
+ *
+ * v1.216.7 — a report computed without a Core reading (the server's empty stub while no Core
+ * reports, or the Solar tab's own count of reporting Cores at 0) reads "not evaluated" under a
+ * neutral badge instead of a green "not curtailing" over zeros (curtailmentText.ts). The kWh
+ * totals and the histogram are shown or withheld together, on the server's stub and basis only.
  */
-// v0.22.0 — zero-prop card: memo makes it immune to App's ~1 Hz snapshot
-// re-renders; it re-polls on its own 60 s timer (matches server cache TTL).
-export const CurtailmentCard = memo(function CurtailmentCard() {
+// v0.22.0 — memo makes it immune to App's ~1 Hz snapshot re-renders; it re-polls on its own 60 s
+// timer (matches server cache TTL). v1.216.7 — its one prop is a number, so memo still holds.
+export const CurtailmentCard = memo(function CurtailmentCard({ coresReporting }: { coresReporting?: number | null } = {}) {
   // v1.176.0 — usePolled, like Runway: the error flag used to be read only before the FIRST
   // success, so a worker that kept failing left "curtailing now" and "rejected right now"
   // on screen indefinitely, looking current.
@@ -39,8 +45,7 @@ export const CurtailmentCard = memo(function CurtailmentCard() {
     );
   }
 
-  const headerColor = r.active ? 'badge-warn' : 'badge-ok';
-  const headerLabel = r.active ? 'curtailing now' : 'not curtailing';
+  const view = curtailmentView(r as CurtailmentWire, coresReporting);
 
   return (
     <div className="card">
@@ -51,29 +56,26 @@ export const CurtailmentCard = memo(function CurtailmentCard() {
         {stale ? (
           <StaleNote lastOkAt={lastOkAt} nowMs={now} />
         ) : (
-          <span className={`badge ${headerColor} normal-case tracking-normal text-xs`}>
-            {headerLabel}
+          <span className={`badge ${view.badge.cls} normal-case tracking-normal text-xs`}>
+            {view.badge.label}
           </span>
         )}
       </div>
 
-      {r.active ? (
+      {view.active ? (
         <ActiveBody r={r} />
       ) : (
-        <InactiveBody r={r} />
+        <InactiveBody r={r} view={view} />
       )}
 
       <div className="mt-3 grid grid-cols-3 gap-2 text-xs">
-        <Stat label="Today lost" value={`${r.todayKwh.toFixed(2)} kWh`} />
-        <Stat label="Past 7d lost" value={`${r.recent7dKwh.toFixed(2)} kWh`} />
-        <Stat
-          label="Hours seen"
-          value={`${r.todayHours.length + r.recent7dHoursCount}`}
-          subtitle="today + last 7d"
-        />
+        <Stat label="Today lost" {...view.todayLost} />
+        <Stat label="Past 7d lost" {...view.past7dLost} />
+        <Stat label="Hours seen" {...view.hoursSeen} />
       </div>
 
-      {r.hourlyHistogram.some((b) => b.samples > 0) && (
+      {/* v1.216.7 — drawn only beside evaluated totals: it is drawn from the same hours. */}
+      {view.histogram && (
         <Histogram histogram={r.hourlyHistogram} />
       )}
     </div>
@@ -113,43 +115,28 @@ function ActiveBody({ r }: { r: CurtailmentReport }) {
   );
 }
 
-function InactiveBody({ r }: { r: CurtailmentReport }) {
-  const reason = inactiveReasonText(r.inactiveReason, r.current.chargeCeilingPct);
+function InactiveBody({ r, view }: { r: CurtailmentReport; view: CurtailmentView }) {
   const ceiling = r.current.chargeCeilingPct;
   return (
     <div className="mt-2 text-xs text-muted leading-relaxed">
-      <div>{reason}</div>
-      <div className="mt-1">
-        SoC <span className="font-mono">{r.current.socAvg}%</span>
-        {ceiling != null && (
-          <> / <span className="font-mono">{ceiling}%</span> limit</>
-        )},
-        PV <span className="font-mono">{r.current.pvActualW} W</span>
-        {r.current.pvExpectedW != null && (
-          <> of <span className="font-mono">{r.current.pvExpectedW} W</span> expected</>
-        )}
-        , load <span className="font-mono">{r.current.loadW} W</span>.
-      </div>
+      <div>{view.reason}</div>
+      {view.liveNotEvaluated != null ? (
+        <div className="mt-1">{view.liveNotEvaluated}</div>
+      ) : (
+        <div className="mt-1">
+          SoC <span className="font-mono">{r.current.socAvg}%</span>
+          {ceiling != null && (
+            <> / <span className="font-mono">{ceiling}%</span> limit</>
+          )},
+          PV <span className="font-mono">{r.current.pvActualW} W</span>
+          {r.current.pvExpectedW != null && (
+            <> of <span className="font-mono">{r.current.pvExpectedW} W</span> expected</>
+          )}
+          , load <span className="font-mono">{r.current.loadW} W</span>.
+        </div>
+      )}
     </div>
   );
-}
-
-function inactiveReasonText(
-  reason: CurtailmentReport['inactiveReason'],
-  ceiling: number | null,
-): string {
-  const limitPhrase = ceiling != null ? `${ceiling}% charge limit` : 'configured charge limit';
-  switch (reason) {
-    case 'soc-too-low': return `Batteries below the ${limitPhrase} — every watt is being absorbed.`;
-    case 'pv-too-low': return 'PV is too low to matter right now.';
-    case 'no-daylight': return 'Outside meaningful daylight — no curtailment possible.';
-    case 'no-model': return 'Bayesian solar posterior doesn\'t yet have enough samples for this hour. Will fill in as the day progresses.';
-    case 'small-gap': return 'Expected and actual PV are close — no meaningful surplus.';
-    case 'pv-exceeds-load': return 'PV is meaningfully above load — energy is flowing through to the home, not being rejected.';
-    case 'no-shp2': return 'No SHP2 in this snapshot — curtailment requires the home panel.';
-    case 'no-home-dpus': return 'No SHP2-connected DPUs identified yet.';
-    case null: return 'Active.';
-  }
 }
 
 function Stat({ label, value, subtitle }: { label: string; value: string; subtitle?: string }) {

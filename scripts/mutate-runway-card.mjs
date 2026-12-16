@@ -125,9 +125,11 @@ const MUTANTS = [
   },
   {
     id: 'ix. \u2605 the header names the fallback model, not the one in use',
-    file: CARD,
-    find: "{runway.loadModelDegraded ? 'last-hour load' : 'typical load'} + next-",
-    to: "{'last-hour load' /* MUTANT */} + next-",
+    // v1.216.7 — re-pointed: the header line moved out of RunwayCard.tsx into runwayText.runwayBasisHeader
+    // (which also words the no-solar states); the load-model choice is the same ternary.
+    file: TEXT,
+    find: "  const load = r.loadModelDegraded ? 'last-hour load' : 'typical load';",
+    to: "  const load = 'last-hour load' /* MUTANT */;",
     why: '"last-hour load" over a projection driven by a weekday curve 2.2\u00d7 larger.',
   },
   {

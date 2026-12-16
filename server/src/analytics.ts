@@ -4210,6 +4210,12 @@ export function runwayPoolOverheadW(connectedCores: number, poolReported: boolea
  *  getDayForecast, computeMultiDayForecast and computeProbabilisticForecast — one function, so
  *  the band's trajectory inversion uses exactly the drain that built the trajectory. `etaM` is
  *  the configured marginal efficiency; a parameter only so the guard is testable. */
+/** v1.216.7 — the η to show beside overheadW: runwayDrainW is overhead + load/η_marginal whenever η_marginal ≤ η_discharge
+ *  (then that term is never below load/η_discharge for any load and any overhead ≥ 0); otherwise null, not a figure. */
+export function runwayDrainEfficiencyShown(etaM: number = RUNWAY_DRAIN_MARGINAL_EFFICIENCY, etaD: number = RUNWAY_DISCHARGE_EFFICIENCY): number | null {
+  return Number.isFinite(etaM) && Number.isFinite(etaD) && etaM > 0 && etaM <= etaD ? etaM : null;
+}
+
 export function runwayDrainW(loadW: number, overheadW: number, etaM: number = RUNWAY_DRAIN_MARGINAL_EFFICIENCY): number {
   return Math.max(loadW / RUNWAY_DISCHARGE_EFFICIENCY, overheadW + loadW / etaM);
 }
@@ -4300,6 +4306,10 @@ export interface RunwayProjection {
   capacityScale: number | null;
   capacityBasis: CapacityBasis | null;
   overheadW: number | null;
+  /** v1.216.7 — η in the drain the trough is walked with (runwayDrainW: overheadW + load/η), so the card can say what its
+   *  "lowest" deducts beyond the load. Null where that form is not the drain (η_marginal above the discharge η, where the
+   *  max() can take load/η_discharge instead) and on an empty runway. */
+  drainEfficiency: number | null;
 }
 
 let runwayCache: { ts: number; value: RunwayProjection } | null = null;
@@ -4379,6 +4389,7 @@ const emptyRunway = (now: number, reason: string, extra: Partial<RunwayProjectio
   capacityScale: null,
   capacityBasis: null,
   overheadW: null,
+  drainEfficiency: null,
   ...extra,
 });
 
@@ -4420,7 +4431,10 @@ export function computeRunway(
   const basis = runwayEnergyBasis(devices, shp2, now);
   const backupRemainingKwh = (shp2.projection.backupRemainWh * basis.capacityScale) / 1000;
   const backupFullKwh = (shp2.projection.backupFullCapWh * basis.capacityScale) / 1000;
-  const basisFields = { capacityScale: Math.round(basis.capacityScale * 10_000) / 10_000, capacityBasis: basis.capacityBasis, overheadW: Math.round(basis.overheadW) };
+  const basisFields = {
+    capacityScale: Math.round(basis.capacityScale * 10_000) / 10_000, capacityBasis: basis.capacityBasis, overheadW: Math.round(basis.overheadW),
+    drainEfficiency: runwayDrainEfficiencyShown(),
+  };
   // v1.115.0 — the OWNER's floor, not the device's current instruction. While
   // the night-charge actuator holds the reserve at 50 the device reports 50,
   // and reading it here manufactured an "AT RESERVE FLOOR" posture for the

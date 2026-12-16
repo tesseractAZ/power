@@ -136,3 +136,22 @@ test('v1.26.0 — daytime partial-cloud deficit uses pv − load/η, not (pv−l
   assert.ok(r.hoursToReserve! < buggy - 0.15,
     `must be shorter than the (pv−load)/η value ${buggy.toFixed(1)}h that over-credits PV; got ${r.hoursToReserve}`);
 });
+
+/* ── v1.216.7: the η the card shows beside the overhead ───────────────────────────────────────────── */
+
+test('★★ v1.216.7 — /api/runway serves the drain η the trough is walked with, so the card can name what "lowest" deducts', async () => {
+  const { runwayDrainEfficiencyShown, RUNWAY_DRAIN_MARGINAL_EFFICIENCY, runwayDrainW } = await import('../src/analytics.js');
+  resetRunwayCache();
+  const r = computeRunway(shp2(63.04, 23.04, 92.16), loadRecorder(1000), overnight(1000));
+  assert.equal(RUNWAY_DRAIN_MARGINAL_EFFICIENCY, 0.94, 'the default η this asserts against');
+  assert.equal(r.drainEfficiency, 0.94);
+  // The figure is the η of the drain actually used: overheadW + load/η for any load.
+  for (const load of [0, 500, 1360, 4000]) {
+    assert.ok(Math.abs(runwayDrainW(load, 270) - (270 + load / 0.94)) < 1e-9, `drain at ${load} W`);
+  }
+  // Shown only where that is the drain's form: η_marginal ≤ η_discharge. Above it max() can take load/η_discharge.
+  assert.equal(runwayDrainEfficiencyShown(0.94, 0.94), 0.94);
+  assert.equal(runwayDrainEfficiencyShown(0.9, 0.94), 0.9);
+  assert.equal(runwayDrainEfficiencyShown(0.97, 0.94), null);
+  assert.equal(runwayDrainEfficiencyShown(Number.NaN, 0.94), null);
+});

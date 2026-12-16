@@ -1,6 +1,11 @@
 import { memo, useEffect, useState } from 'react';
 import { outlookOf, forecastView, restoredSolarBadge, alarmBasisLine } from './cardText';
-import { kwTick } from '../charts/axisFormat';
+import { kwTick, wholeHourTicks } from '../charts/axisFormat';
+import {
+  socShiftMs, projectedLowAtMs, lowAtLabel, fmtProjectedSoc, solarNotForecastReason, solarBadge, forecastChartCaption,
+  projectedLowTiming, projectedLowSub, typicalSolarSub,
+} from './forecastText';
+import { forecastChartRows, anyModelledHour } from './forecastChart';
 import {
   ComposedChart,
   Area,
@@ -57,18 +62,25 @@ export const ForecastCard = memo(function ForecastCard() {
   // are offline in the cloud (it read 0 kWh and a 0% low then — the alarm basis, no Core reporting),
   // labelled, with the runway alarm's own figures beside it; otherwise the alarm basis, as before.
   const view = fc ? forecastView(fc) : null;
-  const lowAt = view?.minSocTs ? fmtLocaleIn(view.minSocTs, zone, { weekday: 'short', hour: 'numeric' }) : null;
+  // v1.216.7 — each projected SoC is the state at the end of a one-hour step from the build time
+  // (forecastText.socShiftMs): the chart draws it there, and the low is labelled with that instant.
+  const shift = fc && fc.hours.length > 0 ? socShiftMs(fc.generatedAt, fc.hours[0].ts) : 0;
+  const lowAt = view && fc ? lowAtLabel(projectedLowAtMs(view.minSocTs, fc.generatedAt, fc.hours), zone) : null;
+  // v1.216.7 — a low on the window's last hour is where the projection stops, and a 0% low (the walk's clamp) is
+  // reached inside its step: both read "by …", not "at …" (forecastText.projectedLowTiming).
+  const lowTiming = view && fc ? projectedLowTiming(view.minSoc, view.minSocTs, fc.generatedAt, fc.hours) : 'at';
+  // v1.216.7 — no PV forecast at all: no Solar series, and the badge and caption say so.
+  const solarReason = fc ? solarNotForecastReason(fc) : null;
+  const badge = fc ? solarBadge(solarReason, fc.hasWeather, 'history only') : null;
+  const chartRows = view ? forecastChartRows(view.hours, shift, solarReason == null) : [];
+  const xTicks = chartRows.length > 0 ? wholeHourTicks(chartRows[0].ts, chartRows[chartRows.length - 1].ts, 3, zone) : undefined;
 
   return (
     <div className="card col-span-full">
       <div className="card-title flex items-center justify-between">
         <span>24-hour forecast</span>
         <span className="flex items-center gap-2 normal-case tracking-normal text-xs text-muted">
-          {fc && (
-            <span className={`badge ${fc.hasWeather ? 'badge-ok' : 'badge-muted'}`}>
-              {fc.hasWeather ? 'cloud-aware' : 'history only'}
-            </span>
-          )}
+          {badge && <span className={`badge ${badge.tone === 'ok' ? 'badge-ok' : 'badge-muted'}`}>{badge.label}</span>}
           {/* v0.75.0 — calm caveat when a wired home Core is cloud-offline: the
               day-ahead PV / projected-low-SoC is computed from a degraded basis. */}
           {fc && fc.homeDpusCoveragePartial && fc.homeDpusConnected != null && (
@@ -96,13 +108,13 @@ export const ForecastCard = memo(function ForecastCard() {
               label="Solar next 24h"
               value={view!.pvWh != null ? `${(view!.pvWh / 1000).toFixed(1)} kWh` : '—'}
               accent="text-warn"
-              sub={view!.typicalWh != null ? `typical ${(view!.typicalWh / 1000).toFixed(1)} kWh/day` : 'no PV history'}
+              sub={typicalSolarSub(view!.typicalWh, solarReason)}
             />
             <Tile
               label="Projected low SoC"
-              value={view!.minSoc != null ? fmtPct(view!.minSoc, 0) : '—'}
+              value={fmtProjectedSoc(view!.minSoc)}
               accent={view!.minSoc == null ? undefined : view!.minSoc < fc!.reserveSoc ? 'text-bad' : 'text-ok'}
-              sub={lowAt ? `at ${lowAt}` : ''}
+              sub={projectedLowSub(lowAt, lowTiming, fc!.hours.length) ?? ''}
             />
             <Tile label="Reserve floor" value={fmtPct(fc!.reserveSoc, 0)} sub="SHP2 backup reserve" />
             <Tile
@@ -122,7 +134,7 @@ export const ForecastCard = memo(function ForecastCard() {
             {/* v0.12.0 — minWidth={0}/minHeight silence recharts' 0-size warning
                 when the parent measures 0 at mount; fixed px height unchanged. */}
             <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={280}>
-              <ComposedChart data={view!.hours} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+              <ComposedChart data={chartRows} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
                 <defs>
                   <linearGradient id="fcPv" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="0%" stopColor={HUES.solar} stopOpacity={0.45} />
@@ -134,6 +146,7 @@ export const ForecastCard = memo(function ForecastCard() {
                   dataKey="ts"
                   type="number"
                   domain={['dataMin', 'dataMax']}
+                  ticks={xTicks}
                   tick={{ fill: CHART.axis, fontSize: 10 }}
                   tickFormatter={(t) => fmtLocaleIn(t, zone, { hour: 'numeric' }) ?? ''}
                 />
@@ -142,10 +155,10 @@ export const ForecastCard = memo(function ForecastCard() {
                 <Tooltip
                   contentStyle={{ background: CHART.tooltipBg, border: `1px solid ${CHART.tooltipBorder}`, borderRadius: 8, fontSize: 12 }}
                   labelStyle={{ color: CHART.axis }}
-                  labelFormatter={(t) => fmtLocaleIn(t as number, zone, { weekday: 'short', hour: 'numeric' }) ?? ''}
+                  labelFormatter={(t) => fmtLocaleIn(t as number, zone, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) ?? ''}
                   formatter={(v, name) =>
                     name === 'Projected SoC' || name === 'Alarm-basis SoC'
-                      ? `${typeof v === 'number' ? v.toFixed(0) : v}%`
+                      ? (typeof v === 'number' ? fmtProjectedSoc(v) : `${v}%`)
                       : typeof v === 'number'
                       ? fmtW(v)
                       : v
@@ -153,8 +166,10 @@ export const ForecastCard = memo(function ForecastCard() {
                 />
                 <Legend wrapperStyle={{ fontSize: 11, color: CHART.axis }} />
                 <ReferenceLine yAxisId="soc" y={fc!.reserveSoc} stroke={UI.bad} strokeDasharray="4 4" strokeOpacity={0.7} />
-                <Area yAxisId="w" type="monotone" dataKey="forecastPvW" name="Solar" stroke={HUES.solar} fill="url(#fcPv)" strokeWidth={1.5} isAnimationActive={false} />
-                <Line yAxisId="w" type="monotone" dataKey="forecastLoadW" name="Load" stroke={HUES.battery} strokeWidth={1.5} dot={false} isAnimationActive={false} />
+                {solarReason == null && (
+                  <Area yAxisId="w" type="monotone" dataKey="forecastPvW" name="Solar" stroke={HUES.solar} fill="url(#fcPv)" strokeWidth={1.5} isAnimationActive={false} connectNulls />
+                )}
+                <Line yAxisId="w" type="monotone" dataKey="forecastLoadW" name="Load" stroke={HUES.battery} strokeWidth={1.5} dot={false} isAnimationActive={false} connectNulls />
                 <Line yAxisId="soc" type="monotone" dataKey="projectedSocPct" name="Projected SoC" stroke={HUES.soc} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
                 {/* v1.195.0 — on the restored basis, the runway alarm's own SoC path (reporting Cores only). */}
                 {view!.restored && (
@@ -164,23 +179,16 @@ export const ForecastCard = memo(function ForecastCard() {
             </ResponsiveContainer>
           </div>
           <div className="text-[11px] text-muted mt-2 leading-relaxed">
-            {/* v0.46.0 — caption follows the same hasWeather flag the badge uses.
-                When weather is present the solar curve is the equipment-tuned GHI
-                response model applied to the Open-Meteo radiation forecast; the
-                fallback is the typical-day curve scaled by the cloud forecast. */}
-            Solar ={' '}
-            {fc!.hasWeather
-              ? 'your equipment-tuned GHI response model applied to the Open-Meteo radiation forecast'
-              : 'your typical-day production scaled by the Open-Meteo cloud forecast'}
-            ; load = typical-day curve from history;
-            SoC = current backup pool integrated forward (red dashed line marks the {fmtPct(fc!.reserveSoc, 0)} reserve).
-            {view!.restored && (
-              <>
-                {' '}While home Cores are offline in the cloud, solar and SoC are rebuilt from each offline Core&apos;s own
-                recorded production; the dashed SoC line is the runway alarm&apos;s, which counts only the Cores reporting live.
-              </>
-            )}
-            {' '}Sharpens as more history accumulates.
+            {/* v0.46.0 — caption follows the same hasWeather flag the badge uses. v1.216.7 — and the solar
+                basis: "model" only when an hour shown is modelled, and no solar claim with no PV forecast
+                (forecastText.forecastChartCaption). */}
+            {forecastChartCaption({
+              reason: solarReason,
+              hasWeather: fc!.hasWeather,
+              anyModelled: anyModelledHour(view!.hours),
+              reserveSoc: fc!.reserveSoc,
+              restored: view!.restored,
+            })}
           </div>
         </>
       )}

@@ -175,22 +175,26 @@ const MUTANTS = [
   {
     id: 'W-ix. ★★ the card\'s projected-low tile reads the alarm basis',
     file: CARD,
-    find: "              value={view!.minSoc != null ? fmtPct(view!.minSoc, 0) : '—'}",
-    to: "              value={fc!.minProjectedSoc != null ? fmtPct(fc!.minProjectedSoc, 0) : '—'} /* MUTANT */",
+    // v1.216.7 — the tile formats through forecastText.fmtProjectedSoc (one rounding rule for both cards).
+    find: '              value={fmtProjectedSoc(view!.minSoc)}',
+    to: '              value={fmtProjectedSoc(fc!.minProjectedSoc)} /* MUTANT */',
     why: 'A 0% low on the tile beside a "Comfortable" Outlook.',
   },
   {
     id: 'W-x. ★★ the chart draws the alarm hours',
     file: CARD,
-    find: '              <ComposedChart data={view!.hours}',
-    to: '              <ComposedChart data={fc!.hours} /* MUTANT */',
+    // v1.216.7 — the chart draws chartRows, built from the view's hours by forecastChart.forecastChartRows
+    // (each SoC at the end of its step); the basis is chosen where those rows are built.
+    find: '  const chartRows = view ? forecastChartRows(view.hours, shift, solarReason == null) : [];',
+    to: '  const chartRows = view ? forecastChartRows(fc!.hours, shift, solarReason == null) : []; /* MUTANT */',
     why: 'A flat 0 W solar area and no dashed line under the restored tiles.',
   },
   {
     id: 'W-xi. ★★ the detail card\'s projected-low tile reads the alarm basis',
     file: DET,
-    find: "          value={view.minSoc != null ? `${view.minSoc}%` : '—'}",
-    to: "          value={fc.minProjectedSoc != null ? `${fc.minProjectedSoc}%` : '—'} /* MUTANT */",
+    // v1.216.7 — the tile shows lowSoc (forecastText.fmtProjectedSoc of the view's low).
+    find: "          value={view.minSoc != null ? lowSoc : '—'}",
+    to: "          value={fc.minProjectedSoc != null ? fmtProjectedSoc(fc.minProjectedSoc) : '—'} /* MUTANT */",
     why: 'The Predictive Insights page reads a 0% low while the dashboard reads 60%.',
   },
   {

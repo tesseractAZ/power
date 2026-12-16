@@ -3,7 +3,7 @@ import { fmtWh } from '../format';
 import { usePolled, useNow } from '../usePolled';
 import { pollStale, dayWindowExpired } from '../freshness';
 import { StaleNote } from '../components/StaleNote';
-import { todayNotes, batterySub, sinceLabel, type TodayBridged } from './todayText';
+import { todayNotes, sinceLabel, todayBatteryTile, todayAcInTile, todayPanelLoadNote, type TodayBridged } from './todayText';
 
 const TODAY_POLL_MS = 60_000;
 
@@ -28,6 +28,9 @@ interface SummaryResp {
     acOutWh: number;
     panelLoadWh: number;
     batteryNetWh: number;
+    /** v1.89.0 — the gross flows behind batteryNetWh; v1.216.7 reads them to tell the basis. */
+    batteryChargeWh?: number;
+    batteryDischargeWh?: number;
     coverage: number;
     /** v1.182.0 — home series only (see aggregator.ts); absent from older servers. */
     homeCoverage?: number;
@@ -62,6 +65,11 @@ export const TodaySummary = memo(function TodaySummary() {
   const notes = todayNotes(data?.fleet.bridged);
   // v1.191.1 — "since" the site's midnight, on the site clock (todayText.ts sinceLabel).
   const since = data ? sinceLabel(data.sinceMs, data.siteTimeZone) : null;
+  // v1.216.7 — the battery tile names its basis (the Cores' pack readings, or the AC exchange at the
+  // panel's slots), the AC input the panel metered is shown beside it, and the panel load says how
+  // much of it the Cores' AC output did not cover (todayText.ts).
+  const battery = todayBatteryTile(data?.fleet);
+  const acIn = todayAcInTile(data?.fleet);
   return (
     <div className="card col-span-full">
       <div className="card-title flex items-center justify-between">
@@ -74,19 +82,20 @@ export const TodaySummary = memo(function TodaySummary() {
           </span>
         )}
       </div>
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div className={`grid grid-cols-2 ${acIn ? 'md:grid-cols-5' : 'md:grid-cols-4'} gap-3`}>
         <Tile label="Solar produced" value={fmtWh(data?.fleet.pvWh)} accent="text-warn" sub={notes.solar ?? undefined} />
+        {acIn && <Tile {...acIn} />}
         <Tile label="AC output" value={fmtWh(data?.fleet.acOutWh)} accent="text-ok" sub={notes.acOut ?? undefined} />
-        <Tile label="Batteries (net)" value={fmtWh(data?.fleet.batteryNetWh)} accent={data && data.fleet.batteryNetWh > 0 ? 'text-bad' : 'text-ok'} sub={data ? batterySub(data.fleet.batteryNetWh, notes.battery) : ''} />
-        <Tile label="Panel load" value={panelUnmeasured ? '—' : fmtWh(data?.fleet.panelLoadWh)} accent="text-accent" sub={panelUnmeasured ? 'not measured today' : undefined} />
+        <Tile {...battery} />
+        <Tile label="Panel load" value={panelUnmeasured ? '—' : fmtWh(data?.fleet.panelLoadWh)} accent="text-accent" sub={panelUnmeasured ? 'not measured today' : todayPanelLoadNote(data?.fleet)} />
       </div>
     </div>
   );
 });
 
-function Tile({ label, value, sub, accent }: { label: string; value: string; sub?: string; accent?: string }) {
+function Tile({ label, value, sub, accent, title }: { label: string; value: string; sub?: string; accent?: string; title?: string }) {
   return (
-    <div className="bg-panel2/60 border border-line rounded-xl p-3">
+    <div className="bg-panel2/60 border border-line rounded-xl p-3" title={title}>
       <div className="text-[10px] uppercase tracking-widest text-muted">{label}</div>
       <div className={`text-xl font-semibold mt-1 ${accent ?? ''}`}>{value}</div>
       {sub && <div className="text-xs text-muted mt-1">{sub}</div>}

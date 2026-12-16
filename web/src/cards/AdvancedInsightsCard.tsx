@@ -20,6 +20,7 @@ import { apiUrl } from '../api';
 import { PredictiveBadge, type PredictiveKind } from '../components/PredictiveBadge';
 import { HowItWorks } from '../components/sections';
 import type { StandbyBlockedReason } from '../types';
+import { selfConsumptionTiles, modelFitTiles, irNoHistoryText } from './insightsText';
 
 /**
  * v1.131.1 — the empty states, spelled out. `ac-output-stage-idle` is the live
@@ -195,14 +196,11 @@ export function AdvancedInsightsCard({ sections }: { sections?: SectionKey[] } =
 
       {show('self-consumption') && sc && (
         <Section title="Self-consumption (7-day rolling)" subtitle="Where the kWh actually went">
+          {/* v1.216.7 — the Cores-only figures (PV, PV to battery, discharge, direct use) say when they
+              were not evaluated or are partial; load, grid and the solar fraction are the panel's
+              (insightsText.ts selfConsumptionTiles). */}
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-            <Tile label="PV gen" value={`${sc.pvKwh.toFixed(1)} kWh`} />
-            <Tile label="Load" value={`${sc.loadKwh.toFixed(1)} kWh`} />
-            <Tile label="To battery" value={`${sc.pvToBatteryKwh.toFixed(1)} kWh`} />
-            <Tile label="Bat discharge" value={`${sc.batteryDischargeKwh.toFixed(1)} kWh`} />
-            <Tile label="Grid import" value={sc.gridForKpiKwh != null ? `${sc.gridForKpiKwh.toFixed(1)} kWh` : '—'} sub={sc.gridForKpiKwh != null && sc.gridToHomeKwh > 0 ? 'whole-home @ SHP2 main' : undefined} />
-            <Tile label="Solar fraction" value={sc.solarFractionOfLoadPct != null ? `${sc.solarFractionOfLoadPct}%` : '—'} />
-            <Tile label="Direct use" value={sc.directUseRatioPct != null ? `${sc.directUseRatioPct}%` : '—'} />
+            {selfConsumptionTiles(sc).map((t) => <Tile key={t.label} {...t} />)}
           </div>
         </Section>
       )}
@@ -245,10 +243,9 @@ export function AdvancedInsightsCard({ sections }: { sections?: SectionKey[] } =
             title: 'Regression fit quality (R²) for each learned model — closer to 1.00 = better fit.',
           }}
         >
+          {/* v1.216.7 — each "—" says why (insightsText.ts modelFitTiles). */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            <Tile label="Degradation R²" value={conf.degradationMedianR2 != null ? conf.degradationMedianR2.toFixed(2) : '—'} />
-            <Tile label="Forecast day R²" value={conf.forecastDayR2 != null ? conf.forecastDayR2.toFixed(2) : '—'} />
-            <Tile label="Thermal R²" value={conf.thermalMedianR2 != null ? conf.thermalMedianR2.toFixed(2) : '—'} />
+            {modelFitTiles(conf, sc).map((t) => <Tile key={t.label} {...t} />)}
           </div>
         </Section>
       )}
@@ -484,7 +481,7 @@ export function AdvancedInsightsCard({ sections }: { sections?: SectionKey[] } =
                 ? 'Cannot be measured at the current poll cadence — there is raw V/A history but it yields no clean dV/dI pairs. This will not converge without faster sampling.'
                 : ir.devices.some((d) => d.status === 'learning')
                   ? 'Accumulating dV/dI pairs — needs more before a resistance is published.'
-                  : 'No usable V/A history yet.'}
+                  : irNoHistoryText(ir.devices.length, sc)}
             </div>
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -631,9 +628,9 @@ function Section({
   );
 }
 
-function Tile({ label, value, sub }: { label: string; value: string; sub?: string }) {
+function Tile({ label, value, sub, title }: { label: string; value: string; sub?: string; title?: string }) {
   return (
-    <div className="bg-panel2/60 border border-line rounded-md px-2 py-1.5">
+    <div className="bg-panel2/60 border border-line rounded-md px-2 py-1.5" title={title}>
       <div className="text-[9px] uppercase tracking-wider text-muted leading-none">{label}</div>
       <div className="text-sm font-mono font-semibold tabular-nums text-ink mt-1 leading-none">{value}</div>
       {sub && <div className="text-[10px] text-muted mt-1">{sub}</div>}

@@ -1,11 +1,11 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react';
 import { useSnapshot } from './useSnapshot';
-import { linkState, oldestHomeTelemetryAt } from './freshness';
+import { LINK_PILL_TITLE, linkState, oldestHomeTelemetryAt } from './freshness';
 import { useNow } from './usePolled';
 import { EnergyFlow } from './cards/EnergyFlow';
 import { TodaySummary } from './cards/TodaySummary';
 import { RunwayCard } from './cards/RunwayCard';
-import { DpuCard, type DpuViaShp2 } from './cards/DpuCard';
+import { DpuCard } from './cards/DpuCard';
 import type { DeviceSnapshot, DpuProjection, GenericProjection, Shp2Projection } from './types';
 import { Shp2Card } from './cards/Shp2Card';
 import { SmallDeviceCard } from './cards/SmallDeviceCard';
@@ -19,6 +19,8 @@ import { installGlossaryTooltips } from './glossary';
 import { GridVetoClear } from './components/GridVetoClear';
 import { HousePanelPin } from './components/HousePanelPin';
 import { findHousePanel, allPanels } from './shp2Membership';
+// v1.216.7 (final review) — each Core card's slot fallback, with its panel's own freshness verdict.
+import { coreSlotFallbacks } from './cards/cardText';
 
 // v0.8.1 — route-level code splitting. Each non-default page becomes its own
 // chunk; recharts (~540 kB) is vendor-chunked separately via the Vite config.
@@ -158,25 +160,12 @@ function NormalApp() {
   // Build a DPU-SN → SHP2-derived data map so we can fall back when a DPU's own
   // cloud connection is offline. The SHP2 reports its bound DPUs' overall state
   // (battery %, contributed watts, AC-open, temp, errors) via its wired link.
-  // Memoized on `shp2` so each DpuViaShp2 value keeps a stable reference across
+  // Memoized on `snapshot` so each DpuViaShp2 value keeps a stable reference across
   // non-snapshot re-renders — that is what lets the memo'd DpuCard actually skip.
-  const dpuViaShp2 = useMemo(() => {
-    const m = new Map<string, DpuViaShp2>();
-    // v1.185.0 — every panel's slots, so a Core on the second panel keeps its fallback too.
-    for (const panel of [shp2, ...otherPanels]) {
-      if (panel?.projection?.kind !== 'shp2') continue;
-      const sp = panel.projection as Shp2Projection;
-      sp.sources.forEach((source, i) => {
-        if (!source.sn) return;
-        const w = sp.sourceWatts[i];
-        // chWatt is reported as negative when the source is contributing power to SHP2.
-        // Flip sign so positive = discharging (consistent with the rest of the UI).
-        const liveWatts = typeof w === 'number' ? -w : null;
-        m.set(source.sn, { source, liveWatts, shp2Sn: panel.sn });
-      });
-    }
-    return m;
-  }, [shp2, otherPanels]);
+  // v1.185.0 — every panel's slots, so a Core on the second panel keeps its fallback too. v1.216.7 (final review,
+  // round 2) — a Core two panels list is taken at the listing the Battery tab reads, a panel whose reading is fresh
+  // first; the last panel in the loop used to win (cardText.coreSlotFallbacks).
+  const dpuViaShp2 = useMemo(() => coreSlotFallbacks(snapshot?.devices ?? {}), [snapshot]);
 
   return (
     <div className="min-h-full p-4 md:p-6 max-w-[1800px] mx-auto">
@@ -242,10 +231,11 @@ function NormalApp() {
           </div>
           {/* v1.176.0 — LIVE needs an open link AND fresh readings: the socket stays open
               while the server has nothing new to send, so readyState alone kept this green
-              through the 2026-09-22 03:17-03:28 cloud outage. */}
+              through the 2026-09-22 03:17-03:28 cloud outage. v1.216.7 — the tooltip states the set
+              the check covers (freshness.ts LINK_PILL_TITLE): offline Cores are not in it. */}
           <span
             className={`badge ${link === 'live' ? 'badge-ok' : link === 'offline' ? 'badge-bad' : 'badge-warn'}`}
-            title="LIVE = linked to the server and every panel/Core reading is under 3 minutes old. STALE = linked, but a reading is older than that (the EcoFlow cloud or a device has gone quiet) — figures on screen may be out of date. LINKING = (re)connecting. OFFLINE = no link to the server."
+            title={LINK_PILL_TITLE}
           >
             {link}
           </span>

@@ -128,3 +128,64 @@ test('★★ (review) a REST quota this session IS data: the last data is stated
   assert.doesNotMatch(mq.detail, /has not reported|first device list/);
   assert.match(mq.detail, /last data \d+s ago via \w+\. Just dropped — likely a brief blip\./, mq.detail);
 });
+
+test('★★★ v1.216.7 (review) through the store: a wired Core\'s hint says the panel reads its slot only while the panel\'s reading is current', () => {
+  // The panel reports slot 1 connected to Core 1; Core 1 has sent nothing this session. Then the panel is listed offline: the
+  // store keeps its projection (slot 1 still connected), but nothing reads that slot any more.
+  const PANEL = 'PANEXXX00XXX0001';
+  const store = new SnapshotStore();
+  store.setLogger(() => {});
+  store.setDeviceList([
+    { sn: PANEL, deviceName: 'Smart Home Panel 2', productName: 'Smart Home Panel 2', online: 1 } as never,
+    { sn: CORE, deviceName: 'Core 1', productName: 'DELTA Pro Ultra', online: 0 } as never,
+  ]);
+  store.setDeviceQuota(PANEL, {
+    'pd303_mc.backupIncreInfo.Energy1Info.devInfo.modelInfo.sn': CORE,
+    'pd303_mc.backupIncreInfo.Energy1Info.isConnect': 1,
+    // (final review) and a hardware link: a slot without one is not said to be read (the next test).
+    'pd303_mc.backupIncreInfo.Energy1Info.hwConnect': 1,
+  });
+  const coreAlert = () => computeAlerts(store.get().devices, fromStore(store)).find((a) => a.id === `offline-${CORE}`)!;
+  const live = coreAlert();
+  assert.match(live.detail, /A panel lists it in a connected slot and still reads that slot \(state of charge, watts, temperature\); its own telemetry is what is missing\. If it is meant to report on its own, check its Wi-Fi\.$/, live.detail);
+  store.setDeviceOnline(PANEL, false);
+  const panelAfter = store.get().devices[PANEL];
+  assert.equal(panelAfter.projection?.kind, 'shp2', 'premise: the projection is kept through the offline listing');
+  const frozen = coreAlert();
+  assert.doesNotMatch(frozen.detail, /still reads that slot/, frozen.detail);
+  assert.match(frozen.detail, /A panel listed it in a connected slot at that panel's last report, but the panel's reading is not current, so there is no current reading of that slot either\. If the device is meant to be on, check its power and its Wi-Fi\.$/, frozen.detail);
+  assert.equal(frozen.id, live.id, 'the same alert');
+  assert.equal(frozen.severity, live.severity, 'unchanged');
+  assert.equal(frozen.priority, live.priority, 'unchanged');
+});
+
+test('★★★ (final review) through the store: a slot the panel lists as connected with NO hardware link is not said to be read, on a fresh panel too', () => {
+  // The panel's REST quota names Core 1 in slot 1 with isConnect 1 and hwConnect 0 (project.ts parses the two apart). The
+  // panel is listed online with a quota just now, so its reading is current; the same set says that slot has no hardware
+  // link (shp2-src-hw-1). The Core's hint keeps the power-and-Wi-Fi sentence, and the alert is the same alert.
+  const PANEL = 'PANEXXX00XXX0001';
+  const build = (hw: 0 | 1) => {
+    const store = new SnapshotStore();
+    store.setLogger(() => {});
+    store.setDeviceList([
+      { sn: PANEL, deviceName: 'Smart Home Panel 2', productName: 'Smart Home Panel 2', online: 1 } as never,
+      { sn: CORE, deviceName: 'Core 1', productName: 'DELTA Pro Ultra', online: 0 } as never,
+    ]);
+    store.setDeviceQuota(PANEL, {
+      'pd303_mc.backupIncreInfo.Energy1Info.devInfo.modelInfo.sn': CORE,
+      'pd303_mc.backupIncreInfo.Energy1Info.isConnect': 1,
+      'pd303_mc.backupIncreInfo.Energy1Info.hwConnect': hw,
+    });
+    return computeAlerts(store.get().devices, fromStore(store));
+  };
+  const linkedSet = build(1);
+  const linked = linkedSet.find((a) => a.id === `offline-${CORE}`)!;
+  assert.match(linked.detail, /still reads that slot/, 'control: with the hardware link the slot is read');
+  assert.equal(linkedSet.some((a) => a.id === 'shp2-src-hw-1'), false, 'control: no source-link alert');
+  const unlinkedSet = build(0);
+  assert.match(unlinkedSet.find((a) => a.id === 'shp2-src-hw-1')?.detail ?? '', /shows connected but no hardware link/, 'premise: the panel itself reports no hardware link');
+  const a = unlinkedSet.find((x) => x.id === `offline-${CORE}`)!;
+  assert.doesNotMatch(a.detail, /still reads that slot|own telemetry is what is missing|connected slot/, a.detail);
+  assert.match(a.detail, /is not known here\. If the device is meant to be on, check its power and its Wi-Fi\.$/, a.detail);
+  for (const k of ['id', 'severity', 'priority', 'category', 'title', 'annunciate'] as const) assert.equal(a[k], linked[k], k);
+});

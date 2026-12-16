@@ -1,6 +1,13 @@
 /**
- * v1.183.0 — small card wording rules. Pure (run by server/test/auditLastThree.test.ts).
+ * v1.183.0 — small card wording rules. Pure (run by server/test/auditLastThree.test.ts; the v1.216.7
+ * Core-card rules, and the slot each Core card falls back on (coreSlotFallbacks), by
+ * server/test/dpuCardPanelFallback.test.ts).
  */
+import { fmtW } from '../format';
+import { fmtProjectedSoc, noSolarInfoText, type SolarNotForecastReason } from './forecastText';
+import type { DeviceSnapshot, Shp2EnergySource, Shp2Projection } from '../types';
+import { allPanels, connectedSourceListings } from '../shp2Membership';
+import { panelReadingFresh } from '../pages/batteryPanelModel';
 
 export type Tone = 'bad' | 'warn' | 'ok' | 'muted';
 
@@ -185,8 +192,206 @@ export function restoredSolarBadge(n: number, pending: boolean): string {
 
 /** v1.195.0 — the line under the tiles while the forecast is on the restored basis: the figures the
  *  runway alarm (and the projected-dip alert, the calendar's dip event and Home Assistant's
- *  projected-low sensors) uses. */
+ *  projected-low sensors) uses. v1.216.7 (final review) — the low on the projected-SoC rule both cards use
+ *  (forecastText.fmtProjectedSoc, one decimal): rounded to a whole percent, a 9.6% low beside a 10% reserve read
+ *  "low 10%", at the floor rather than under it, beside a "Projected low SoC" tile printing one decimal. */
 export function alarmBasisLine(alarm: ForecastView<ForecastHourLike>['alarm']): string {
-  const low = alarm.minSoc == null ? '—' : `${alarm.minSoc.toFixed(0)}%`;
+  const low = fmtProjectedSoc(alarm.minSoc);
   return `Runway alarm basis (reporting Cores only): ${(alarm.pvWh / 1000).toFixed(1)} kWh solar, low ${low}`;
+}
+
+/**
+ * v1.216.7 (final review) — the Solar tab forecast card's info popover (ForecastDetail). It said "Each hour's GHI is
+ * run through the equipment-tuned response model (below) to project PV" whatever the forecast held:
+ *  - no PV forecast (`reason`, solarNotForecastReason): the same popover then added "no PV is projected";
+ *  - no hour modelled (`anyModelled` false, forecastChart.anyModelledHour on the hours shown): every hour is the
+ *    typical-day curve, and the model card below says so;
+ *  - no weather (`hasWeather` false): there is no GHI or cloud forecast at all, and each hour is the typical-day curve
+ *    unscaled (analytics.ts forecastHourPvW);
+ *  - the restored basis (`restored`): the hours marked "model" come from the model refitted with the restored Cores'
+ *    records, not the reporting Cores' fit the card below shows.
+ * Night hours have no fitted response, so even with a model only the hours the Source column marks "model" use it.
+ * v1.216.7 (final review, round 2) — (a) a typical-day hour's PV is "based on" the typical-day production, not "is" it:
+ * every hour, typical-day or modelled, is also multiplied by the forecast's PV bias correction (analytics.ts
+ * pvBiasFactor, 1.0 until enough days are scored, clamped 0.5–1.2), a field the web Forecast type does not carry, so
+ * the text does not name its value. (b) The refit is "with the restored Cores'" records, not "each offline Core's":
+ * for up to HOME_BASIS_PENDING_MAX_MS (10 min) after a restart a restored Core can be listed online with its first
+ * reading pending (ForecastView.pending), and it is not offline.
+ */
+export function forecastInfoText(o: {
+  reason: SolarNotForecastReason | null;
+  hasWeather: boolean;
+  anyModelled: boolean;
+  restored: boolean;
+}): string {
+  const weather = o.hasWeather
+    ? 'Open-Meteo supplies an hourly cloud-cover and solar-radiation (GHI) forecast for your location.'
+    : 'No Open-Meteo cloud-cover or solar-radiation (GHI) forecast was on hand when this forecast was built.';
+  if (o.reason != null) {
+    return `${weather} ${noSolarInfoText(o.reason)} The SoC track — the runtime forecast — integrates the typical-day load curve alone.`;
+  }
+  let pv: string;
+  if (o.hasWeather && o.anyModelled) {
+    const model = o.restored
+      ? "the equipment-tuned response model refitted with the restored Cores' own recorded production"
+      : 'the equipment-tuned response model (below)';
+    pv = `Each hour the Source column marks "model" has its GHI run through ${model} to project PV; every other hour's PV is based on your typical-day production, scaled by the cloud forecast where it covers the hour.`;
+  } else if (o.hasWeather) {
+    pv = "No hour here was projected by a fitted response model: each hour's PV is based on your typical-day production, scaled by the cloud forecast where it covers the hour.";
+  } else {
+    pv = "Each hour's PV is based on your typical-day production.";
+  }
+  return `${weather} ${pv} That PV is integrated against the typical-day load curve into a battery SoC track — the runtime forecast.`;
+}
+
+/**
+ * v1.216.7 — the DPU card's note under its badges when the Core has no direct projection and is on a
+ * panel slot. It read "direct WiFi down · using SHP2 link": the add-on knows only that it has no
+ * direct telemetry from the Core (the EcoFlow cloud lists it offline, or nothing has arrived since
+ * the add-on started), not why — its own offline alert says the cause is not known here. Null with
+ * direct telemetry, or with no panel slot to fall back on.
+ * v1.216.7 (final review, round 2) — "using SHP2 link" only while the panel's reading of the slot is fresh
+ * (slotReadingFresh). Not fresh, the card holds back every SHP2 figure (the headline SoC, the slot row, the two
+ * sparklines), and the note still said it was using that link: it now reads "SHP2 reading not fresh".
+ */
+export function dpuLinkNote(directOk: boolean, viaShp2: { panelFresh?: boolean } | undefined): string | null {
+  if (directOk || viaShp2 == null) return null;
+  return slotReadingFresh(viaShp2) ? 'no direct telemetry · using SHP2 link' : 'no direct telemetry · SHP2 reading not fresh';
+}
+
+/** v1.216.7 — the pack line with no pack count: no projection at all, or a projection with no packs.
+ *  It said "Pack detail needs DPU WiFi", a cause the add-on does not know (dpuLinkNote). */
+export function packDetailMissing(hasProjection: boolean): string {
+  return hasProjection ? 'Pack readings not yet received' : 'Pack detail needs direct Core telemetry';
+}
+
+/**
+ * v1.216.7 — the slot's metered power on a Core card that has no direct projection. The panel meters
+ * every source slot (chWatt; App.tsx hands it over sign-flipped as `liveWatts`, positive = the Core
+ * delivering into the panel), and the panel card printed it, but the Core's own card showed "—" for
+ * every power field: a Core delivering ~380 W read as blank. The row is labelled as the panel's
+ * reading; the Core-only fields stay "—". With direct telemetry the card's own fields are shown and
+ * this row is not (null), exactly as before.
+ * v1.216.7 (final review) — only while the panel's own reading is fresh (slotReadingFresh). A cloud-offline
+ * panel keeps its last projection in memory, and a replayed cloud body is still served: the row printed
+ * "Slot output · via SHP2 380 W" from a frozen figure, as the power now, while the Battery tab called the
+ * same reading not fresh. Not fresh, the row reads "—" and says why.
+ */
+export function slotFlowRow(
+  directOk: boolean,
+  viaShp2: { liveWatts: number | null; source: { slot: number }; panelFresh?: boolean } | undefined,
+): { label: string; value: string; title: string } | null {
+  if (directOk || !viaShp2) return null;
+  const w = viaShp2.liveWatts;
+  const slot = viaShp2.source.slot;
+  if (!slotReadingFresh(viaShp2)) {
+    return {
+      label: 'Slot power · via SHP2',
+      value: '—',
+      title:
+        `The panel's own reading of SHP2 slot ${slot} is not fresh, so its last figure is not shown as the power now. ` +
+        "The Core's own fields read — because no direct telemetry from it is on hand.",
+    };
+  }
+  const title =
+    `The panel's meter on SHP2 slot ${slot}: the power between this Core and the panel, not the Core's own telemetry. ` +
+    'Output = the Core delivering into the panel; input = the panel charging the Core. ' +
+    "The Core's own fields read — because no direct telemetry from it is on hand.";
+  if (w == null || !Number.isFinite(w)) return { label: 'Slot power · via SHP2', value: '—', title };
+  if (w < -0.5) return { label: 'Slot input · via SHP2', value: fmtW(-w), title };
+  return { label: 'Slot output · via SHP2', value: fmtW(Math.max(0, w)), title };
+}
+
+/**
+ * v1.216.7 (final review) — is the panel's reading of a Core's slot shown as current? Only on the panel's own
+ * freshness verdict (App.tsx sets `panelFresh` from batteryPanelModel.panelReadingFresh, the rule the Battery tab
+ * and the Energy flow card use). Absent is not known fresh: the slot's figures are then not shown as current.
+ */
+export function slotReadingFresh(viaShp2: { panelFresh?: boolean } | undefined): boolean {
+  return viaShp2?.panelFresh === true;
+}
+
+/** v1.216.7 (final review, round 2) — one Core's panel slot as its card falls back on it (DpuCard's DpuViaShp2). */
+export interface CoreSlotFallback {
+  source: Shp2EnergySource & { sn: string };
+  /** The slot's metered power, sign-flipped: positive = the Core delivering into the panel. */
+  liveWatts: number | null;
+  /** The listing panel's serial. */
+  shp2Sn: string;
+  /** The listing panel's own verdict (batteryPanelModel.panelReadingFresh). */
+  panelFresh: boolean;
+}
+
+type ProjectedPanel = DeviceSnapshot & { projection: Shp2Projection };
+const listsCore = (s: Shp2EnergySource): s is Shp2EnergySource & { sn: string } => typeof s.sn === 'string' && s.sn !== '';
+
+/**
+ * v1.216.7 (final review, round 2) — each Core's panel slot, the one its card falls back on with no direct telemetry
+ * (App.tsx hands it to DpuCard as `viaShp2`). App looped over every panel and the LAST panel listing a Core won,
+ * whatever either panel's freshness: a Core listed by a fresh house panel and by a stale second panel (one panel's
+ * source list stale) read "—" and "panel reading not fresh" while a fresh reading of it was on hand. A Core in a
+ * connected slot is now taken at the listing connectedSourceListings picks (shp2Membership.ts, the chooser the Battery
+ * tab and the Energy flow card use: an online panel whose reading is fresh first, then any online panel, then the house
+ * panel, then the lower serial). Only then does a Core no panel lists as connected take a slot that lists it unconnected, from a panel whose
+ * reading is fresh first; that pass never replaces a listing already taken.
+ */
+export function coreSlotFallbacks(devices: Record<string, DeviceSnapshot>): Map<string, CoreSlotFallback> {
+  const m = new Map<string, CoreSlotFallback>();
+  const put = (panel: ProjectedPanel, source: Shp2EnergySource & { sn: string }, i: number): void => {
+    const w = panel.projection.sourceWatts?.[i];
+    // chWatt is reported as negative when the source is contributing power to SHP2.
+    // Flip sign so positive = discharging (consistent with the rest of the UI).
+    const liveWatts = typeof w === 'number' ? -w : null;
+    // The verdict the Battery tab keys on: a cloud-offline or replayed panel's slot figures are its last ones,
+    // and the Core card does not show them as current (slotReadingFresh).
+    const panelFresh = panelReadingFresh(panel);
+    m.set(source.sn, { source, liveWatts, shp2Sn: panel.sn, panelFresh });
+  };
+  for (const { panel, src, index } of connectedSourceListings(devices)) {
+    if (listsCore(src)) put(panel, src, index);
+  }
+  const byFreshness = allPanels(devices).sort((a, b) => Number(panelReadingFresh(b)) - Number(panelReadingFresh(a)));
+  for (const panel of byFreshness) {
+    (panel.projection.sources ?? []).forEach((src, i) => {
+      if (listsCore(src) && !m.has(src.sn)) put(panel, src, i);
+    });
+  }
+  return m;
+}
+
+/**
+ * v1.216.7 (final review) — the Core card's headline state of charge. The Core's own SoC (one decimal) when it
+ * reports one, else the panel's reading of its slot (whole percent) while that reading is fresh, as the Battery
+ * tab's column header (coreColumnView) shows it; not fresh, "—" with a title saying why. The headline showed the
+ * panel's last figure as the Core's SoC now whatever its age.
+ */
+export function dpuHeadlineSoc(
+  directSoc: number | null | undefined,
+  viaShp2: { source: { slot: number; batteryPercentage: number | null }; panelFresh?: boolean } | undefined,
+): { soc: number | null; digits: number; title?: string } {
+  if (directSoc != null) return { soc: directSoc, digits: 1 };
+  if (!viaShp2) return { soc: null, digits: 0 };
+  if (slotReadingFresh(viaShp2)) return { soc: viaShp2.source.batteryPercentage, digits: 0 };
+  return {
+    soc: null,
+    digits: 0,
+    title: `The panel's own reading of SHP2 slot ${viaShp2.source.slot} is not fresh, so its last state of charge is not shown as this Core's now.`,
+  };
+}
+
+/**
+ * v1.216.7 (final review) — what stands in for the Core card's two "via SHP2" sparklines while the panel's reading
+ * is not fresh. A panel the recorder holds writes no rows (recorder.ts, the freshness gate), and a sparkline spans its
+ * own first to last point, so the slot's last recorded stretch was drawn edge to edge under "(1h)" as if it ran to now. Null
+ * (draw the sparklines) with direct telemetry, with no panel slot, or with a fresh panel reading.
+ */
+export function slotSparkNote(
+  directOk: boolean,
+  viaShp2: { panelFresh?: boolean } | undefined,
+): { text: string; title: string } | null {
+  if (directOk || !viaShp2 || slotReadingFresh(viaShp2)) return null;
+  return {
+    text: 'panel reading not fresh',
+    title: "The panel's own reading of this slot is not fresh, so its recorded history is not drawn as the last hour.",
+  };
 }

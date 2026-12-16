@@ -1,11 +1,15 @@
 import { lazy, memo, Suspense, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { DeviceSnapshot, GridBackstop, Shp2Circuit, Shp2PairedCircuit, Shp2Projection } from '../types';
-import { fmtPct, fmtTemp, fmtW, fmtWh, socColor } from '../format';
+import { fmtPct, fmtTemp, fmtW, socColor } from '../format';
 // v1.190.1 — the charge-limit and backup-timer wording (pure; server/test/shp2ChargeLabel.test.ts).
-import { backupTimerText, chargeLimitView, connectedSlotCount } from './shp2ChargeText';
+import { backupTimerText, chargeLimitView, connectedSlotCount, DISCHARGE_TIMER_LABEL, DISCHARGE_TIMER_TITLE } from './shp2ChargeText';
+// v1.216.7 — the pool and slot energies labelled as the panel's nameplate figures (server/test/shp2PoolText.test.ts).
+import { poolEnergyRows, slotEnergyRows, SLOT_STALE_BANNER_TITLE } from './shp2PoolText';
 // v0.22.0 — LazySparkline keeps recharts off the dashboard's first-paint path.
 import { LazySparkline as Sparkline } from '../charts/LazySparkline';
+// v1.216.7 — a slot's power history drawn positive while it delivers (server/test/sparklineModel.test.ts).
+import { slotSocSpark, slotWattsSpark } from '../charts/sparklineModel';
 import { RefreshCloudButton } from '../components/RefreshCloudButton';
 import { HUES, UI } from '../theme';
 import type { DpuViaShp2 } from './DpuCard';
@@ -132,17 +136,16 @@ const CircuitModal = lazy(() =>
 function Shp2ViewSection({ viaShp2 }: { viaShp2: DpuViaShp2 }) {
   const { source, shp2Sn } = viaShp2;
   const slot = source.slot;
-  const remainWh =
-    source.fullCap != null && source.batteryPercentage != null
-      ? (source.fullCap * source.batteryPercentage) / 100
-      : null;
+  const socSpark = slotSocSpark(shp2Sn, slot);
+  const wattsSpark = slotWattsSpark(shp2Sn, slot);
   return (
     <div className="mt-3 pt-3 border-t border-line">
       <div className="text-[10px] uppercase tracking-widest text-muted mb-2">DPU detail</div>
 
       <div className="grid grid-cols-2 gap-x-4 gap-y-1 mb-3">
-        <div className="kv"><span className="kv-k">Remain (est)</span><span className="kv-v">{fmtWh(remainWh)}</span></div>
-        <div className="kv"><span className="kv-k">Capacity</span><span className="kv-v">{fmtWh(source.fullCap)}</span></div>
+        {slotEnergyRows(source.fullCap, source.batteryPercentage).map((r) => (
+          <div key={r.label} className="kv" title={r.title}><span className="kv-k">{r.label}</span><span className="kv-v">{r.value}</span></div>
+        ))}
         <div className="kv"><span className="kv-k">Rated power</span><span className="kv-v">{fmtW(source.ratePower)}</span></div>
         <div className="kv"><span className="kv-k">HW link</span><span className="kv-v">{source.hwConnect ? 'connected' : 'no link'}</span></div>
         <div className="kv"><span className="kv-k">SHP2 errors</span><span className="kv-v">{source.errorCodeNum ?? 0}</span></div>
@@ -151,11 +154,11 @@ function Shp2ViewSection({ viaShp2 }: { viaShp2: DpuViaShp2 }) {
       <div className="grid grid-cols-2 gap-2">
         <div>
           <div className="text-[10px] text-muted">SoC (1h) · via SHP2</div>
-          <Sparkline sn={shp2Sn} metric={`src${slot}_pct`} color={HUES.violet} />
+          <Sparkline {...socSpark} color={HUES.violet} />
         </div>
         <div>
           <div className="text-[10px] text-muted">Contribution (1h) · via SHP2</div>
-          <Sparkline sn={shp2Sn} metric={`src${slot}_w`} color={HUES.violet} />
+          <Sparkline {...wattsSpark} color={HUES.violet} />
         </div>
       </div>
     </div>
@@ -206,7 +209,7 @@ export const Shp2Card = memo(function Shp2Card({
             <div className="bar mt-2"><div className={socColor(p.backupBatPercent)} style={{ width: `${p.backupBatPercent ?? 0}%` }} /></div>
             <div className="mt-3">
               <div className="text-[10px] text-muted">Backup % (1h)</div>
-              <Sparkline sn={d.sn} metric="backup_pct" color={HUES.battery} height={36} />
+              <Sparkline sn={d.sn} metric="backup_pct" percent color={HUES.battery} height={36} />
             </div>
             <div className="mt-2">
               <div className="text-[10px] text-muted">Panel load (1h)</div>
@@ -217,10 +220,12 @@ export const Shp2Card = memo(function Shp2Card({
                 backup_charge_minutes / backup_discharge_minutes use), and chargeWattPower labelled
                 as what it is: the per-battery charge LIMIT, with the connected fleet's envelope. */}
             <div className="mt-4 grid grid-cols-2 gap-x-4 gap-y-1">
-              <div className="kv"><span className="kv-k">Remain (disch, vendor)</span><span className="kv-v">{backupTimerText(p.backupDischargeTimeMin, d.backupTimers?.discharge)}</span></div>
+              <div className="kv" title={DISCHARGE_TIMER_TITLE}><span className="kv-k">{DISCHARGE_TIMER_LABEL}</span><span className="kv-v">{backupTimerText(p.backupDischargeTimeMin, d.backupTimers?.discharge)}</span></div>
               <div className="kv"><span className="kv-k">Charge time</span><span className="kv-v">{backupTimerText(p.backupChargeTimeMin, d.backupTimers?.charge)}</span></div>
-              <div className="kv"><span className="kv-k">Capacity (full)</span><span className="kv-v">{fmtWh(p.backupFullCapWh)}</span></div>
-              <div className="kv"><span className="kv-k">Capacity (now)</span><span className="kv-v">{fmtWh(p.backupRemainWh)}</span></div>
+              {/* v1.216.7 — the panel's nameplate figures, labelled so (shp2PoolText.ts). */}
+              {poolEnergyRows(p.backupFullCapWh, p.backupRemainWh).map((r) => (
+                <div key={r.label} className="kv" title={r.title}><span className="kv-k">{r.label}</span><span className="kv-v">{r.value}</span></div>
+              ))}
               {(() => {
                 const limit = chargeLimitView(p.chargeWattPower, connectedSlotCount(p.sources));
                 return (
@@ -333,7 +338,7 @@ export const Shp2Card = memo(function Shp2Card({
                 {s.dpuStale ? (
                   <div
                     className="mt-1"
-                    title="The SHP2 still counts this slot's battery in the backup pool, and the pool capacity stays accurate (the SHP2 measures it directly). The slot's DPU is marked offline (last-known EcoFlow-cloud state), so its own per-DPU telemetry is stale."
+                    title={SLOT_STALE_BANNER_TITLE}
                   >
                     <span className="badge badge-warn text-[10px]">⚠ DPU telemetry stale · battery still counted</span>
                   </div>

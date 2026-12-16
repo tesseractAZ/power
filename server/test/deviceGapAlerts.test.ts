@@ -5,7 +5,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   outageAlerts, outageTracking, systemOutageFields, deviceGapCount, telemetryGapLedgerSummary,
-  outageAlertId, deviceGapAlertId, isDeviceGapAlertId, isOutageEventFamily, devicesDarkAlongside, heldGapPhrase,
+  outageAlertId, deviceGapAlertId, isDeviceGapAlertId, isOutageEventFamily, devicesDarkAlongside, heldGapPhrase, gapUndercountText,
 } from '../src/alerts.js';
 import {
   shouldSendResolve, bootSeedNotified, notifyLocator,
@@ -228,7 +228,9 @@ test('★ BRIDGE: the alert monitor hands the device map\'s names to outageAlert
   // which no test drives (cf. blindPanelWording's BRIDGE pin). Without the resolver
   // every function above stays correct and the live alert names the device by serial.
   const mon = readFileSync(resolve(__dir, '../src/alertMonitor.ts'), 'utf8');
-  assert.match(mon, /\.\.\.outageAlerts\(recorder\.telemetryGaps\(\), Date\.now\(\), OUTAGE_ALERT_OPTS, \(sn\) => snap\.devices\[sn\]\?\.deviceName\),/);
+  // v1.216.7 — and the panel's connected slots, so a wired Core's gap names only what under-counts for it.
+  assert.match(mon, /\.\.\.outageAlerts\(recorder\.telemetryGaps\(\), Date\.now\(\), OUTAGE_ALERT_OPTS, \(sn\) => snap\.devices\[sn\]\?\.deviceName, \(sn\) => gapPanelSns\.has\(sn\)\),/);
+  assert.match(mon, /const gapPanelSns = shp2ConnectedDpuSns\(snap\.devices\);/);
 });
 
 test('★ BRIDGE: /api/telemetry-gaps serves the split rollups, not a mixed one of its own', () => {
@@ -336,4 +338,61 @@ test('★★ an in-process fleet gap the gate explains names what was held, not 
   assert.match(outageAlerts([fleetGap({ held: [] })], now, OPTS)[0].detail, /— an MQTT\/broker stall;/);
   const restart = fleetGap({ restartSpanning: true, held: [{ sn: PANEL, shadow: true }] });
   assert.match(outageAlerts([restart], now, OPTS)[0].detail, /spanning a restart/);
+});
+
+/* ── v1.216.7 (F11) — what the gap under-counts, for a Core a panel reads ─────────────── */
+
+const WIRED_GAP_TEXT = "A panel lists it in a connected slot, so this gap does not take the house load or the panel's own readings of that slot (state of charge, watts, temperature) with it; sums built from this device's own telemetry in that window under-count (forecast inputs and the 7-day self-consumption totals among them), and the round-trip efficiency, a ratio, may read high or low for the days the gap falls in, or leave those days out.";
+
+test('★★★ a Core a panel lists in a connected slot: its gap does not take the house load or the slot\'s readings with it — only its own-telemetry figures under-count', () => {
+  const onPanel = (sn: string) => sn === CORE2;
+  const [wired] = outageAlerts([deviceGap(CORE2)], now, OPTS, nameOf, onPanel);
+  assert.ok(wired.detail.endsWith(`may still be silent. ${WIRED_GAP_TEXT}`), wired.detail);
+  assert.equal(gapUndercountText(true), WIRED_GAP_TEXT);
+  assert.doesNotMatch(wired.detail, /Anything summed across the fleet/);
+  // A device no panel lists keeps the fleet-wide sentence.
+  const [unwired] = outageAlerts([deviceGap(CORE3)], now, OPTS, nameOf, onPanel);
+  assert.match(unwired.detail, /Anything summed across the fleet in that window \(production, load, forecast inputs\) under-counts\.$/);
+  // Text only: the id, severity, priority, title and facts are the same either way.
+  const [plain] = outageAlerts([deviceGap(CORE2)], now, OPTS, nameOf);
+  assert.match(plain.detail, /Anything summed across the fleet in that window \(production, load, forecast inputs\) under-counts\.$/, 'no membership passed: as before');
+  for (const k of ['id', 'severity', 'priority', 'category', 'device', 'title'] as const) assert.equal(wired[k], plain[k], k);
+  assert.deepEqual(wired.facts, plain.facts);
+  assert.equal(gapUndercountText(false), 'Anything summed across the fleet in that window (production, load, forecast inputs) under-counts.');
+});
+
+test('★★ (final review) the wired gap text: only sums under-count — the round-trip efficiency is a ratio, said to read high or low or drop the days', () => {
+  // computeRoundTripEfficiency: per day, the home Cores' pack-out Wh over their pack-in Wh, counted only at coverage >= 0.5
+  // and a ratio in [0.80, 1.05]. A gap taking one Core's charge leg reads high, one taking its discharge leg reads low, and
+  // either can drop the day; nothing about it "under-counts".
+  const t = gapUndercountText(true);
+  const [undercountClause, ratioClause] = t.split(', and the round-trip efficiency');
+  assert.ok(ratioClause != null, t);
+  assert.match(undercountClause, /sums built from this device's own telemetry in that window under-count/);
+  assert.doesNotMatch(undercountClause, /round-trip|efficiency/, 'the efficiency is not in the under-count list');
+  assert.match(ratioClause, /^, a ratio, may read high or low for the days the gap falls in, or leave those days out\.$/);
+  assert.doesNotMatch(t, /figures built from/);
+  // The sentence a device no panel lists gets names no ratio.
+  assert.doesNotMatch(gapUndercountText(false), /round-trip|efficiency/);
+  // Text only: the wired gap alert keeps its id, severity, priority, title and facts.
+  const onPanel = (sn: string) => sn === CORE2;
+  const [wired] = outageAlerts([deviceGap(CORE2)], now, OPTS, nameOf, onPanel);
+  const [plain] = outageAlerts([deviceGap(CORE2)], now, OPTS, nameOf);
+  assert.ok(wired.detail.endsWith(t), wired.detail);
+  for (const k of ['id', 'severity', 'priority', 'category', 'device', 'title', 'annunciate'] as const) assert.equal(wired[k], plain[k], k);
+});
+
+test('★★★ v1.216.7 (review): the panel dark in the same window — the wired Core\'s sentence claims nothing about the panel\'s own readings', () => {
+  // The panel and Core 2 both dark past the per-device threshold while Core 3 kept writing: a record for each. The panel's
+  // own gap alert says what under-counts for it; Core 2's says only what ITS gap does and does not take with it.
+  const onPanel = (sn: string) => sn === CORE2;
+  const pname = (sn: string) => ({ [PANEL]: 'Smart Home Panel 2', ...names } as Record<string, string>)[sn];
+  const alerts = outageAlerts([deviceGap(CORE2), deviceGap(PANEL)], now, OPTS, pname, onPanel);
+  const core = alerts.find((a) => a.device === 'Core 2')!;
+  const pan = alerts.find((a) => a.device === 'Smart Home Panel 2')!;
+  assert.match(core.detail, /2 home devices were dark at the same time/);
+  assert.ok(core.detail.endsWith(WIRED_GAP_TEXT), core.detail);
+  assert.doesNotMatch(core.detail, /unaffected/, 'never "unaffected": with the panel dark too, the house load and the slot readings were not recorded either');
+  assert.match(core.detail, /this gap does not take the house load or the panel's own readings of that slot/);
+  assert.match(pan.detail, /Anything summed across the fleet in that window \(production, load, forecast inputs\) under-counts\.$/);
 });

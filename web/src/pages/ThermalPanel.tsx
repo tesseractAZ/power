@@ -3,7 +3,12 @@ import type { ReactNode } from 'react';
 import type { DeviceSnapshot, DpuPack, DpuProjection, Shp2Projection } from '../types';
 import { cToF, fmtPct, fmtW, fmtWh, fmtMins } from '../format';
 import { sortDevices } from '../sort';
-import { shp2ConnectedDpuSns, isShp2Connected, findHousePanel } from '../shp2Membership';
+import { shp2ConnectedDpuSns, isShp2Connected, findHousePanel, connectedSourceListings } from '../shp2Membership';
+// v1.216.7 — the tab's display decisions (both states: Cores reporting, and Cores dark with the panel reading their slots).
+import {
+  balancingTile, capacityTile, coreColumnView, diagnosticsTakeaway, emsTileView, homeCoresReporting, listedPackCount, packTileCaption,
+  packCellsShown, packTileReason, panelReadingFresh, type CoreSlotListing,
+} from './batteryPanelModel';
 // v0.85.0 — the dissolved Predictive tab's battery sections relocate here:
 // degradation / EOL projection + round-trip efficiency (DegradationCard), plus
 // the thermal-events / charge-curve / internal-resistance / ambient-thermal
@@ -208,6 +213,23 @@ export function ThermalPanel({ devices }: { devices: Record<string, DeviceSnapsh
   const selDpu = selected ? dpus.find((d) => d.sn === selected.sn) : undefined;
   const selPack = selDpu?.projection?.packs.find((pk) => pk.num === selected!.num);
 
+  // v1.216.7 — the home Cores reporting their own telemetry: the pack figures below (and the degradation card's)
+  // are made of them alone, so with none reporting those figures were not evaluated.
+  const connectedSns = shp2ConnectedDpuSns(devices);
+  const { reporting: reportingCores } = homeCoresReporting(dpus, (sn) => isShp2Connected(sn, connectedSns));
+  // v1.216.7 (F5) — each Core a panel lists in a connected slot, where it is read when its own telemetry is dark.
+  const slotOf = new Map<string, CoreSlotListing>();
+  for (const { panel, src } of connectedSourceListings(devices)) {
+    if (src.sn) {
+      slotOf.set(src.sn, {
+        slot: src.slot, socPct: src.batteryPercentage, panelFresh: panelReadingFresh(panel),
+        panelLabel: panel === shp2 ? 'SHP2' : panel.deviceName,
+      });
+    }
+  }
+  // v1.216.7 (F4) — the EMS temperatures are the house panel's own readings: stale only when ITS reading is.
+  const shp2Fresh = panelReadingFresh(shp2);
+
   return (
     <div className="space-y-4">
       <SummaryStrip dpus={dpus} devices={devices} shp2={shp2} />
@@ -236,18 +258,26 @@ export function ThermalPanel({ devices }: { devices: Record<string, DeviceSnapsh
             {/* Column headers — one per DPU */}
             <div className="grid gap-1.5 mb-1.5" style={{ gridTemplateColumns: `96px repeat(${dpus.length}, 1fr)` }}>
               <div />
-              {dpus.map((d) => (
-                <div
-                  key={d.sn}
-                  className={`flex flex-col items-center justify-center min-w-0 text-xs uppercase tracking-widest text-muted ${d.online ? '' : 'opacity-60'}`}
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className={`h-2 w-2 rounded-full shrink-0 ${d.online ? 'bg-ok' : 'bg-bad'}`} />
-                    <span className="truncate" title={d.deviceName}>{d.deviceName}</span>
+              {dpus.map((d) => {
+                // v1.216.7 (F5) — a cloud-offline Core a panel reads through its slot is not drawn like an unwired one;
+                // the title names the dimmed cells under it, when any are drawn, as its latest pack telemetry.
+                const col = coreColumnView(d.online, slotOf.get(d.sn) ?? null, packCellsShown(d.projection?.packs, maxPacks));
+                return (
+                  <div
+                    key={d.sn}
+                    className={`flex flex-col items-center justify-center min-w-0 text-xs uppercase tracking-widest text-muted ${col.dim ? 'opacity-60' : ''}`}
+                    title={col.title}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className={`h-2 w-2 rounded-full shrink-0 ${col.dot === 'ok' ? 'bg-ok' : col.dot === 'panel' ? 'bg-warn' : 'bg-bad'}`} />
+                      <span className="truncate" title={d.deviceName}>{d.deviceName}</span>
+                    </div>
+                    {col.lines.map((line) => (
+                      <span key={line} className={`text-[10px] normal-case tracking-normal truncate max-w-full ${col.dot === 'offline' ? 'text-bad' : 'text-muted'}`}>{line}</span>
+                    ))}
                   </div>
-                  {!d.online && <span className="text-[10px] text-bad normal-case tracking-normal">offline</span>}
-                </div>
-              ))}
+                );
+              })}
             </div>
             {/* One row per pack position */}
             {Array.from({ length: maxPacks }, (_, i) => {
@@ -371,17 +401,20 @@ export function ThermalPanel({ devices }: { devices: Record<string, DeviceSnapsh
           <div className="grid grid-cols-3 gap-3">
             {shp2.projection.sources.map((s) => {
               const dpu = dpus.find((d) => d.sn === s.sn);
+              // v1.216.7 (F4) — stale on the PANEL's reading, never on the Core's cloud flag (dpuStale), which is said apart.
+              const ems = emsTileView(shp2Fresh, s.dpuStale);
               return (
-                <div key={s.slot} className={`relative border rounded-md p-3 ${tempClassFor('ems', s.emsBatTemp)} ${s.dpuStale ? 'opacity-60' : ''}`}>
+                <div key={s.slot} className={`relative border rounded-md p-3 ${tempClassFor('ems', s.emsBatTemp)} ${ems.dim ? 'opacity-60' : ''}`}>
                   <div className="text-xs uppercase tracking-widest opacity-70">Slot {s.slot}</div>
                   <div className="text-sm font-medium truncate">{dpu?.deviceName ?? s.sn ?? '—'}</div>
                   <div className="text-2xl font-semibold tabular-nums mt-1">{fmtF(s.emsBatTemp)}</div>
-                  {s.dpuStale && (
+                  {ems.note && <div className="text-[10px] opacity-70 mt-1 truncate" title={ems.noteTitle}>{ems.note}</div>}
+                  {ems.chip && (
                     <span
                       className="absolute top-1.5 right-1.5 text-[10px] uppercase tracking-wide bg-warn/30 text-ink border border-warn/60 rounded-sm px-1.5 py-0.5"
-                      title="Core is cloud-offline; its battery is still wired and counted in the pool capacity above."
+                      title={ems.chipTitle}
                     >
-                      stale
+                      {ems.chip}
                     </span>
                   )}
                 </div>
@@ -400,12 +433,12 @@ export function ThermalPanel({ devices }: { devices: Record<string, DeviceSnapsh
         <SectionHeader
           accent="battery"
           title={<>Battery projection &amp; diagnostics</>}
-          takeaway="End-of-life projection and model-driven diagnostics — quiet on a healthy fleet."
+          takeaway={diagnosticsTakeaway(reportingCores, listedPackCount(dpus))}
         />
       </div>
 
       {/* Per-pack capacity-fade → end-of-life projection + round-trip efficiency */}
-      <DegradationCard />
+      <DegradationCard reportingCores={reportingCores} />
 
       {/* Thermal-event load, charge-curve drift, internal resistance, and the
           ambient-coupled thermal forecast. Empty-by-design on a healthy fleet. */}
@@ -441,6 +474,7 @@ function SummaryStrip({
   let sohSum = 0, sohN = 0;
   let fullMah = 0;
   let designMah = 0;
+  let capPairs = 0;
   let balancing = 0;
   let hottest: { c: number; tag: string } | null = null;
   let worstSpread: { mv: number; tag: string } | null = null;
@@ -463,6 +497,7 @@ function SummaryStrip({
       if (pk.fullCapMah != null && pk.designCapMah != null) {
         fullMah += pk.fullCapMah;
         designMah += pk.designCapMah;
+        capPairs++;
       }
       if (pk.balanceState != null && pk.balanceState !== 0) balancing += countSetBits(pk.balanceState);
       const t = pk.maxCellTemp ?? pk.temp;
@@ -487,7 +522,9 @@ function SummaryStrip({
   // only a no-SHP2 fallback (spare-only fleets). Degradation/hottest/spread/balancing stay
   // per-pack over the reporting cores (you can't read a stale core's live cell data anyway).
   const perPackCapKwh = (fullMah * MAH_TO_WH) / 1000;
-  const poolCapKwh = shp2?.projection.backupFullCapWh != null ? shp2.projection.backupFullCapWh / 1000 : perPackCapKwh;
+  // v1.216.7 (F1) — the panel's aggregate is NAMEPLATE and is labelled so (capacityTile); the add-on's own pool figures
+  // (the runway, the planner) scale it by the packs' measured capacity. With neither figure: not evaluated, never "0.0 kWh".
+  const cap = capacityTile(shp2?.projection.backupFullCapWh, perPackCapKwh, capPairs);
   const poolSocPct = shp2?.projection.backupBatPercent ?? (socN ? socSum / socN : null);
   const avgSoh = sohN ? sohSum / sohN : null;
   // Floored like the per-pack tile: summed fullCap can exceed summed design after a fleet
@@ -507,6 +544,9 @@ function SummaryStrip({
   const staleNote = staleActive
     ? `incl. ${staleCores.map((d) => d.deviceName).join(', ')} (wired, cloud-stale)`
     : undefined;
+  // v1.216.7 (F6) — the pack-derived tiles with no reporting pack: not evaluated, in the shared words, never a "0".
+  const packReason = packTileReason(packs, reportingCores);
+  const bal = balancingTile(balancing, packReason);
 
   return (
     <div className="card">
@@ -518,23 +558,24 @@ function SummaryStrip({
       </div>
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
         <Tile label="Avg SoC" value={poolSocPct != null ? fmtPct(poolSocPct, 0) : '—'} accent="text-accent" />
-        <Tile label="Avg SoH" value={avgSoh != null ? fmtPct(avgSoh, 1) : '—'} accent={sohAccent(avgSoh)} />
+        <Tile label="Avg SoH" value={avgSoh != null ? fmtPct(avgSoh, 1) : '—'} accent={sohAccent(avgSoh)} sub={packTileCaption(packReason)} />
         <Tile
-          label="Capacity"
-          value={`${poolCapKwh.toFixed(1)} kWh`}
+          label={cap.label}
+          value={cap.value}
+          title={cap.title}
           sub={[degradedSub, staleNote].filter(Boolean).join(' · ') || undefined}
         />
-        <Tile label="Hottest pack" value={fmtF(hottest?.c)} sub={hottest?.tag} accent={hottest && cToF(hottest.c) >= HOT_F ? 'text-warn' : undefined} />
+        <Tile label="Hottest pack" value={fmtF(hottest?.c)} sub={hottest?.tag ?? packTileCaption(packReason)} accent={hottest && cToF(hottest.c) >= HOT_F ? 'text-warn' : undefined} />
         <Tile
           label="Worst cell spread"
           value={worstSpread ? `${worstSpread.mv} mV` : '—'}
-          sub={worstSpread?.tag}
+          sub={worstSpread?.tag ?? packTileCaption(packReason)}
           // v1.145.0 — when there is no reading the value is '—' and this painted it
           // text-ok, i.e. GREEN. The tile beside it already gets the same absence
           // right with a neutral accent. A dash is not an all-clear.
           accent={!worstSpread ? 'text-muted' : worstSpread.mv > 20 ? 'text-warn' : 'text-ok'}
         />
-        <Tile label="Cells balancing" value={String(balancing)} accent={balancing > 0 ? 'text-accent' : 'text-muted'} />
+        <Tile label="Cells balancing" value={bal.value} accent={bal.accent} sub={bal.sub} />
       </div>
     </div>
   );
@@ -763,9 +804,9 @@ function Readout({ label, value, cls }: { label: string; value: string; cls: str
   );
 }
 
-function Tile({ label, value, sub, accent, small }: { label: string; value: string; sub?: string; accent?: string; small?: boolean }) {
+function Tile({ label, value, sub, accent, small, title }: { label: string; value: string; sub?: string; accent?: string; small?: boolean; title?: string }) {
   return (
-    <div className="bg-panel2/60 border border-line rounded-md p-3">
+    <div className="bg-panel2/60 border border-line rounded-md p-3" title={title}>
       <div className="text-xs uppercase tracking-widest text-muted">{label}</div>
       <div className={`${small ? 'text-lg' : 'text-2xl'} font-semibold mt-1 tabular-nums ${accent ?? ''}`}>{value}</div>
       {sub && <div className="text-xs text-muted mt-1 truncate">{sub}</div>}

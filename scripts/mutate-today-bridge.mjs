@@ -152,8 +152,8 @@ const MUTANTS = [
   {
     id: 'xvii. ★★ an inferred lower bound is labelled a reading',
     file: TEXT,
-    find: "    if (b.pvInferredWh > 0 && w.measured === 0) solar = 'via panel · lower bound';",
-    to: "    if (b.pvInferredWh > 0 && w.measured === 0) solar = 'via panel'; /* MUTANT */",
+    find: "    if (inferredSolar === 'all') solar = 'via panel · lower bound';",
+    to: "    if (inferredSolar === 'all') solar = 'via panel'; /* MUTANT */",
     why: 'Solar inferred from the slot net and the stored-energy rise (short of the Cores\' own draw) reads as measured.',
   },
   {

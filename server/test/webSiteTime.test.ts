@@ -79,7 +79,11 @@ test('the cards that show or send site times read the server\'s zone (no literal
   assert.ok(!card.includes('America/Phoenix'), 'NightChargeCard names no zone of its own');
   assert.match(card, /const hhmm = siteHHMM\(status\.siteTimeZone\);/);
   const strategy = readFileSync(new URL('../../web/src/pages/StrategyPanel.tsx', import.meta.url), 'utf8');
-  const marker = strategy.slice(strategy.indexOf('function NowMarker('), strategy.indexOf('function fmtClock('));
+  // v1.216.7 — fmtClock moved to strategyText.ts; the marker's function ends where modeLabel begins.
+  const markerStart = strategy.indexOf('function NowMarker(');
+  const markerEnd = strategy.indexOf('function modeLabel(');
+  assert.ok(markerStart >= 0 && markerEnd > markerStart, 'the now marker is found');
+  const marker = strategy.slice(markerStart, markerEnd);
   assert.match(marker, /const zone = useSiteTimeZone\(\);/);
   assert.ok(!/getHours\(\)|getMinutes\(\)/.test(marker), 'the now marker does not read the browser clock');
   const modal = readFileSync(new URL('../../web/src/components/CircuitModal.tsx', import.meta.url), 'utf8');
@@ -155,17 +159,25 @@ test('v1.191.1: /api/forecast stamps the site zone, and both forecast cards labe
   assert.ok(route.includes('{ ...fc, siteTimeZone: siteTimeZone() }'), 'the payload carries its zone');
   const detail = readFileSync(new URL('../../web/src/cards/ForecastDetail.tsx', import.meta.url), 'utf8');
   assert.match(detail, /const zone = fc\.siteTimeZone;/);
-  assert.equal((detail.match(/tsHourIn\([^,)]+, zone\)/g) ?? []).length, 4, 'the runtime note (twice), the low tile and each hour row');
+  // v1.216.7 — the low (runtime note and tile) is labelled once, in the zone, with its weekday and minute
+  // (forecastText.lowAtLabel); each hour row keeps its hour label.
+  assert.equal((detail.match(/tsHourIn\([^,)]+, zone\)/g) ?? []).length, 1, 'each hour row');
+  assert.ok(detail.includes('const lowAt = lowAtLabel(projectedLowAtMs(view.minSocTs, fc.generatedAt, fc.hours), zone);'), 'the low, in the payload zone');
+  // v1.216.7 review — the runtime note and the low tile are built by forecastText helpers that take the zoned label.
+  assert.ok(detail.includes('const lowSub = projectedLowSub(lowAt, lowTiming, fc.hours.length);'), 'the low tile prints it');
+  assert.match(detail, /forecastRuntimeNote\(\{[^}]*\blowAt\b/, 'the runtime note prints it');
   // The hour rows get the zone as a prop: the call inside HourRow is counted above whatever it is passed.
   // v1.195.0 — the rows also carry the alarm-basis SoC while the forecast is on the restored basis.
-  assert.match(detail, /<HourRow key=\{h\.ts\} h=\{h\} zone=\{zone\} alarmSocPct=\{[^}]*\} \/>/, 'each hour row is handed the payload zone');
-  assert.match(detail, /function HourRow\(\{ h, zone, alarmSocPct \}: \{ h: ForecastHour; zone: string \| undefined; alarmSocPct\?: number \| null \}\)/);
+  assert.match(detail, /<HourRow key=\{h\.ts\} h=\{h\} zone=\{zone\} alarmSocPct=\{[^}]*\} solarShown=\{[^}]*\} \/>/, 'each hour row is handed the payload zone');
+  assert.match(detail, /function HourRow\(\{ h, zone, alarmSocPct, solarShown \}: \{ h: ForecastHour; zone: string \| undefined; alarmSocPct\?: number \| null; solarShown: boolean \}\)/);
   assert.ok(!/getHours\(\)|toLocale(?:Time|Date)?String\(/.test(detail), 'ForecastDetail reads no browser clock');
   const card = readFileSync(new URL('../../web/src/cards/ForecastCard.tsx', import.meta.url), 'utf8');
   assert.match(card, /const zone = fc\?\.siteTimeZone;/);
-  assert.equal((card.match(/fmtLocaleIn\([^)]*, zone, /g) ?? []).length, 3, 'the low tile, the axis and the tooltip');
+  // v1.216.7 — the low tile's time through forecastText.lowAtLabel (in the zone), the axis and the tooltip here.
+  assert.equal((card.match(/fmtLocaleIn\([^)]*, zone, /g) ?? []).length, 2, 'the axis and the tooltip');
+  assert.ok(card.includes('lowAtLabel(projectedLowAtMs(view.minSocTs, fc.generatedAt, fc.hours), zone)'), 'the low tile, in the payload zone');
   // … and the low tile shows the time it computed (the definition alone passes with the sub-line dropped).
-  assert.ok(card.includes("sub={lowAt ? `at ${lowAt}` : ''}"), 'the projected-low tile prints its time');
+  assert.ok(card.includes("sub={projectedLowSub(lowAt, lowTiming, fc!.hours.length) ?? ''}"), 'the projected-low tile prints its time');
   assert.ok(!/getHours\(\)|toLocale(?:Time|Date)?String\(/.test(card), 'ForecastCard reads no browser clock');
 });
 

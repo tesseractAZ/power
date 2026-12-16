@@ -135,16 +135,19 @@ const MUTANTS = [
     id: 'V1-xi. ★★ the dashboard forecast\'s projected-low time is in the browser zone',
     file: CARD,
     // v1.195.0 — re-pointed: the card's low is the view's (cardText.forecastView).
-    find: "  const lowAt = view?.minSocTs ? fmtLocaleIn(view.minSocTs, zone, { weekday: 'short', hour: 'numeric' }) : null;",
-    to: "  const lowAt = view?.minSocTs ? new Date(view.minSocTs).toLocaleString([], { weekday: 'short', hour: 'numeric' }) : null; /* MUTANT */",
+    // v1.216.7 — re-pointed: the low is labelled at its step's end (forecastText.projectedLowAtMs) through
+    // forecastText.lowAtLabel, which adds the minute; the mutant keeps the instant and drops the zone.
+    find: '  const lowAt = view && fc ? lowAtLabel(projectedLowAtMs(view.minSocTs, fc.generatedAt, fc.hours), zone) : null;',
+    to: "  const lowAt = view && fc ? ((ms: number | null) => (ms == null ? null : new Date(ms).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })))(projectedLowAtMs(view.minSocTs, fc.generatedAt, fc.hours)) : null; /* MUTANT */",
     why: 'The dashboard names another hour for the battery\'s projected low than the server\'s own dip warning.',
   },
   {
     id: 'V1-xii. ★★ the Solar page\'s hour rows are not handed the zone',
     file: DETAIL,
     // v1.195.0 — re-pointed: the rows are the view's, and carry the alarm-basis SoC on the restored basis.
-    find: '<HourRow key={h.ts} h={h} zone={zone} alarmSocPct={view.restored ? h.alarmSocPct : undefined} />',
-    to: '<HourRow key={h.ts} h={h} zone={undefined /* MUTANT */} alarmSocPct={view.restored ? h.alarmSocPct : undefined} />',
+    // v1.216.7 — re-pointed: the rows also carry whether a PV forecast is shown (solarShown).
+    find: '<HourRow key={h.ts} h={h} zone={zone} alarmSocPct={view.restored ? h.alarmSocPct : undefined} solarShown={solarReason == null} />',
+    to: '<HourRow key={h.ts} h={h} zone={undefined /* MUTANT */} alarmSocPct={view.restored ? h.alarmSocPct : undefined} solarShown={solarReason == null} />',
     why: 'Every hourly projection row reads "—" on every install, the reference install included; the count of zone-taking calls is unchanged.',
   },
   {
@@ -157,7 +160,9 @@ const MUTANTS = [
   {
     id: 'V1-xiv. ★ the dashboard forecast\'s projected-low tile drops its time',
     file: CARD,
-    find: "sub={lowAt ? `at ${lowAt}` : ''}",
+    // v1.216.7 — re-pointed: the tile's line is forecastText.projectedLowSub ("at …", or "by …" at the window's
+    // end or the 0% clamp).
+    find: "sub={projectedLowSub(lowAt, lowTiming, fc!.hours.length) ?? ''}",
     to: "sub={'' /* MUTANT */}",
     why: 'The tile computes the site-clock time of the projected low and never shows it.',
   },

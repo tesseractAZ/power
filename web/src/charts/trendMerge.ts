@@ -74,3 +74,46 @@ export function mergeTrendSeries(
     return row;
   });
 }
+
+/**
+ * v1.216.7 — a series clipped to the chart's window, its value at the window's start carried in from
+ * just before it. /api/history returns only the points at or after `since`, and the merge leaves a
+ * series null before its first point, so a metric restated every 5 min (Backup %) started up to 5 min
+ * after the window while a busier one (panel load) started on it. The chart now asks for a lead of
+ * `gapMs` before the window and passes the result through here: the last point before `windowStartMs`
+ * is carried onto it — only when that point and the series' first point inside the window are no
+ * further apart than `gapMs`, the merge's own carry rule, so a real gap still breaks the line — and
+ * every point before the window is dropped. A series with no point inside the window gets none.
+ */
+export function clipToWindow(
+  points: ReadonlyArray<TrendPoint>,
+  windowStartMs: number,
+  gapMs: number = TREND_GAP_MS,
+): TrendPoint[] {
+  let before: TrendPoint | null = null;
+  const inside: TrendPoint[] = [];
+  for (const p of points) {
+    if (p.ts >= windowStartMs) inside.push(p);
+    else if (before == null || p.ts > before.ts) before = p;
+  }
+  if (before == null || inside.length === 0) return inside;
+  const firstInside = inside.reduce((m, p) => Math.min(m, p.ts), Infinity);
+  if (firstInside > windowStartMs && firstInside - before.ts <= gapMs) {
+    inside.unshift({ ts: windowStartMs, value: before.value });
+  }
+  return inside;
+}
+
+/** v1.216.7 — clipToWindow over every series of a chart. A null window start (no load yet) clips nothing. */
+export function clipSeriesToWindow(
+  dataByKey: Readonly<Record<string, ReadonlyArray<TrendPoint> | undefined>>,
+  windowStartMs: number | null,
+  gapMs: number = TREND_GAP_MS,
+): Record<string, TrendPoint[]> {
+  const out: Record<string, TrendPoint[]> = {};
+  for (const [key, pts] of Object.entries(dataByKey)) {
+    if (!pts) continue;
+    out[key] = windowStartMs == null ? [...pts] : clipToWindow(pts, windowStartMs, gapMs);
+  }
+  return out;
+}

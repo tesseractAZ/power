@@ -5,6 +5,8 @@ import {
   capsShortfallShown, outageLineRow, lineNotHeldOfCard,
   farCardWindow, farLeadText,
   writtenReservePct, middayShadowView, cushionOnlyBasisValue, panelBasisStat, type MiddayShadowStatus, type MiddayShadowPreviewStatus, type CushionOnlyText,
+  // v1.216.7 (F9, F10) — the readiness gate's own reasons, the mode the actuator runs, and every write a charge night may make.
+  READINESS_LABEL, readinessReasonText, writeModeNote,
 } from './nightChargeText';
 import { apiUrl } from '../api';
 import { fmtHHMMIn } from '../siteTime';
@@ -196,12 +198,6 @@ const STATUS_TIMEOUT_MS = 15_000;
 type ClockFmt = (ms: number | null | undefined) => string | null;
 const siteHHMM = (zone: string | null | undefined): ClockFmt => (ms) => fmtHHMMIn(ms, zone);
 
-const READINESS_LABEL: Record<NightChargeReadiness['state'], string> = {
-  LEARNING: 'learning',
-  READY_TO_CONSIDER_WRITES: 'ready to consider writes',
-  BLOCKED: 'blocked',
-};
-
 /** Human labels for the plan's binding cap. `Record<…>` over the union so a new
  *  server-side cap cannot be added without a label landing here; the render
  *  still falls back to the raw key, so an OLDER card served a NEWER server
@@ -306,6 +302,8 @@ export const NightChargeCard = memo(function NightChargeCard() {
       readiness: {READINESS_LABEL[readiness.state] ?? readiness.state}
     </span>
   ) : null;
+  // v1.216.7 (F9) — the pill's reason, in the server's own words (null when READY or none is served).
+  const readinessReason = readinessReasonText(readiness);
 
   // HOLD — the plan charges nothing tonight (v1.189.0: a write the evening job armed from the
   // announced plan still stands — writeStands — and is said so). v1.187.22 — which hold, on the figure it was decided on
@@ -319,10 +317,11 @@ export const NightChargeCard = memo(function NightChargeCard() {
           <span>Night-charge plan</span>
           {readinessNote}
         </div>
+        {readinessReason && <div className="text-xs text-muted mb-2 leading-relaxed">{readinessReason}</div>}
         <div className={`${hold.tone === 'warn' ? 'text-warn' : hold.tone === 'ok' ? 'text-ok' : 'text-muted'} font-medium`}>{hold.headline}</div>
         <div className="text-muted mt-1 leading-relaxed">{hold.detail}</div>
         {banner('mt-3')}
-        <AdvisoryNote mode={status.mode} />
+        <AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} />
         <MiddayShadowSection shadow={status.middayShadow} preview={status.middayShadowPreview} hhmm={hhmm} />
       </div>
     );
@@ -359,6 +358,7 @@ export const NightChargeCard = memo(function NightChargeCard() {
         <span>Night-charge plan</span>
         {readinessNote}
       </div>
+      {readinessReason && <div className="text-xs text-muted mb-3 -mt-1 leading-relaxed">{readinessReason}</div>}
 
       {refused ? (
         <div className="mb-3 text-sm">
@@ -472,7 +472,7 @@ export const NightChargeCard = memo(function NightChargeCard() {
             : <Stat label="Confidence" value={plan.confidenceTier} sub={ws && we ? `${ws}–${we}` : undefined} />}
       </div>
 
-      <AdvisoryNote mode={status.mode} />
+      <AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} />
       <MiddayShadowSection shadow={status.middayShadow} preview={status.middayShadowPreview} hhmm={hhmm} />
     </div>
   );
@@ -595,15 +595,17 @@ function MiddayShadowSection({ shadow, preview, hhmm }: {
   );
 }
 
-function AdvisoryNote({ mode }: { mode: NightChargeStatus['mode'] }) {
-  if (mode !== 'advisory') {
+/** v1.216.7 (F9, F10) — the write mode's note: in supervised and auto mode every panel write a charge night may make, and
+ *  the mode the actuator runs (writeModeNote); in advisory mode, that nothing is written. */
+function AdvisoryNote({ mode, readiness, maxPct }: { mode: NightChargeStatus['mode']; readiness: NightChargeReadiness | null; maxPct: number | null }) {
+  const note = writeModeNote(mode, readiness, maxPct);
+  if (note != null) {
     return (
       <div className="text-[11px] text-muted mt-3 leading-relaxed">
-        {mode === 'auto' ? 'Auto' : 'Supervised'} write mode — on a charge night the add-on performs at most
-        one bounded reserve write, only when the reserve reads under the night's target (announced each
-        evening, cancellable above). The write may be re-issued if it does not read back, and the prior
-        reserve is auto-restored after it. A reserve that already reads the target gets no write and no
-        restore. The reserve-floor alarms are independent of this path.
+        <div>{note.lead}</div>
+        {note.lines.map((line) => (
+          <div key={line} className="mt-1">{line}</div>
+        ))}
       </div>
     );
   }

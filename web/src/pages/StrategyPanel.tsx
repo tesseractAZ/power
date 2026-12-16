@@ -15,6 +15,8 @@ import { SectionHeader } from '../components/sections';
 import { DbExportButton } from '../components/DbExportButton';
 import { zonedMinuteOfDay } from '../siteTime';
 import { useSiteTimeZone } from '../useSiteTimeZone';
+// v1.216.7 (F14) — the schedule caption, its dimming and the task label (strategyText.ts).
+import { scheduleActing, scheduleCaption, taskLabel } from './strategyText';
 
 /**
  * SHP2 strategy view: per-circuit load-shed priorities and the time-of-use
@@ -147,20 +149,12 @@ export function StrategyPanel({ devices }: { devices: Record<string, DeviceSnaps
               <Tile label="Charge target" value={fmtPct(s.timeTask.chargeCeilingSoc)} sub={`floor ${fmtPct(s.timeTask.chargeFloorSoc)}`} />
               <Tile label="Charge power" value={fmtW(s.timeTask.chargeWatts)} />
             </div>
-            {/* The time-range gate (rangeEnabled) governs whether the bitmap windows
-                are operative at all. When off, the windows are NOT being acted on
-                regardless of isEnabled — de-emphasize them and say so. */}
-            <div className={s.timeTask.rangeEnabled ? '' : 'opacity-50'}>
+            {/* The panel acts on the bitmap windows only while the task is enabled AND
+                its time-range gate (rangeEnabled) is on. Otherwise they are configured,
+                not active — de-emphasize them and say why (scheduleCaption). */}
+            <div className={scheduleActing(s.timeTask) ? '' : 'opacity-50'}>
               <DayTimeline windows={s.timeTask.windows} />
-              <div className="text-[11px] text-muted mt-2">
-                {s.timeTask.windows.length === 0
-                  ? 'No active window in the schedule bitmap.'
-                  : `${s.timeTask.rangeEnabled ? 'Active' : 'Configured'} window${s.timeTask.windows.length > 1 ? 's' : ''}: ` +
-                    s.timeTask.windows.map((w) => `${fmtClock(w.startMinute)}–${fmtClock(w.endMinute)}`).join(', ') +
-                    ` · ${s.timeTask.slotMinutes}-min resolution`}
-                {!s.timeTask.rangeEnabled && ' · time-range gate disabled, so these windows are not active.'}
-                {s.timeTask.rangeEnabled && !s.timeTask.isEnabled && ' · task currently disabled, so this window is not being acted on.'}
-              </div>
+              <div className="text-[11px] text-muted mt-2">{scheduleCaption(s.timeTask)}</div>
             </div>
           </>
         )}
@@ -278,21 +272,6 @@ function NowMarker() {
       title="now"
     />
   );
-}
-
-function fmtClock(minute: number): string {
-  const h = Math.floor(minute / 60) % 24;
-  const m = minute % 60;
-  const ampm = h < 12 ? 'a' : 'p';
-  const h12 = h % 12 === 0 ? 12 : h % 12;
-  return `${h12}:${String(m).padStart(2, '0')}${ampm}`;
-}
-
-function taskLabel(type: string | null): string {
-  if (!type) return '—';
-  if (/charge/i.test(type)) return 'Scheduled charge';
-  if (/discharge/i.test(type)) return 'Scheduled discharge';
-  return type;
 }
 
 function modeLabel(mode: string | null): string {

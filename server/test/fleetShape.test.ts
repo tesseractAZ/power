@@ -18,7 +18,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { dpuPackSlots, DPU_MAX_PACKS } from '../../web/src/cards/cardText.js';
+import { dpuPackSlots, DPU_MAX_PACKS, packDetailMissing } from '../../web/src/cards/cardText.js';
 import { mpcPoolBasis } from '../src/dispatch/mpc.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -63,7 +63,10 @@ test('★★ the DPU card renders dpuPackSlots, with no fallback count and no pe
   const card = src('web/src/cards/DpuCard.tsx');
   assert.doesNotMatch(card, /\?\?\s*5\b/, 'no `?? 5` anywhere in the card');
   assert.match(card, /const packSlots = dpuPackSlots\(p\);/);
-  assert.match(card, /packSlots == null \? \(\s*<div className="text-xs text-muted">\{p \? 'Pack readings not yet received' : 'Pack detail needs DPU WiFi'\}<\/div>/);
+  // v1.216.7 — the one-line wording moved to cardText.packDetailMissing (no WiFi cause; test/dpuCardPanelFallback.test.ts).
+  assert.match(card, /packSlots == null \? \(\s*<div className="text-xs text-muted">\{packDetailMissing\(!!p\)\}<\/div>/);
+  assert.equal(packDetailMissing(false), 'Pack detail needs direct Core telemetry');
+  assert.equal(packDetailMissing(true), 'Pack readings not yet received');
   assert.match(card, /\{packSlots\.map\(\(num\) =>/, 'tiles are drawn from packSlots');
   assert.match(card, /\{packSlots\.length\} battery pack\{packSlots\.length === 1 \? '' : 's'\}/, 'the label counts packSlots');
   assert.doesNotMatch(card, /\[1, 2, 3, 4, 5\]|length: 5\b/, 'no fixed five anywhere');

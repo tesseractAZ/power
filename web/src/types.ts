@@ -558,6 +558,8 @@ export interface RunwayProjection {
   capacityScale?: number | null;
   capacityBasis?: 'measured' | 'held' | 'min-known' | 'nameplate' | null;
   overheadW?: number | null;
+  /** v1.216.7 — η in the drain the trough is walked with (overheadW + load/η); null where that is not the drain. */
+  drainEfficiency?: number | null;
 }
 
 export interface RoundTripDay {
@@ -631,6 +633,16 @@ export interface SelfConsumption {
   pvToBatteryKwh: number;
   solarFractionOfLoadPct: number | null;
   directUseRatioPct: number | null;
+  /** v1.216.7 — the server has sent these three since v0.69.0 (analytics.ts SelfConsumption); the
+   *  web type dropped them, so the card printed the Cores-only figures (pvKwh, pvToBatteryKwh,
+   *  batteryDischargeKwh, directUseRatioPct) as measured zeros while no Core reported.
+   *  homeDpusConnected: the Cores the panel lists as connected sources. homeDpusReporting: those
+   *  contributing their own telemetry now. homeDpusCoveragePartial: a panel is present and not
+   *  every listed Core reports (or it lists none). Optional so a payload without them (the
+   *  screenshot fixture, scripts/screenshots/fixture.mts) reads as full coverage, as before. */
+  homeDpusConnected?: number;
+  homeDpusReporting?: number;
+  homeDpusCoveragePartial?: boolean;
 }
 
 export interface ThermalEventCounts {

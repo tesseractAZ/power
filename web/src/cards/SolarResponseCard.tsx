@@ -15,6 +15,7 @@ import { CHART, HUES, UI } from '../theme';
 import { HowItWorks } from '../components/sections';
 import { useSite } from '../useSite';
 import { daylightBand } from '../siteFacts';
+import { arrayHistoryLabel, arrayNotReadyText, arrayPreliminaryText } from './solarResponseText';
 
 const fmtHour = (h: number) => (h === 0 ? '12a' : h < 12 ? `${h}a` : h === 12 ? '12p' : `${h - 12}p`);
 const INV_COLORS = [HUES.battery, HUES.soc, HUES.solar, HUES.violet, HUES.pink];
@@ -31,8 +32,12 @@ interface Series {
  * "Array sunlight response" — the learned GHI→PV model. Toggle between
  * whole-inverter view (fleet + per-DPU) and per-string view (each DPU's HV and
  * LV MPPT arrays, which can face different directions).
+ *
+ * v1.216.7 — `coresReporting` (the Solar tab's count of array Cores reporting directly) lets the
+ * empty and preliminary states say that no pair is being added while none reports; the header
+ * gives the fit's PV span, not the load history (solarResponseText.ts).
  */
-export function SolarResponseCard() {
+export function SolarResponseCard({ coresReporting }: { coresReporting?: number | null } = {}) {
   const [fc, setFc] = useState<DayForecast | null>(null);
   const [mode, setMode] = useState<'inverter' | 'string'>('inverter');
   const site = useSite();
@@ -57,6 +62,7 @@ export function SolarResponseCard() {
 
   const fleet = fc?.solarModel;
   const ready = fleet && fleet.pairCount > 0;
+  const historyLabel = arrayHistoryLabel(fc);
   const dpuModels = (fc?.deviceModels ?? []).filter(
     (d) => d.model.peakCoeff > 0 || d.hv.peakCoeff > 0 || d.lv.peakCoeff > 0,
   );
@@ -129,13 +135,13 @@ export function SolarResponseCard() {
               By HV/LV string
             </button>
           </div>
-          <span className="text-xs text-muted">{fc ? `${fc.historyDays.toFixed(1)} days` : '—'}</span>
+          {historyLabel !== '' && <span className="text-xs text-muted">{historyLabel}</span>}
         </div>
       </div>
 
       {!ready ? (
         <div className="text-sm text-muted">
-          {fc ? 'Learning your arrays — needs a bit more paired sunlight + output history.' : 'Loading…'}
+          {arrayNotReadyText(fc != null, coresReporting)}
         </div>
       ) : (
         <>
@@ -187,7 +193,7 @@ export function SolarResponseCard() {
           </div>
           {minSamples < 5 && (
             <p className="takeaway mt-2">
-              Still preliminary — the curves firm up over the next couple of weeks as more paired sunlight + output history accrues.
+              {arrayPreliminaryText(coresReporting)}
             </p>
           )}
           {/* v0.86.1 — the static method prose (how the coefficient is learned +

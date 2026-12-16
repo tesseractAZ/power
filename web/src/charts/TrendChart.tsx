@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { compactTick } from './axisFormat';
+import { compactTick, wholeHourTicks } from './axisFormat';
 import {
   AreaChart,
   Area,
@@ -11,7 +11,7 @@ import {
   Legend,
 } from 'recharts';
 import { apiUrl } from '../api';
-import { mergeTrendSeries, trendGapMs } from './trendMerge';
+import { mergeTrendSeries, trendGapMs, clipSeriesToWindow } from './trendMerge';
 import { CHART } from '../theme';
 
 interface Series {
@@ -52,12 +52,16 @@ export function TrendChart({
   height?: number;
   bucketSec?: number;
 }) {
-  const [dataBySeries, setDataBySeries] = useState<Record<string, Point[]>>({});
+  // v1.216.7 — the points and the window start they were fetched for (the merge clips to it).
+  const [fetched, setFetched] = useState<{ windowStart: number | null; data: Record<string, Point[]> }>({ windowStart: null, data: {} });
 
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
-      const since = Date.now() - windowMs;
+      // v1.216.7 — a lead of one gap before the window: the last point before it is carried onto the
+      // window's start (trendMerge.clipToWindow), so a series restated every few minutes starts there.
+      const windowStart = Date.now() - windowMs;
+      const since = windowStart - trendGapMs(bucketSec);
       const results: Record<string, Point[]> = {};
       await Promise.all(
         series.map(async (s) => {
@@ -72,7 +76,7 @@ export function TrendChart({
           }
         }),
       );
-      if (!cancelled) setDataBySeries(results);
+      if (!cancelled) setFetched({ windowStart, data: results });
     };
     load();
     const timer = window.setInterval(load, refreshMs);
@@ -85,10 +89,22 @@ export function TrendChart({
   // Merge series onto a shared timeline. v1.188.1 (review) — a series' last value is carried only
   // inside a stretch with no gap (trendMerge.ts): a device with no rows for longer (offline in the
   // EcoFlow cloud, so nothing was recorded) shows a break, not its last reading painted flat.
+  // v1.216.7 — clipped to the window first, its start carried in from the lead (trendMerge.clipToWindow).
   const merged = useMemo(
-    () => mergeTrendSeries(series.map((s) => ({ key: `${s.sn}|${s.metric}`, label: s.label })), dataBySeries, trendGapMs(bucketSec)),
-    [series, dataBySeries, bucketSec],
+    () => mergeTrendSeries(
+      series.map((s) => ({ key: `${s.sn}|${s.metric}`, label: s.label })),
+      clipSeriesToWindow(fetched.data, fetched.windowStart, trendGapMs(bucketSec)),
+      trendGapMs(bucketSec),
+    ),
+    [series, fetched, bucketSec],
   );
+  // v1.216.7 — a window of 6 h or more is labelled on whole hours of the browser's clock (the zone its
+  // HH:MM labels are written in), every 3 h, not on recharts' even steps from the first point. A shorter
+  // window keeps recharts' own ticks (server/test/axisTicks.test.ts pins the gate).
+  const xTicks = useMemo(() => {
+    if (windowMs < 6 * 3_600_000 || merged.length === 0) return undefined;
+    return wholeHourTicks(merged[0].ts as number, merged[merged.length - 1].ts as number, 3, Intl.DateTimeFormat().resolvedOptions().timeZone);
+  }, [merged, windowMs]);
 
   // v0.24.2 — dual-axis support: any series tagged axis:'right' gets its own
   // right-hand Y axis so a small-magnitude series (e.g. 0–100 %) isn't flattened
@@ -121,6 +137,7 @@ export function TrendChart({
               dataKey="ts"
               type="number"
               domain={['dataMin', 'dataMax']}
+              ticks={xTicks}
               tick={{ fill: CHART.axis, fontSize: 10 }}
               tickFormatter={(t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
             />

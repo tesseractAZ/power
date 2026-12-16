@@ -15,8 +15,8 @@ states whether each one reports, advises or can act.
   measured load × 1.25. APS R-EV is built in; `TARIFF_PLAN` describes others.
 - **Writes only when you allow them.** By default Power only advises. With `NIGHT_CHARGE_MODE`
   set to supervised it makes at most one announced, cancellable backup-reserve raise per charge
-  night, within 10–50%, read back and restored before on-peak; with `ARB_OBJECTIVE` set to cost
-  it can also run the panel's force charge, just in time.
+  night, within 10–50%, read back and restored before on-peak. It can also run a just-in-time
+  force charge under `ARB_OBJECTIVE` cost or an outage line above 49%.
 - **Every night scored.** Each night's plan is recorded and scored against your meters; the
   record tunes the next night's load margin within bounds, and a readiness check grades it.
 - **Forecasts.** Solar learned from your own array, home load with predicted EV sessions, a
