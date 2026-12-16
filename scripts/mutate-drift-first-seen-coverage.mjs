@@ -13,6 +13,8 @@
  *   node scripts/mutate-drift-first-seen-coverage.mjs            all mutants
  *   node scripts/mutate-drift-first-seen-coverage.mjs --only DF  one group
  *
+ * Not here: the band-edge epsilon in the count (`(1 + 1e-9)`, v1.31.0), moved unchanged into bandCoveredDays; no test pins it.
+ *
  * Each mutant runs in its own copy of the tree (scripts/lib/mutateParallel.mjs), typechecked, against its own named tests; the
  * real tree is never written. Every anchor must match exactly once.
  */
@@ -84,10 +86,6 @@ const MUTANTS = [
   { id: 'BC4 the band publishes no count', file: ANALYTICS, tests: [T_CAL],
     find: '    bandCoveredDays,\n  };', to: '    bandCoveredDays: null, /* MUTANT */\n  };',
     why: 'Every gate would fall back to the rounded percent.' },
-  { id: 'BC5 the count without the edge epsilon', file: ANALYTICS, tests: [T_CAL],
-    find: '    ? calErrs.filter((e) => e <= producedHalfFrac * bandCal * (1 + 1e-9)).length',
-    to: '    ? calErrs.filter((e) => e < producedHalfFrac * bandCal).length /* MUTANT */',
-    why: 'A day on the band edge would fall outside it on FP rounding.' },
   { id: 'BC6 the refusal prints the rounded percent', file: ADVISOR, tests: [T_BC],
     find: '  if (!Number.isFinite(pct) || frac >= BASIS_MIN_BAND_COVERAGE || Math.round(pct) < bar) return `${Math.round(pct)}`;',
     to: '  return `${Math.round(pct)}`; /* MUTANT */',
