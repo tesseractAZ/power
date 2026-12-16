@@ -16,7 +16,7 @@
 - `nightForceCharge.test.ts` gains three tests. An OFF first seen before the OFF stamp is the panel's; at or after it, or with no first-seen time, the add-on's. An ON is judged by the ON time alone, never the OFF time. A commands record without the times is judged as before. The source pin now also requires the drift tick's clock.
 - `bandCoverageExact.test.ts` (6 tests): 21 of 27 days is refused, and the rounded figure it replaced passes; 22 of 27 and 39 of 50 (exactly at the bar) pass; the fallback to the percent and to 0; the refusal reads below 78 for every share under the bar on up to 60 scored days; the plan-row text; and source pins on both checks' inputs.
 - `bandCalIntegrity.test.ts` asserts the count beside the percent. `recorderBatterySources.test.ts` asserts the cut line's new wording. `auditRound2.test.ts`'s source scan follows the refusal text.
-- `scripts/mutate-drift-first-seen-coverage.mjs` (18 mutants) breaks each rule in turn; each is killed by a named test. The band-edge tolerance the count keeps from before is not pinned by a test and has no mutant here. `check-mutant-anchors.mjs`: all 7,499 anchors resolve.
+- `scripts/mutate-drift-first-seen-coverage.mjs` (18 mutants) breaks each rule in turn; each is killed by a named test. The band-edge tolerance the count keeps from before is not pinned by a test and has no mutant here. `check-mutant-anchors.mjs`: all 7,498 anchors resolve.
 
 ## 1.216.5
 
