@@ -4355,7 +4355,7 @@ async function recomputeNightChargePlan(
   const bandGateOf = (p: ProbabilisticForecast | null) => solarBasisGate({
     forecastPresent: (p?.hours ?? []).some((pb) => dayAheadByEpoch.has(Math.floor(pb.ts / HOUR_MS))),
     confidenceTier, calScoredDays: p?.calScoredDays ?? 0, minCalScoredDays: NIGHT_MIN_CAL_DAYS,
-    // v1.216.6 — the exact share (bandCoverageFracOf), never the whole percent: 21/27 days read 78 % and passed on 2026-12-14.
+    // v1.216.6 — the exact share (bandCoverageFracOf), never the whole percent: 21 of 27 days (77.8 %) read 78 % and passed.
     provisionalMinCalScoredDays: NIGHT_PROVISIONAL_MIN_CAL_DAYS, bandCoverageFrac: bandCoverageFracOf(p),
   });
   const houseSlots = (Array.isArray(sp.sources) ? sp.sources : [])

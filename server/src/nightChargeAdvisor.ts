@@ -161,8 +161,9 @@ export function coveragePctText(frac: number): string {
 
 /**
  * v1.216.6 — the plan's band on the evening's plan-row line (index.ts): the scored days inside it against the basis gate's bar, and
- * its σ-cal. On 2026-12-14 the gate passed on 21 of 27 days (77.8 %, read as 78 %) and no line said how close that was. Empty with
- * no scored day or no count (a plan snapshot from before the count). PURE.
+ * its σ-cal: the band the plan was sized on (a refused panel band's figure is in the refusal instead). On 2026-12-14 the gate passed
+ * on 21 or 22 of 27 days and no line said which, nor how close that was. Empty with no scored day or no count (a plan snapshot from
+ * before the count). PURE.
  */
 export function planBandLogText(x: {
   calScoredDays: number; bandCoveredDays?: number | null; bandSigmaCal: number | null; bandSigmaCalBasis?: string | null;
@@ -3857,7 +3858,8 @@ export function solarBasisGate(o: {
   // keeps its stricter two-sided band).
   // v1.198.0 — decided BEFORE the band is built: a PROVISIONAL basis (from
   // provisionalMinCalScoredDays to N_MIN scored days) widens the hours below. The coverage is the
-  // published band's (bandRealizedCoveragePct), judged as before — never on the widened band.
+  // band's exact share of covered days (bandCoverageFracOf: bandCoveredDays / calScoredDays, v1.216.6), of the published or the
+  // planning band as gated — never on the widened band.
   const provisionalMinDays = provisionalMinCalScoredDays != null && Number.isFinite(provisionalMinCalScoredDays)
     ? Math.min(provisionalMinCalScoredDays, minCalScoredDays) : minCalScoredDays;
   const basisGatePasses =

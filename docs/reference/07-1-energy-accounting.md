@@ -923,8 +923,9 @@ Import (Home) counted (1,050 Wh against 1,016.7 Wh on the plant tests). Intake a
 and never booked as solar. The readings do not say where it came from: energy from another Core or PV crossing the
 panel's bus, a step in the charge that the slot readings and the main's reading place at different moments, or, after
 a failure, a dark slot's own grid. On 2026-12-15 at 02:51, at night and with every Core charging, one panel cut
-0.074 kWh as the force-charge switched on: neither another Core nor PV could have fed it (v1.216.6 corrected the log
-line and this text, which named only the first cause). A cut is not booked back: where the slot readings over-state a
+0.074 kWh as the force-charge switched on: neither another Core nor PV could have fed it, and the readings point to
+the step (v1.216.6 corrected the log line, which named only another Core or solar, and this text, which also named a
+dark slot's own grid after a failure). A cut is not booked back: where the slot readings over-state a
 step, that would over-count grid. With no `grid_home_w` row over the span nothing is cut, whatever Grid Import (Home)
 counted for the panel (`importWh` still gives that count), and the cap is reported skipped (v1.216.5, review rv7-T1).
 

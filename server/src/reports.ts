@@ -211,7 +211,7 @@ const BUILDERS: Record<string, Builder> = {
     // and the calibration so the shrink ratio is measured on the same sample
     // the sigma was built from.
     // v1.173.0 (GHI stage 2) kept this on the first-write basis pending a policy decision:
-    // this skill sets skillFrac, bandSigmaCal, bandRealizedCoveragePct (the night-charge
+    // this skill sets skillFrac, bandSigmaCal, bandCoveredDays / bandRealizedCoveragePct (the night-charge
     // basis gate) and realizedDailyErrHalfFrac (the multi-day P10/P90 widening that sizes
     // the buy). ★ v1.173.1 (2026-09-21) — policy: the calibrator uses the more accurate
     // data. It now scores on REALIZED irradiance: the band stops carrying a

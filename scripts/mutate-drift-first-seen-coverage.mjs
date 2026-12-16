@@ -7,7 +7,7 @@
  *        nightForceCharge.forceChargeCommandsOf). The 04:31:22 panel stop on slot 2 confirmed at 04:32:22, just after the OFF.
  *  - BC: the night-charge solar-basis gate reads the band's EXACT share of covered days (analytics.bandCoverageFracOf), its
  *        refusal never prints a figure at the bar (coveragePctText), and the evening's plan-row line gives the margin
- *        (planBandLogText). 21 of 27 days (77.8 %) read 78 % and passed on 2026-12-14.
+ *        (planBandLogText). 21 of 27 days (77.8 %) reads 78 % and passed; the 2026-12-14 evening passed on 21 or 22 of 27.
  *  - CT: the cut line names no single cause (recorder.ts).
  *
  *   node scripts/mutate-drift-first-seen-coverage.mjs            all mutants
@@ -86,6 +86,10 @@ const MUTANTS = [
   { id: 'BC4 the band publishes no count', file: ANALYTICS, tests: [T_CAL],
     find: '    bandCoveredDays,\n  };', to: '    bandCoveredDays: null, /* MUTANT */\n  };',
     why: 'Every gate would fall back to the rounded percent.' },
+  { id: 'BC5b the count takes every scored day', file: ANALYTICS, tests: [T_CAL],
+    find: '    ? calErrs.filter((e) => e <= producedHalfFrac * bandCal * (1 + 1e-9)).length',
+    to: '    ? calErrs.length /* MUTANT */',
+    why: 'Every band reads 100 % covered: a band with 6 of 27 days far outside it passes the gate.' },
   { id: 'BC6 the refusal prints the rounded percent', file: ADVISOR, tests: [T_BC],
     find: '  if (!Number.isFinite(pct) || frac >= BASIS_MIN_BAND_COVERAGE || Math.round(pct) < bar) return `${Math.round(pct)}`;',
     to: '  return `${Math.round(pct)}`; /* MUTANT */',
@@ -102,7 +106,7 @@ const MUTANTS = [
 
   /* ── CT the cut's cause ─────────────────────────────────────────────────────────────────────────── */
   { id: 'CT1 the cut line names one cause again', file: RECORDER, tests: [T_SOURCES],
-    find: "(the readings do not say from where: energy from another Core or solar crossing the panel, or a step in the charge that the slots and the main read at different moments; the dark slots' output solar served: ",
+    find: "(the readings do not say from where: energy from another Core or solar crossing the panel, a step in the charge that the slots and the main read at different moments, or, after a failed write, a dark slot's own grid; the dark slots' output solar served: ",
     to: "(energy from another Core or solar crossing the panel; the dark slots' output solar served: /* MUTANT */ ",
     why: 'A cut at night with every Core charging would be blamed on cross-feed or solar.' },
 ];

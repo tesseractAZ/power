@@ -1,8 +1,8 @@
 /**
  * v1.216.6 — the night-charge solar-basis gate judges the band's EXACT coverage.
  *
- * On the 2026-12-14 evening the panel-basis band had 21 of 27 scored days inside it: 77.8 %, under the 78 % bar
- * (BASIS_MIN_BAND_COVERAGE). The gate read bandRealizedCoveragePct / 100, a whole percent (78), and passed. These tests hold the gate
+ * The gate read bandRealizedCoveragePct / 100, a whole percent: a band with 21 of 27 scored days inside it (77.8 %, under the 78 %
+ * bar, BASIS_MIN_BAND_COVERAGE) read 78 and passed. The 2026-12-14 evening's panel-basis band passed on 21 or 22 of 27 (not logged). These tests hold the gate
  * to the count (bandCoverageFracOf), the refusal text to a figure that reads below the bar, and the evening's plan-row line to the
  * margin it passed or failed by.
  */

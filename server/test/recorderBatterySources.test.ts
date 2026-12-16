@@ -517,7 +517,7 @@ test('★★★ (critique 6) mid-day, one Core exports its PV across the panel t
     assert.ok(open[0].startsWith('battery sources: the panel — the slots\' grid before the check (0.125 kWh) exceeds the panel\'s grid import (0.000 kWh) this rollup: 0.125 kWh is cut from Battery Energy from Grid and not booked as solar'), open[0]);
     assert.ok(open[0].endsWith(`; 0.125 kWh cut over 1 rollup(s) since ${new Date(DAY + 5 * MIN + 5 * MIN).toISOString()}`), open[0]);
     // v1.216.6 — the line names no single cause: on 2026-12-15 a cut came at night with every Core charging (a timing step).
-    assert.ok(open[0].includes(" (the readings do not say from where: energy from another Core or solar crossing the panel, or a step in the charge that the slots and the main read at different moments; the dark slots' output solar served: "), open[0]);
+    assert.ok(open[0].includes(" (the readings do not say from where: energy from another Core or solar crossing the panel, a step in the charge that the slots and the main read at different moments, or, after a failed write, a dark slot's own grid; the dark slots' output solar served: "), open[0]);
     const dbg = p.rec.batteryLifetimeDebug().batterySources!;
     near(dbg.panels[0].cutWh, 125, 0.01, 'the cut on the endpoint');
     assert.equal(dbg.episodes.filter((e) => e.kind === 'cut').length, 1);

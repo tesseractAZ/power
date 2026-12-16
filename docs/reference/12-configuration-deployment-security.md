@@ -885,12 +885,19 @@ before. On 2026-10-02 the panel's 87% ceiling stopped slots 2 and 1 at ~04:24–
 each pending change keeps when the drift tick first saw it (`evaluateDrift(state, surface,
 nowMs)`; the confirmed change carries `firstSeenMs`), and `forceChargeCommandsOf` gives when
 the first ON and OFF were issued (the record's write-ahead `forceChargeOnAtMs` /
-`forceChargeOffAtMs`). A movement first seen before the command it matches was issued is
-`panel-side`, whenever it confirms; one first seen at or after it, or with either time
-unknown, is judged as above. On 2026-12-15 the panel's 80% stop turned slot 2 off at
-04:31:22, the tick confirmed it at 04:32:22, just after the add-on's OFF was stamped, and it
-was logged as the add-on's write. Harness: `scripts/mutate-drift-first-seen-coverage.mjs`
-(DF group). Known
+`forceChargeOffAtMs`). A slot's ON or OFF (`ch{n}ForceCharge`) first seen before the
+command it matches was issued is `panel-side`, whenever it confirms; one first seen at or
+after it, or with either time unknown, is judged as above. The ceiling key is judged by its
+value alone, as before. On 2026-12-15 the panel's 80% stop turned slot 2 off at 04:31:22,
+the tick confirmed it at 04:32:22, just after the add-on's OFF was stamped, and it was logged
+as the add-on's write. Known limits of the timing rule (the log label only; neither label is
+pushed): the first sighting is the drift tick's own clock, so a panel stop that reaches the
+add-on in the minute before the OFF and is first seen at or after the stamp (the drift tick
+runs after the force-charge tick in the same pass) is still logged as the add-on's write; the
+first-seen times are kept in memory, so a restart between a sighting and its confirmation
+forgets it; and both times are wall-clock, so a clock stepped back between the stamp and a
+sighting can label the add-on's own write panel-side. Harness:
+`scripts/mutate-drift-first-seen-coverage.mjs` (DF group). Known
 limit: a manual Charge Now inside the window or its tails is still not pushed. v1.197.0 —
 a key of a Core a maintenance window holds (its settings-surface label, `shelvedLabels`, unless
 another device shares that label) is `maintenance`: logged at info, its baseline saved as for an

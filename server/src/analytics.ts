@@ -6594,7 +6594,7 @@ export function dayHasGhiCoverage(ghiByEpoch: Map<number, number>, dayStartMs: n
 /** v1.173.0 (GHI stage 2) — which irradiance a forecast-skill hindcast scores against.
  *  'first-write' — recorder `ghi_wm2` (the FIRST value written per hour = a ~3-4-day-lead
  *    forecast) winning over the live cache: the pre-stage-2 basis, byte-identical, and the
- *    DEFAULT. The PV band calibrator (skillFrac, bandSigmaCal, bandRealizedCoveragePct → the
+ *    DEFAULT. The PV band calibrator (skillFrac, bandSigmaCal, bandCoveredDays / bandRealizedCoveragePct → the
  *    night-charge basis gate, realizedDailyErrHalfFrac → the night-charge multi-day widening)
  *    stays on it until a policy decision; an omitted argument can never move the gate.
  *  'realized' — `ghi_wm2_realized` > live cache > `ghi_wm2`, for MODEL-skill display. */
@@ -9920,7 +9920,8 @@ export interface ProbabilisticForecast {
 /**
  * v1.216.6 — the share of the band's scored days that fell inside it, EXACT: bandCoveredDays / calScoredDays, the night-charge basis
  * gate's input (BASIS_MIN_BAND_COVERAGE). Until this release the gate read bandRealizedCoveragePct / 100, a whole percent, so 21 of
- * 27 days (77.8 %) read 0.78 and passed (the 2026-12-14 evening). A band that carries no count (one built without it) reads its
+ * 27 days (77.8 %) read 0.78 and passed (the 2026-12-14 evening passed on 21 or 22 of 27; its share was not logged). A band that
+ * carries no count (one built without it) reads its
  * percent as before; 0 when it carries neither, as the gate always read a missing figure. PURE.
  */
 export function bandCoverageFracOf(
@@ -10429,7 +10430,7 @@ export async function computeProbabilisticForecast(
     // makes that claim measurable release-over-release instead of asserted.
     calScoredDays: calErrs.length,
     bandRealizedCoveragePct: bandCoveredDays != null ? Math.round((bandCoveredDays / calErrs.length) * 100) : null,
-    // v1.216.6 — and the count itself: 21 of 27 days is 77.8 %, which the rounded percent showed as 78 and the basis gate passed.
+    // v1.216.6 — and the count itself: 21 of 27 days is 77.8 %, which the rounded percent shows as 78 and the basis gate passed.
     bandCoveredDays,
   };
   // v1.186.5 — a band built on a structurally incomplete forecast is served but never
