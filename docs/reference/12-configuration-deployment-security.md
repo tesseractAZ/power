@@ -881,7 +881,16 @@ backstop or, once the restore is issued, the panel's own value). Any other movem
 in the window is `panel-side` — logged at info as changed on the panel, not by the
 add-on (the panel's own ceiling stop, or a manual Charge Now), and not pushed, as
 before. On 2026-10-02 the panel's 87% ceiling stopped slots 2 and 1 at ~04:24–04:25,
-~4 min before the add-on's OFF, and both were logged as the add-on's write. Known
+~4 min before the add-on's OFF, and both were logged as the add-on's write. v1.216.6 —
+each pending change keeps when the drift tick first saw it (`evaluateDrift(state, surface,
+nowMs)`; the confirmed change carries `firstSeenMs`), and `forceChargeCommandsOf` gives when
+the first ON and OFF were issued (the record's write-ahead `forceChargeOnAtMs` /
+`forceChargeOffAtMs`). A movement first seen before the command it matches was issued is
+`panel-side`, whenever it confirms; one first seen at or after it, or with either time
+unknown, is judged as above. On 2026-12-15 the panel's 80% stop turned slot 2 off at
+04:31:22, the tick confirmed it at 04:32:22, just after the add-on's OFF was stamped, and it
+was logged as the add-on's write. Harness: `scripts/mutate-drift-first-seen-coverage.mjs`
+(DF group). Known
 limit: a manual Charge Now inside the window or its tails is still not pushed. v1.197.0 —
 a key of a Core a maintenance window holds (its settings-surface label, `shelvedLabels`, unless
 another device shares that label) is `maintenance`: logged at info, its baseline saved as for an

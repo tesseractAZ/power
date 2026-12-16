@@ -300,8 +300,8 @@ const MUTANTS = [
   {
     id: 'C17-viii. ★★ "OFF issued" read from the OFF verify',
     file: FC, tests: [T_FC],
-    find: '  return { onSlots, offIssued: s.forceChargeOffAtMs != null, ceilingPcts };',
-    to: '  return { onSlots, offIssued: s.forceChargeOffVerifiedAtMs != null, ceilingPcts }; /* MUTANT */',
+    find: '  return { onSlots, offIssued: s.forceChargeOffAtMs != null, ceilingPcts, onIssuedAtMs',
+    to: '  return { onSlots, offIssued: s.forceChargeOffVerifiedAtMs != null /* MUTANT */, ceilingPcts, onIssuedAtMs',
     why: 'Our OFF readback, which lands before the verify, is logged panel-side.',
   },
   {

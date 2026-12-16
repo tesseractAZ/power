@@ -109,7 +109,7 @@ function boot(
   const log = { info: (m: string) => logs.push(`INFO ${m}`), warn: (m: string) => logs.push(`WARN ${m}`) };
   const tick = (now: Date, surface: SurfaceDevice[], context: ActuatorContext = NO_OWN_WRITE): Promise<DriftTickOutcome> =>
     settleDriftTick({
-      queue, state, evaluation: evaluateDrift(state, extractSettingsSurface(surface)), now,
+      queue, state, evaluation: evaluateDrift(state, extractSettingsSurface(surface), now.getTime()), now,
       context: () => context, log, saveBaseline,
     });
   return { queue, sends, logs, tick, state };
@@ -526,6 +526,34 @@ test('★★ inside our force-charge: a slot the panel turned OFF is logged pane
   assert.equal(loadConfirmedSurface()![SLOT1], 'FORCE_CHARGE_OFF');
 });
 
+test('★★★ v1.216.6 — a slot first seen OFF BEFORE our OFF was issued is panel-side, though it confirms after (the 2026-12-15 04:31-04:32 lines)', async () => {
+  const dir = freshDir();
+  const p = boot(dir);
+  const on = { ch1ForceCharge: 'FORCE_CHARGE_ON', ch2ForceCharge: 'FORCE_CHARGE_ON' };
+  const onAt = at(11, 2, 49).getTime();
+  await p.tick(at(11, 2, 50), [shp2(on)]);
+  const running: ActuatorContext = { ...NO_OWN_WRITE, forceChargeActive: true,
+    forceChargeCommands: { onSlots: [1, 2], offIssued: false, ceilingPcts: [], onIssuedAtMs: onAt, offIssuedAtMs: null } };
+  // 04:31 — the panel's own 80 % stop turns slot 2 OFF; the drift tick sees it first here.
+  const slot2Off = [shp2({ ...on, ch2ForceCharge: 'FORCE_CHARGE_OFF' })];
+  assert.equal(await p.tick(at(11, 4, 31), slot2Off, running), 'empty');
+  assert.equal(p.state.pending[SLOT2]?.firstSeenMs, at(11, 4, 31).getTime(), 'the first sighting keeps its time');
+  // 04:31:30 — the add-on's OFF is issued (write-ahead stamp) before the next drift tick confirms the slot.
+  const offAt = at(11, 4, 31).getTime() + 30_000;
+  const stopped: ActuatorContext = { ...running,
+    forceChargeCommands: { onSlots: [1, 2], offIssued: true, ceilingPcts: [], onIssuedAtMs: onAt, offIssuedAtMs: offAt } };
+  assert.equal(await p.tick(at(11, 4, 32), slot2Off, stopped), 'empty');
+  assert.ok(p.logs.includes(`INFO settings-drift: ${SLOT2} FORCE_CHARGE_ON → FORCE_CHARGE_OFF (changed on the panel during this add-on's night force-charge, not by it — the panel's own ceiling stop or a manual Charge Now; not announced)`), p.logs.join(' | '));
+  assert.ok(!p.logs.some((l) => l.includes(`${SLOT2} FORCE_CHARGE_ON → FORCE_CHARGE_OFF (this add-on's`)), 'never our write');
+  // 04:33 — our OFF reaches slot 1: first seen after the OFF was issued, so it is ours.
+  const off = [shp2({ ch1ForceCharge: 'FORCE_CHARGE_OFF', ch2ForceCharge: 'FORCE_CHARGE_OFF' })];
+  await p.tick(at(11, 4, 33), off, stopped);
+  assert.equal(await p.tick(at(11, 4, 34), off, stopped), 'empty');
+  assert.ok(p.logs.includes(`INFO settings-drift: ${SLOT1} FORCE_CHARGE_ON → FORCE_CHARGE_OFF (this add-on's night-charge write — not announced)`), p.logs.join(' | '));
+  assert.deepEqual(p.queue.held(), []);
+  assert.ok(!p.logs.some((l) => l.includes('EXTERNAL change')), p.logs.join(' | '));
+});
+
 /* ══ a deferred baseline save is retried ══ */
 
 test('★★★ a TRANSIENT sidecar failure: once the disk recovers the held change reaches disk and the deferred baseline is saved — one push, none after a restart', async () => {
@@ -671,7 +699,7 @@ test('★★ v1.197.0 a shelved Core\'s setting is not held or pushed: the basel
   const noted: Array<{ key: string; from: SettingValue; to: SettingValue; nowMs: number }> = [];
   const ctx: ActuatorContext = { ...NO_OWN_WRITE, shelvedLabels: ['Core 3'] };
   const tick = (now: Date, surface: SurfaceDevice[]) => settleDriftTick({
-    queue: h.queue, state: h.state, evaluation: evaluateDrift(h.state, extractSettingsSurface(surface)), now,
+    queue: h.queue, state: h.state, evaluation: evaluateDrift(h.state, extractSettingsSurface(surface), now.getTime()), now,
     context: () => ctx, log: { info: (m) => h.logs.push(`INFO ${m}`), warn: (m) => h.logs.push(`WARN ${m}`) },
     saveBaseline: (surface) => { saved.push({ ...surface }); },
     onMaintenanceChange: (c, nowMs) => { noted.push({ key: c.key, from: c.from, to: c.to, nowMs }); },
@@ -709,7 +737,7 @@ test('★★ SOURCE PIN: index.ts builds the held queue at module load and hands
     'function runSettingsDriftTick(): void {',
     '  try {',
     '    const surface = extractSettingsSurface(settingsSurfaceDevices());',
-    '    const evaln = evaluateDrift(settingsDriftState, surface);',
+    '    const evaln = evaluateDrift(settingsDriftState, surface, Date.now());',
     '    void settleDriftTick({',
     '      queue: driftHold, state: settingsDriftState, evaluation: evaln, now: new Date(), log: driftHoldLog,',
     '      context: driftActuatorContext,',

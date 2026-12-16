@@ -1,3 +1,23 @@
+## 1.216.6
+
+### Three fixes from the 2026-12-15 log review
+
+- **A slot the panel stopped is no longer logged as this add-on's write.** On 2026-12-15 the panel's own 80% ceiling stop turned slot 2 off at 04:31:22. The settings-drift watchdog confirms a change on its second sighting, a minute later. By then the add-on's own Charge Now OFF had been stamped, at 04:32:22, and the change was logged as "this add-on's night-charge write". The watchdog now keeps when it first saw each change. A force-charge movement first seen before the add-on issued the command it matches is logged as changed on the panel, whenever it is confirmed. One first seen at or after the command, or with either time unknown, is judged as before. Only the log line changes: neither kind is pushed.
+- **The solar-basis gate compares the exact share of covered days.** The night-charge planner uses a solar band only when at least 78% of its scored days fell inside it. Both checks of that bar, the basis selector's and the planner's, read the share as a whole percent. On the 2026-12-14 evening the panel band had 21 of 27 days inside it, 77.8%, which read as 78% and passed. The band now carries the count, and both checks compare the exact share: 21 of 27 is refused, and the night is planned as on any refused basis.
+  - A refusal near the bar prints one decimal ("PV band coverage 77.8% < 78%"), never "78% < 78%". Other refusals read as before.
+  - The evening's "plan row recorded" line now ends with the plan's band: its covered days against the bar and its σ-cal, for example `bandCoverage=21/27 (77.8%; the solar basis needs 78%) bandSigmaCal=1 (saturated)`. No ledger column is added.
+- **The cut line names no single cause.** Where the panel slots' grid intake exceeds what Grid Import (Home) counted for the panel main, the excess is cut from Battery Energy from Grid and not counted as solar. The log line, the comments, the Entities guide and chapter 7 said the excess was energy from another Core or solar crossing the panel. The 2026-12-15 02:51 cut of 0.074 kWh came at night with every Core charging, as the force-charge switched on. Neither cause was possible: the slot readings and the main's reading placed the step at different moments. The text now gives the causes and says the readings do not tell them apart. The cut is still not booked back: where the slot readings over-state a step, that would over-count grid. Nothing is booked differently.
+
+### Verification
+
+7,748 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+
+- `settingsDriftHold.test.ts` replays 2026-12-15 through the drift tick. Slot 2 is first seen off at 04:31, the OFF is stamped at 04:31:30, and the change confirms at 04:32: it is logged as changed on the panel. Slot 1, first seen off after the OFF, is logged as the add-on's write. The test harness now passes the tick's clock, as the add-on does.
+- `nightForceCharge.test.ts` gains three tests. An OFF first seen before the OFF stamp is the panel's; at or after it, or with no first-seen time, the add-on's. An ON is judged by the ON time alone, never the OFF time. A commands record without the times is judged as before. The source pin now also requires the drift tick's clock.
+- `bandCoverageExact.test.ts` (6 tests): 21 of 27 days is refused, and the rounded figure it replaced passes; 22 of 27 and 39 of 50 (exactly at the bar) pass; the fallback to the percent and to 0; the refusal reads below 78 for every share under the bar on up to 60 scored days; the plan-row text; and source pins on both checks' inputs.
+- `bandCalIntegrity.test.ts` asserts the count beside the percent. `recorderBatterySources.test.ts` asserts the cut line's new wording. `auditRound2.test.ts`'s source scan follows the refusal text.
+- `scripts/mutate-drift-first-seen-coverage.mjs` (19 mutants) breaks each rule in turn; each is killed by a named test. `check-mutant-anchors.mjs`: all 7,499 anchors resolve.
+
 ## 1.216.5
 
 ### The 1.216.4 entry, corrected

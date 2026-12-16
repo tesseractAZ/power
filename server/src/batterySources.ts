@@ -43,7 +43,9 @@
  *
  * PER PANEL, per rollup, the slots' grid together is held to the import Grid Import (Home) booked for the panel's main
  * since grid was last booked (v1.216.2, review rv4-cap-1), and to the main's import over the entries' span: intake above
- * it is energy from another Core or PV crossing the panel's bus, cut pro rata and reported, never booked as solar. Grid is
+ * it is cut pro rata and reported, never booked as solar. The readings do not say where it came from (v1.216.6): energy from
+ * another Core or PV crossing the panel's bus, or a step in the charge that the slot readings and the main's reading place at
+ * different moments (a force-charge switching on, 2026-12-15). Grid is
  * booked only at a rollup where Grid Import (Home) advanced: where it holds, the dark slots' grid waits for it (so a
  * lagging reporting window and the dark windows it spans share one cap). Nothing that cannot be attributed is guessed:
  * it is left unsplit and logged.

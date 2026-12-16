@@ -96,6 +96,9 @@ export interface SettingChange {
   key: string;
   from: SettingValue;
   to: SettingValue;
+  /** v1.216.6 — on a change evaluateDrift confirmed: when it was first seen (the tick's clock, ms), null when the tick gave none. A
+   *  force-charge movement first seen BEFORE the add-on issued the command it matches is not the add-on's (forceChargeCommanded). */
+  firstSeenMs?: number | null;
 }
 
 /** Both-sides diff — a key missing on either side is availability, not drift. */
@@ -114,8 +117,8 @@ export function diffSurfaces(
 export interface DriftState {
   /** The last CONFIRMED surface — the baseline changes are measured against. */
   confirmed: Record<string, SettingValue> | null;
-  /** Changes seen once, awaiting their second consecutive observation. */
-  pending: Record<string, { to: SettingValue }>;
+  /** Changes seen once, awaiting their second consecutive observation (v1.216.6 — with when they were first seen). */
+  pending: Record<string, { to: SettingValue; firstSeenMs?: number | null }>;
 }
 
 export function freshDriftState(): DriftState {
@@ -133,8 +136,11 @@ export interface DriftEvaluation {
  * One evaluation tick. MUTATES `state`. A change enters `pending` on first
  * sight; it confirms only if the NEXT evaluation still shows the same target
  * value; any other value (including reverting) resets it.
+ * v1.216.6 — `nowMs`, the tick's clock: a pending change keeps when it was first seen, and the confirmed change carries it
+ * (firstSeenMs). On 2026-12-15 the panel's own ceiling stop turned slot 2 OFF at 04:31:22; it confirmed at 04:32:22, a moment after
+ * the add-on's OFF was issued, and was logged as the add-on's write.
  */
-export function evaluateDrift(state: DriftState, surface: Record<string, SettingValue>): DriftEvaluation {
+export function evaluateDrift(state: DriftState, surface: Record<string, SettingValue>, nowMs: number | null = null): DriftEvaluation {
   if (state.confirmed == null) {
     state.confirmed = { ...surface };
     state.pending = {};
@@ -146,9 +152,10 @@ export function evaluateDrift(state: DriftState, surface: Record<string, Setting
   for (const c of raw) {
     const p = state.pending[c.key];
     if (p != null && p.to === c.to) {
-      confirmedChanges.push(c); // second consecutive identical observation
+      // second consecutive identical observation (with when it was first seen, where the tick gave a clock)
+      confirmedChanges.push(p.firstSeenMs != null ? { ...c, firstSeenMs: p.firstSeenMs } : c);
     } else {
-      nextPending[c.key] = { to: c.to }; // first sight (or the target moved again)
+      nextPending[c.key] = { to: c.to, firstSeenMs: nowMs }; // first sight (or the target moved again)
     }
   }
   state.pending = nextPending;
@@ -194,6 +201,10 @@ export interface ForceChargeCommands {
   onSlots: number[] | null;
   /** True once the OFF was issued. */
   offIssued: boolean;
+  /** v1.216.6 — when the first ON and the first OFF were issued (ms), null when not issued or not known: a movement first seen before
+   *  its command was issued is not the add-on's. Absent ⇒ not known, the rule as before. */
+  onIssuedAtMs?: number | null;
+  offIssuedAtMs?: number | null;
   /** The force-charge ceiling values written: the synced backstop, and the panel's own
    *  value once its restore was issued. */
   ceilingPcts: number[];
@@ -204,6 +215,10 @@ function forceChargeCommanded(c: SettingChange, slot: number | null, cmd: ForceC
   if (!cmd) return false;
   if (slot == null) return typeof c.to === 'number' && cmd.ceilingPcts.includes(c.to); // foceChargeHight
   if (cmd.onSlots == null || !cmd.onSlots.includes(slot)) return false;
+  // v1.216.6 — seen before the command it matches was issued: the panel's (its ceiling stop) or an operator's, never ours. A movement
+  // first seen at or after the command, or with either time unknown, is judged as before.
+  const issuedAtMs = c.to === 'FORCE_CHARGE_ON' ? cmd.onIssuedAtMs : c.to === 'FORCE_CHARGE_OFF' ? cmd.offIssuedAtMs : null;
+  if (c.firstSeenMs != null && issuedAtMs != null && c.firstSeenMs < issuedAtMs) return false;
   if (c.to === 'FORCE_CHARGE_ON') return !cmd.offIssued;
   if (c.to === 'FORCE_CHARGE_OFF') return cmd.offIssued;
   return false;
@@ -219,6 +234,8 @@ function forceChargeCommanded(c: SettingChange, slot: number | null, cmd: ForceC
  * before the software stop (10-02 04:24-04:25, slots 2 and 1, ~4 min before the add-on's
  * OFF), or an operator. Logged as such and not announced, as before; it was logged as
  * "this add-on's night-charge write", which hid that the panel's backstop fired first.
+ * v1.216.6 — and a movement first seen before the add-on issued the command it matches (c.firstSeenMs): the 2026-12-15 slot-2 stop,
+ * seen at 04:31:22 and confirmed just after the add-on's 04:32:22 OFF, was 'own-write' on the OFF alone.
  * v1.197.0 — 'maintenance' = a setting of a Core a maintenance window holds (act.shelvedLabels):
  * part of the planned work, listed in the window's end push. The reserve floor is never one.
  */

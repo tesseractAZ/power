@@ -146,6 +146,33 @@ const MINUTE_MS = 60_000;
  */
 export const BASIS_MIN_BAND_COVERAGE = 0.78;
 
+/**
+ * v1.216.6 — the band coverage as the refusal prints it. The gate compares the EXACT share (bandCoverageFracOf); a whole percent
+ * that rounds up to the bar would read "78% < 78%" (21 of 27 days, 77.8 %), so a share under the bar that rounds to it prints one
+ * decimal (cut down where even that would read the bar). Any other share prints its whole percent, as before. PURE.
+ */
+export function coveragePctText(frac: number): string {
+  const pct = frac * 100;
+  const bar = Math.round(BASIS_MIN_BAND_COVERAGE * 100);
+  if (!Number.isFinite(pct) || frac >= BASIS_MIN_BAND_COVERAGE || Math.round(pct) < bar) return `${Math.round(pct)}`;
+  const one = Math.round(pct * 10) / 10;
+  return (one < bar ? one : Math.floor(pct * 10) / 10).toFixed(1);
+}
+
+/**
+ * v1.216.6 — the plan's band on the evening's plan-row line (index.ts): the scored days inside it against the basis gate's bar, and
+ * its σ-cal. On 2026-12-14 the gate passed on 21 of 27 days (77.8 %, read as 78 %) and no line said how close that was. Empty with
+ * no scored day or no count (a plan snapshot from before the count). PURE.
+ */
+export function planBandLogText(x: {
+  calScoredDays: number; bandCoveredDays?: number | null; bandSigmaCal: number | null; bandSigmaCalBasis?: string | null;
+}): string {
+  if (!(x.calScoredDays > 0) || x.bandCoveredDays == null) return '';
+  const pct = (100 * x.bandCoveredDays) / x.calScoredDays;
+  return ` bandCoverage=${x.bandCoveredDays}/${x.calScoredDays} (${pct.toFixed(1)}%; the solar basis needs ${Math.round(BASIS_MIN_BAND_COVERAGE * 100)}%)`
+    + ` bandSigmaCal=${x.bandSigmaCal ?? 'null'}${x.bandSigmaCalBasis ? ` (${x.bandSigmaCalBasis})` : ''}`;
+}
+
 export interface NightChargeHour {
   ts: number;
   pvP10W: number;
@@ -3873,7 +3900,7 @@ export function solarBasisGate(o: {
             + (provisionalMinDays < minCalScoredDays
               ? ` (a provisional plan on a widened solar band from ${provisionalMinDays}; the full band from ${minCalScoredDays})` : '')
           : !(bandCoverageFrac >= BASIS_MIN_BAND_COVERAGE)
-            ? `PV band coverage ${Math.round(bandCoverageFrac * 100)}% < ${Math.round(BASIS_MIN_BAND_COVERAGE * 100)}%`
+            ? `PV band coverage ${coveragePctText(bandCoverageFrac)}% < ${Math.round(BASIS_MIN_BAND_COVERAGE * 100)}%`
               + ` (forecast present, tier=${confidenceTier}, calDays ${calDaysPassedText})`
             : `no provisional band widening is defined for ${calScoredDays} scored calibration day(s)`;
   // v1.186.5 — no forecast, or not ONE scored calibration day: what a start-up leaves

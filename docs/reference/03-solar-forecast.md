@@ -547,7 +547,8 @@ re-score a past day. A realized 0 removes the hour. The display report
 (`/api/forecast-skill`, `/api/confidence`, the forecast-bias repair card) passes
 `'realized'`. Since v1.173.1 the PV band calibrator (`probabilisticForecast`) also passes
 `'realized'` (a policy decision). Its skill sets `skillFrac`, `bandSigmaCal`,
-`bandRealizedCoveragePct` (the night-charge basis gate) and `realizedDailyErrHalfFrac` (the
+`bandRealizedCoveragePct` with its count `bandCoveredDays` (the night-charge basis gate reads the exact share,
+`bandCoveredDays / calScoredDays`, since v1.216.6) and `realizedDailyErrHalfFrac` (the
 multi-day P10/P90 widening that sizes a buy). On the realized basis the errors no longer
 carry the ~3–4-day-lead weather-forecast component, and the widening narrows by about 40%
 on the 2026-09 window. Neither basis is lead-matched to a day-ahead band. No current caller
@@ -695,13 +696,14 @@ regression. **NOT an alarm input** (verified by exhaustive consumer census, v1.3
 field into mqttDiscovery/alerts/runwayAlarm requires re-auditing the calibration).
 Consumers: the display, the recommend-only MPC planner, and the night-charge advisor
 (§15), which sizes a charge from the per-hour P10 PV, `realizedDailyErrHalfFrac`
-(multi-day widening) and `bandRealizedCoveragePct` (basis gate). Below 14 scored
+(multi-day widening) and `bandCoveredDays` / `calScoredDays` (basis gate; the rounded
+`bandRealizedCoveragePct` until v1.216.6). Below 14 scored
 days the band published here stays the raw one (`uncalibrated`) and
 `realizedDailyErrHalfFrac` is null; from 4 scored days the night-charge advisor
 nevertheless plans, on a widened copy of this band's P10 that it keeps to itself —
 the provisional band ([chapter 15 part 1](15-1-night-charge-planning.md)). Nothing
 published here moves: the display, the alarms and the night ledger read the band as
-it is, and the advisor's coverage gate reads `bandRealizedCoveragePct` on it.
+it is, and the advisor's coverage gate reads `bandCoveredDays / calScoredDays` on it.
 
 #### PV band per hour
 
@@ -797,6 +799,7 @@ A non-finite PV/load hour sets `windowUnscored` and nulls the min/max summaries
 { generatedAt, hours: ForecastBand[], pAboveReservePct|null, pFullCharge|null,
   uncertaintyKwhStdev, bandSigmaCal?, bandSigmaCalBasis?,   // v1.149.0: which of five states produced bandSigmaCal
   realizedDailyErrHalfFrac?, calScoredDays?, bandRealizedCoveragePct?,   // v1.31.0 coverage diagnostics
+  bandCoveredDays?,                                                       // v1.216.6 the count the gate reads
   solarModelSns? }   // v1.187.0: Cores the day forecast's solar model was fitted on (null = unknown)
 ForecastBand = { ts, p10W, p50W, p90W, p10SocPct|null, p50SocPct|null, p90SocPct|null }
 ```

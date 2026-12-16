@@ -1042,6 +1042,7 @@ export function forceChargeInFlight(s: NightActuationState): boolean {
  *  - ON to the slots it switched on — the OFF covers the same slots (the OFF step's own
  *    rule: the recorded slots, or 1-3 when none were recorded);
  *  - the OFF, once issued;
+ *  - v1.216.6 — when the ON and the OFF were first issued (the record's forceChargeOnAtMs / forceChargeOffAtMs);
  *  - the ceiling: the synced backstop once a sync was attempted, and the panel's own
  *    value once its restore was attempted.
  */
@@ -1056,7 +1057,8 @@ export function forceChargeCommandsOf(s: NightActuationState): ForceChargeComman
   if (s.forceChargeCeilingRestoreLastAttemptMs != null && s.forceChargeCeilingPriorPct != null) {
     ceilingPcts.push(s.forceChargeCeilingPriorPct);
   }
-  return { onSlots, offIssued: s.forceChargeOffAtMs != null, ceilingPcts };
+  // v1.216.6 — and when the first ON and OFF were issued: a movement seen before its command is not ours (settingsDrift).
+  return { onSlots, offIssued: s.forceChargeOffAtMs != null, ceilingPcts, onIssuedAtMs: s.forceChargeOnAtMs, offIssuedAtMs: s.forceChargeOffAtMs };
 }
 
 /** v1.200.0 — the panel ceiling tonight's sync wrote: the stamped value (forceChargeCeilingSyncedPct), or —

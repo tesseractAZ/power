@@ -134,6 +134,7 @@ test('v1.31.0 — payload publishes calScoredDays + bandRealizedCoveragePct (tig
   assert.equal(r.calScoredDays, 20);
   // Floored band (≈0.4 × raw ≫ 8%) covers every scored day.
   assert.equal(r.bandRealizedCoveragePct, 100);
+  assert.equal(r.bandCoveredDays, 20, 'v1.216.6 — the count the percent rounds');
   assert.ok(r.bandSigmaCal != null && r.bandSigmaCal < 1, 'calibration engaged');
 });
 
@@ -141,6 +142,7 @@ test('v1.31.0 — no skill report ⇒ diagnostics are 0 scored days / null cover
   const r = await computeProbabilisticForecast(forecast24(), null);
   assert.equal(r.calScoredDays, 0);
   assert.equal(r.bandRealizedCoveragePct, null);
+  assert.equal(r.bandCoveredDays, null);
 });
 
 /* ── 5. forecast archive series ──────────────────────────────────── */
