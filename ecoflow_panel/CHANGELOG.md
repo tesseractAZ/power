@@ -48,11 +48,11 @@ On 2026-12-15 every tab's numbers, charts and captions were checked against the 
 
 ### Verification
 
-7,912 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+7,949 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
 
 - Thirteen new test files pin the display texts and models: axisTicks, batteryTabTruth, dpuCardPanelFallback, forecastSolarBasisText, insightsDigestText, linkPillTitle, nightChargeWriteNote, runwayNotEvaluated, shp2PoolText, solarDisplayTruth, sparklineModel, strategyScheduleText and todayBatteryTile. Each display rule is checked in both states (Cores dark and Cores reporting), and where it applies also with some Cores reporting and with no panel.
 - `offlineSinceCarried.test.ts` and `offlineNoDataWording.test.ts` cover the offline hint's three cases. One test runs through the real snapshot store: the panel is listed offline and keeps its projection, and the hint changes while the id, severity and priority do not. `deviceGapAlerts.test.ts` covers a panel gap and a Core gap at once. `runwayDischargeEfficiency.test.ts` checks the served efficiency.
-- `scripts/mutate-gui-display-truth.mjs` (178 mutants) breaks each rule in turn; each is killed by a named test. Thirteen anchors in seven older harnesses moved with the code and are repointed. `check-mutant-anchors.mjs`: all 7,677 anchors resolve.
+- `scripts/mutate-gui-display-truth.mjs` (255 mutants) breaks each rule in turn; each is killed by a named test. Thirteen anchors in seven older harnesses moved with the code and are repointed. `check-mutant-anchors.mjs`: all 7,754 anchors resolve.
 - The new bundle was rendered against the live add-on through a read-only proxy, tab by tab.
 
 ## 1.216.6
