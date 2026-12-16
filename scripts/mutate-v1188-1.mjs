@@ -743,8 +743,9 @@ const MUTANTS = [
   {
     id: 'T-v. the trend chart ignores its bucket in the gap',
     file: TC,
-    find: 'dataBySeries, trendGapMs(bucketSec)),',
-    to: 'dataBySeries, 10 * 60_000), /* MUTANT */',
+    // v1.216.7 — repointed: the merge's gap is now its third argument, after the window clip.
+    find: '      trendGapMs(bucketSec),\n    ),',
+    to: '      10 * 60_000, /* MUTANT */\n    ),',
     why: 'A chart bucketed coarser than 5 min breaks between every two buckets.',
   },
   {
@@ -1025,8 +1026,9 @@ const MUTANTS = [
   {
     id: 'X-vi. ★★ several dark devices each read "one device went dark"',
     file: AL,
-    find: '      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), devicesDarkAlongside(g, gaps));',
-    to: '      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), 1); /* MUTANT */',
+    // v1.216.7 — repointed: the call now also passes onPanel (gapUndercountText).
+    find: '      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), devicesDarkAlongside(g, gaps), onPanel?.(g.sn) === true);',
+    to: '      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), 1, onPanel?.(g.sn) === true); /* MUTANT */',
     why: 'Four simultaneous warnings each say one device went dark.',
   },
   {

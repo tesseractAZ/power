@@ -24,7 +24,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadPlant, near, MIN, H, PANEL, CORES, NAMEPLATE_WH } from './helpers/energyBridgePlant.js';
 import { goldenStore, goldenRows, goldenWindows, phx, GOLDEN_CORES, GOLDEN_PANEL } from './fixtures/todayBridgeFixtures.js';
-import { todayNotes, batterySub } from '../../web/src/cards/todayText.js';
+import { todayNotes, batterySub, todayBatteryBasis, todayBatteryTile, todayAcInTile } from '../../web/src/cards/todayText.js';
 import type { BridgeLedgerRow, BridgeRollupResult } from '../src/energyBridge.js';
 
 const { Plant, cleanup } = await loadPlant('ef-today-bridge-');
@@ -114,6 +114,17 @@ test('★★★ every home Core dark all day (the 2026-10-19 shape: slots delive
     assert.ok(b.windows.measured > 3 * 120 && b.windows.night > 3 * 120, JSON.stringify(b.windows));
     assert.deepEqual(todayNotes(b), { solar: 'via panel', acOut: 'via panel', battery: 'via panel' });
     assert.equal(batterySub(t.fleet.batteryNetWh, todayNotes(b).battery), 'charged · via panel');
+    // ★★★ v1.216.7 — every figure is the bridge's: the tile names the AC-side measurement (it includes
+    // the Cores' charging loss and standby), as a magnitude; the AC input beside it closes
+    // Solar + AC input − AC output = the battery figure on the real aggregator's output.
+    assert.equal(todayBatteryBasis(t.fleet), 'ac');
+    const tile = todayBatteryTile(t.fleet);
+    assert.equal(tile.label, 'Into batteries (AC, net)');
+    assert.ok(!tile.value.startsWith('-'), tile.value);
+    assert.ok(todayAcInTile(t.fleet), 'the AC input tile is shown');
+    near(t.fleet.pvWh + b.acInWh - t.fleet.acOutWh, -t.fleet.batteryNetWh, 0.01, 'Solar + AC input − AC output = into the batteries');
+    // The totals without the bridge (the Cores' own meters) are the pack basis.
+    assert.equal(todayBatteryBasis(computeTotals(p.store, p.rec, DAY, p.clock).fleet), 'pack');
     // ★★ "% measured": the panel and three Cores metered at their slots (the card read 25 %).
     assert.ok(t.fleet.homeCoverage > 0.99, `homeCoverage ${t.fleet.homeCoverage}`);
     assert.ok(t.fleet.pvCoverage > 0.99, `pvCoverage ${t.fleet.pvCoverage}`);
@@ -158,7 +169,8 @@ test('★★ the report registry and /api/summary/today ask for the bridged tota
   assert.ok(idx.includes("analytics.report('totals', { sinceMs: dayStart, untilMs: siteDayStartMs(today) })"), 'the vendor-ledger comparison keeps the Cores\' own meters');
   const tile = readFileSync(resolve(HERE, '../../web/src/cards/TodaySummary.tsx'), 'utf8');
   assert.ok(tile.includes('const notes = todayNotes(data?.fleet.bridged);'), 'the card reads the bridged share');
-  assert.ok(tile.includes('sub={notes.solar ?? undefined}') && tile.includes('sub={notes.acOut ?? undefined}') && tile.includes('batterySub(data.fleet.batteryNetWh, notes.battery)'), 'and marks each figure');
+  // v1.216.7 — the battery tile is built from the same notes by todayText.ts todayBatteryTile.
+  assert.ok(tile.includes('sub={notes.solar ?? undefined}') && tile.includes('sub={notes.acOut ?? undefined}') && tile.includes('const battery = todayBatteryTile(data?.fleet);'), 'and marks each figure');
   const solar = readFileSync(resolve(HERE, '../../web/src/pages/SolarPanel.tsx'), 'utf8');
   assert.ok(solar.includes('const solarNote = todayNotes(summary?.fleet.bridged).solar;'), 'the Solar tab\'s Today tile too');
 });
@@ -244,6 +256,11 @@ test('★★★ a mixed day (reporting, dark — its own MQTT readings recorded 
       assert.equal(span, 5 * H, `${sn}: metered at its slot from the flip at 01:00 to the last rollup before its return at 06:00`);
     }
     assert.deepEqual(todayNotes(b), { solar: null, acOut: 'via panel', battery: 'via panel' }, 'no daylight bridged: Solar is the Cores\' own');
+    // ★★ v1.216.7 — own pack flows and the bridge's AC-side share, summed: the mixed basis.
+    assert.equal(todayBatteryBasis(t.fleet), 'mixed');
+    assert.equal(todayBatteryTile(t.fleet).label, 'Batteries (net)');
+    assert.equal(todayAcInTile(t.fleet)?.sub, 'via panel · panel-metered Cores only');
+    assert.equal(todayBatteryBasis(ownOnly.fleet), 'pack');
     assert.ok(t.fleet.homeCoverage > 0.99, `homeCoverage ${t.fleet.homeCoverage}`);
   } finally { p.close(); }
 });
@@ -402,6 +419,6 @@ test('★★ the panel notes: none without a bridged window; a night-only bridge
   assert.equal(todayNotes(b({ inferred: 2 }, 0)).solar, 'via panel', 'an inferred window that booked no solar bounds nothing');
   assert.equal(batterySub(500, null), 'discharged');
   assert.equal(batterySub(-500, null), 'charged');
-  assert.equal(batterySub(0, 'via panel'), 'charged · via panel');
+  assert.equal(batterySub(0, 'via panel'), 'no net flow · via panel', 'v1.216.7 — a net of 0 is not "charged"');
   assert.equal(batterySub(1, 'via panel'), 'discharged · via panel');
 });

@@ -1,12 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
-import { LineChart, Line, ResponsiveContainer, YAxis } from 'recharts';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { LineChart, Line, ResponsiveContainer, XAxis, YAxis } from 'recharts';
 import { apiUrl } from '../api';
 import { HUES } from '../theme';
-
-interface Point {
-  ts: number;
-  value: number;
-}
+// v1.216.7 — the sign and the y-range are decided in a pure module (server/test/sparklineModel.test.ts).
+import { sparklineDisplayPoints, sparklineYDomain, type SparkPoint as Point } from './sparklineModel';
 
 export interface SparklineProps {
   sn: string;
@@ -17,10 +14,19 @@ export interface SparklineProps {
   height?: number;
   minY?: number;
   maxY?: number;
+  /** v1.216.7 — plot the negated series (a panel slot's `src{n}_w`, negative while it delivers). */
+  negate?: boolean;
+  /** v1.216.7 — a 0..100 percent series: at least PERCENT_MIN_SPAN points of height. */
+  percent?: boolean;
 }
 
-export function Sparkline({ sn, metric, windowMs = 60 * 60 * 1000, refreshMs = 30_000, color = HUES.battery, height = 40, minY, maxY }: SparklineProps) {
+export function Sparkline({ sn, metric, windowMs = 60 * 60 * 1000, refreshMs = 30_000, color = HUES.battery, height = 40, minY, maxY, negate, percent }: SparklineProps) {
   const [points, setPoints] = useState<Point[]>([]);
+  const shown = useMemo(() => sparklineDisplayPoints(points, negate), [points, negate]);
+  const yDomain = useMemo(
+    () => sparklineYDomain(shown.map((p) => p.value), { percent, minY, maxY }),
+    [shown, percent, minY, maxY],
+  );
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -54,8 +60,10 @@ export function Sparkline({ sn, metric, windowMs = 60 * 60 * 1000, refreshMs = 3
           additionally silence recharts' 0-size warning when a sparkline mounts
           in a narrow cell whose width hasn't laid out yet. Height unchanged. */}
       <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={height}>
-        <LineChart data={points} margin={{ top: 2, bottom: 2, left: 0, right: 0 }}>
-          <YAxis hide domain={[minY ?? 'dataMin', maxY ?? 'dataMax']} />
+        <LineChart data={shown} margin={{ top: 2, bottom: 2, left: 0, right: 0 }}>
+          {/* v1.216.7 — x by TIME (a change-driven series is not evenly spaced), not by point index. */}
+          <XAxis hide dataKey="ts" type="number" domain={['dataMin', 'dataMax']} />
+          <YAxis hide domain={yDomain} />
           <Line type="monotone" dataKey="value" stroke={color} strokeWidth={1.5} dot={false} isAnimationActive={false} />
         </LineChart>
       </ResponsiveContainer>

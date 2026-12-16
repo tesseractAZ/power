@@ -36,9 +36,9 @@ state-of-charge ceiling; it does not price. Every recompute is published, and ea
 of record is frozen in a never-pruned ledger and scored against metered PV, load, grid import and
 the energy delivered into the packs; bounded calibrations learn from that record, and a
 fail-closed readiness gate grades it. By default the night charge writes nothing to the devices.
-With `NIGHT_CHARGE_MODE` set to `supervised` the add-on performs at most one announced,
-cancellable reserve write per charge night, clamped to 10–50%, verified by readback and restored
-before on-peak, and with the `cost` objective a just-in-time force charge can carry the pack
+With `NIGHT_CHARGE_MODE` set to `supervised` the add-on raises the reserve to one announced,
+cancellable value per charge night, clamped to 10–50%, verified by readback (re-sent at most twice
+if it does not read back) and restored before on-peak, and with the `cost` objective a just-in-time force charge can carry the pack
 further; `auto` behaves exactly as `supervised`. Under the `cost` objective a winter mid-day
 super-off-peak charge is sized and scored in shadow only. Whatever the objective, a greedy and a
 dynamic-programming dispatch planner publish recommendations on the HTTP API that are never
@@ -50,7 +50,8 @@ is on, an **audible alarm** on the speakers the owner configures: a chime and a 
 description (English, with an optional Spanish second pass) over Music Assistant and an optional
 announce-capable SIP phone, retried when delivery cannot be confirmed. The runway behind it is
 an islanded simulation, hours to reserve and to empty if the grid dropped now, on a pool
-capacity scaled by the packs' own measured full-charge capacity.
+capacity scaled by the packs' own measured full-charge capacity where one is known (nameplate
+until then).
 
 It ingests EcoFlow IoT-Open telemetry (HMAC-SHA256-signed REST polled every 60 s, plus live MQTT)
 and checks it before trusting it: a panel payload the cloud keeps replaying and a frozen reading
@@ -67,8 +68,8 @@ power and an energy sensor for every Smart Home Panel 2 circuit; the energy coun
 Energy Dashboard), and opt-in **Home Assistant notifications** with companion-app push.
 
 Every change ships through the test suite, and a guard that a plausible refactor could silently
-disarm is held by a committed mutation harness: **168 harnesses** holding
-**7499 anchor-asserted mutants**. The harness, mutant, test and reference counts, the engine
+disarm is held by a committed mutation harness: **169 harnesses** holding
+**7677 anchor-asserted mutants**. The harness, mutant, test and reference counts, the engine
 floor and group counts, and every engine-index row's code anchor are checked against the tree in
 CI ([Quality & accuracy](#quality--accuracy)).
 
@@ -90,7 +91,7 @@ reports the site clock, coordinates, currency and PV array in force.
 > and what to do, what Power writes to your devices, options by goal, and troubleshooting.
 > Every option is in [`docs/guide/options.md`](docs/guide/options.md) and every Home
 > Assistant entity in [`docs/guide/entities.md`](docs/guide/entities.md). The
-> [engineering reference](docs/reference/README.md) (~14,200 lines in 23 reference files)
+> [engineering reference](docs/reference/README.md) (~14,600 lines in 23 reference files)
 > documents **every** feature and engine — what each does, the exact algorithm and math it
 > computes, how data traces through the pipeline, its endpoints/sensors, config knobs, and
 > edge-case guards. This README is the tour; the reference is the manual.
@@ -168,7 +169,8 @@ text or an OCR read of the image holds a device name ending in a hyphen and four
 - Reverse-engineered EcoFlow cloud MQTT ingest (per-SN raw merge across `cmdId`
   1/2/4/21/28) merged with a 60-second signed REST poll → a unified snapshot for
   every DPU Core, the Smart Home Panel 2 and the EVSE — including
-  **SHP2-attributed data for Cores whose Wi-Fi is down**.
+  **SHP2-attributed data for Cores with no direct telemetry** (the panel still reads each
+  connected slot).
 - **One or two Smart Home Panels.** The panel on the account at first start is
   recorded as the house panel; a panel added later never takes over, and the role
   never moves by itself. Every alarm, sensor and night-charge write resolves to the
@@ -450,7 +452,7 @@ want to do, and the add-on's Configuration tab shows each one's help text.
 ## Development
 
 ```bash
-cd server && npm install && npm test     # 7,749 tests
+cd server && npm install && npm test     # 7,912 tests
 cd server && ./node_modules/.bin/tsc --noEmit -p tsconfig.json      # src
 cd server && ./node_modules/.bin/tsc --noEmit -p tsconfig.test.json # src + tests
 cd web    && npm install && npm run build

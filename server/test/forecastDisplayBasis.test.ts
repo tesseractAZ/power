@@ -304,17 +304,23 @@ test('★★ (h) source pins (a last resort: no React render here): every figure
   // The card: its tiles and its chart.
   assert.match(card, /const view = fc \? forecastView\(fc\) : null;/);
   assert.match(card, /value=\{view!\.pvWh != null \?/, 'the solar tile');
-  assert.match(card, /sub=\{view!\.typicalWh != null \?/, 'its typical-day line');
-  assert.match(card, /value=\{view!\.minSoc != null \? fmtPct\(view!\.minSoc, 0\)/, 'the projected-low tile');
-  assert.match(card, /<ComposedChart data=\{view!\.hours\}/, 'the chart draws the view\'s hours');
+  // v1.216.7 — its typical-day line, or the not-evaluated caption (forecastText.typicalSolarSub).
+  assert.match(card, /sub=\{typicalSolarSub\(view!\.typicalWh, solarReason\)\}/, 'its typical-day line');
+  // v1.216.7 — the low on one rounding rule for both cards (forecastText.fmtProjectedSoc), and the chart's rows
+  // built from the view's hours (forecastChart.forecastChartRows: each SoC at the end of its step).
+  assert.match(card, /value=\{fmtProjectedSoc\(view!\.minSoc\)\}/, 'the projected-low tile');
+  assert.match(card, /const chartRows = view \? forecastChartRows\(view\.hours, shift, solarReason == null\) : \[\];/, 'the chart rows come from the view\'s hours');
+  assert.match(card, /<ComposedChart data=\{chartRows\}/, 'the chart draws those rows');
   assert.match(card, /\{view!\.restored && \(\s*<Line yAxisId="soc" type="monotone" dataKey="alarmSocPct"/, 'the dashed alarm-basis line, on the restored basis only');
   // The detail card: its tiles, the runtime note and the hour rows.
   assert.match(detail, /const view = forecastView\(fc\);/);
   assert.match(detail, /const pvText = view\.pvWh != null \?/, 'the solar tile');
   assert.match(detail, /value=\{view\.typicalWh != null \?/, 'the typical-day tile');
   assert.match(detail, /value=\{view\.minSoc != null \?/, 'the projected-low tile');
-  assert.match(detail, /const runtimeNote =\s*view\.minSoc == null/, 'the runtime note');
-  assert.match(detail, /\{view\.hours\.map\(\(h\) => \(\s*<HourRow key=\{h\.ts\} h=\{h\} zone=\{zone\} alarmSocPct=\{view\.restored \? h\.alarmSocPct : undefined\} \/>/, 'the hour rows');
+  // v1.216.7 — the runtime note through forecastText.forecastRuntimeNote, from the view's low.
+  assert.match(detail, /const runtimeNote = forecastRuntimeNote\(\{\s*minSoc: view\.minSoc,/, 'the runtime note');
+  // v1.216.7 — the rows also hear whether solar is forecast at all (no PV forecast: no "0 W" per hour).
+  assert.match(detail, /\{view\.hours\.map\(\(h\) => \(\s*<HourRow key=\{h\.ts\} h=\{h\} zone=\{zone\} alarmSocPct=\{view\.restored \? h\.alarmSocPct : undefined\} solarShown=\{solarReason == null\} \/>/, 'the hour rows');
 });
 
 test('★★★ (i) v1.195.0 — the restored walk stores a surplus through the charge leg (v1.194.0), as the alarm walk does', async () => {

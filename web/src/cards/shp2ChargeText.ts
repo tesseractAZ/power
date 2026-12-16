@@ -55,3 +55,21 @@ export function backupTimerText(
 ): string {
   return applicable === true ? fmtMins(minutes) : '—';
 }
+
+/**
+ * v1.216.7 — the discharge timer is the PANEL's own estimate (`backupDischargeTime`), passed through
+ * unchanged. It was labelled "Remain (disch, vendor)", the only hours-to-go figure on the page,
+ * beside an add-on projection that counts more: the Off-grid runway card counts the pool on the
+ * packs' measured capacity where one is known (its basis can be nameplate: runwayText.ts) and adds
+ * the Cores' standby draw and inverter loss. On 2026-12-15 the
+ * panel read 2d 3h where the runway's own model gave about 36 h to the reserve at the same load.
+ * The label and tooltip now say whose figure it is (the value is still backupTimerText's). Which end
+ * point the panel counts to (its reserve or empty) is not documented, so the tooltip says it is not
+ * known here.
+ */
+export const DISCHARGE_TIMER_LABEL = "Remain (disch, panel's estimate)";
+
+export const DISCHARGE_TIMER_TITLE =
+  "The panel's own discharge-time estimate (backupDischargeTime), shown as the panel reports it (— while the pool is charging). " +
+  "It is not the add-on's projection: the Off-grid runway card counts the packs' measured capacity where one is known, and also the Cores' standby draw and inverter loss. " +
+  'Whether the panel counts to its reserve or to empty is not known here.';

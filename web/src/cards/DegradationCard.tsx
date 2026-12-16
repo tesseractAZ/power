@@ -6,6 +6,9 @@ import type { FleetDegradation, PackDegradation, DegradeStatus, RoundTripEfficie
 import { apiUrl } from '../api';
 import { PredictiveBadge } from '../components/PredictiveBadge';
 import { SectionHeader } from '../components/sections';
+// v1.216.7 — the empty-state words, on whether any home Core reports (degradationText.ts).
+import { emptyTakeaway, fleetCapacityEmptyCaption, noPacksText, projectionTilesCaption, rteCaption } from './degradationText';
+import { NOT_EVALUATED_VALUE } from '../notEvaluated';
 
 /**
  * Battery degradation — per-pack capacity-fade → end-of-life projection.
@@ -55,7 +58,9 @@ function median(xs: number[]): number | null {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
 }
 
-export function DegradationCard() {
+/** `reportingCores` — v1.216.7: the home Cores reporting their own telemetry (ThermalPanel's count). 0: every figure
+ *  here was not evaluated, and the captions say so. Omitted: the captions are the ones the card always had. */
+export function DegradationCard({ reportingCores }: { reportingCores?: number | null } = {}) {
   const [deg, setDeg] = useState<FleetDegradation | null>(null);
   const [rte, setRte] = useState<RoundTripEfficiency | null>(null);
   const [err, setErr] = useState(false);
@@ -138,7 +143,9 @@ export function DegradationCard() {
       ? `Soonest projected end-of-life ${fmtEol(soonest.eolDate)} (${packLabel(soonest)}, ~${soonest.yearsToEol} yr)${capPct != null ? ` · fleet capacity ${capPct.toFixed(1)}% of design` : ''}.`
       : capPct != null
         ? `Fleet capacity ${capPct.toFixed(1)}% of design; no pack projecting end-of-life yet.`
-        : 'Gathering per-pack State-of-Health history.';
+        : emptyTakeaway(deg.packs.length, reportingCores);
+  // v1.216.7 — no pack listed and no home Core reporting: the projection tiles were not evaluated (nothing is gathering).
+  const projCaption = projectionTilesCaption(deg.packs.length, reportingCores);
 
   return (
     <div className="card">
@@ -178,19 +185,19 @@ export function DegradationCard() {
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 mb-4">
         <Tile
           label="Packs projecting"
-          value={`${projecting.length} / ${deg.packs.length}`}
-          sub={others.length ? `${others.length} still gathering data` : undefined}
+          value={projCaption != null ? NOT_EVALUATED_VALUE : `${projecting.length} / ${deg.packs.length}`}
+          sub={projCaption ?? (others.length ? `${others.length} still gathering data` : undefined)}
         />
         <Tile
           label="Soonest EOL"
           value={soonest ? fmtEol(soonest.eolDate) : '—'}
-          sub={soonest ? `${packLabel(soonest)} · ~${soonest.yearsToEol} yr` : 'none projected yet'}
+          sub={soonest ? `${packLabel(soonest)} · ~${soonest.yearsToEol} yr` : projCaption ?? 'none projected yet'}
           accent={soonest ? 'text-warn' : undefined}
         />
         <Tile
           label="Median fade rate"
           value={medianFade != null ? `${medianFade.toFixed(1)} %/yr` : '—'}
-          sub={medianFade != null ? 'across projecting packs' : 'no firm trend yet'}
+          sub={medianFade != null ? 'across projecting packs' : projCaption ?? 'no firm trend yet'}
         />
         <Tile
           label="Fleet capacity"
@@ -198,18 +205,16 @@ export function DegradationCard() {
           sub={
             capNow != null && capDesign != null
               ? `${capNow.toFixed(1)} / ${capDesign.toFixed(1)} kWh of design${excludedNote ? ` · ${excludedNote}` : ''}`
-              : 'capacity not reported'
+              : fleetCapacityEmptyCaption(reportingCores)
           }
           accent={capPct != null ? (capPct < 90 ? 'text-warn' : 'text-ok') : undefined}
         />
         <Tile
           label="Round-trip eff."
-          value={rte?.efficiencyPct != null ? `${rte.efficiencyPct.toFixed(1)}%` : '—'}
-          sub={
-            rte != null && rte.daysWithData > 0
-              ? `${rte.daysWithData}/${rte.windowDays}-day rolling · healthy ≈ 95–97%`
-              : 'gathering data — needs charge/discharge cycles'
-          }
+          value={rte?.efficiencyPct != null ? `${rte.efficiencyPct.toFixed(1)}%` : NOT_EVALUATED_VALUE}
+          // v1.216.7 (F3) — the figure integrates the home Cores' own pack in/out only: with none reporting, an empty
+          // window was not evaluated (the pool may well have cycled through the panel).
+          sub={rteCaption(rte, reportingCores)}
           accent={
             rte?.efficiencyPct != null
               ? rte.efficiencyPct < 90
@@ -230,7 +235,7 @@ export function DegradationCard() {
       )}
 
       {deg.packs.length === 0 ? (
-        <div className="text-sm text-muted">No battery packs discovered.</div>
+        <div className="text-sm text-muted">{noPacksText(reportingCores)}</div>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-xs tabular-nums">

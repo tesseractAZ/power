@@ -3,9 +3,17 @@ import type { RunwayProjection } from '../types';
 import { usePolled, useNow } from '../usePolled';
 import { pollStale } from '../freshness';
 import { StaleNote } from '../components/StaleNote';
-import { holdsLabel, troughTight, recentLoadCaption, gridNote, fullCaption, fullTitle } from './runwayText';
+import {
+  holdsLabel, troughTight, recentLoadCaption, gridNote, fullCaption, fullTitle,
+  runwayPvNotEvaluated, runwayPvStat, runwayBasisHeader, runwayBasisTitle, runwayDrainCaption,
+} from './runwayText';
+import type { SolarBasisInput } from './forecastText';
 
 const RUNWAY_POLL_MS = 60_000;
+// v1.216.7 — the forecast's solar basis (does the runway count any solar, and if not, why not?), polled more
+// slowly than the runway itself. The two can describe different builds, so runwayPvNotEvaluated also reads the
+// runway's own counted solar and this poll's age (a stale basis labels nothing).
+const FORECAST_BASIS_POLL_MS = 5 * 60_000;
 
 /**
  * Live off-grid runway — single most actionable number during a storm.
@@ -20,6 +28,7 @@ export const RunwayCard = memo(function RunwayCard() {
   // how old it is. It used to set an error flag that was only read before the FIRST
   // success, so a runway computed hours ago rendered exactly like a live one.
   const { data: runway, lastOkAt, failing: err } = usePolled<RunwayProjection>('api/runway', RUNWAY_POLL_MS);
+  const { data: fcBasis, lastOkAt: fcLastOkAt } = usePolled<SolarBasisInput>('api/forecast', FORECAST_BASIS_POLL_MS);
   const now = useNow(15_000);
   const stale = runway != null && pollStale(lastOkAt, now, RUNWAY_POLL_MS);
 
@@ -46,6 +55,11 @@ export const RunwayCard = memo(function RunwayCard() {
   const below = runway.belowReserveFloor === true;
   // v1.177.0 — see gridNote: shown only while the resolver says the grid is backstopping.
   const note = gridNote(runway.grid);
+  // v1.216.7 — the runway counts the solar of the Cores reporting live only. With no PV forecast at all it is
+  // "not forecast"; with a forecast but no Core reporting live, "no solar counted". A runway that counted solar,
+  // or a stale basis poll, gets no such label (runwayText.runwayPvNotEvaluated).
+  const pvReason = runwayPvNotEvaluated(fcBasis, runway, { lastOkAt: fcLastOkAt, nowMs: now, pollMs: FORECAST_BASIS_POLL_MS });
+  const pvStat = runwayPvStat(runway, pvReason);
   const headlineHours = below
     ? null
     : (runway.hoursToReserve ?? runway.hoursToEmpty);
@@ -84,11 +98,8 @@ export const RunwayCard = memo(function RunwayCard() {
           // v1.177.0 — name the load model actually used. The flat last-hour load drives the
           // whole horizon only in the degraded fallback; normally it is the day-of-week curve
           // (2.2× the last hour, live) with the last hour blended into the first 4 hours.
-          <span
-            className="text-xs text-muted normal-case tracking-normal"
-            title="Load: the day-of-week load curve without predicted EV charging, with the last hour's load blended into the first 4 hours. PV: the next-24 h forecast. Islanded: as if the grid vanished now."
-          >
-            {runway.loadModelDegraded ? 'last-hour load' : 'typical load'} + next-{runway.horizonHours}h forecast PV
+          <span className="text-xs text-muted normal-case tracking-normal" title={runwayBasisTitle(pvReason)}>
+            {runwayBasisHeader(runway, pvReason)}
           </span>
         )}
       </div>
@@ -144,11 +155,15 @@ export const RunwayCard = memo(function RunwayCard() {
         />
         <Stat
           label={`${runway.horizonHours}h forecast PV`}
-          value={`${runway.forecastPvUsedKwh.toFixed(1)} kWh`}
-          sub={`vs ${runway.loadHorizonKwh.toFixed(1)} kWh load, no predicted EV`}
+          value={pvStat.value}
+          sub={pvStat.sub}
           title="Modelled load for the projection: the day-of-week load curve (which already averages in past EV charging) WITHOUT the predicted-EV layer (the alarm path is evidence-based — a car that is really charging shows up in the recent load), with the last hour's load blended into the first 4 hours. The Solar tab's forecast load adds the predicted-EV layer."
         />
       </div>
+
+      {/* v1.216.7 — the drain terms the tiles leave out (inverter loss, the Cores' fixed overhead), and
+          whether solar is counted at all: the low can be read off the tiles with them. */}
+      <div className="text-[11px] text-muted mt-2 leading-relaxed">{runwayDrainCaption(runway, pvReason)}</div>
 
       {(runway.reserveAtMs != null || runway.emptyAtMs != null) && (
         <div className="text-xs text-muted mt-3 leading-relaxed">

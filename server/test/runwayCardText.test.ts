@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { holdsLabel, troughTight, recentLoadCaption, gridNote, fullCaption, fullTitle, TROUGH_TIGHT_FRAC } from '../../web/src/cards/runwayText.js';
+import { holdsLabel, troughTight, recentLoadCaption, gridNote, fullCaption, fullTitle, TROUGH_TIGHT_FRAC, runwayBasisHeader, runwayPvStat } from '../../web/src/cards/runwayText.js';
 import { resolveGridBackstop } from '../src/gridState.js';
 
 const FULL = 92.16, RESERVE = 14.75;
@@ -83,7 +83,11 @@ test('★★★ at the reserve floor, a grid the resolver DISTRUSTS gets no "not
 
 test('the card renders the model it runs: header, headline, captions, one-decimal capacity', () => {
   const card = src('../../web/src/cards/RunwayCard.tsx');
-  assert.ok(card.includes("{runway.loadModelDegraded ? 'last-hour load' : 'typical load'} + next-{runway.horizonHours}h forecast PV"));
+  // v1.216.7 — the header names the load model through runwayBasisHeader (which drops "+ forecast PV" while
+  // the runway's solar is not evaluated: runwayNotEvaluated.test.ts).
+  assert.ok(card.includes('{runwayBasisHeader(runway, pvReason)}'));
+  assert.equal(runwayBasisHeader({ horizonHours: 24, loadModelDegraded: false }, null), 'typical load + next-24h forecast PV');
+  assert.equal(runwayBasisHeader({ horizonHours: 24, loadModelDegraded: true }, null), 'last-hour load + next-24h forecast PV');
   assert.ok(card.includes('reserve holds {runway.horizonHours} h') && !card.includes('no dip in'));
   assert.ok(card.includes(': holdsLabel(runway);'));
   assert.ok(card.includes("? (troughTight(runway) ? 'text-ink' : 'text-ok')"), 'tight is neutral — never more alarming than a real crossing');
@@ -92,7 +96,9 @@ test('the card renders the model it runs: header, headline, captions, one-decima
   // v1.187.19 — the one-decimal capacity moved into fullCaption (runwayText.ts), which adds the basis.
   assert.ok(card.includes('sub={fullCaption(runway)}'));
   assert.equal(fullCaption({ backupFullKwh: 92.16 }), 'of 92.2 full');
-  assert.ok(card.includes('kWh load, no predicted EV`'), 'the runway load says it excludes the PREDICTED-EV layer (the curve itself averages past EV charging)');
+  assert.ok(card.includes('sub={pvStat.sub}'));
+  assert.equal(runwayPvStat({ forecastPvUsedKwh: 12.34, loadHorizonKwh: 31.68 }, null).sub, 'vs 31.7 kWh load, no predicted EV',
+    'the runway load says it excludes the PREDICTED-EV layer (the curve itself averages past EV charging)');
 });
 
 test('the Solar tab says its forecast load includes predicted EV charging', () => {

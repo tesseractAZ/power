@@ -12,6 +12,7 @@
  */
 
 import { fmtLocaleIn } from '../siteTime';
+import { fmtWh } from '../format';
 
 /** The bridge's share of the day, as the server sends it (aggregator.ts BridgedTotals). */
 export interface TodayBridged {
@@ -47,10 +48,158 @@ export function todayNotes(b: TodayBridged | undefined | null): TodayNotes {
   return { solar, acOut: booked ? 'via panel' : null, battery: booked ? 'via panel' : null };
 }
 
-/** The Batteries (net) sub-label: the direction, and the panel note when there is one. */
+/** A net smaller than this prints as "0 Wh" (fmtWh rounds to the watt-hour): no direction. */
+const NET_NONE_WH = 0.5;
+
+/** The Batteries (net) sub-label on the Cores' own pack basis: the direction, and the panel note
+ *  when there is one. v1.216.7 — a net that prints as 0 Wh reads "no net flow"; it read "charged". */
 export function batterySub(netWh: number, note: string | null): string {
-  const dir = netWh > 0 ? 'discharged' : 'charged';
+  const dir = Math.abs(netWh) < NET_NONE_WH ? 'no net flow' : netWh > 0 ? 'discharged' : 'charged';
   return note ? `${dir} · ${note}` : dir;
+}
+
+/**
+ * v1.216.7 — the Today figures the battery, AC input and panel-load tiles read
+ * (/api/summary/today `fleet`: server/src/aggregator.ts FleetEnergyTotals).
+ */
+export interface TodayFleet {
+  pvWh: number;
+  acOutWh: number;
+  panelLoadWh: number;
+  /** Positive = net out of the batteries. */
+  batteryNetWh: number;
+  batteryChargeWh?: number;
+  batteryDischargeWh?: number;
+  homeCoverage?: number;
+  panelLoadCoverage?: number | null;
+  bridged?: TodayBridged;
+}
+
+/**
+ * v1.216.7 — what the battery figure is a measurement OF.
+ *  - 'pack':  the Cores' own pack readings (energy into and out of the packs), no panel share.
+ *  - 'ac':    every figure on the card is the energy bridge's: the AC exchange at the panel's battery
+ *             slots, so battery net in = Solar + AC input − AC output exactly (energyBridge.ts:
+ *             net = acOut − acIn − pv per window). It includes the Cores' charging and inverter loss
+ *             and their standby draw: on 2026-12-15 it read 37.94 kWh in while the pool rose about
+ *             25.4 kWh on the measured basis.
+ *  - 'mixed': both, summed (a Core reporting for part of the day, or beside a dark one).
+ */
+export type TodayBatteryBasis = 'pack' | 'ac' | 'mixed';
+
+/** Two figures this close are the same booking (the server sums the same rows). */
+const SAME_WH = 1;
+
+export function todayBatteryBasis(f: TodayFleet): TodayBatteryBasis {
+  const b = f.bridged;
+  if (!b || todayNotes(b).battery == null) return 'pack';
+  const same = (x: number | undefined, y: number): boolean => x != null && Math.abs(x - y) <= SAME_WH;
+  const allBridged = same(f.batteryChargeWh, b.chargeWh) && same(f.batteryDischargeWh, b.dischargeWh)
+    && same(f.pvWh, b.pvWh) && same(f.acOutWh, b.acOutWh);
+  return allBridged ? 'ac' : 'mixed';
+}
+
+/** One Today tile's text. */
+export interface TodayTile {
+  label: string;
+  value: string;
+  sub?: string;
+  /** The tile's tooltip. */
+  title?: string;
+  accent?: string;
+}
+
+const AC_FORMULA = 'Solar + AC input − AC output';
+
+/**
+ * v1.216.7 — the battery tile. The value is a magnitude and the direction is a word: the server's
+ * sign (positive = out) went straight to the screen beside a direction word ("-37.94 kWh ·
+ * charged"). On the AC basis the label names what was measured, energy into (or out of) the battery
+ * units at the AC side, and the tooltip says the loss and standby sit between it and the packs.
+ */
+export function todayBatteryTile(f: TodayFleet | null | undefined): TodayTile {
+  if (!f) return { label: 'Batteries (net)', value: fmtWh(null) };
+  const net = f.batteryNetWh;
+  const dir: 'in' | 'out' | 'none' = Math.abs(net) < NET_NONE_WH ? 'none' : net > 0 ? 'out' : 'in';
+  const value = fmtWh(Math.abs(net));
+  const accent = dir === 'out' ? 'text-bad' : dir === 'in' ? 'text-ok' : undefined;
+  const basis = todayBatteryBasis(f);
+  const note = todayNotes(f.bridged).battery;
+  if (basis === 'pack') {
+    return {
+      label: 'Batteries (net)', value, accent, sub: batterySub(net, note),
+      title: 'From the Cores\' own pack readings: energy into the packs and out of them, netted.',
+    };
+  }
+  if (basis === 'ac') {
+    if (dir === 'in') {
+      return {
+        label: 'Into batteries (AC, net)', value, accent, sub: 'via panel · incl. loss and standby',
+        title: `Measured on the AC side at the panel's battery slots: ${AC_FORMULA}. It includes the Cores' charging loss and standby draw, so less than this was stored in the packs.`,
+      };
+    }
+    if (dir === 'out') {
+      return {
+        label: 'Out of batteries (AC, net)', value, accent, sub: 'via panel · packs supplied more',
+        title: 'Measured on the AC side at the panel\'s battery slots: AC output − AC input − Solar. The Cores\' conversion loss and standby draw are not in it, so the packs supplied more than this.',
+      };
+    }
+    return {
+      label: 'Batteries (AC, net)', value, accent, sub: 'no net flow · via panel',
+      title: `Measured on the AC side at the panel's battery slots: ${AC_FORMULA}.`,
+    };
+  }
+  const mixedDir = dir === 'in' ? 'net in' : dir === 'out' ? 'net out' : 'no net flow';
+  return {
+    label: 'Batteries (net)', value, accent, sub: `${mixedDir} · partly AC side, via panel`,
+    title: `The reporting Cores' own pack readings, plus, for the Cores metered at the panel, the AC-side figure at their slots (${AC_FORMULA}), which includes their charging loss and standby draw.`,
+  };
+}
+
+/**
+ * v1.216.7 — the AC input tile: the energy the panel delivered into the battery slots it metered
+ * (fleet.bridged.acInWh), the term that makes Solar + AC input − AC output equal the battery
+ * figure on the AC basis. It was in the payload and not on the card, so a force-charge day showed
+ * more energy into the batteries than the day's solar with nothing to account for it. null on the
+ * pack basis: the payload carries no AC input for a Core on its own meters.
+ */
+export function todayAcInTile(f: TodayFleet | null | undefined): TodayTile | null {
+  if (!f || !f.bridged) return null;
+  const basis = todayBatteryBasis(f);
+  if (basis === 'pack') return null;
+  return {
+    label: 'AC input',
+    value: fmtWh(f.bridged.acInWh),
+    sub: basis === 'ac' ? 'via panel' : 'via panel · panel-metered Cores only',
+    title: 'AC energy into the Cores at their panel slots.',
+  };
+}
+
+/** Both figures cover at least this share of the day before their difference is shown. */
+const FULL_COVERAGE = 0.99;
+
+/** The panel's load meter and its grid + slot meters do not close exactly (server/src/energyBridge.ts: on
+ *  2026-10-15 the load read 47.95 kWh against grid 2.22 + slot out 45.60 = 47.82, 130 Wh or 0.27 % apart). A
+ *  difference within this share of the load is that non-closure, not a supply other than the Cores. */
+const LOAD_NON_CLOSURE_SHARE = 0.01;
+/** v1.216.7 review — the same mismatch may be a fixed offset (the 130 Wh is ~5 W all day, e.g. the panel's own draw), so
+ *  a floor of about twice it holds on a light day too. */
+const LOAD_NON_CLOSURE_FLOOR_WH = 250;
+
+/**
+ * v1.216.7 — the Panel load note on the AC basis: how much of the load the Cores' AC output did
+ * not cover. Both are the panel's own meters (the load, and the slots' outflow), so the difference
+ * is the panel's other supply. undefined off the AC basis (a Core's own AC-output reading is not
+ * the slot exchange), when either figure covers less than the day, or when what is left over is
+ * within the meters' non-closure (LOAD_NON_CLOSURE_SHARE of the load): with the 0.5 Wh floor alone,
+ * a day on the Cores alone could print the meters' mismatch as energy "not from the Cores".
+ */
+export function todayPanelLoadNote(f: TodayFleet | null | undefined): string | undefined {
+  if (!f || todayBatteryBasis(f) !== 'ac') return undefined;
+  if ((f.panelLoadCoverage ?? 0) < FULL_COVERAGE || (f.homeCoverage ?? 0) < FULL_COVERAGE) return undefined;
+  const beyond = f.panelLoadWh - f.acOutWh;
+  const minShown = Math.max(NET_NONE_WH, LOAD_NON_CLOSURE_FLOOR_WH, LOAD_NON_CLOSURE_SHARE * f.panelLoadWh);
+  return beyond >= minShown ? `${fmtWh(beyond)} not from the Cores` : undefined;
 }
 
 /** v1.191.1 — the Today card's "since …": the payload's start (the site's midnight) in the zone the

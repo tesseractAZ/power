@@ -1,9 +1,11 @@
 import { memo } from 'react';
-import { dpuPackSlots, remainSuffix } from './cardText';
+import { dpuLinkNote, dpuPackSlots, packDetailMissing, remainSuffix, slotFlowRow } from './cardText';
 import type { DeviceSnapshot, DpuProjection, MaintenanceWindowView, Shp2EnergySource } from '../types';
 import { fmtMins, fmtPct, fmtTemp, fmtW, socColor } from '../format';
 // v0.22.0 — LazySparkline keeps recharts off the dashboard's first-paint path.
 import { LazySparkline as Sparkline } from '../charts/LazySparkline';
+// v1.216.7 — which history each sparkline plots, and its sign (server/test/sparklineModel.test.ts).
+import { dpuSparkSpecs } from '../charts/sparklineModel';
 import { HUES } from '../theme';
 import { MaintenanceControl } from '../components/MaintenanceControl';
 
@@ -17,10 +19,13 @@ export interface DpuViaShp2 {
  * Unified DPU card. Every Core uses this same layout regardless of slot or WiFi state:
  *  - Header: name, SN, status pills
  *  - Headline: best-available SoC (direct → SHP2 fallback), remaining time, 2 sparklines
- *  - Direct telemetry grid: filled when DPU WiFi is up; "—" otherwise
+ *  - Direct telemetry grid: filled from the Core's own projection; "—" otherwise. v1.216.7 — with no
+ *    projection but a panel slot, one extra row: the slot's metered power, labelled "via SHP2"
+ *    (slotFlowRow)
  *  - Per-pack tiles: one per pack the Core reports (dpuPackSlots); a pack missing from the direct
  *    data is a "no data" placeholder; with no pack count at all, one line instead of tiles
- *    ("needs DPU WiFi" with no direct data, "not yet received" when direct data has no packs)
+ *    (packDetailMissing: "needs direct Core telemetry" with no direct data, "not yet received"
+ *    when direct data has no packs)
  *  - SHP2 view section: always shown for SHP2-bound DPUs (cross-reference + history fallback)
  *  - v1.197.0 — under the header, the Core's maintenance window: the shelve control, or the amber
  *    strip while one is in force (MaintenanceControl)
@@ -47,9 +52,12 @@ export const DpuCard = memo(function DpuCard({
   const remainTimeMin = p?.remainTimeMin ?? null;
   // v1.187.18 — tiles by pack number from the Core's own data; null = count unknown (no tiles).
   const packSlots = dpuPackSlots(p);
-  // SHP2 source if bound; "slot" used for sparkline metric keys
+  // SHP2 source if bound; "slot" names the badge in the header
   const source = viaShp2?.source;
   const slot = source?.slot;
+  // v1.216.7 — the sparklines' series: the Core's own soc / total_out, else the slot's, with the
+  // slot's power sign-flipped so output plots positive (it is negative in the panel's convention).
+  const sparks = dpuSparkSpecs(directOk, d.sn, viaShp2);
 
   return (
     <div className="card">
@@ -68,20 +76,16 @@ export const DpuCard = memo(function DpuCard({
         <div className="mt-2 grid grid-cols-2 gap-2">
           <div>
             <div className="text-[10px] text-muted">SoC (1h){!directOk && viaShp2 ? ' · via SHP2' : ''}</div>
-            {directOk ? (
-              <Sparkline sn={d.sn} metric="soc" color={HUES.battery} />
-            ) : viaShp2 ? (
-              <Sparkline sn={viaShp2.shp2Sn} metric={`src${slot}_pct`} color={HUES.battery} />
+            {sparks.soc ? (
+              <Sparkline {...sparks.soc} color={HUES.battery} />
             ) : (
               <div className="text-[10px] text-muted" style={{ height: 40 }}>no data</div>
             )}
           </div>
           <div>
             <div className="text-[10px] text-muted">Output (1h){!directOk && viaShp2 ? ' · via SHP2' : ''}</div>
-            {directOk ? (
-              <Sparkline sn={d.sn} metric="total_out" color={HUES.soc} />
-            ) : viaShp2 ? (
-              <Sparkline sn={viaShp2.shp2Sn} metric={`src${slot}_w`} color={HUES.soc} />
+            {sparks.output ? (
+              <Sparkline {...sparks.output} color={HUES.soc} />
             ) : (
               <div className="text-[10px] text-muted" style={{ height: 40 }}>no data</div>
             )}
@@ -89,12 +93,13 @@ export const DpuCard = memo(function DpuCard({
         </div>
       </div>
 
-      {/* Direct telemetry — same fields for every DPU; "—" when WiFi down */}
-      <DirectGrid p={p} />
+      {/* Direct telemetry — same fields for every DPU; "—" without a direct projection, plus the
+          panel slot's metered power then (v1.216.7) */}
+      <DirectGrid p={p} slotFlow={slotFlowRow(directOk, viaShp2)} />
 
       {/* Per-pack tiles — one per reported pack; a "no data" placeholder for a pack the direct data lacks */}
       {packSlots == null ? (
-        <div className="text-xs text-muted">{p ? 'Pack readings not yet received' : 'Pack detail needs DPU WiFi'}</div>
+        <div className="text-xs text-muted">{packDetailMissing(!!p)}</div>
       ) : (
         <>
           <div className="text-xs text-muted mb-1">
@@ -151,6 +156,7 @@ function Header({
   viaShp2: boolean;
   slot: number | undefined;
 }) {
+  const note = dpuLinkNote(directOk, viaShp2);
   return (
     <div className="flex items-start justify-between mb-3">
       <div className="min-w-0">
@@ -163,19 +169,30 @@ function Header({
           {viaShp2 && slot != null && <span className="badge badge-muted">SHP2 slot {slot}</span>}
           <span className={`badge ${d.online ? 'badge-ok' : 'badge-bad'}`}>{d.online ? 'online' : 'offline'}</span>
         </div>
-        {!directOk && viaShp2 && (
-          <span className="text-[10px] text-muted">direct WiFi down · using SHP2 link</span>
-        )}
+        {note && <span className="text-[10px] text-muted">{note}</span>}
       </div>
     </div>
   );
 }
 
-function DirectGrid({ p }: { p: DpuProjection | undefined }) {
+function DirectGrid({
+  p,
+  slotFlow,
+}: {
+  p: DpuProjection | undefined;
+  /** v1.216.7 — the panel slot's metered power (slotFlowRow); null with direct telemetry. */
+  slotFlow: { label: string; value: string; title: string } | null;
+}) {
   const v = (val: string | number | null | undefined, fmt = (x: string | number) => String(x)) =>
     p == null || val == null ? '—' : fmt(val);
   return (
     <div className="grid grid-cols-2 gap-x-4 gap-y-1 mb-3 text-sm">
+      {slotFlow && (
+        <div className="kv col-span-2" title={slotFlow.title}>
+          <span className="kv-k whitespace-nowrap">{slotFlow.label}</span>
+          <span className="kv-v whitespace-nowrap">{slotFlow.value}</span>
+        </div>
+      )}
       <div className="kv"><span className="kv-k whitespace-nowrap">PV in</span><span className="kv-v">{fmtW(p?.pvTotalWatts)}</span></div>
       <div className="kv"><span className="kv-k whitespace-nowrap">AC out</span><span className="kv-v">{fmtW(p?.acOutWatts)}</span></div>
       <div className="kv"><span className="kv-k whitespace-nowrap">AC in</span><span className="kv-v">{fmtW(p?.acInWatts)}</span></div>

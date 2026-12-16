@@ -545,13 +545,15 @@ test('★★ S7 the foreign close account of a stood night says what happened, a
 });
 
 test('★★★ S7 the card\'s footer holds on both kinds of night, on both shapes that render it: a bounded write only under the target, which may be re-issued if it does not read back; none and no restore at it', () => {
+  // v1.216.7 (F10) — the footer's words live in nightChargeText.writeModeNote, which names the force-charge writes too
+  // (server/test/nightChargeWriteNote.test.ts); the reserve sentence is unchanged.
+  const note = cardText.writeModeNote('supervised', null, 50)!;
+  assert.equal(note.lines[0], "Reserve: raised to the night's target only when it reads under it — one bounded value for the night, re-sent if it does not read back — and the prior reserve is restored afterwards. A reserve that already reads the target gets no write and no restore.");
+  assert.ok(note.lead.endsWith('the night is announced each evening and cancellable above.'), note.lead);
+  assert.equal(note.lines[note.lines.length - 1], 'The reserve-floor alarms are independent of this path.');
+  for (const line of [note.lead, ...note.lines]) assert.doesNotMatch(line, /on charge nights|performs one/, line);
   const src = SRC('../../web/src/cards/NightChargeCard.tsx');
-  const note = src.slice(src.indexOf('function AdvisoryNote('), src.indexOf('Advisory only — this add-on'));
-  const flat = note.replace(/\s+/g, ' ');
-  assert.ok(flat.includes("{mode === 'auto' ? 'Auto' : 'Supervised'} write mode — on a charge night the add-on performs at most one bounded reserve write, only when the reserve reads under the night's target (announced each evening, cancellable above). The write may be re-issued if it does not read back, and the prior reserve is auto-restored after it. A reserve that already reads the target gets no write and no restore."), flat);
-  assert.ok(flat.includes('The reserve-floor alarms are independent of this path.'), flat);
-  assert.doesNotMatch(flat, /on charge nights|performs one/, flat);
-  assert.equal(src.split('<AdvisoryNote mode={status.mode} />').length - 1, 2, 'the charge shape and the hold shape');
+  assert.equal(src.split('<AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} />').length - 1, 2, 'the charge shape and the hold shape');
 });
 
 test('★★★ S7 the card\'s reserve label reads plan.lineReserveStands: no write sets a standing reserve, and a written night keeps its words', () => {

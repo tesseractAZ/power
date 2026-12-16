@@ -66,8 +66,10 @@ const MUTANTS = [
   {
     id: 'v. ★ the pool degradation ratio un-pairs its populations',
     file: THERM,
-    find: '      if (pk.fullCapMah != null && pk.designCapMah != null) {\n        fullMah += pk.fullCapMah;\n        designMah += pk.designCapMah;\n      }',
-    to: '      if (pk.fullCapMah != null) fullMah += pk.fullCapMah;\n      if (pk.designCapMah != null) designMah += pk.designCapMah; /* MUTANT */',
+    // v1.216.7 — the paired branch also counts capPairs (capacityTile's "no pair → not evaluated"); the mutant
+    // keeps that count paired so it un-pairs ONLY the ratio's numerator and denominator.
+    find: '      if (pk.fullCapMah != null && pk.designCapMah != null) {\n        fullMah += pk.fullCapMah;\n        designMah += pk.designCapMah;\n        capPairs++;\n      }',
+    to: '      if (pk.fullCapMah != null) fullMah += pk.fullCapMah;\n      if (pk.designCapMah != null) designMah += pk.designCapMah;\n      if (pk.fullCapMah != null && pk.designCapMah != null) capPairs++; /* MUTANT */',
     why: 'A pack reporting design but not current capacity inflates the denominator alone, so a partly-unreported pool renders degradation that does not exist.',
   },
   {

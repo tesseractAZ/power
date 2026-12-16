@@ -24,6 +24,20 @@ export const TELEMETRY_STALE_MS = 3 * 60_000;
 /** A polled card's payload is stale once it has missed this many of its own polls. */
 export const POLL_STALE_MISSES = 2.5;
 
+/**
+ * v1.216.7 — the header pill's tooltip: the rule linkState applies, in words. It said "every
+ * panel/Core reading is under 3 minutes old", but homeDevices leaves out every Core the EcoFlow
+ * cloud lists offline, every Core with no projection yet, and bench spares, so with all three wired
+ * Cores dark for weeks the pill read LIVE on the panel's reading alone beside a sentence vouching
+ * for the Cores. The text names the set the check covers; it is true whether or not the Cores report.
+ */
+export const LINK_PILL_TITLE =
+  'LIVE = linked to the server, and the latest reading from each panel and from each online Core wired to a panel ' +
+  '(every online Core, before a panel has listed its slots) is under 3 minutes old. ' +
+  'A Core the EcoFlow cloud lists offline, or one the add-on has no reading of at all, is not part of this check. ' +
+  'STALE = linked, but one of those readings is older than that or has not arrived since the add-on started; figures on screen may be out of date. ' +
+  'LINKING = (re)connecting. OFFLINE = no link to the server.';
+
 /** The WebSocket's state. Defined here (and re-exported by useSnapshot) so this module stays
  *  free of browser-only imports — the server's non-DOM test build type-checks it. */
 export type ConnState = 'connecting' | 'open' | 'closed';

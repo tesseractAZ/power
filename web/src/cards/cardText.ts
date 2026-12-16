@@ -1,6 +1,8 @@
 /**
- * v1.183.0 — small card wording rules. Pure (run by server/test/auditLastThree.test.ts).
+ * v1.183.0 — small card wording rules. Pure (run by server/test/auditLastThree.test.ts; the v1.216.7
+ * Core-card rules by server/test/dpuCardPanelFallback.test.ts).
  */
+import { fmtW } from '../format';
 
 export type Tone = 'bad' | 'warn' | 'ok' | 'muted';
 
@@ -189,4 +191,45 @@ export function restoredSolarBadge(n: number, pending: boolean): string {
 export function alarmBasisLine(alarm: ForecastView<ForecastHourLike>['alarm']): string {
   const low = alarm.minSoc == null ? '—' : `${alarm.minSoc.toFixed(0)}%`;
   return `Runway alarm basis (reporting Cores only): ${(alarm.pvWh / 1000).toFixed(1)} kWh solar, low ${low}`;
+}
+
+/**
+ * v1.216.7 — the DPU card's note under its badges when the Core has no direct projection and is on a
+ * panel slot. It read "direct WiFi down · using SHP2 link": the add-on knows only that it has no
+ * direct telemetry from the Core (the EcoFlow cloud lists it offline, or nothing has arrived since
+ * the add-on started), not why — its own offline alert says the cause is not known here. Null with
+ * direct telemetry, or with no panel slot to fall back on.
+ */
+export function dpuLinkNote(directOk: boolean, onPanelSlot: boolean): string | null {
+  return !directOk && onPanelSlot ? 'no direct telemetry · using SHP2 link' : null;
+}
+
+/** v1.216.7 — the pack line with no pack count: no projection at all, or a projection with no packs.
+ *  It said "Pack detail needs DPU WiFi", a cause the add-on does not know (dpuLinkNote). */
+export function packDetailMissing(hasProjection: boolean): string {
+  return hasProjection ? 'Pack readings not yet received' : 'Pack detail needs direct Core telemetry';
+}
+
+/**
+ * v1.216.7 — the slot's metered power on a Core card that has no direct projection. The panel meters
+ * every source slot (chWatt; App.tsx hands it over sign-flipped as `liveWatts`, positive = the Core
+ * delivering into the panel), and the panel card printed it, but the Core's own card showed "—" for
+ * every power field: a Core delivering ~380 W read as blank. The row is labelled as the panel's
+ * reading; the Core-only fields stay "—". With direct telemetry the card's own fields are shown and
+ * this row is not (null), exactly as before.
+ */
+export function slotFlowRow(
+  directOk: boolean,
+  viaShp2: { liveWatts: number | null; source: { slot: number } } | undefined,
+): { label: string; value: string; title: string } | null {
+  if (directOk || !viaShp2) return null;
+  const w = viaShp2.liveWatts;
+  const slot = viaShp2.source.slot;
+  const title =
+    `The panel's meter on SHP2 slot ${slot}: the power between this Core and the panel, not the Core's own telemetry. ` +
+    'Output = the Core delivering into the panel; input = the panel charging the Core. ' +
+    "The Core's own fields read — because no direct telemetry from it is on hand.";
+  if (w == null || !Number.isFinite(w)) return { label: 'Slot power · via SHP2', value: '—', title };
+  if (w < -0.5) return { label: 'Slot input · via SHP2', value: fmtW(-w), title };
+  return { label: 'Slot output · via SHP2', value: fmtW(Math.max(0, w)), title };
 }

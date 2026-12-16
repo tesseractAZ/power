@@ -163,6 +163,18 @@ homeDpus, devices, shp2Present)` reports:
 > as `reporting < connected` would read `N < 0 = false` ("fine") in exactly that
 > window. The explicit `homeDpusConnected===0` clause flags it partial.
 
+**On the digest card (v1.216.7).** In the Dashboard's Overview digest, the Self-consumption
+(7-day) tiles read these fields (`web/src/cards/insightsText.ts` `selfConsumptionTiles`). PV gen,
+PV to battery (the tile was "To battery"), Bat discharge and Direct use are built on the Cores'
+own telemetry (their PV and pack flows; PV to battery and Direct use also take the panel's grid and
+load): while `homeDpusCoveragePartial` is set they carry "partial · R of C Cores reporting", and
+when, besides, no Core reports and `pvKwh`, `batteryChargeKwh` and
+`batteryDischargeKwh` are all 0 (nothing integrated) they read "—" with "not evaluated · Cores not
+reporting" (the kWh tiles showed 0.0 kWh before); with `homeDpusConnected` 0 either caption says "the panel
+lists no connected Cores" instead. Load, Grid import and Solar fraction are shown as computed. The
+Model fit tiles' null R² reads "not evaluated · Cores not reporting" while the panel lists Cores
+and none reports (`modelFitTiles`).
+
 #### 1.5 Outputs — `SelfConsumption`
 
 `GET /api/self-consumption?days=<1..30>` (default 7), cached 60 s.
@@ -669,7 +681,21 @@ Where the energy goes:
   `pvInferredWh`, the solar booked on the inferred basis: a lower bound. The card notes "via
   panel" under each figure with a panel-metered part and "lower bound" under inferred solar
   (`web/src/cards/todayText.ts`); a bridged span that is all night leaves Solar unmarked (no
-  solar is booked at night). No other caller asks for the bridged totals: the vendor-ledger
+  solar is booked at night). The battery tile names its basis (v1.216.7, `todayBatteryTile`): its
+  value is the net's magnitude and its direction a word. With no bridged battery share it is the
+  Cores' own pack readings ("Batteries (net)": "charged", "discharged" or "no net flow"). Where
+  every figure is the bridge's (`todayBatteryBasis` `ac`: PV, AC output and both battery flows
+  each within 1 Wh of `fleet.bridged`) it reads "Into batteries (AC, net)" or "Out of batteries
+  (AC, net)" ("Batteries (AC, net)" with "no net flow" when the net prints as 0 Wh): the AC exchange at the panel's slots, Solar + AC input − AC output, which includes
+  the Cores' charging loss and standby draw, so a charging day's figure exceeds what the packs
+  stored (2026-12-15: 37.94 kWh in while the pool rose about 25.4 kWh on the measured basis) and a
+  discharging day's falls short of what they supplied. A day that mixes the two bases reads
+  "Batteries (net)" with "partly AC side, via panel". On either bridged basis an "AC input" tile
+  shows `fleet.bridged.acInWh`, the AC energy into the Cores at their panel slots
+  (`todayAcInTile`). On the `ac` basis, with `panelLoadCoverage` and `homeCoverage` both at least
+  0.99, the Panel load tile notes "<X> not from the Cores", the load less AC output, when that is
+  at least max(250 Wh, 1 % of the load), above the panel meters' own non-closure
+  (`todayPanelLoadNote`). No other caller asks for the bridged totals: the vendor-ledger
   comparison and the pack-DC round trip (energy history) and the reconnect report's PV coverage
   keep the Cores' own meters. The ledger has no backfill: windows booked before it existed are
   not in it, so on the day it first runs the card counts the bridged energy from then on. The

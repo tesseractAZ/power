@@ -906,3 +906,76 @@ export function panelBasisStat(plan: {
   if (plan.cushionOnly != null && plan.pvBasisRefusedBy != null) return { value: null, sub: 'no solar basis · panel solar refused' };
   return null;
 }
+
+/* ── v1.216.7 — the write mode the actuator runs, the readiness gate's reasons, and the write-mode note ─────────── */
+
+/** The readiness gate as /api/night-charge/status serves it (the server's getLatestReadiness(); null before the first). */
+export interface WriteReadinessText {
+  state: 'LEARNING' | 'READY_TO_CONSIDER_WRITES' | 'BLOCKED';
+  writeReady: boolean;
+  /** The server's own reasons the gate is not READY (empty iff READY). */
+  blocking: string[];
+}
+
+export type NightWriteMode = 'advisory' | 'supervised' | 'auto';
+
+export const READINESS_LABEL: Record<WriteReadinessText['state'], string> = {
+  LEARNING: 'learning',
+  READY_TO_CONSIDER_WRITES: 'ready to consider writes',
+  BLOCKED: 'blocked',
+};
+
+/**
+ * v1.216.7 (F9) — the mode the actuator RUNS: the server's nightChargeActuator.effectiveActuationMode over the same two
+ * inputs its tick reads, both in the status payload — `mode` (NIGHT_CHARGE_MODE) and `readiness` (getLatestReadiness(),
+ * whose `writeReady === true` the tick passes). 'auto' runs as 'supervised' until the gate's verdict is writeReady.
+ * server/test/nightChargeWriteNote.test.ts holds the two equal on every input.
+ */
+export function effectiveWriteMode(mode: NightWriteMode, readiness: Pick<WriteReadinessText, 'writeReady'> | null | undefined): NightWriteMode {
+  return mode === 'auto' && readiness?.writeReady !== true ? 'supervised' : mode;
+}
+
+/** v1.216.7 (F9) — why the gate is not READY, in the server's own words ("Write readiness blocked: under-buy rate 13% …"), or
+ *  null: READY, no verdict, or no reason served. */
+export function readinessReasonText(r: (Pick<WriteReadinessText, 'blocking'> & { state: string }) | null | undefined): string | null {
+  if (!r || r.state === 'READY_TO_CONSIDER_WRITES') return null;
+  const reasons = (Array.isArray(r.blocking) ? r.blocking : []).filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((x) => x.trim());
+  if (reasons.length === 0) return null;
+  const label = (READINESS_LABEL as Record<string, string>)[r.state] ?? r.state;
+  return `Write readiness ${label}: ${reasons.join(' ')}`;
+}
+
+/**
+ * v1.216.7 (F10) — the write-mode note under the plan, in supervised and auto mode (null in advisory: the card keeps its
+ * own advisory note). It names every panel write a charge night may make, and no other (server: nightChargeActuator.ts
+ * decideActuation, nightForceCharge.ts decideForceCharge):
+ *  - the reserve (backupReserveSoc): one write, re-issued while it does not read back, the prior value restored after it;
+ *    none and no restore where the reserve already reads the target;
+ *  - on a night a force-charge rides (forceChargeModeOf: the cost gate with a ceiling above the reserve maximum, or a line ask
+ *    above it) and only once the reserve reads the night's target (reserveRideReady): the panel's force-charge ceiling
+ *    (foceChargeHight) where it reads another value, restored after; Charge Now (ch{n}ForceCharge) ON for the slots in the
+ *    pool, OFF at the target (cost) and by the window close at the latest; a line night's re-ONs after the panel's own stop
+ *    (FORCE_CHARGE_LINE_REON_MAX, LINE_REON_TIMES_TEXT); a switch with no readback re-sent.
+ * The lead names the configured mode and, where the actuator runs another (effectiveWriteMode), that one.
+ */
+export function writeModeNote(
+  mode: NightWriteMode,
+  readiness: Pick<WriteReadinessText, 'writeReady'> | null | undefined,
+  maxPct: number | null = null,
+): { lead: string; lines: string[] } | null {
+  if (mode === 'advisory') return null;
+  const max = maxPct != null && maxPct > 0 ? maxPct : 50;
+  const runs = effectiveWriteMode(mode, readiness);
+  const label = mode === 'auto'
+    ? runs === 'auto' ? 'Auto write mode'
+      : `Auto write mode, in effect supervised (${readiness == null ? 'no write-readiness verdict' : 'write readiness not met'})`
+    : 'Supervised write mode';
+  return {
+    lead: `${label} — on a charge night the add-on writes the panel only as below; the night is announced each evening and cancellable above.`,
+    lines: [
+      "Reserve: raised to the night's target only when it reads under it — one bounded value for the night, re-sent if it does not read back — and the prior reserve is restored afterwards. A reserve that already reads the target gets no write and no restore.",
+      `Force-charge, only on a night one rides (the cost objective with a charge ceiling above the ${max}% reserve maximum, or an outage line the ${max}% reserve cannot hold) and only once the reserve reads the night's target: the panel's force-charge ceiling is set for the night where it reads another value, and restored afterwards; Charge Now is switched on for the panel's connected slots in its backup pool at a start timed to reach the night's level by the close, and off by the window close at the latest — at the night's target on a cost night, while a line night runs to the close and switches a slot back on after the panel's own stop at its ceiling, at most ${LINE_REON_TIMES_TEXT}. A switch that does not read back may be re-sent.`,
+      'The reserve-floor alarms are independent of this path.',
+    ],
+  };
+}

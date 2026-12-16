@@ -74,9 +74,9 @@ const MUTANTS = [
   {
     id: 'v. ★ the detail drops the fleet under-count consequence',
     file: ALERTS,
-    find: ' Anything summed across the fleet in that window (production, load, forecast inputs) under-counts.',
-    to: '',
-    why: 'The operator is told a device was dark but not that every fleet sum over that window is short.',
+    find: "    : 'Anything summed across the fleet in that window (production, load, forecast inputs) under-counts.';",
+    to: "    : ''; /* MUTANT */",
+    why: 'The operator is told a device no panel lists was dark but not that every fleet sum over that window is short.',
   },
   // ── identity ───────────────────────────────────────────────────────────────
   {
@@ -176,8 +176,8 @@ const MUTANTS = [
   {
     id: 'xix. ★★ the alert monitor stops passing device names',
     file: MONITOR,
-    find: '      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS, (sn) => snap.devices[sn]?.deviceName),',
-    to: '      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS), /* MUTANT */',
+    find: '      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS, (sn) => snap.devices[sn]?.deviceName, (sn) => gapPanelSns.has(sn)),',
+    to: '      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS, undefined, (sn) => gapPanelSns.has(sn)), /* MUTANT */',
     why: 'Every pure function stays correct and the live alert names the device only by serial.',
   },
   {

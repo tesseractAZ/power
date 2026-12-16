@@ -3607,13 +3607,15 @@ export function startAlertMonitor(
     vdiffKneeOnDisk = persistVdiffKneeSessions(vdiffKneeStatePath, vdiffKneeOnDisk);
     // v1.187.20 (review) — and the host-pressure episode computeAlerts just advanced.
     hostPressureOnDisk = persistHostPressureEpisode(hostPressureStatePath, hostPressureOnDisk);
+    // v1.216.7 — the Cores a panel lists in a connected slot: a per-device gap's text names what under-counts for them.
+    const gapPanelSns = shp2ConnectedDpuSns(snap.devices);
     const liveTail: Alert[] = [
       // v0.83.0 — recorded telemetry blackouts (host power loss / add-on stop /
       // MQTT stall) surfaced as operator push alerts. Reads the recorder's durable
       // gaps sidecar, so a gap detected AT BOOT (spanning the very restart that
       // caused it) still fires after the process comes back.
       // v1.155.0 — the device map names a per-device gap's SN ("Core 2").
-      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS, (sn) => snap.devices[sn]?.deviceName),
+      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS, (sn) => snap.devices[sn]?.deviceName, (sn) => gapPanelSns.has(sn)),
     ];
     // v1.187.22 — the audible-channel alerts are read when each set is ASSEMBLED, not once with
     // the live alarms: the second assembly follows the worker wait (up to ALERT_FEED_BUDGET_MS),

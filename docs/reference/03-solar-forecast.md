@@ -311,6 +311,16 @@ outer `min(fullWh, …)` / `max(0, …)` is only the pool clamp.
 `minProjectedSoc` / `minProjectedSocTs` track the lowest SoC over the horizon —
 these feed the forecast-soc-dip narrative and are bounded by the runtime card.
 
+**What the stamp means.** The walk starts from the pool reading at the build (`generatedAt`) and
+takes one full hour per row, so `hours[k].projectedSocPct` is the state at `generatedAt + (k+1) h`.
+The row's stamp `ts = startHour + k h` (`startHour` = `generatedAt` rounded up to the whole hour) is
+the start of the hour whose PV and load the row carries, so a row's SoC applies up to an hour after
+its stamp, and `minProjectedSocTs` is the stamp of the row the low falls in. The dashboard chart draws
+each projected SoC, and both forecast cards label the projected low, at stamp + `socShiftMs`
+(`generatedAt + 1 h − hours[0].ts`, in (0, 1 h]; 0, so no shift, for a payload outside that range;
+`web/src/cards/forecastText.ts`, v1.216.7). The Solar tab's hour table keeps each row on its stamp
+and names the offset in its SoC column header ("Proj. SoC (hour + N min)").
+
 #### Restored display basis (v0.78.0)
 
 After the alarm loop, a second 24-hour loop re-runs `forecastHourPvW` with the
@@ -366,19 +376,19 @@ negative-cache TTL.
 
 | Field | Meaning |
 |---|---|
-| `hours[]` | `{ts, forecastPvW, forecastLoadW, cloudCoverPct, ghiWm2, projectedSocPct, modelled, predictedEvLoadW?}` — the alarm-facing (bias-corrected, reporting-only) series |
+| `hours[]` | `{ts, forecastPvW, forecastLoadW, cloudCoverPct, ghiWm2, projectedSocPct, modelled, predictedEvLoadW?}` — the alarm-facing (bias-corrected, reporting-only) series; `ts` is the hour's start, `projectedSocPct` the state at the end of the row's one-hour step from `generatedAt` (above) |
 | `forecastPvWhNext24` | Σ bias-corrected PV (alarm basis) |
 | `typicalPvWhPerDay` | RAW historical hour-of-day avg — NEVER bias-corrected |
 | `pvBiasFactor` | the applied factor (1.0 no-op until mature) |
 | `typicalPvCurveWhPerHour[]` | 24-slot diurnal baseline (sums to typicalPvWhPerDay) |
 | `pvCeilingW` | max `observedMaxPvW·1.05` over modelled hours (P90 clamp) |
-| `minProjectedSoc` / `minProjectedSocTs` | horizon low SoC |
+| `minProjectedSoc` / `minProjectedSocTs` | horizon low SoC; the timestamp is its row's stamp (the hour's start), the state applying at the end of that row's step |
 | `reserveSoc` | `backupReserveSoc ?? 15` |
 | `solarModel` / `restoredSolarModel` | alarm vs display fleet fits |
 | `deviceModels[]` | per-DPU whole-inverter + HV + LV models |
 | `soiling` | `fleetSoilingFromDevices(...)` (per-Core median drop; null <6 clean days) |
 | `*Display` fields | full-fleet display basis |
-| `hoursDisplay[]` | v1.195.0: `{ts, forecastPvW, projectedSocPct, modelled}` — the restored display basis per hour, its SoC walk and the restored model's flag (display only; the forecast cards) |
+| `hoursDisplay[]` | v1.195.0: `{ts, forecastPvW, projectedSocPct, modelled}` — the restored display basis per hour, its SoC walk (stamped as `hours[]`) and the restored model's flag (display only; the forecast cards) |
 | `minProjectedSocDisplay` / `minProjectedSocTsDisplay` | v1.195.0: the restored walk's low; null when `pvForecastUnavailable` or with no SoC basis |
 | `restoredCoreCount` | v1.195.0: connected home Cores not reporting live whose own recorded PV history the display basis adds (one with none is not counted); 0 ⇒ the cards show the alarm basis |
 | `homeDpusConnected/Reporting/CoveragePartial` | coverage caveat |

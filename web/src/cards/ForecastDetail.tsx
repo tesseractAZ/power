@@ -6,8 +6,14 @@ import { PredictiveBadge } from '../components/PredictiveBadge';
 import { SectionHeader, Expander } from '../components/sections';
 import { useSite } from '../useSite';
 import { orientationText, benchSpareFlag, noPvDetail } from '../siteFacts';
-import { fmtHour, tsHourIn } from './forecastText';
+import {
+  fmtHour, tsHourIn, socShiftMs, projectedLowAtMs, lowAtLabel, fmtProjectedSoc,
+  projectedLowTiming, projectedLowSub, forecastRuntimeNote, projectedSocHeader,
+  solarNotForecastReason, solarBadge, modelFallbackText, forecastTakeaway, noSolarInfoText, hourSourceBadge,
+  learnedModelNotFittedText, orientationNotInferredText, soilingNotAssessedText,
+} from './forecastText';
 import { forecastView, restoredSolarBadge, alarmBasisLine } from './cardText';
+import { notEvaluatedCaption } from '../notEvaluated';
 
 /**
  * Forecast detail for the Predictive Insights page — shows the full machinery
@@ -115,12 +121,23 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
   const evBeforeLowWh = view.minSocTs == null
     ? 0
     : fc.hours.filter((h) => h.ts <= (view.minSocTs as number)).reduce((s, h) => s + (h.predictedEvLoadW ?? 0), 0);
-  const runtimeNote =
-    view.minSoc == null
-      ? 'Battery SoC projection unavailable — not enough history yet.'
-      : view.minSoc < fc.reserveSoc
-        ? `Consumption outpaces solar — the backup pool is projected to fall to ${view.minSoc}%, below the ${fc.reserveSoc}% reserve floor${view.minSocTs != null ? `, around ${tsHourIn(view.minSocTs, zone)}` : ''}.`
-        : `The backup pool stays above the ${fc.reserveSoc}% reserve floor across the 24-hour window — projected low of ${view.minSoc}%${view.minSocTs != null ? ` around ${tsHourIn(view.minSocTs, zone)}` : ''}.`;
+  // v1.216.7 — the low's own instant (the end of its one-hour step from the build time), with its weekday,
+  // and its SoC on the dashboard's rounding rule (forecastText.ts).
+  const lowAt = lowAtLabel(projectedLowAtMs(view.minSocTs, fc.generatedAt, fc.hours), zone);
+  const lowSoc = fmtProjectedSoc(view.minSoc);
+  // v1.216.7 — a low on the window's last hour is where the projection stops, and a 0% low (the walk's clamp) is
+  // reached inside its step: both read "by …", not "at"/"around" (forecastText.projectedLowTiming).
+  const lowTiming = projectedLowTiming(view.minSoc, view.minSocTs, fc.generatedAt, fc.hours);
+  const lowSub = projectedLowSub(lowAt, lowTiming, fc.hours.length);
+  // v1.216.7 — no PV forecast at all (pvForecastUnavailable): say so wherever solar is named.
+  const solarReason = solarNotForecastReason(fc);
+  const badge = solarBadge(solarReason, fc.hasWeather, 'typical-day fallback');
+  const runtimeNote = forecastRuntimeNote({
+    minSoc: view.minSoc, reserveSoc: fc.reserveSoc, solarReason, lowAt, timing: lowTiming, windowHours: fc.hours.length,
+  });
+  // v1.216.7 — the hour table's SoC column names the instant its values apply to (forecastText.projectedSocHeader).
+  const socShift = fc.hours.length > 0 ? socShiftMs(fc.generatedAt, fc.hours[0].ts) : 0;
+  const noSolarInfo = noSolarInfoText(solarReason);
   const pvText = view.pvWh != null ? kwh(view.pvWh) : '—';
   return (
     <div className="card">
@@ -136,34 +153,33 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
         }
         chip={
           <span className="flex items-center gap-1.5 flex-wrap">
-            <span className={`badge ${fc.hasWeather ? 'badge-ok' : 'badge-muted'}`}>
-              {fc.hasWeather ? 'cloud-aware' : 'typical-day fallback'}
-            </span>
+            <span className={`badge ${badge.tone === 'ok' ? 'badge-ok' : 'badge-muted'}`}>{badge.label}</span>
             {view.restored && <span className="badge badge-muted">{restoredSolarBadge(view.restoredCores, view.pending)}</span>}
           </span>
         }
-        takeaway={
-          view.pvWh != null
-            ? <>≈{kwh(view.pvWh)} solar vs {kwh(loadWh)} load over the next 24 h.</>
-            : <>No recorded solar to project from yet; {kwh(loadWh)} load over the next 24 h.</>
-        }
+        takeaway={forecastTakeaway(view.pvWh, loadWh, solarReason)}
         info={
           <>
             Open-Meteo supplies an hourly cloud-cover and solar-radiation (GHI) forecast for your
             location. Each hour's GHI is run through the equipment-tuned response model (below) to
             project PV; that is integrated against the typical-day load curve into a battery SoC track
             — the runtime forecast.
+            {noSolarInfo != null && <> {noSolarInfo}</>}
           </>
         }
       />
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 mb-3">
-        <Tile label="Solar next 24 h" value={pvText} accent="text-accent" sub={view.pvWh == null ? 'no PV history' : undefined} />
+        <Tile label="Solar next 24 h" value={pvText} accent="text-accent" sub={view.pvWh == null ? notEvaluatedCaption(solarReason ?? 'no-data') : undefined} />
         <Tile label="Forecast load 24 h" value={kwh(loadWh)} accent="text-warn" sub={evWh > 0 ? `incl. ${kwh(evWh)} predicted EV` : 'no EV charging predicted'} />
-        <Tile label="Typical solar / day" value={view.typicalWh != null ? kwh(view.typicalWh) : '—'} />
+        <Tile
+          label="Typical solar / day"
+          value={view.typicalWh != null ? kwh(view.typicalWh) : '—'}
+          sub={view.typicalWh == null ? notEvaluatedCaption(solarReason ?? 'no-data') : undefined}
+        />
         <Tile
           label="Projected low SoC"
-          value={view.minSoc != null ? `${view.minSoc}%` : '—'}
-          sub={view.minSocTs != null ? `at ${tsHourIn(view.minSocTs, zone)}${evBeforeLowWh > 0 ? ' · incl. predicted EV' : ''}` : undefined}
+          value={view.minSoc != null ? lowSoc : '—'}
+          sub={lowSub != null ? `${lowSub}${evBeforeLowWh > 0 ? ' · incl. predicted EV' : ''}` : undefined}
         />
         <Tile label="History depth" value={`${fc.historyDays} days`} sub={`reserve floor ${fc.reserveSoc}%`} />
       </div>
@@ -186,14 +202,14 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
                 <Th>GHI</Th>
                 <Th>Forecast PV</Th>
                 <Th>Forecast load</Th>
-                <Th>Proj. SoC</Th>
+                <Th>{projectedSocHeader(socShift)}</Th>
                 {view.restored && <Th>Alarm-basis SoC</Th>}
                 <Th>Source</Th>
               </tr>
             </thead>
             <tbody>
               {view.hours.map((h) => (
-                <HourRow key={h.ts} h={h} zone={zone} alarmSocPct={view.restored ? h.alarmSocPct : undefined} />
+                <HourRow key={h.ts} h={h} zone={zone} alarmSocPct={view.restored ? h.alarmSocPct : undefined} solarShown={solarReason == null} />
               ))}
             </tbody>
           </table>
@@ -203,21 +219,22 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
   );
 }
 
-function HourRow({ h, zone, alarmSocPct }: { h: ForecastHour; zone: string | undefined; alarmSocPct?: number | null }) {
+function HourRow({ h, zone, alarmSocPct, solarShown }: { h: ForecastHour; zone: string | undefined; alarmSocPct?: number | null; solarShown: boolean }) {
+  // v1.216.7 — no PV forecast: no source is named for a figure not shown (forecastText.hourSourceBadge).
+  const source = hourSourceBadge(solarShown, h.modelled);
   return (
     <tr className="border-t border-line/50">
       <td className="py-1 pr-4 text-ink font-medium">{tsHourIn(h.ts, zone)}</td>
       <td className="py-1 pr-4">{h.cloudCoverPct != null ? `${Math.round(h.cloudCoverPct)}%` : '—'}</td>
       <td className="py-1 pr-4">{h.ghiWm2 != null ? `${h.ghiWm2} W/m²` : '—'}</td>
-      <td className="py-1 pr-4 font-semibold text-ink">{fmtW(h.forecastPvW)}</td>
+      {/* v1.216.7 — no PV forecast: the hour's 0 W is no forecast, so none is printed. */}
+      <td className="py-1 pr-4 font-semibold text-ink">{solarShown ? fmtW(h.forecastPvW) : '—'}</td>
       <td className="py-1 pr-4">{fmtW(h.forecastLoadW)}</td>
       <td className="py-1 pr-4">{h.projectedSocPct != null ? `${h.projectedSocPct}%` : '—'}</td>
       {/* v1.195.0 — on the restored basis, the runway alarm's SoC path beside it. */}
       {alarmSocPct !== undefined && <td className="py-1 pr-4 text-muted">{alarmSocPct != null ? `${alarmSocPct}%` : '—'}</td>}
       <td className="py-1">
-        <span className={`badge text-[9px] ${h.modelled ? 'badge-ok' : 'badge-muted'}`}>
-          {h.modelled ? 'model' : 'typical'}
-        </span>
+        <span className={`badge text-[9px] ${source.tone === 'ok' ? 'badge-ok' : 'badge-muted'}`}>{source.label}</span>
       </td>
     </tr>
   );
@@ -245,6 +262,7 @@ function ModelCard({ fc }: { fc: DayForecast }) {
         title="Learned response model · equipment-tuned"
         takeaway={
           <>
+            {learnedModelNotFittedText(solarNotForecastReason(fc), m.pairCount) ?? <>
             Fit from {m.pairCount} hourly (GHI, PV) pairs over {m.historyDays.toFixed(1)} days · peak{' '}
             {/* v0.41.0 (Copilot follow-up) — render the GATED peak (fleetPeak = peakResponse(m),
                 brightness/sample-gated since v1.20.0) not raw m.peakCoeff: the backend gate can
@@ -252,6 +270,7 @@ function ModelCard({ fc }: { fc: DayForecast }) {
                 raw coefficients, which would make a "0.0 W per W/m²" headline contradict the rows
                 below it. */}
             {fleetPeak ? `${fleetPeak.coeff!.toFixed(1)} W per W/m²` : 'still calibrating'}.
+            </>}
           </>
         }
         info={
@@ -267,10 +286,7 @@ function ModelCard({ fc }: { fc: DayForecast }) {
       <SoilingNote fc={fc} />
 
       {daylight.length === 0 ? (
-        <div className="text-sm text-muted mb-4">
-          Not enough recorded PV paired with sunlight data yet — the model falls back to a
-          typical-day curve with a cloud derate.
-        </div>
+        <div className="text-sm text-muted mb-4">{modelFallbackText(solarNotForecastReason(fc))}</div>
       ) : (
         // Purely-predictive per-hour response coefficients — collapsed per
         // readability rules (no live/alarm content; the fleet-peak headline is
@@ -307,7 +323,7 @@ function ModelCard({ fc }: { fc: DayForecast }) {
             }.`}
           />
         ) : (
-          <div className="text-muted">Not enough recorded PV yet to infer array orientation.</div>
+          <div className="text-muted">{orientationNotInferredText(solarNotForecastReason(fc))}</div>
         )}
         {fc.deviceModels.map((dm) => (
           <DeviceInference key={dm.sn} dm={dm} site={site} />
@@ -409,7 +425,7 @@ function SoilingNote({ fc }: { fc: DayForecast }) {
     <div className={`border rounded-md px-3 py-2 text-sm mb-4 ${bad ? 'border-warn/55 bg-warn/10' : 'border-line bg-panel2/50'}`}>
       <span className="text-[10px] uppercase tracking-widest text-muted mr-2">Soiling</span>
       {s == null
-        ? 'Needs at least 6 clear-sky days of recorded history to assess panel soiling.'
+        ? soilingNotAssessedText(solarNotForecastReason(fc))
         : s.dropPct >= 12
           ? `Clear-sky output is ~${s.dropPct}% below the cleanest day on record (${s.cleanDays} clear days analysed) — consistent with dust on the panels. A wash should recover most of it.`
           : s.dropPct >= 6

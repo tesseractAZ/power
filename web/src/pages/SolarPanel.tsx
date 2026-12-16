@@ -32,6 +32,8 @@ import { SectionHeader } from '../components/sections';
 import { apiUrl } from '../api';
 import { dayWindowExpired } from '../freshness';
 import { todayNotes, type TodayBridged } from '../cards/todayText';
+// v1.216.7 — what each tile says while no Core reports directly (not evaluated, not 0).
+import { producingNowTile, panelPvNow, peakTodayTile, channelSub, productionChartNote, flowEmptyNote, diagnosticsTakeaway } from './solarPanelText';
 import { CHART, HUES } from '../theme';
 
 const DPU_COLORS = [HUES.battery, HUES.soc, HUES.solar, HUES.violet];
@@ -116,6 +118,10 @@ export function SolarPanel({ devices }: { devices: Record<string, DeviceSnapshot
   const pvNow = onlineDpus.reduce((s, d) => s + (d.projection.pvTotalWatts ?? 0), 0);
   const pvHighNow = onlineDpus.reduce((s, d) => s + (d.projection.pvHighWatts ?? 0), 0);
   const pvLowNow = onlineDpus.reduce((s, d) => s + (d.projection.pvLowWatts ?? 0), 0);
+  // v1.216.7 — with no array Core reporting, the sums above are empty, not 0 W: the tile shows the
+  // panel's live slot PV when it serves one (the dashboard Energy flow's Solar figure), else not
+  // evaluated (solarPanelText.ts).
+  const producingNow = producingNowTile({ total: pvNow, high: pvHighNow, low: pvLowNow }, equippedOnline, panelPvNow(devices, equippedCores));
 
   const [summaryState, setSummary] = useState<SummaryResp | null>(null);
   const [summaryAt, setSummaryAt] = useState<number | null>(null);
@@ -130,6 +136,8 @@ export function SolarPanel({ devices }: { devices: Record<string, DeviceSnapshot
   // v1.190.2 — the day's solar has a part metered at the panel (a dark Core, bridged): say so.
   const solarNote = todayNotes(summary?.fleet.bridged).solar;
   const [peakToday, setPeakToday] = useState<{ value: number; ts: number } | null>(null);
+  const peakTile = peakTodayTile(peakToday, equippedOnline, (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  const chartNote = productionChartNote(equippedOnline, onlineDpus.length, solarNote);
   const [pvSeries, setPvSeries] = useState<Record<string, Point[]>>({});
   // v1.191.0 (CA25) — "today" starts at the SITE's midnight (GET /api/site siteTimeZone), not the
   // browser's: the start is sent to the server as the history query. Read through a ref so the
@@ -254,25 +262,22 @@ export function SolarPanel({ devices }: { devices: Record<string, DeviceSnapshot
           </span>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-          <SummaryTile label="Producing now" value={fmtW(pvNow)} accent="text-warn" sub={`HV ${fmtW(pvHighNow)} · LV ${fmtW(pvLowNow)}`} />
+          <SummaryTile label="Producing now" value={producingNow.value} accent="text-warn" sub={producingNow.sub} />
           <SummaryTile
             label="Today"
             value={summary ? fmtWh(summary.fleet.pvWh) : '—'}
             accent="text-warn"
             sub={summary ? `${((summary.fleet.pvCoverage ?? summary.fleet.coverage) * 100).toFixed(0)}% measured${solarNote ? ` · ${solarNote}` : ''}` : ''}
           />
-          <SummaryTile
-            label="Peak today"
-            value={peakToday ? fmtW(peakToday.value) : '—'}
-            sub={peakToday ? `at ${new Date(peakToday.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'no peak yet'}
-          />
-          <SummaryTile label="HV channels" value={`${equippedCores}`} sub={equippedCores > equippedOnline ? `high-voltage MPPT · ${equippedCores - equippedOnline} offline` : 'high-voltage MPPT'} />
-          <SummaryTile label="LV channels" value={`${equippedCores}`} sub={equippedCores > equippedOnline ? `low-voltage MPPT · ${equippedCores - equippedOnline} offline` : 'low-voltage MPPT'} />
+          <SummaryTile label="Peak today" value={peakTile.value} sub={peakTile.sub} />
+          {/* v1.216.7 — the count is Cores without direct telemetry, not MPPT channels that stopped. */}
+          <SummaryTile label="HV channels" value={`${equippedCores}`} sub={channelSub('hv', equippedCores, equippedOnline)} />
+          <SummaryTile label="LV channels" value={`${equippedCores}`} sub={channelSub('lv', equippedCores, equippedOnline)} />
         </div>
       </div>
 
       {/* Flow diagram */}
-      <FlowDiagram dpus={onlineDpus} arraySns={arraySns} panelSns={panelSns} installed={equippedLayouts} site={site} />
+      <FlowDiagram dpus={onlineDpus} onlineCount={onlineDpus.length} arraySns={arraySns} panelSns={panelSns} installed={equippedLayouts} site={site} />
 
       {/* Per-DPU detail */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -287,61 +292,66 @@ export function SolarPanel({ devices }: { devices: Record<string, DeviceSnapshot
           <span>Solar production (today)</span>
           <span className="text-xs text-muted normal-case tracking-normal">1-min buckets</span>
         </div>
-        <div style={{ width: '100%', height: 280 }}>
-          {/* v0.12.0 — minWidth={0}/minHeight silence recharts' 0-size warning
-              when the parent measures 0 at mount; fixed px height unchanged. */}
-          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={280}>
-            <AreaChart data={mergedSeries} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
-              <defs>
-                {onlineDpus.map((d, i) => (
-                  <linearGradient id={`gpv-${d.sn}`} key={d.sn} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={DPU_COLORS[i % DPU_COLORS.length]} stopOpacity={0.5} />
-                    <stop offset="100%" stopColor={DPU_COLORS[i % DPU_COLORS.length]} stopOpacity={0} />
-                  </linearGradient>
-                ))}
-              </defs>
-              <CartesianGrid stroke={CHART.grid} strokeDasharray="3 3" />
-              <XAxis
-                dataKey="ts"
-                type="number"
-                domain={['dataMin', 'dataMax']}
-                tick={{ fill: CHART.axis, fontSize: 10 }}
-                tickFormatter={(t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-              />
-              <YAxis tick={{ fill: CHART.axis, fontSize: 10 }} width={56} unit=" W" />
-              <Tooltip
-                contentStyle={{ background: CHART.tooltipBg, border: `1px solid ${CHART.tooltipBorder}`, borderRadius: 8, fontSize: 12 }}
-                labelStyle={{ color: CHART.axis }}
-                labelFormatter={(t) => new Date(t as number).toLocaleString()}
-                formatter={(v) => (typeof v === 'number' ? `${Math.round(v)} W` : v)}
-              />
-              <Legend wrapperStyle={{ fontSize: 11, color: CHART.axis }} />
-              {onlineDpus.map((d, i) => (
-                <Area
-                  key={d.sn}
-                  type="monotone"
-                  dataKey={d.deviceName}
-                  stroke={DPU_COLORS[i % DPU_COLORS.length]}
-                  fill={`url(#gpv-${d.sn})`}
-                  strokeWidth={1.5}
-                  isAnimationActive={false}
-                  /* v0.44.0 — do NOT connectNulls: a null is a genuine per-DPU
-                     data gap (no sample in that bucket), so the area should break
-                     there rather than bridge across it as if production continued. */
-                  stackId={undefined}
+        {/* v1.216.7 — no array Core reporting: say why the chart has no curve. */}
+        {chartNote && <div className="text-xs text-muted mb-2">{chartNote}</div>}
+        {onlineDpus.length > 0 && (
+          <div style={{ width: '100%', height: 280 }}>
+            {/* v0.12.0 — minWidth={0}/minHeight silence recharts' 0-size warning
+                when the parent measures 0 at mount; fixed px height unchanged. */}
+            <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={280}>
+              <AreaChart data={mergedSeries} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+                <defs>
+                  {onlineDpus.map((d, i) => (
+                    <linearGradient id={`gpv-${d.sn}`} key={d.sn} x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor={DPU_COLORS[i % DPU_COLORS.length]} stopOpacity={0.5} />
+                      <stop offset="100%" stopColor={DPU_COLORS[i % DPU_COLORS.length]} stopOpacity={0} />
+                    </linearGradient>
+                  ))}
+                </defs>
+                <CartesianGrid stroke={CHART.grid} strokeDasharray="3 3" />
+                <XAxis
+                  dataKey="ts"
+                  type="number"
+                  domain={['dataMin', 'dataMax']}
+                  tick={{ fill: CHART.axis, fontSize: 10 }}
+                  tickFormatter={(t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 />
-              ))}
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
+                <YAxis tick={{ fill: CHART.axis, fontSize: 10 }} width={56} unit=" W" />
+                <Tooltip
+                  contentStyle={{ background: CHART.tooltipBg, border: `1px solid ${CHART.tooltipBorder}`, borderRadius: 8, fontSize: 12 }}
+                  labelStyle={{ color: CHART.axis }}
+                  labelFormatter={(t) => new Date(t as number).toLocaleString()}
+                  formatter={(v) => (typeof v === 'number' ? `${Math.round(v)} W` : v)}
+                />
+                <Legend wrapperStyle={{ fontSize: 11, color: CHART.axis }} />
+                {onlineDpus.map((d, i) => (
+                  <Area
+                    key={d.sn}
+                    type="monotone"
+                    dataKey={d.deviceName}
+                    stroke={DPU_COLORS[i % DPU_COLORS.length]}
+                    fill={`url(#gpv-${d.sn})`}
+                    strokeWidth={1.5}
+                    isAnimationActive={false}
+                    /* v0.44.0 — do NOT connectNulls: a null is a genuine per-DPU
+                       data gap (no sample in that bucket), so the area should break
+                       there rather than bridge across it as if production continued. */
+                    stackId={undefined}
+                  />
+                ))}
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        )}
       </div>
 
       {/* Learned array response model */}
-      <SolarResponseCard />
+      <SolarResponseCard coresReporting={equippedOnline} />
 
       {/* Solar curtailment — energy thrown away when batteries are full and home
-          load can't absorb the PV. Lives on the Solar page (v0.24.2). */}
-      <CurtailmentCard />
+          load can't absorb the PV. Lives on the Solar page (v0.24.2). v1.216.7 — told how many
+          array Cores report, so a report built without one reads "not evaluated". */}
+      <CurtailmentCard coresReporting={equippedOnline} />
 
       {/* ── Predictive & diagnostics (relocated from the dissolved Predictive
           tab in v0.85.0). Live production is above; from here down the content
@@ -352,7 +362,7 @@ export function SolarPanel({ devices }: { devices: Record<string, DeviceSnapshot
         <SectionHeader
           accent="solar"
           title={<>Solar forecast &amp; diagnostics</>}
-          takeaway="Day-ahead projection and model-driven diagnostics — quiet on a healthy fleet."
+          takeaway={diagnosticsTakeaway(equippedOnline)}
         />
       </div>
 
@@ -360,7 +370,8 @@ export function SolarPanel({ devices }: { devices: Record<string, DeviceSnapshot
       <ForecastDetail />
 
       {/* Forecast skill (accuracy headline), weather ensemble, and the solar
-          diagnostics. Each section is empty-by-design on a healthy fleet. */}
+          diagnostics. Each section is empty-by-design on a healthy fleet, and also when its
+          Core inputs are missing; the takeaway above says which (v1.216.7). */}
       <AdvancedInsightsCard
         sections={[
           'forecast-skill',
@@ -377,12 +388,15 @@ export function SolarPanel({ devices }: { devices: Record<string, DeviceSnapshot
 
 function FlowDiagram({
   dpus,
+  onlineCount,
   arraySns,
   panelSns,
   installed,
   site,
 }: {
   dpus: Array<DeviceSnapshot & { projection: DpuProjection }>;
+  /** Every online DPU, a bench spare included (the empty-flow note). */
+  onlineCount: number;
   arraySns: Set<string>;
   /** The panels' source DPUs (arraySns adds the off-panel Cores the server says are not spares). */
   panelSns: Set<string>;
@@ -403,6 +417,8 @@ function FlowDiagram({
   const hasArray = (sn: string) => arraySns.size === 0 || arraySns.has(sn);
   const drawn = dpus.filter((d) => hasArray(d.sn));
   const H = TOP + drawn.length * ROW_H + 36;
+  // v1.216.7 — no row drawn: say the rows need the Cores' own telemetry.
+  const emptyNote = flowEmptyNote(drawn.length, onlineCount);
 
   // Animation period: faster = more watts
   const period = (w: number) => {
@@ -586,6 +602,7 @@ function FlowDiagram({
           ⚡
         </text>
       </svg>
+      {emptyNote && <div className="text-xs text-muted mt-1">{emptyNote}</div>}
     </div>
   );
 }
@@ -737,7 +754,7 @@ function SummaryTile({ label, value, sub, accent }: { label: string; value: stri
     <div className="bg-panel2/60 border border-line rounded-xl p-3">
       <div className="text-[10px] uppercase tracking-widest text-muted">{label}</div>
       <div className={`text-2xl font-semibold mt-1 tabular-nums ${accent ?? ''}`}>{value}</div>
-      {sub && <div className="text-[10px] text-muted mt-1 truncate">{sub}</div>}
+      {sub && <div className="text-[10px] text-muted mt-1 truncate" title={sub}>{sub}</div>}
     </div>
   );
 }

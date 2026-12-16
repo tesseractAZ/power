@@ -102,6 +102,17 @@ test('★ no listing time but a stamp: the stamp is used', () => {
   assert.match(hint(Date.now() - 3 * DAY, null).detail, /since at least 3 d ago/);
 });
 
+test('★★★ v1.216.7 (F13) "at least" rounds DOWN: 61 d 18 h is "at least 61 d", never 62', () => {
+  // Live 2026-12-15: the gap began Oct 15 01:54; at 20:12 Dec 15 that is 61 d 18 h 18 min, printed "at least 62 d ago".
+  const H = 3_600_000;
+  const MIN = 60_000;
+  assert.match(hint(Date.now() - (61 * DAY + 18 * H + 18 * MIN), null).detail, /listed it offline since at least 61 d ago \(first seen offline/);
+  // Every step floors: 47 h 50 min is "47 h" (fmtAge rounded it to 48 h, then "2 d"); 1 h 59 min is "1 h"; 89.5 s is "89s".
+  assert.match(hint(Date.now() - (47 * H + 50 * MIN), null).detail, /since at least 47 h ago/);
+  assert.match(hint(Date.now() - (119 * MIN + 30_000), null).detail, /since at least 1 h ago/);
+  assert.match(hint(Date.now() - 89_500, null).detail, /since at least 89s ago/);
+});
+
 /* ── the record ────────────────────────────────────────────────────────── */
 
 test('★★★ the record survives a restart (loaded from the sidecar at boot)', () => {
@@ -181,4 +192,102 @@ test('★★★ end to end: the monitor reads the persisted stamp into the hint,
   } finally {
     mon.stop();
   }
+});
+
+/* ── v1.216.7: a Core the panel lists in a connected slot ─────────────────────────────────────── */
+
+const PANEL = 'PANEXXX00XXX0001';
+const PANEL_B = 'PANEXXX00XXX0002';
+const WIRED = 'COREXXX00XXX0001';
+const READ_HINT = /why is not known here\. A panel lists it in a connected slot and still reads that slot \(state of charge, watts, temperature\); its own telemetry is what is missing\. If it is meant to report on its own, check its Wi-Fi\.$/;
+const LISTED_HINT = /why is not known here\. A panel listed it in a connected slot at that panel's last report, but the panel's reading is not current, so there is no current reading of that slot either\. If the device is meant to be on, check its power and its Wi-Fi\.$/;
+/** A panel listing WIRED in slot 1. Fresh by default (listed online, a quota just now, no replay): shp2ReadbackFresh. */
+const panel = (connected: boolean, over: Partial<DeviceSnapshot> = {}, sn = PANEL) => ({
+  sn, deviceName: 'Smart Home Panel 2', productName: 'Smart Home Panel 2', online: true, lastUpdated: Date.now(), lastQuotaAtMs: Date.now(),
+  projection: { kind: 'shp2', pairedCircuits: [], circuits: [], sources: [{ slot: 1, sn: WIRED, isConnected: connected, hwConnect: connected }] },
+  ...over,
+} as unknown as DeviceSnapshot);
+const coreHintWith = (panels: DeviceSnapshot[]) => {
+  const now = Date.now();
+  const core = dev(WIRED, { deviceName: 'Core 1', productName: 'DELTA Pro Ultra' });
+  return computeAlerts({ [WIRED]: core, ...Object.fromEntries(panels.map((p) => [p.sn, p])) }, {
+    lastDeviceListAttemptAt: now, lastDeviceListSuccessAt: now,
+    perDevice: new Map([[WIRED, { mqttCount: 0, firstListedAtMs: now - 3_600_000, offlineSinceMs: now - 62 * DAY }]]),
+  }).find((a) => a.id === `offline-${WIRED}`)!;
+};
+const coreHint = (connected: boolean, over: Partial<DeviceSnapshot> = {}) => coreHintWith([panel(connected, over)]);
+
+test('★★ v1.216.7: a Core a panel whose reading is current lists in a connected slot is read through it — the hint names its own telemetry, not its power', () => {
+  const a = coreHint(true);
+  assert.ok(a, 'the offline alert is raised');
+  assert.match(a.detail, /since at least 62 d ago /, a.detail);
+  assert.match(a.detail, READ_HINT, a.detail);
+  assert.doesNotMatch(a.detail, /check its power/);
+});
+
+test('★ v1.216.7: the same Core in a slot the panel reports NOT connected keeps the power-and-Wi-Fi hint', () => {
+  const a = coreHint(false);
+  assert.ok(a, 'the offline alert is raised');
+  assert.match(a.detail, /why is not known here\. If the device is meant to be on, check its power and its Wi-Fi\.$/, a.detail);
+  assert.doesNotMatch(a.detail, /connected slot/);
+});
+
+test('★★★ v1.216.7 (review): a panel whose reading is NOT current — listed offline, a stale quota, a cloud replay — is not said to read the slot, and the power check stays', () => {
+  const H = 3_600_000;
+  const cases: Array<[string, Partial<DeviceSnapshot>]> = [
+    // The panel listed offline 3 h ago: its projection, slot 1 connected, is kept (snapshot.setDeviceList / setDeviceOnline).
+    ['listed offline', { online: false, lastQuotaAtMs: Date.now() - 3 * H }],
+    // Listed online, the last quota older than SHP2_READBACK_STALE_MS (5 min).
+    ['stale quota', { online: true, lastQuotaAtMs: Date.now() - 6 * 60_000 }],
+    // Listed online with a quota just now, but the cloud is replaying its last payload (shp2Shadow).
+    ['cloud replay', { online: true, lastQuotaAtMs: Date.now(), contentStaleSinceMs: Date.now() - 10 * 60_000 }],
+    // Listed online, no quota this session at all.
+    ['no quota', { online: true, lastQuotaAtMs: undefined }],
+  ];
+  const fresh = coreHint(true);
+  for (const [what, over] of cases) {
+    const a = coreHint(true, over);
+    assert.ok(a, `${what}: the offline alert is raised`);
+    assert.doesNotMatch(a.detail, /still reads that slot/, `${what}: ${a.detail}`);
+    assert.match(a.detail, /check its power and its Wi-Fi\.$/, `${what}: ${a.detail}`);
+    assert.match(a.detail, LISTED_HINT, `${what}: ${a.detail}`);
+    // Text only: the alert is the same alert.
+    for (const k of ['id', 'severity', 'priority', 'category', 'title', 'annunciate'] as const) assert.equal(a[k], fresh[k], `${what}: ${k}`);
+    assert.deepEqual(a.facts, fresh.facts, `${what}: facts`);
+  }
+});
+
+test('★★ v1.216.7 (review): two panels list the Core — a current one reads it; a frozen listing alone does not', () => {
+  const H = 3_600_000;
+  const frozen = panel(true, { online: false, lastQuotaAtMs: Date.now() - 3 * H }, PANEL);
+  const live = panel(true, {}, PANEL_B);
+  assert.match(coreHintWith([frozen, live]).detail, READ_HINT, 'the current listing is the one read (connectedSourceListings: a fresh panel first)');
+  assert.match(coreHintWith([live, frozen]).detail, READ_HINT, 'whatever the device map order');
+  // The current panel reports the slot NOT connected; only the frozen panel still lists it.
+  const liveNotListing = panel(false, {}, PANEL_B);
+  assert.match(coreHintWith([frozen, liveNotListing]).detail, LISTED_HINT);
+});
+
+test('★ v1.216.7 (review): no panel at all (a panel-less install) — the power-and-Wi-Fi hint, no slot named', () => {
+  const a = coreHintWith([]);
+  assert.match(a.detail, /why is not known here\. If the device is meant to be on, check its power and its Wi-Fi\.$/, a.detail);
+  assert.doesNotMatch(a.detail, /connected slot/);
+});
+
+test('★★★ v1.216.7 (review) panelSlotReadings: a listing is "read" only on a panel shp2ReadbackFresh passes, at the 5-min edge too', async () => {
+  const { panelSlotReadings, offlinePanelSlotHint } = await import('../src/alerts.js');
+  const { SHP2_READBACK_STALE_MS } = await import('../src/shp2Membership.js');
+  const now = 1_800_000_000_000;
+  const at = (over: Partial<DeviceSnapshot>, connected = true) => panelSlotReadings({ [PANEL]: panel(connected, over) }, now);
+  assert.equal(at({ lastQuotaAtMs: now }).get(WIRED), 'read');
+  assert.equal(at({ lastQuotaAtMs: now - SHP2_READBACK_STALE_MS }).get(WIRED), 'read', 'exactly at the edge: still fresh');
+  assert.equal(at({ lastQuotaAtMs: now - SHP2_READBACK_STALE_MS - 1 }).get(WIRED), 'listed', 'one ms past it: not current');
+  assert.equal(at({ lastQuotaAtMs: now, online: false }).get(WIRED), 'listed');
+  assert.equal(at({ lastQuotaAtMs: now, contentStaleSinceMs: now - 1 }).get(WIRED), 'listed');
+  assert.equal(at({ lastQuotaAtMs: now }, false).has(WIRED), false, 'not connected: not listed at all');
+  assert.equal(panelSlotReadings({}, now).size, 0, 'no panel: nothing');
+  assert.equal(offlinePanelSlotHint(undefined), ' If the device is meant to be on, check its power and its Wi-Fi.');
+  assert.match(offlinePanelSlotHint('read'), /still reads that slot/);
+  assert.doesNotMatch(offlinePanelSlotHint('listed'), /still reads that slot/);
+  assert.match(offlinePanelSlotHint('listed'), /check its power and its Wi-Fi\.$/);
 });

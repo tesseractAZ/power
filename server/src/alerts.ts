@@ -38,7 +38,7 @@ export function resetVdiffWarnHoldForTesting(): void {
   vdiffKneeByKey.clear(); // v1.187.0 — the end-of-charge knee state is per-pack vdiff state too
 }
 import { VOL_DIFF_CRIT_MV, VOL_DIFF_PLATEAU_SOC_PCT, VOL_DIFF_PLATEAU_QUIET_SOC_PCT, vdiffCritMvFor, plateauQuietWarnSpread } from './cellSpread.js';
-import { shp2ConnectedDpuSns, isExpectedOfflineSpare as isExpectedOfflineSpareShared, housePoolFallbackSoc, lastKnownHomeRoster, shp2Panels, findShp2, secondaryPanels, panelMeanSoc, poolOutHouseSn } from './shp2Membership.js';
+import { shp2ConnectedDpuSns, isExpectedOfflineSpare as isExpectedOfflineSpareShared, housePoolFallbackSoc, lastKnownHomeRoster, shp2Panels, findShp2, secondaryPanels, panelMeanSoc, poolOutHouseSn, connectedSourceListings, shp2ReadbackFresh } from './shp2Membership.js';
 import { poolOutAlertId, poolOutDelivery, type PoolOutAlertParts } from './poolOut.js';
 import { coreNumber, isDpuProduct, isShp2Product } from './topology.js';
 import { MAINS_V, SOH_WARN_PCT, SOH_CRIT_PCT } from './hwSpec.js';
@@ -1233,6 +1233,19 @@ function fmtAge(ms: number): string {
   return `${Math.round(h / 24)} d`;
 }
 
+/** v1.216.7 — fmtAge for a figure stated as "at least": every step rounds DOWN, so it never overstates. fmtAge
+ *  rounds at each step, and "at least 62 d" was printed at 61 d 18 h. Same steps and thresholds as fmtAge. */
+export function fmtAgeAtLeast(ms: number): string {
+  if (ms < 0 || !Number.isFinite(ms)) return '∞';
+  const s = Math.floor(ms / 1000);
+  if (s < 90) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 90) return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} h`;
+  return `${Math.floor(h / 24)} d`;
+}
+
 // `/device/list` polls every 60 s by default; if we haven't had a successful
 // poll in 5 min the session is genuinely stale and any "online: 0" we're
 // showing is unreliable.
@@ -1633,6 +1646,33 @@ function isDpuEvaluable(d: DeviceSnapshot): boolean {
   return !!d.online && !!d.projection;
 }
 
+/** v1.216.7 (review) — how a panel lists each Core it lists in a connected slot, for the offline hint of a Core with no data
+ *  this session. 'read': the listing connectedSourceListings picks (a fresh panel first) is on a panel whose reading is current
+ *  (shp2ReadbackFresh: listed online, a quota within SHP2_READBACK_STALE_MS, not a cloud replay), so the slot's state of charge,
+ *  watts and temperature are being read. 'listed': only a panel whose reading is not current lists it — a panel keeps its last
+ *  projection through an offline listing, a stale quota and a replay — so that slot has no current reading either. A Core no
+ *  panel lists is absent. PURE. */
+export function panelSlotReadings(devices: Record<string, DeviceSnapshot>, nowMs: number): Map<string, 'read' | 'listed'> {
+  const out = new Map<string, 'read' | 'listed'>();
+  for (const { panel, src } of connectedSourceListings(devices, nowMs)) {
+    out.set(src.sn as string, shp2ReadbackFresh(panel, nowMs) ? 'read' : 'listed');
+  }
+  return out;
+}
+
+/** v1.216.7 (review) — the closing sentence of the offline hint for a device with no data this session, from how a panel
+ *  lists it (panelSlotReadings). Only a panel whose reading is current is said to read the slot; a listing frozen at the
+ *  panel's last report says so and keeps the power check. PURE. */
+export function offlinePanelSlotHint(reading: 'read' | 'listed' | undefined): string {
+  if (reading === 'read') {
+    return ' A panel lists it in a connected slot and still reads that slot (state of charge, watts, temperature); its own telemetry is what is missing. If it is meant to report on its own, check its Wi-Fi.';
+  }
+  if (reading === 'listed') {
+    return " A panel listed it in a connected slot at that panel's last report, but the panel's reading is not current, so there is no current reading of that slot either. If the device is meant to be on, check its power and its Wi-Fi.";
+  }
+  return ' If the device is meant to be on, check its power and its Wi-Fi.';
+}
+
 export function computeAlerts(
   devices: Record<string, DeviceSnapshot>,
   connectivity?: ConnectivityContext,
@@ -1900,6 +1940,9 @@ export function computeAlerts(
   const shp2Connected = shp2ConnectedDpuSns(devices);
   const isExpectedOfflineSpare = (sn: string): boolean =>
     isExpectedOfflineSpareShared(sn, shp2Connected);
+  // v1.216.7 (review) — for the offline hint only: whether the panel listing a Core reads it NOW (shp2Connected is membership
+  // from the kept projection, with no freshness check, and stays as it is for the spare logic).
+  const slotReadings = panelSlotReadings(devices, now);
 
   for (const d of list) {
     const isCore = isDpuProduct(d.productName);
@@ -1958,9 +2001,13 @@ export function computeAlerts(
         ? (d.onlineChangedAtMs
           ? ` EcoFlow has reported it offline for the last ${fmtAge(now - d.onlineChangedAtMs)}; why is not known here.`
           : carriedSince != null
-            ? ` EcoFlow Cloud has listed it offline since at least ${fmtAge(now - carriedSince)} ago (first seen offline before the add-on's last restart, and not seen online since); why is not known here.`
+            ? ` EcoFlow Cloud has listed it offline since at least ${fmtAgeAtLeast(now - carriedSince)} ago (first seen offline before the add-on's last restart, and not seen online since); why is not known here.`
             : ` EcoFlow Cloud has listed it offline since the add-on's first device list${listedAt != null ? ` (${fmtAge(now - listedAt)} ago)` : ''}; how long before that, and why, is not known here.`)
-          + ' If the device is meant to be on, check its power and its Wi-Fi.'
+          // v1.216.7 — a Core a panel whose reading is current lists in a connected slot is read through it (its slot's state
+          // of charge, watts and temperature); only its own telemetry is missing, so the hint names that rather than its power.
+          // (review) A listing frozen at a panel's last report (offline, stale quota, replay) is not a reading: said so, with
+          // the power check kept.
+          + offlinePanelSlotHint(slotReadings.get(d.sn))
         : ageMin > 30
           ? ' No telemetry for over 30 minutes — the device has lost its EcoFlow cloud (enhanced) connection. It usually recovers once the cloud session re-establishes; if it stays offline, a power-cycle forces a clean reconnect.'
           : ageMin > 5
@@ -3197,8 +3244,10 @@ export function devicesDarkAlongside(g: TelemetryGapRecord, gaps: readonly Telem
  *  v1.188.1 (dry run) — the id is keyed on the start the record was first filed with
  *  (`alertStartMs`), the text on its current start (the device's newest row in samples: its last
  *  fresh reading, or, review 3, a restated row a scan left there), and with several devices dark
- *  at once (`darkAlongside`) the text says how many, not "one device". */
-function deviceGapAlert(g: TelemetryGapRecord, sn: string, mins: number, name: string | null | undefined, darkAlongside = 1): Alert {
+ *  at once (`darkAlongside`) the text says how many, not "one device".
+ *  v1.216.7 — `onPanel`: a panel lists the device in a connected slot. The panel measures the house load and reads the slot
+ *  itself, so this device's gap does not take those with it; figures built from the device's own telemetry under-count. */
+function deviceGapAlert(g: TelemetryGapRecord, sn: string, mins: number, name: string | null | undefined, darkAlongside = 1, onPanel = false): Alert {
   const label = name != null && name.trim() !== '' ? name : sn;
   const who = label === sn ? sn : `${label} (${sn})`;
   const scope = darkAlongside > 1
@@ -3211,7 +3260,7 @@ function deviceGapAlert(g: TelemetryGapRecord, sn: string, mins: number, name: s
     device: label,
     priority: 'medium',
     title: `Device telemetry gap — no data for ${mins} min`,
-    detail: `${who} wrote no samples for ${mins} min (${fmtClock(g.startMs)} → ${fmtClock(g.endMs)}) while other home devices kept reporting — ${scope}. The gap is measured to when it was detected, so the device may still be silent. Anything summed across the fleet in that window (production, load, forecast inputs) under-counts.`,
+    detail: `${who} wrote no samples for ${mins} min (${fmtClock(g.startMs)} → ${fmtClock(g.endMs)}) while other home devices kept reporting — ${scope}. The gap is measured to when it was detected, so the device may still be silent. ${gapUndercountText(onPanel)}`,
     facts: [
       { label: 'Device', value: who },
       { label: 'Duration', value: `${mins} min` },
@@ -3220,6 +3269,17 @@ function deviceGapAlert(g: TelemetryGapRecord, sn: string, mins: number, name: s
       { label: 'Type', value: 'per-device (other home devices kept reporting)' },
     ],
   };
+}
+
+/** v1.216.7 — what a per-device gap under-counts. A device no panel lists: anything summed across the fleet. A device a panel
+ *  lists in a connected slot: what is built from its own telemetry — the house load and the panel's readings of the slot are
+ *  the panel's own, so THIS device's gap does not take them with it.
+ *  (review) Stated as this device's gap, not as "unaffected": a panel dark in the same window loses those too, and the
+ *  sentence stays true then. PURE. */
+export function gapUndercountText(onPanel: boolean): string {
+  return onPanel
+    ? "A panel lists it in a connected slot, so this gap does not take the house load or the panel's own readings of that slot (state of charge, watts, temperature) with it; figures built from this device's own telemetry in that window under-count (forecast inputs, round-trip efficiency and the 7-day self-consumption among them)."
+    : 'Anything summed across the fleet in that window (production, load, forecast inputs) under-counts.';
 }
 
 /** v1.188.1 (dry run) — the held devices of an in-process fleet gap, as the alert names them:
@@ -3258,6 +3318,9 @@ export function outageAlerts(
   /** v1.155.0 — display name for a per-device gap's SN (the store's device map).
    *  Omitted or unresolved, the alert names the device by its serial. */
   deviceName?: (sn: string) => string | null | undefined,
+  /** v1.216.7 — a panel lists this SN in a connected slot (shp2ConnectedDpuSns over the store's device map): the gap's text
+   *  then names only what under-counts for it (gapUndercountText). Omitted: no device is on a panel, the text as before. */
+  onPanel?: (sn: string) => boolean,
 ): Alert[] {
   if (!opts.enabled) return [];
   const out: Alert[] = [];
@@ -3280,7 +3343,7 @@ export function outageAlerts(
     // devices were writing, the broker was fine, and the record is written at
     // DETECTION, while the device is still dark.
     if (g.sn) {
-      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), devicesDarkAlongside(g, gaps));
+      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), devicesDarkAlongside(g, gaps), onPanel?.(g.sn) === true);
       startOf.set(alert.id, g.startMs);
       out.push(alert);
       continue;

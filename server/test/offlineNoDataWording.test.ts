@@ -128,3 +128,31 @@ test('★★ (review) a REST quota this session IS data: the last data is stated
   assert.doesNotMatch(mq.detail, /has not reported|first device list/);
   assert.match(mq.detail, /last data \d+s ago via \w+\. Just dropped — likely a brief blip\./, mq.detail);
 });
+
+test('★★★ v1.216.7 (review) through the store: a wired Core\'s hint says the panel reads its slot only while the panel\'s reading is current', () => {
+  // The panel reports slot 1 connected to Core 1; Core 1 has sent nothing this session. Then the panel is listed offline: the
+  // store keeps its projection (slot 1 still connected), but nothing reads that slot any more.
+  const PANEL = 'PANEXXX00XXX0001';
+  const store = new SnapshotStore();
+  store.setLogger(() => {});
+  store.setDeviceList([
+    { sn: PANEL, deviceName: 'Smart Home Panel 2', productName: 'Smart Home Panel 2', online: 1 } as never,
+    { sn: CORE, deviceName: 'Core 1', productName: 'DELTA Pro Ultra', online: 0 } as never,
+  ]);
+  store.setDeviceQuota(PANEL, {
+    'pd303_mc.backupIncreInfo.Energy1Info.devInfo.modelInfo.sn': CORE,
+    'pd303_mc.backupIncreInfo.Energy1Info.isConnect': 1,
+  });
+  const coreAlert = () => computeAlerts(store.get().devices, fromStore(store)).find((a) => a.id === `offline-${CORE}`)!;
+  const live = coreAlert();
+  assert.match(live.detail, /A panel lists it in a connected slot and still reads that slot \(state of charge, watts, temperature\); its own telemetry is what is missing\. If it is meant to report on its own, check its Wi-Fi\.$/, live.detail);
+  store.setDeviceOnline(PANEL, false);
+  const panelAfter = store.get().devices[PANEL];
+  assert.equal(panelAfter.projection?.kind, 'shp2', 'premise: the projection is kept through the offline listing');
+  const frozen = coreAlert();
+  assert.doesNotMatch(frozen.detail, /still reads that slot/, frozen.detail);
+  assert.match(frozen.detail, /A panel listed it in a connected slot at that panel's last report, but the panel's reading is not current, so there is no current reading of that slot either\. If the device is meant to be on, check its power and its Wi-Fi\.$/, frozen.detail);
+  assert.equal(frozen.id, live.id, 'the same alert');
+  assert.equal(frozen.severity, live.severity, 'unchanged');
+  assert.equal(frozen.priority, live.priority, 'unchanged');
+});

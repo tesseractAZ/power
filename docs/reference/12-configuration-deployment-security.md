@@ -755,7 +755,12 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
 - **The forecast card reads "Building the forecast — needs a little recorded history first."**
   (or the Solar tab's response card reads "Learning your arrays — needs a bit more paired
   sunlight + output history."). The learned solar model needs recorded daylight PV first; give it
-  a day.
+  a day. While no Core with a solar array reports directly, the response card reads "Not
+  evaluated · Cores not reporting — …" instead; with no Core PV recorded in the 30-day history
+  window the forecast cards read "Solar not forecast — no PV history", or "Solar not forecast — no
+  Core PV history (Cores not reporting)" when none of the panel's Cores reports, and project the
+  SoC with no solar (v1.216.7). Both are built only from the Cores' own PV readings, so waiting
+  does not fill them while the Cores are dark.
 - **AppArmor profile change → container won't start / alarm dark.** There are two causes. A bad
   mask (e.g. `wal`) fails the profile compile, so the container cannot start. A wrong deny in the s6
   init trees compiles but makes init crash-loop. Validate with a fresh, cache-skipping
