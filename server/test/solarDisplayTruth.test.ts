@@ -18,6 +18,12 @@
  * with a solar array reports" say that, not "no Core is reporting"; the curtailment totals the
  * server computed from recorded hours stand while no Core reports now, and the histogram is shown
  * or withheld with them; the no-panel stub's caption says there is no panel, not "no data yet".
+ *
+ * Final review (v1.216.7): with some array Cores reporting and others dark, PRODUCING NOW and PEAK
+ * TODAY are sums over the reporting Cores only and say so ("· 1 of 3 Cores"); the chart note says
+ * the TODAY total "includes" the panel's readings (a Core's own morning figures count in it too).
+ * Round two: PEAK TODAY's note counts the Cores its history read summed, stored with the peak, not
+ * the Cores reporting now (a Core gone dark after the read is still in the sum until the next read).
  */
 
 import './helpers/siteZoneIsHostZone.js'; // the server's stub is computed through analytics.ts (first import)
@@ -29,7 +35,7 @@ import { fileURLToPath } from 'node:url';
 import {
   curtailmentView, inactiveReasonText, CORES_DARK_REASON, NO_ARRAY_CORE_REASON, NO_PANEL_CAPTION, NO_WIRED_CORE_CAPTION, type CurtailmentWire, RECORDED_HOURS_ONLY } from '../../web/src/cards/curtailmentText.js';
 import {
-  producingNowTile, panelPvNow, peakTodayTile, channelSub, productionChartNote, flowEmptyNote, diagnosticsTakeaway,
+  producingNowTile, panelPvNow, peakTodayTile, peakOfRead, peakReadOf, channelSub, productionChartNote, flowEmptyNote, diagnosticsTakeaway,
 } from '../../web/src/pages/solarPanelText.js';
 import { arrayHistoryLabel, arrayNotReadyText, arrayPreliminaryText } from '../../web/src/cards/solarResponseText.js';
 import { computeCurtailment, resetForecastCachesForTesting } from '../src/analytics.js';
@@ -294,13 +300,113 @@ test('★★★ the panel\'s slot PV is the dashboard Energy flow\'s Solar figur
   assert.equal(panelPvNow(devsOf(...dark), 3), null);
 });
 
+/** A Core reporting directly: online, with its own PV meters. */
+const liveCore = (sn: string, pv: { total: number; high: number; low: number }): Any => ({
+  sn, deviceName: sn, productName: 'DELTA Pro Ultra', online: true, lastUpdated: 1,
+  projection: {
+    kind: 'dpu', soc: 60, pvTotalWatts: pv.total, pvHighWatts: pv.high, pvLowWatts: pv.low, acInWatts: 0, acOutWatts: 500,
+    packs: [{ num: 1, outputWatts: 0, inputWatts: 1200 }],
+  },
+});
+
+test('★★★ some array Cores reporting: PRODUCING NOW and PEAK TODAY are their sum and say how many of the array Cores it covers', () => {
+  const at = (): string => '12:41 PM';
+  // One of three array Cores reports directly; the panel meters the other two slots (2 × 1.80 kW). The Energy flow's
+  // figure mixes that Core's meter with the panel's, so there is no "via panel" figure, fresh panel or not: the tile
+  // is the one Core's own PV, and it says it covers 1 of the 3 Cores (it read as the whole array's).
+  const pv1 = { total: 1200, high: 900, low: 300 };
+  for (const readbackFresh of [true, false]) {
+    const devs = devsOf(liveCore(SN[0], pv1), darkCore(SN[1]), darkCore(SN[2]),
+      pvPanel([{ sn: SN[0], own: true }, { sn: SN[1], pv: 1800 }, { sn: SN[2], pv: 1800 }], { readbackFresh }));
+    assert.equal(panelPvNow(devs, 3), null, `panel fresh: ${readbackFresh}`);
+    assert.deepEqual(producingNowTile(pv1, 1, panelPvNow(devs, 3), 3), { value: '1.20 kW', sub: 'HV 900 W · LV 300 W · 1 of 3 Cores' });
+  }
+  assert.deepEqual(producingNowTile({ total: 2400, high: 1800, low: 600 }, 2, null, 3),
+    { value: '2.40 kW', sub: 'HV 1.80 kW · LV 600 W · 2 of 3 Cores' });
+  assert.deepEqual(producingNowTile({ total: 0, high: 0, low: 0 }, 1, null, 3), { value: '0 W', sub: 'HV 0 W · LV 0 W · 1 of 3 Cores' },
+    'night with one Core reporting: its real 0 W, still said to cover it alone');
+  // A panel figure beside a reporting Core is not used: the own-meter sum, with its coverage.
+  assert.deepEqual(producingNowTile(pv1, 1, { w: 3600, cores: 2, of: 3 }, 3), { value: '1.20 kW', sub: 'HV 900 W · LV 300 W · 1 of 3 Cores' });
+  // Every array Core reporting: no coverage note, as before.
+  assert.deepEqual(producingNowTile({ total: 5234, high: 3900, low: 1334 }, 3, null, 3), { value: '5.23 kW', sub: 'HV 3.90 kW · LV 1.33 kW' });
+  // None reporting: the panel figure and "not evaluated" keep their own words (no "0 of 3 Cores").
+  assert.deepEqual(producingNowTile({ total: 0, high: 0, low: 0 }, 0, null, 3), { value: '—', sub: 'not evaluated · Cores not reporting' });
+  assert.deepEqual(producingNowTile({ total: 0, high: 0, low: 0 }, 0, { w: 3600, cores: 2, of: 3 }, 3),
+    { value: '3.60 kW', sub: 'via panel · 2 of 3 Cores · no HV / LV split' });
+  // PEAK TODAY is summed from the reporting Cores' own pv_total history only (a read over those Cores).
+  assert.deepEqual(peakTodayTile({ value: 1500, ts: 1, cores: 1 }, 1, at, 3), { value: '1.50 kW', sub: 'at 12:41 PM · 1 of 3 Cores' });
+  assert.deepEqual(peakTodayTile({ value: 0, ts: 0, cores: 2 }, 2, at, 3), { value: '—', sub: 'no peak yet · 2 of 3 Cores' });
+  assert.deepEqual(peakTodayTile({ value: 9876, ts: 1, cores: 3 }, 3, at, 3), { value: '9.88 kW', sub: 'at 12:41 PM' });
+  assert.deepEqual(peakTodayTile({ value: 0, ts: 0, cores: 3 }, 3, at, 3), { value: '—', sub: 'no peak yet' });
+  assert.deepEqual(peakTodayTile({ value: 9876, ts: 1, cores: 3 }, 0, at, 3), { value: '—', sub: 'not evaluated · Cores not reporting' });
+});
+
+test('★★★ final review: the peak read counts the Cores with a point in the peak\'s bucket, not every Core fetched', () => {
+  const at = (): string => '12:41 PM';
+  const array = new Set(SN);
+  const T1 = 1_000, T2 = 61_000, T3 = 121_000;
+  // Core 3 was cloud-dark at noon (the recorder wrote no pv_total for it then) and reports now. The peak is the
+  // noon bucket, summed over Cores 1 and 2 only: it covers 2 of the 3, not all 3.
+  const read = peakReadOf({
+    [SN[0]]: [{ ts: T1, value: 1000 }, { ts: T2, value: 2000 }, { ts: T3, value: 500 }],
+    [SN[1]]: [{ ts: T1, value: 1000 }, { ts: T2, value: 2100 }, { ts: T3, value: 500 }],
+    [SN[2]]: [{ ts: T3, value: 900 }],
+  });
+  assert.deepEqual(read, { value: 4100, ts: T2, sns: [SN[0], SN[1]] });
+  assert.deepEqual(peakTodayTile(peakOfRead(read, array), 3, at, 3), { value: '4.10 kW', sub: 'at 12:41 PM · 2 of 3 Cores' });
+  // Every Core with a point in the peak's bucket: all three, so no coverage note.
+  const all = peakReadOf({ [SN[0]]: [{ ts: T2, value: 1000 }], [SN[1]]: [{ ts: T2, value: 1000 }], [SN[2]]: [{ ts: T2, value: 1000 }] });
+  assert.deepEqual(all, { value: 3000, ts: T2, sns: [...SN] });
+  assert.deepEqual(peakTodayTile(peakOfRead(all, array), 3, at, 3), { value: '3.00 kW', sub: 'at 12:41 PM' });
+  // A read with no PV yet: every Core read counts (there is no peak bucket to narrow it to).
+  assert.deepEqual(peakReadOf({ [SN[0]]: [{ ts: T1, value: 0 }], [SN[1]]: [] }), { value: 0, ts: 0, sns: [SN[0], SN[1]] });
+  assert.deepEqual(peakReadOf({}), { value: 0, ts: 0, sns: [] });
+  // The tab stores this read (SOURCE PIN: a React effect no test drives).
+  const page = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'web/src/pages/SolarPanel.tsx'), 'utf8');
+  assert.ok(page.includes('setPeakRead(peakReadOf(next));'));
+});
+
+test('★★★ PEAK TODAY counts the Cores its history read summed, not the Cores reporting now', () => {
+  const at = (): string => '12:41 PM';
+  const array = new Set(SN);
+  // The read summed all three array Cores' pv_total; then one goes dark. Until the next read (or while it fails and the
+  // last good read stays) the peak is still the three-Core sum, so it does not say "2 of 3 Cores".
+  const three = peakOfRead({ value: 6000, ts: 1, sns: [...SN] }, array);
+  assert.deepEqual(three, { value: 6000, ts: 1, cores: 3 });
+  assert.deepEqual(peakTodayTile(three, 2, at, 3), { value: '6.00 kW', sub: 'at 12:41 PM' });
+  assert.deepEqual(peakTodayTile(three, 3, at, 3), { value: '6.00 kW', sub: 'at 12:41 PM' });
+  // The read summed one Core; then the other two come back. Until the next read the peak is still that one Core's.
+  const one = peakOfRead({ value: 1500, ts: 1, sns: [SN[0]] }, array);
+  assert.deepEqual(peakTodayTile(one, 3, at, 3), { value: '1.50 kW', sub: 'at 12:41 PM · 1 of 3 Cores' });
+  assert.deepEqual(peakTodayTile(one, 2, at, 3), { value: '1.50 kW', sub: 'at 12:41 PM · 1 of 3 Cores' });
+  // A read that found no PV yet keeps its own count too.
+  const none = peakOfRead({ value: 0, ts: 0, sns: [...SN] }, array);
+  assert.deepEqual(peakTodayTile(none, 1, at, 3), { value: '—', sub: 'no peak yet' });
+  assert.deepEqual(peakTodayTile(peakOfRead({ value: 0, ts: 0, sns: [SN[0], SN[1]] }, array), 3, at, 3),
+    { value: '—', sub: 'no peak yet · 2 of 3 Cores' });
+  // A bench spare online in the read has no array: it is not counted as one of the array Cores.
+  const SPARE = 'COREXXX00XXX0004';
+  const withSpare = peakOfRead({ value: 2400, ts: 1, sns: [SN[0], SN[1], SPARE] }, array);
+  assert.deepEqual(withSpare, { value: 2400, ts: 1, cores: 2 });
+  assert.deepEqual(peakTodayTile(withSpare, 2, at, 3), { value: '2.40 kW', sub: 'at 12:41 PM · 2 of 3 Cores' });
+  // The panel's membership not known yet: every Core in the read counts, as the tab counts every online Core.
+  assert.deepEqual(peakOfRead({ value: 2400, ts: 1, sns: [SN[0], SPARE] }, new Set()), { value: 2400, ts: 1, cores: 2 });
+  // No read yet, or a read that summed no array Core (an array Core came online after it): no figure, no claim.
+  assert.equal(peakOfRead(null, array), null);
+  assert.deepEqual(peakTodayTile(null, 3, at, 3), { value: '—', sub: '' });
+  assert.deepEqual(peakTodayTile(peakOfRead({ value: 0, ts: 0, sns: [SPARE] }, array), 1, at, 3), { value: '—', sub: '' });
+  assert.deepEqual(peakTodayTile(peakOfRead({ value: 0, ts: 0, sns: [] }, array), 1, at, 3), { value: '—', sub: '' });
+  // No array Core reporting now: not evaluated whatever the last read summed.
+  assert.deepEqual(peakTodayTile(three, 0, at, 3), { value: '—', sub: 'not evaluated · Cores not reporting' });
+});
+
 test('★★★ PEAK TODAY: not evaluated with no Core reporting (not "no peak yet" beside a 27 kWh day)', () => {
   const at = (): string => '12:41 PM';
   assert.deepEqual(peakTodayTile(null, 0, at), { value: '—', sub: 'not evaluated · Cores not reporting' });
   // The tab fetches no panel PV history: the peak stays not evaluated beside a PRODUCING NOW read via the panel.
-  assert.deepEqual(peakTodayTile({ value: 9876, ts: 1 }, 0, at), { value: '—', sub: 'not evaluated · Cores not reporting' });
-  assert.deepEqual(peakTodayTile(null, 3, at), { value: '—', sub: 'no peak yet' }, 'before sunrise with the Cores reporting');
-  assert.deepEqual(peakTodayTile({ value: 9876, ts: 1 }, 3, at), { value: '9.88 kW', sub: 'at 12:41 PM' });
+  assert.deepEqual(peakTodayTile({ value: 9876, ts: 1, cores: 3 }, 0, at), { value: '—', sub: 'not evaluated · Cores not reporting' });
+  assert.deepEqual(peakTodayTile({ value: 0, ts: 0, cores: 3 }, 3, at), { value: '—', sub: 'no peak yet' }, 'before sunrise with the Cores reporting');
+  assert.deepEqual(peakTodayTile({ value: 9876, ts: 1, cores: 3 }, 3, at), { value: '9.88 kW', sub: 'at 12:41 PM' });
 });
 
 test('★★ HV / LV CHANNELS count Cores without telemetry, not channels "offline"', () => {
@@ -314,7 +420,13 @@ test('★★ HV / LV CHANNELS count Cores without telemetry, not channels "offli
 
 test('★★ the production chart says why it has no curve; with the Cores reporting it says nothing', () => {
   assert.equal(productionChartNote(0, 0, 'via panel'),
-    'No Core is reporting directly; this chart is drawn from each Core\'s own PV readings. Today\'s solar total (TODAY, above) comes from the panel\'s readings.');
+    'No Core is reporting directly; this chart is drawn from each Core\'s own PV readings. Today\'s solar total (TODAY, above) includes the panel\'s readings.');
+  // The array Cores reported in the morning and went dark at midday: TODAY is their own morning figures plus the
+  // afternoon read at the panel, so the note says the total includes the panel's readings, not that it comes from them.
+  const midday = productionChartNote(0, 1, 'via panel · partly a lower bound');
+  assert.equal(midday, 'No Core with a solar array is reporting directly; this chart is drawn from each Core\'s own PV readings. '
+    + 'Today\'s solar total (TODAY, above) includes the panel\'s readings.');
+  assert.ok(!/comes from the panel/.test(midday ?? ''), String(midday));
   assert.equal(productionChartNote(0, 0, null), 'No Core is reporting directly; this chart is drawn from each Core\'s own PV readings.',
     'no panel share on the TODAY tile (e.g. before sunrise): no claim about it');
   assert.equal(productionChartNote(0, 1, null), 'No Core with a solar array is reporting directly; this chart is drawn from each Core\'s own PV readings.',
@@ -386,9 +498,12 @@ test('★★ a preliminary model makes no "firms up over the next couple of week
 test('the Solar page passes its count of reporting array Cores to every tile and card that needs it', () => {
   const page = web('pages/SolarPanel.tsx');
   for (const pin of [
-    'const producingNow = producingNowTile({ total: pvNow, high: pvHighNow, low: pvLowNow }, equippedOnline, panelPvNow(devices, equippedCores));',
+    'const producingNow = producingNowTile({ total: pvNow, high: pvHighNow, low: pvLowNow }, equippedOnline, panelPvNow(devices, equippedCores), equippedCores);',
     '<SummaryTile label="Producing now" value={producingNow.value} accent="text-warn" sub={producingNow.sub} />',
-    'const peakTile = peakTodayTile(peakToday, equippedOnline,',
+    "const peakTile = peakTodayTile(peakToday, equippedOnline, (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), equippedCores);",
+    // The peak is stored with the Cores its read summed, and counted against the panel's membership.
+    'const peakToday = peakOfRead(peakRead, arraySns);',
+    'setPeakRead(peakReadOf(next));',
     '<SummaryTile label="Peak today" value={peakTile.value} sub={peakTile.sub} />',
     "sub={channelSub('hv', equippedCores, equippedOnline)}",
     "sub={channelSub('lv', equippedCores, equippedOnline)}",
@@ -401,7 +516,7 @@ test('the Solar page passes its count of reporting array Cores to every tile and
     '<CurtailmentCard coresReporting={equippedOnline} />',
     'takeaway={diagnosticsTakeaway(equippedOnline)}',
   ]) assert.ok(page.includes(pin), `SolarPanel.tsx: missing ${pin}`);
-  for (const gone of ['offline` : \'high-voltage MPPT\'', "'no peak yet'", 'quiet on a healthy fleet."']) {
+  for (const gone of ['offline` : \'high-voltage MPPT\'', "'no peak yet'", 'quiet on a healthy fleet."', 'setPeakToday(']) {
     assert.ok(!page.includes(gone), `SolarPanel.tsx still has ${gone}`);
   }
   const curt = web('cards/CurtailmentCard.tsx');

@@ -9,10 +9,11 @@ import { orientationText, benchSpareFlag, noPvDetail } from '../siteFacts';
 import {
   fmtHour, tsHourIn, socShiftMs, projectedLowAtMs, lowAtLabel, fmtProjectedSoc,
   projectedLowTiming, projectedLowSub, forecastRuntimeNote, projectedSocHeader,
-  solarNotForecastReason, solarBadge, modelFallbackText, forecastTakeaway, noSolarInfoText, hourSourceBadge,
+  solarNotForecastReason, solarBadge, modelFallbackText, forecastTakeaway, hourSourceBadge,
   learnedModelNotFittedText, orientationNotInferredText, soilingNotAssessedText,
 } from './forecastText';
-import { forecastView, restoredSolarBadge, alarmBasisLine } from './cardText';
+import { forecastView, restoredSolarBadge, alarmBasisLine, forecastInfoText } from './cardText';
+import { anyModelledHour } from './forecastChart';
 import { notEvaluatedCaption } from '../notEvaluated';
 
 /**
@@ -137,7 +138,11 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
   });
   // v1.216.7 — the hour table's SoC column names the instant its values apply to (forecastText.projectedSocHeader).
   const socShift = fc.hours.length > 0 ? socShiftMs(fc.generatedAt, fc.hours[0].ts) : 0;
-  const noSolarInfo = noSolarInfoText(solarReason);
+  // v1.216.7 (final review) — the info popover names the response model only for hours it made, and no PV at all with
+  // no PV forecast (cardText.forecastInfoText).
+  const infoText = forecastInfoText({
+    reason: solarReason, hasWeather: fc.hasWeather, anyModelled: anyModelledHour(view.hours), restored: view.restored,
+  });
   const pvText = view.pvWh != null ? kwh(view.pvWh) : '—';
   return (
     <div className="card">
@@ -158,15 +163,7 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
           </span>
         }
         takeaway={forecastTakeaway(view.pvWh, loadWh, solarReason)}
-        info={
-          <>
-            Open-Meteo supplies an hourly cloud-cover and solar-radiation (GHI) forecast for your
-            location. Each hour's GHI is run through the equipment-tuned response model (below) to
-            project PV; that is integrated against the typical-day load curve into a battery SoC track
-            — the runtime forecast.
-            {noSolarInfo != null && <> {noSolarInfo}</>}
-          </>
-        }
+        info={infoText}
       />
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 mb-3">
         <Tile label="Solar next 24 h" value={pvText} accent="text-accent" sub={view.pvWh == null ? notEvaluatedCaption(solarReason ?? 'no-data') : undefined} />

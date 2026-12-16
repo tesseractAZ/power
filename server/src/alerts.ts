@@ -1651,10 +1651,20 @@ function isDpuEvaluable(d: DeviceSnapshot): boolean {
  *  (shp2ReadbackFresh: listed online, a quota within SHP2_READBACK_STALE_MS, not a cloud replay), so the slot's state of charge,
  *  watts and temperature are being read. 'listed': only a panel whose reading is not current lists it — a panel keeps its last
  *  projection through an offline listing, a stale quota and a replay — so that slot has no current reading either. A Core no
- *  panel lists is absent. PURE. */
-export function panelSlotReadings(devices: Record<string, DeviceSnapshot>, nowMs: number): Map<string, 'read' | 'listed'> {
+ *  panel lists is absent.
+ *  (final review) Also absent, whatever the panel's freshness: a listing whose slot the panel reports with no hardware link
+ *  (`hwConnect` false: computeAlerts raises `shp2-src-hw-<slot>` for it in the same set), and a listing on a panel with a
+ *  standing "Core out of the backup pool" episode (`poolOutPanels`, the context's poolOutBySn, keyed by the panel's serial).
+ *  In both the slot can be listed with no Core behind it delivering, so the Core is not said to be read there, and keeps
+ *  the power-and-Wi-Fi hint. PURE. */
+export function panelSlotReadings(
+  devices: Record<string, DeviceSnapshot>,
+  nowMs: number,
+  poolOutPanels?: { has(sn: string): boolean },
+): Map<string, 'read' | 'listed'> {
   const out = new Map<string, 'read' | 'listed'>();
   for (const { panel, src } of connectedSourceListings(devices, nowMs)) {
+    if (!src.hwConnect || poolOutPanels?.has(panel.sn) === true) continue;
     out.set(src.sn as string, shp2ReadbackFresh(panel, nowMs) ? 'read' : 'listed');
   }
   return out;
@@ -1941,8 +1951,9 @@ export function computeAlerts(
   const isExpectedOfflineSpare = (sn: string): boolean =>
     isExpectedOfflineSpareShared(sn, shp2Connected);
   // v1.216.7 (review) — for the offline hint only: whether the panel listing a Core reads it NOW (shp2Connected is membership
-  // from the kept projection, with no freshness check, and stays as it is for the spare logic).
-  const slotReadings = panelSlotReadings(devices, now);
+  // from the kept projection, with no freshness check, and stays as it is for the spare logic). (final review) A slot with no
+  // hardware link, or on a panel with a standing pool-out episode, is not counted as read.
+  const slotReadings = panelSlotReadings(devices, now, connectivity?.poolOutBySn);
 
   for (const d of list) {
     const isCore = isDpuProduct(d.productName);
@@ -3246,7 +3257,8 @@ export function devicesDarkAlongside(g: TelemetryGapRecord, gaps: readonly Telem
  *  fresh reading, or, review 3, a restated row a scan left there), and with several devices dark
  *  at once (`darkAlongside`) the text says how many, not "one device".
  *  v1.216.7 — `onPanel`: a panel lists the device in a connected slot. The panel measures the house load and reads the slot
- *  itself, so this device's gap does not take those with it; figures built from the device's own telemetry under-count. */
+ *  itself, so this device's gap does not take those with it; sums built from the device's own telemetry under-count, and the
+ *  round-trip efficiency, a ratio, may read high or low or drop the days (gapUndercountText). */
 function deviceGapAlert(g: TelemetryGapRecord, sn: string, mins: number, name: string | null | undefined, darkAlongside = 1, onPanel = false): Alert {
   const label = name != null && name.trim() !== '' ? name : sn;
   const who = label === sn ? sn : `${label} (${sn})`;
@@ -3275,10 +3287,14 @@ function deviceGapAlert(g: TelemetryGapRecord, sn: string, mins: number, name: s
  *  lists in a connected slot: what is built from its own telemetry — the house load and the panel's readings of the slot are
  *  the panel's own, so THIS device's gap does not take them with it.
  *  (review) Stated as this device's gap, not as "unaffected": a panel dark in the same window loses those too, and the
- *  sentence stays true then. PURE. */
+ *  sentence stays true then.
+ *  (final review) Only SUMS under-count. The round-trip efficiency is a ratio (computeRoundTripEfficiency: per day, the home
+ *  Cores' pack-out Wh over their pack-in Wh, counted only at coverage >= 0.5 and a ratio in [0.80, 1.05]); integrateWh
+ *  skips a gap over 10 min, so a gap that takes a charge leg reads high, one that takes a discharge leg reads low, and
+ *  either can drop the day from the figure. PURE. */
 export function gapUndercountText(onPanel: boolean): string {
   return onPanel
-    ? "A panel lists it in a connected slot, so this gap does not take the house load or the panel's own readings of that slot (state of charge, watts, temperature) with it; figures built from this device's own telemetry in that window under-count (forecast inputs, round-trip efficiency and the 7-day self-consumption among them)."
+    ? "A panel lists it in a connected slot, so this gap does not take the house load or the panel's own readings of that slot (state of charge, watts, temperature) with it; sums built from this device's own telemetry in that window under-count (forecast inputs and the 7-day self-consumption totals among them), and the round-trip efficiency, a ratio, may read high or low for the days the gap falls in, or leave those days out."
     : 'Anything summed across the fleet in that window (production, load, forecast inputs) under-counts.';
 }
 

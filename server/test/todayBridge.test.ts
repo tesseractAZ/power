@@ -416,7 +416,10 @@ test('★★ the panel notes: none without a bridged window; a night-only bridge
   assert.equal(todayNotes(b({ night: 4, measured: 2 })).solar, 'via panel');
   assert.equal(todayNotes(b({ inferred: 2 }, 300)).solar, 'via panel · lower bound');
   assert.equal(todayNotes(b({ measured: 3, inferred: 2 }, 300)).solar, 'via panel · partly a lower bound');
-  assert.equal(todayNotes(b({ inferred: 2 }, 0)).solar, 'via panel', 'an inferred window that booked no solar bounds nothing');
+  // v1.216.7 review — an inferred window that booked 0 Wh (the envelope flat: the sun below the Cores' draw) is a lower bound
+  // too: the true Solar there may exceed it by up to the draw.
+  assert.equal(todayNotes(b({ inferred: 2 }, 0)).solar, 'via panel · lower bound', 'an inferred window that booked no solar is a lower bound');
+  assert.equal(todayNotes(b({ measured: 3, inferred: 2 }, 0)).solar, 'via panel · partly a lower bound');
   assert.equal(batterySub(500, null), 'discharged');
   assert.equal(batterySub(-500, null), 'charged');
   assert.equal(batterySub(0, 'via panel'), 'no net flow · via panel', 'v1.216.7 — a net of 0 is not "charged"');

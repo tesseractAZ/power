@@ -230,7 +230,12 @@ test('★★★ (f) the cards: the restored view while Cores are dark, the alarm
   assert.deepEqual(v.hours.map((h) => h.forecastLoadW), fc.hours.map((h) => h.forecastLoadW), 'load from the forecast');
   assert.equal(restoredSolarBadge(3, false), "Solar restored from 3 offline Cores' records");
   assert.equal(restoredSolarBadge(1, false), "Solar restored from 1 offline Core's records");
-  assert.equal(alarmBasisLine(v.alarm), 'Runway alarm basis (reporting Cores only): 0.0 kWh solar, low 23%');
+  // v1.216.7 (final review) — the low on the projected-SoC rule both cards use (one decimal, fmtProjectedSoc), as the
+  // "Projected low SoC" tile beside it: a whole percent rounded 22.7 up to 23, and a 9.6 low under a 10% reserve to 10.
+  assert.equal(alarmBasisLine(v.alarm), 'Runway alarm basis (reporting Cores only): 0.0 kWh solar, low 22.7%');
+  assert.equal(alarmBasisLine({ pvWh: 1_250, minSoc: 9.6, minSocTs: null }), 'Runway alarm basis (reporting Cores only): 1.3 kWh solar, low 9.6%');
+  assert.equal(alarmBasisLine({ pvWh: 0, minSoc: 0, minSocTs: null }), 'Runway alarm basis (reporting Cores only): 0.0 kWh solar, low 0.0%');
+  assert.equal(alarmBasisLine({ pvWh: 0, minSoc: null, minSocTs: null }), 'Runway alarm basis (reporting Cores only): 0.0 kWh solar, low —');
 
   // A payload from an older server (none of the v1.195.0 fields): exactly the alarm basis.
   const { hoursDisplay: _h, minProjectedSocDisplay: _m, minProjectedSocTsDisplay: _t, restoredCoreCount: _c, ...old } = fc;

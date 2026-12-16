@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { dpuLinkNote, dpuPackSlots, packDetailMissing, remainSuffix, slotFlowRow } from './cardText';
+import { dpuHeadlineSoc, dpuLinkNote, dpuPackSlots, packDetailMissing, remainSuffix, slotFlowRow, slotSparkNote } from './cardText';
 import type { DeviceSnapshot, DpuProjection, MaintenanceWindowView, Shp2EnergySource } from '../types';
 import { fmtMins, fmtPct, fmtTemp, fmtW, socColor } from '../format';
 // v0.22.0 — LazySparkline keeps recharts off the dashboard's first-paint path.
@@ -13,12 +13,18 @@ export interface DpuViaShp2 {
   source: Shp2EnergySource;
   liveWatts: number | null; // already signed: positive = discharging (contributing power)
   shp2Sn: string;           // for pulling SHP2-attributed history (src{N}_pct, src{N}_w)
+  /** v1.216.7 (final review) — the panel's own reading is fresh (batteryPanelModel.panelReadingFresh; App.tsx).
+   *  Absent is not known fresh: the slot's figures are then not shown as current (cardText.slotReadingFresh).
+   *  Optional so the panel card's own slot detail (Shp2Card), which reads none of them, needs no verdict. */
+  panelFresh?: boolean;
 }
 
 /**
  * Unified DPU card. Every Core uses this same layout regardless of slot or WiFi state:
- *  - Header: name, SN, status pills
- *  - Headline: best-available SoC (direct → SHP2 fallback), remaining time, 2 sparklines
+ *  - Header: name, SN, status pills. v1.216.7 — with no direct telemetry and a panel slot, a note: "using SHP2
+ *    link", or "SHP2 reading not fresh" while the panel's reading is not fresh (dpuLinkNote)
+ *  - Headline: best-available SoC (direct → SHP2 fallback), remaining time, 2 sparklines. v1.216.7 (final
+ *    review) — the SHP2 fallback's SoC, slot row and sparklines only while the panel's reading is fresh
  *  - Direct telemetry grid: filled from the Core's own projection; "—" otherwise. v1.216.7 — with no
  *    projection but a panel slot, one extra row: the slot's metered power, labelled "via SHP2"
  *    (slotFlowRow)
@@ -46,9 +52,11 @@ export const DpuCard = memo(function DpuCard({
 }) {
   const p = d.projection;
   const directOk = !!p;
-  // Headline SoC: direct preferred, fall back to SHP2's view of the pack
-  const headlineSoc = p?.soc ?? viaShp2?.source.batteryPercentage ?? null;
-  const headlineSocDigits = p?.soc != null ? 1 : 0;
+  // Headline SoC: direct preferred, fall back to SHP2's view of the pack. v1.216.7 (final review) — the panel's
+  // view only while its reading is fresh, as the Battery tab shows it (cardText.dpuHeadlineSoc).
+  const headline = dpuHeadlineSoc(p?.soc, viaShp2);
+  const headlineSoc = headline.soc;
+  const headlineSocDigits = headline.digits;
   const remainTimeMin = p?.remainTimeMin ?? null;
   // v1.187.18 — tiles by pack number from the Core's own data; null = count unknown (no tiles).
   const packSlots = dpuPackSlots(p);
@@ -58,16 +66,18 @@ export const DpuCard = memo(function DpuCard({
   // v1.216.7 — the sparklines' series: the Core's own soc / total_out, else the slot's, with the
   // slot's power sign-flipped so output plots positive (it is negative in the panel's convention).
   const sparks = dpuSparkSpecs(directOk, d.sn, viaShp2);
+  // v1.216.7 (final review) — neither "via SHP2" sparkline while the panel's reading is not fresh (cardText.slotSparkNote).
+  const sparkNote = slotSparkNote(directOk, viaShp2);
 
   return (
     <div className="card">
-      <Header d={d} directOk={directOk} viaShp2={!!viaShp2} slot={slot} />
+      <Header d={d} directOk={directOk} viaShp2={viaShp2} slot={slot} />
       <MaintenanceControl sn={d.sn} label={maintenance?.label ?? d.deviceName} window={maintenance} />
 
       {/* Headline: SoC + remain + sparklines (sparklines fall back to SHP2-attributed when direct is empty) */}
       <div className="mb-3">
         <div className="flex items-baseline justify-between">
-          <span className="text-3xl font-bold tabular-nums">{fmtPct(headlineSoc, headlineSocDigits)}</span>
+          <span className="text-3xl font-bold tabular-nums" title={headline.title}>{fmtPct(headlineSoc, headlineSocDigits)}</span>
           <span className="text-xs text-muted">{remainTimeMin != null ? `${fmtMins(remainTimeMin)} ${remainSuffix(p?.batAmp)}` : '—'}</span>
         </div>
         <div className="bar mt-2">
@@ -76,7 +86,9 @@ export const DpuCard = memo(function DpuCard({
         <div className="mt-2 grid grid-cols-2 gap-2">
           <div>
             <div className="text-[10px] text-muted">SoC (1h){!directOk && viaShp2 ? ' · via SHP2' : ''}</div>
-            {sparks.soc ? (
+            {sparkNote ? (
+              <div className="text-[10px] text-muted" style={{ height: 40 }} title={sparkNote.title}>{sparkNote.text}</div>
+            ) : sparks.soc ? (
               <Sparkline {...sparks.soc} color={HUES.battery} />
             ) : (
               <div className="text-[10px] text-muted" style={{ height: 40 }}>no data</div>
@@ -84,7 +96,9 @@ export const DpuCard = memo(function DpuCard({
           </div>
           <div>
             <div className="text-[10px] text-muted">Output (1h){!directOk && viaShp2 ? ' · via SHP2' : ''}</div>
-            {sparks.output ? (
+            {sparkNote ? (
+              <div className="text-[10px] text-muted" style={{ height: 40 }} title={sparkNote.title}>{sparkNote.text}</div>
+            ) : sparks.output ? (
               <Sparkline {...sparks.output} color={HUES.soc} />
             ) : (
               <div className="text-[10px] text-muted" style={{ height: 40 }}>no data</div>
@@ -153,7 +167,9 @@ function Header({
 }: {
   d: DeviceSnapshot;
   directOk: boolean;
-  viaShp2: boolean;
+  /** v1.216.7 (final review, round 2) — the slot itself, not a flag: the note names the panel's reading as not
+   *  fresh when it is not (cardText.dpuLinkNote). */
+  viaShp2: DpuViaShp2 | undefined;
   slot: number | undefined;
 }) {
   const note = dpuLinkNote(directOk, viaShp2);
@@ -166,7 +182,7 @@ function Header({
       </div>
       <div className="flex flex-col items-end gap-1">
         <div className="flex gap-1.5">
-          {viaShp2 && slot != null && <span className="badge badge-muted">SHP2 slot {slot}</span>}
+          {viaShp2 != null && slot != null && <span className="badge badge-muted">SHP2 slot {slot}</span>}
           <span className={`badge ${d.online ? 'badge-ok' : 'badge-bad'}`}>{d.online ? 'online' : 'offline'}</span>
         </div>
         {note && <span className="text-[10px] text-muted">{note}</span>}

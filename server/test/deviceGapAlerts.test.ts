@@ -342,7 +342,7 @@ test('★★ an in-process fleet gap the gate explains names what was held, not 
 
 /* ── v1.216.7 (F11) — what the gap under-counts, for a Core a panel reads ─────────────── */
 
-const WIRED_GAP_TEXT = "A panel lists it in a connected slot, so this gap does not take the house load or the panel's own readings of that slot (state of charge, watts, temperature) with it; figures built from this device's own telemetry in that window under-count (forecast inputs, round-trip efficiency and the 7-day self-consumption among them).";
+const WIRED_GAP_TEXT = "A panel lists it in a connected slot, so this gap does not take the house load or the panel's own readings of that slot (state of charge, watts, temperature) with it; sums built from this device's own telemetry in that window under-count (forecast inputs and the 7-day self-consumption totals among them), and the round-trip efficiency, a ratio, may read high or low for the days the gap falls in, or leave those days out.";
 
 test('★★★ a Core a panel lists in a connected slot: its gap does not take the house load or the slot\'s readings with it — only its own-telemetry figures under-count', () => {
   const onPanel = (sn: string) => sn === CORE2;
@@ -359,6 +359,27 @@ test('★★★ a Core a panel lists in a connected slot: its gap does not take 
   for (const k of ['id', 'severity', 'priority', 'category', 'device', 'title'] as const) assert.equal(wired[k], plain[k], k);
   assert.deepEqual(wired.facts, plain.facts);
   assert.equal(gapUndercountText(false), 'Anything summed across the fleet in that window (production, load, forecast inputs) under-counts.');
+});
+
+test('★★ (final review) the wired gap text: only sums under-count — the round-trip efficiency is a ratio, said to read high or low or drop the days', () => {
+  // computeRoundTripEfficiency: per day, the home Cores' pack-out Wh over their pack-in Wh, counted only at coverage >= 0.5
+  // and a ratio in [0.80, 1.05]. A gap taking one Core's charge leg reads high, one taking its discharge leg reads low, and
+  // either can drop the day; nothing about it "under-counts".
+  const t = gapUndercountText(true);
+  const [undercountClause, ratioClause] = t.split(', and the round-trip efficiency');
+  assert.ok(ratioClause != null, t);
+  assert.match(undercountClause, /sums built from this device's own telemetry in that window under-count/);
+  assert.doesNotMatch(undercountClause, /round-trip|efficiency/, 'the efficiency is not in the under-count list');
+  assert.match(ratioClause, /^, a ratio, may read high or low for the days the gap falls in, or leave those days out\.$/);
+  assert.doesNotMatch(t, /figures built from/);
+  // The sentence a device no panel lists gets names no ratio.
+  assert.doesNotMatch(gapUndercountText(false), /round-trip|efficiency/);
+  // Text only: the wired gap alert keeps its id, severity, priority, title and facts.
+  const onPanel = (sn: string) => sn === CORE2;
+  const [wired] = outageAlerts([deviceGap(CORE2)], now, OPTS, nameOf, onPanel);
+  const [plain] = outageAlerts([deviceGap(CORE2)], now, OPTS, nameOf);
+  assert.ok(wired.detail.endsWith(t), wired.detail);
+  for (const k of ['id', 'severity', 'priority', 'category', 'device', 'title', 'annunciate'] as const) assert.equal(wired[k], plain[k], k);
 });
 
 test('★★★ v1.216.7 (review): the panel dark in the same window — the wired Core\'s sentence claims nothing about the panel\'s own readings', () => {

@@ -7,7 +7,7 @@ import { shp2ConnectedDpuSns, isShp2Connected, findHousePanel, connectedSourceLi
 // v1.216.7 — the tab's display decisions (both states: Cores reporting, and Cores dark with the panel reading their slots).
 import {
   balancingTile, capacityTile, coreColumnView, diagnosticsTakeaway, emsTileView, homeCoresReporting, listedPackCount, packTileCaption,
-  packTileReason, panelReadingFresh, type CoreSlotListing,
+  packCellsShown, packTileReason, panelReadingFresh, type CoreSlotListing,
 } from './batteryPanelModel';
 // v0.85.0 — the dissolved Predictive tab's battery sections relocate here:
 // degradation / EOL projection + round-trip efficiency (DegradationCard), plus
@@ -259,8 +259,9 @@ export function ThermalPanel({ devices }: { devices: Record<string, DeviceSnapsh
             <div className="grid gap-1.5 mb-1.5" style={{ gridTemplateColumns: `96px repeat(${dpus.length}, 1fr)` }}>
               <div />
               {dpus.map((d) => {
-                // v1.216.7 (F5) — a cloud-offline Core a panel reads through its slot is not drawn like an unwired one.
-                const col = coreColumnView(d.online, slotOf.get(d.sn) ?? null);
+                // v1.216.7 (F5) — a cloud-offline Core a panel reads through its slot is not drawn like an unwired one;
+                // the title names the dimmed cells under it, when any are drawn, as its latest pack telemetry.
+                const col = coreColumnView(d.online, slotOf.get(d.sn) ?? null, packCellsShown(d.projection?.packs, maxPacks));
                 return (
                   <div
                     key={d.sn}

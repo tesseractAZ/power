@@ -111,16 +111,21 @@ export function fullTitle(r: Pick<RunwayProjection, 'capacityBasis'>): string {
 /* ── v1.216.7 — the solar the projection counts, and its drain terms ─────────────────────────── */
 
 /** v1.216.7 — why the runway counts no solar: no PV forecast at all ('cores' / 'no-data', as the forecast
- *  cards say), or a forecast exists but no Core reports live, so the runway counts none of it ('not-counted'). */
+ *  cards say), or a forecast exists but no panel-wired Core has been read since the add-on started, so the runway
+ *  counts none of it ('not-counted'). */
 export type RunwaySolarReason = SolarNotForecastReason | 'not-counted';
 
 /**
  * v1.216.7 — why the runway counts no solar, or null while it counts some (or while that is not known: the card
- * then shows its figure as before). The runway counts the next-24-h solar of the Cores reporting live only (the
- * alarm basis, hours[].forecastPvW). Two states give it none, and they are worded apart:
+ * then shows its figure as before). The runway counts the next-24-h solar only of the panel-wired Cores the add-on
+ * has read since it started (the alarm basis, hours[].forecastPvW: homeConnectedDpus over the Cores with a
+ * projection, which is not restored from disk; a Core dark since then keeps its projection and is still counted).
+ * (final review) The texts said "the Cores reporting live": a Core that went dark during this run is counted.
+ * Two states give it none, and they are worded apart:
  *  - no PV forecast at all (pvForecastUnavailable): 'cores' or 'no-data', solarNotForecastReason. The card
  *    printed "24H FORECAST PV 0.0 kWh" as if forecast, while the forecast card on the same page showed "—".
- *  - a forecast exists (restored from the offline Cores' own records) but no Core reports live:
+ *  - a forecast exists (restored from the offline Cores' own records) but the alarm-basis model holds no Core
+ *    (coresNotReporting: solarModelSns empty, the Cores with a projection):
  *    'not-counted'. Solar IS forecast here — the forecast card shows it — so "not forecast" would be false;
  *    the runway counts none of it by rule.
  * The forecast basis (GET /api/forecast, SolarBasisInput) is polled apart from the runway and more slowly, so
@@ -142,7 +147,7 @@ export function runwayPvNotEvaluated(
 }
 
 /** v1.216.7 — the PV tile's caption while a forecast exists but the runway counts none of it. */
-export const RUNWAY_PV_NOT_COUNTED_SUB = 'none counted · no panel-wired Core reporting live';
+export const RUNWAY_PV_NOT_COUNTED_SUB = 'none counted · no panel-wired Core read since the add-on started';
 
 /** v1.216.7 — the "24h forecast PV" tile: the figure and its load comparison, or "—" and why not. */
 export function runwayPvStat(
@@ -160,14 +165,14 @@ export function runwayBasisHeader(
   reason: RunwaySolarReason | null,
 ): string {
   const load = r.loadModelDegraded ? 'last-hour load' : 'typical load';
-  if (reason === 'not-counted') return `${load}, no solar counted (no panel-wired Core reporting live)`;
+  if (reason === 'not-counted') return `${load}, no solar counted (no panel-wired Core read since the add-on started)`;
   return reason ? `${load}, no solar (not forecast)` : `${load} + next-${r.horizonHours}h forecast PV`;
 }
 
 /** v1.216.7 — the header's tooltip. */
 export function runwayBasisTitle(reason: RunwaySolarReason | null): string {
   const pv = reason === 'not-counted'
-    ? 'PV: none counted — the runway counts only the panel-wired Cores reporting live, and none is; the projection assumes no solar.'
+    ? 'PV: none counted — the runway counts only the panel-wired Cores the add-on has read since it started, and there are none; the projection assumes no solar.'
     : reason ? 'PV: not forecast — the projection assumes no solar.' : 'PV: the next-24 h forecast.';
   return `Load: the day-of-week load curve without predicted EV charging, with the last hour's load blended into the first 4 hours. ${pv} Islanded: as if the grid vanished now.`;
 }
@@ -194,7 +199,7 @@ export function runwayDrainCaption(
     ? `, plus a fixed ${Math.round(oh)} W Core overhead (${((oh * r.horizonHours) / 1000).toFixed(1)} kWh) that the panel's load does not include`
     : '';
   const solar = reason === 'not-counted'
-    ? ' No solar counted (the runway counts only the panel-wired Cores reporting live, and none is); the projection assumes no solar.'
+    ? ' No solar counted (the runway counts only the panel-wired Cores the add-on has read since it started, and there are none); the projection assumes no solar.'
     : reason
       ? ` Solar is not forecast (${reason === 'cores' ? 'Cores not reporting' : 'no PV history'}); the projection assumes no solar.`
       : '';

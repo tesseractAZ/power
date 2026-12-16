@@ -38,8 +38,9 @@ the energy delivered into the packs; bounded calibrations learn from that record
 fail-closed readiness gate grades it. By default the night charge writes nothing to the devices.
 With `NIGHT_CHARGE_MODE` set to `supervised` the add-on raises the reserve to one announced,
 cancellable value per charge night, clamped to 10–50%, verified by readback (re-sent at most twice
-if it does not read back) and restored before on-peak, and with the `cost` objective a just-in-time force charge can carry the pack
-further; `auto` behaves exactly as `supervised`. Under the `cost` objective a winter mid-day
+if it does not read back) and restored before on-peak; a just-in-time force charge can carry the pack
+further, under the `cost` objective (`ARB_COST_MAX_SOC_PCT` above 50) or, whatever the objective, on
+a night whose outage line is above 49%; `auto` behaves exactly as `supervised`. Under the `cost` objective a winter mid-day
 super-off-peak charge is sized and scored in shadow only. Whatever the objective, a greedy and a
 dynamic-programming dispatch planner publish recommendations on the HTTP API that are never
 applied.

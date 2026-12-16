@@ -33,7 +33,7 @@ import { apiUrl } from '../api';
 import { dayWindowExpired } from '../freshness';
 import { todayNotes, type TodayBridged } from '../cards/todayText';
 // v1.216.7 — what each tile says while no Core reports directly (not evaluated, not 0).
-import { producingNowTile, panelPvNow, peakTodayTile, channelSub, productionChartNote, flowEmptyNote, diagnosticsTakeaway } from './solarPanelText';
+import { producingNowTile, panelPvNow, peakTodayTile, peakOfRead, peakReadOf, channelSub, productionChartNote, flowEmptyNote, diagnosticsTakeaway, type PeakRead } from './solarPanelText';
 import { CHART, HUES } from '../theme';
 
 const DPU_COLORS = [HUES.battery, HUES.soc, HUES.solar, HUES.violet];
@@ -120,8 +120,8 @@ export function SolarPanel({ devices }: { devices: Record<string, DeviceSnapshot
   const pvLowNow = onlineDpus.reduce((s, d) => s + (d.projection.pvLowWatts ?? 0), 0);
   // v1.216.7 — with no array Core reporting, the sums above are empty, not 0 W: the tile shows the
   // panel's live slot PV when it serves one (the dashboard Energy flow's Solar figure), else not
-  // evaluated (solarPanelText.ts).
-  const producingNow = producingNowTile({ total: pvNow, high: pvHighNow, low: pvLowNow }, equippedOnline, panelPvNow(devices, equippedCores));
+  // evaluated (solarPanelText.ts). With only some reporting, the sum says how many it covers.
+  const producingNow = producingNowTile({ total: pvNow, high: pvHighNow, low: pvLowNow }, equippedOnline, panelPvNow(devices, equippedCores), equippedCores);
 
   const [summaryState, setSummary] = useState<SummaryResp | null>(null);
   const [summaryAt, setSummaryAt] = useState<number | null>(null);
@@ -135,8 +135,11 @@ export function SolarPanel({ devices }: { devices: Record<string, DeviceSnapshot
     : summaryState;
   // v1.190.2 — the day's solar has a part metered at the panel (a dark Core, bridged): say so.
   const solarNote = todayNotes(summary?.fleet.bridged).solar;
-  const [peakToday, setPeakToday] = useState<{ value: number; ts: number } | null>(null);
-  const peakTile = peakTodayTile(peakToday, equippedOnline, (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  // v1.216.7 — the peak is stored with the Cores its read summed: its coverage note counts those,
+  // not the Cores reporting now (a Core gone dark after the read is still in the sum).
+  const [peakRead, setPeakRead] = useState<PeakRead | null>(null);
+  const peakToday = peakOfRead(peakRead, arraySns);
+  const peakTile = peakTodayTile(peakToday, equippedOnline, (ts) => new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), equippedCores);
   const chartNote = productionChartNote(equippedOnline, onlineDpus.length, solarNote);
   const [pvSeries, setPvSeries] = useState<Record<string, Point[]>>({});
   // v1.191.0 (CA25) — "today" starts at the SITE's midnight (GET /api/site siteTimeZone), not the
@@ -166,8 +169,6 @@ export function SolarPanel({ devices }: { devices: Record<string, DeviceSnapshot
         // 24h PV per DPU
         const since = zoneDayStartMs(Date.now(), siteZoneRef.current);
         const next: Record<string, Point[]> = {};
-        let peakVal = 0;
-        let peakTs = 0;
         await Promise.all(
           onlineDpus.map(async (d) => {
             const r = await fetch(apiUrl(`api/history?sn=${d.sn}&metric=pv_total&since=${since}&bucket=60`));
@@ -180,23 +181,10 @@ export function SolarPanel({ devices }: { devices: Record<string, DeviceSnapshot
             next[d.sn] = j.points;
           }),
         );
-        // Compute fleet peak by summing across DPUs at each timestamp (best effort)
-        const allTs = new Set<number>();
-        for (const pts of Object.values(next)) for (const p of pts) allTs.add(p.ts);
-        for (const ts of allTs) {
-          let sum = 0;
-          for (const sn of Object.keys(next)) {
-            const pt = next[sn].find((p) => p.ts === ts);
-            if (pt) sum += pt.value;
-          }
-          if (sum > peakVal) {
-            peakVal = sum;
-            peakTs = ts;
-          }
-        }
+        // Fleet peak: the per-bucket sum across the Cores read, and the Cores in the peak's bucket (peakReadOf).
         if (!cancelled) {
           setPvSeries(next);
-          setPeakToday(peakVal > 0 ? { value: peakVal, ts: peakTs } : null);
+          setPeakRead(peakReadOf(next));
         }
       } catch {
         /* ignore */

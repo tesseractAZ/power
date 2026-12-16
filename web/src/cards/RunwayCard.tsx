@@ -55,8 +55,8 @@ export const RunwayCard = memo(function RunwayCard() {
   const below = runway.belowReserveFloor === true;
   // v1.177.0 — see gridNote: shown only while the resolver says the grid is backstopping.
   const note = gridNote(runway.grid);
-  // v1.216.7 — the runway counts the solar of the Cores reporting live only. With no PV forecast at all it is
-  // "not forecast"; with a forecast but no Core reporting live, "no solar counted". A runway that counted solar,
+  // v1.216.7 — the runway counts the solar only of the panel-wired Cores read since the add-on started. With no PV
+  // forecast at all it is "not forecast"; with a forecast but no such Core, "no solar counted". A runway that counted solar,
   // or a stale basis poll, gets no such label (runwayText.runwayPvNotEvaluated).
   const pvReason = runwayPvNotEvaluated(fcBasis, runway, { lastOkAt: fcLastOkAt, nowMs: now, pollMs: FORECAST_BASIS_POLL_MS });
   const pvStat = runwayPvStat(runway, pvReason);

@@ -251,7 +251,7 @@ export function forecastChartCaption(o: {
     ? 'your equipment-tuned GHI response model applied to the Open-Meteo radiation forecast'
     : 'your typical-day production scaled by the Open-Meteo cloud forecast';
   const restored = o.restored
-    ? " While home Cores are offline in the cloud, solar and SoC are rebuilt from each offline Core's own recorded production; the dashed SoC line is the runway alarm's, which counts only the Cores reporting live."
+    ? " While home Cores are offline in the cloud, solar and SoC are rebuilt from each offline Core's own recorded production; the dashed SoC line is the runway alarm's, which counts only the Cores the add-on has read since it started."
     : '';
   return `Solar = ${solar}; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the ${reserve} reserve).${restored} Sharpens as more history accumulates.`;
 }

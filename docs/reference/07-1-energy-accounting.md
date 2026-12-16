@@ -679,8 +679,10 @@ Where the energy goes:
   carries the share (already in the figures, and in `batteryChargeWh` / `batteryDischargeWh`,
   which then hold this AC-basis share beside the pack-DC one), the windows by basis, and
   `pvInferredWh`, the solar booked on the inferred basis: a lower bound. The card notes "via
-  panel" under each figure with a panel-metered part and "lower bound" under inferred solar
-  (`web/src/cards/todayText.ts`); a bridged span that is all night leaves Solar unmarked (no
+  panel" under each figure with a panel-metered part and "lower bound" (or "partly a lower
+  bound") under solar with an inferred daylight window (`web/src/cards/todayText.ts`
+  `todaySolarInferred`, by `windows.inferred`, not by `pvInferredWh` > 0: a flat-envelope window
+  that booked 0 Wh is marked too, as the true Solar there can exceed 0 by up to the Cores' draw); a bridged span that is all night leaves Solar unmarked (no
   solar is booked at night). The battery tile names its basis (v1.216.7, `todayBatteryTile`): its
   value is the net's magnitude and its direction a word. With no bridged battery share it is the
   Cores' own pack readings ("Batteries (net)": "charged", "discharged" or "no net flow"). Where
@@ -689,7 +691,12 @@ Where the energy goes:
   (AC, net)" ("Batteries (AC, net)" with "no net flow" when the net prints as 0 Wh): the AC exchange at the panel's slots, Solar + AC input − AC output, which includes
   the Cores' charging loss and standby draw, so a charging day's figure exceeds what the packs
   stored (2026-12-15: 37.94 kWh in while the pool rose about 25.4 kWh on the measured basis) and a
-  discharging day's falls short of what they supplied. A day that mixes the two bases reads
+  discharging day's falls short of what they supplied. That holds only where no daylight window
+  is inferred: with one, the caption reads "via panel · solar inferred" (or "solar partly
+  inferred"), and the tooltip gives the figure as lying between the stored-energy change S and
+  S + the Cores' draw D, give or take the 1 % state-of-charge steps and the error in the packs'
+  capacity figure, without calling it measured (with no net flow the caption stays "no net flow
+  · via panel" and the tooltip says only that the Solar is inferred). A day that mixes the two bases reads
   "Batteries (net)" with "partly AC side, via panel". On either bridged basis an "AC input" tile
   shows `fleet.bridged.acInWh`, the AC energy into the Cores at their panel slots
   (`todayAcInTile`). On the `ac` basis, with `panelLoadCoverage` and `homeCoverage` both at least

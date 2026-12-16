@@ -11,13 +11,16 @@
  *  - FLEET CAPACITY "capacity not reported" and "Gathering per-pack State-of-Health history." with nothing gathering (F7, F15);
  *  - the diagnostics takeaway "quiet on a healthy fleet" over diagnostics never evaluated.
  * Pure modules run here; the components' wiring is checked from their source. Serials are synthetic.
+ *
+ * Final review (v1.216.7): a cloud-offline Core whose kept projection still fills its pack cells is not titled "no
+ * pack telemetry of its own" above them: the title says the dimmed cells are its latest pack telemetry.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  balancingTile, capacityTile, coreColumnView, diagnosticsTakeaway, emsTileView, homeCoresReporting, listedPackCount, packTileCaption,
-  packTileReason, panelReadingFresh, NAMEPLATE_CAPACITY_TITLE, PACK_CAPACITY_TITLE, DIAGNOSTICS_TAKEAWAY, DIAGNOSTICS_TAKEAWAY_RECORDED,
+  balancingTile, capacityTile, coreColumnView, diagnosticsTakeaway, emsTileView, homeCoresReporting, listedPackCount, packCellsShown,
+  packTileCaption, packTileReason, panelReadingFresh, NAMEPLATE_CAPACITY_TITLE, PACK_CAPACITY_TITLE, DIAGNOSTICS_TAKEAWAY, DIAGNOSTICS_TAKEAWAY_RECORDED,
 } from '../../web/src/pages/batteryPanelModel.js';
 import * as notEvaluatedModule from '../../web/src/notEvaluated.js';
 import {
@@ -127,26 +130,69 @@ test('★★ panelReadingFresh: the server\'s verdict (readbackFresh) first; an 
 
 /* ── F5 — the matrix header tells a wired, panel-read Core from an unwired one ──────── */
 
+/** A Core as ThermalPanel holds it: a projection with `n` packs (absent while it never reported this session). */
+const core = (sn: string, online: boolean, n: number | null) => ({
+  sn, online, ...(n == null ? {} : { projection: { kind: 'dpu' as const, packs: Array.from({ length: n }, (_, i) => ({ num: i + 1 })) } }),
+});
+
 test('★★★ F5 a cloud-offline Core a panel lists: "via SHP2 · slot n" with the slot SoC, not a red "offline"', () => {
-  const v = coreColumnView(false, { slot: 1, socPct: 80.4, panelFresh: true, panelLabel: 'SHP2' });
+  // No pack cell drawn under it (no projection since the add-on started): it has no pack telemetry of its own here.
+  const v = coreColumnView(false, { slot: 1, socPct: 80.4, panelFresh: true, panelLabel: 'SHP2' }, false);
   assert.equal(v.dot, 'panel');
   assert.deepEqual(v.lines, ['cloud offline', 'via SHP2 · slot 1 · 80%']);
   assert.equal(v.dim, false);
   assert.equal(v.title, 'Offline in the EcoFlow cloud: no pack telemetry of its own. The panel lists it in slot 1 and reads its state of charge, 80%.');
   // A panel reading that is not fresh: the slot, no SoC, and why.
-  const s = coreColumnView(false, { slot: 3, socPct: 81, panelFresh: false, panelLabel: 'SHP2' });
+  const s = coreColumnView(false, { slot: 3, socPct: 81, panelFresh: false, panelLabel: 'SHP2' }, false);
   assert.deepEqual(s.lines, ['cloud offline', 'via SHP2 · slot 3']);
-  assert.match(s.title!, /slot 3; the panel's own reading is not fresh\.$/);
+  assert.equal(s.title, "Offline in the EcoFlow cloud: no pack telemetry of its own. The panel lists it in slot 3; the panel's own reading is not fresh.");
+});
+
+test('★★★ F5 a cloud-offline Core whose kept projection still fills its pack cells: the title names them its latest pack telemetry, not "none"', () => {
+  // It reported since the add-on started, then the cloud listed it offline: the projection is kept, so the matrix
+  // draws its packs, dimmed. The title said "no pack telemetry of its own" above them.
+  const CELLS = 'the dimmed pack cells show the latest pack telemetry received from it';
+  const fresh = coreColumnView(false, { slot: 1, socPct: 80.4, panelFresh: true, panelLabel: 'SHP2' }, true);
+  assert.equal(fresh.title, `Offline in the EcoFlow cloud: ${CELLS}. The panel lists it in slot 1 and reads its state of charge, 80%.`);
+  assert.deepEqual([fresh.dot, fresh.lines, fresh.dim], ['panel', ['cloud offline', 'via SHP2 · slot 1 · 80%'], false], 'only the title changes');
+  const stale = coreColumnView(false, { slot: 3, socPct: 81, panelFresh: false, panelLabel: 'SHP2' }, true);
+  assert.equal(stale.title, `Offline in the EcoFlow cloud: ${CELLS}. The panel lists it in slot 3; the panel's own reading is not fresh.`);
+  for (const t of [fresh.title, stale.title]) assert.doesNotMatch(t!, /no pack telemetry of its own/);
+  // No panel lists it: the same words about its cells.
+  assert.deepEqual(coreColumnView(false, null, true), {
+    dot: 'offline', lines: ['offline'], title: `Offline in the EcoFlow cloud, and no panel lists it in a connected slot; ${CELLS}.`, dim: true,
+  });
+  // Reporting its own telemetry: drawn as before, cells or not.
+  assert.deepEqual(coreColumnView(true, { slot: 1, socPct: 80, panelFresh: true, panelLabel: 'SHP2' }, true), { dot: 'ok', lines: [], dim: false });
+  // The cells under a Core not online are the ones dimmed (the word the title uses).
+  assert.match(panelSrc, /d\.online \? '' : 'opacity-50'/);
+});
+
+test('★★ F5 packCellsShown: the matrix draws a cell for pack positions 1..maxPacks of the Core\'s projection', () => {
+  const kept = core('COREXXX00XXX0001', false, 5); // a projection kept through a cloud-offline flip
+  const never = core('COREXXX00XXX0002', false, null); // no projection since the add-on started
+  assert.equal(packCellsShown(kept.projection?.packs, 5), true);
+  assert.equal(packCellsShown(never.projection?.packs, 5), false);
+  assert.equal(packCellsShown([], 5), false);
+  assert.equal(packCellsShown(null, 5), false);
+  assert.equal(packCellsShown([{ num: 6 }], 5), false, 'a pack past the matrix\'s rows draws no cell');
+  assert.equal(packCellsShown([{ num: 6 }, { num: 5 }], 5), true);
+  // Reporting or dark, the header reads the same projection the cells do.
+  assert.equal(packCellsShown(core('COREXXX00XXX0003', true, 4).projection?.packs, 5), true);
 });
 
 test('★★★ F5 a Core no panel lists stays "offline" (red, dimmed); a Core reporting its own telemetry is drawn as before', () => {
-  assert.deepEqual(coreColumnView(false, null), {
+  assert.deepEqual(coreColumnView(false, null, false), {
     dot: 'offline', lines: ['offline'], title: 'Offline in the EcoFlow cloud, and no panel lists it in a connected slot.', dim: true,
   });
-  assert.deepEqual(coreColumnView(true, { slot: 1, socPct: 80, panelFresh: true, panelLabel: 'SHP2' }), { dot: 'ok', lines: [], dim: false });
-  assert.deepEqual(coreColumnView(true, null), { dot: 'ok', lines: [], dim: false });
-  assert.match(panelSrc, /const col = coreColumnView\(d\.online, slotOf\.get\(d\.sn\) \?\? null\);/);
+  assert.deepEqual(coreColumnView(true, { slot: 1, socPct: 80, panelFresh: true, panelLabel: 'SHP2' }, false), { dot: 'ok', lines: [], dim: false });
+  assert.deepEqual(coreColumnView(true, null, true), { dot: 'ok', lines: [], dim: false });
+  assert.match(panelSrc, /const col = coreColumnView\(d\.online, slotOf\.get\(d\.sn\) \?\? null, packCellsShown\(d\.projection\?\.packs, maxPacks\)\);/);
+  assert.match(panelSrc, /const maxPacks = 5;/);
+  assert.match(panelSrc, /\{Array\.from\(\{ length: maxPacks \}, \(_, i\) => \{/, 'the rows the cells are drawn in');
   assert.match(panelSrc, /for \(const \{ panel, src \} of connectedSourceListings\(devices\)\) \{/);
+  // The header's slot SoC is shown only from a fresh reading of the panel that lists it (panelReadingFresh above).
+  assert.match(panelSrc, /slot: src\.slot, socPct: src\.batteryPercentage, panelFresh: panelReadingFresh\(panel\),/);
 });
 
 test('★★ F5 the listing the header reads: every connected slot of the house panel, by serial', () => {
@@ -206,11 +252,6 @@ test('★★ the projection-and-diagnostics takeaway says not evaluated while no
   assert.equal(diagnosticsTakeaway(3, 15), 'End-of-life projection and model-driven diagnostics — quiet on a healthy fleet.');
   assert.equal(diagnosticsTakeaway(1, 0), DIAGNOSTICS_TAKEAWAY, 'a home Core reporting: the usual words, whatever is listed');
   assert.match(panelSrc, /takeaway=\{diagnosticsTakeaway\(reportingCores, listedPackCount\(dpus\)\)\}/);
-});
-
-/** A Core as ThermalPanel holds it: a projection with `n` packs (absent while it never reported this session). */
-const core = (sn: string, online: boolean, n: number | null) => ({
-  sn, online, ...(n == null ? {} : { projection: { kind: 'dpu' as const, packs: Array.from({ length: n }, (_, i) => ({ num: i + 1 })) } }),
 });
 
 test('★★★ no home Core reporting but packs listed (projections kept, or bench Cores reporting): the takeaway does not call the cards below not evaluated', () => {

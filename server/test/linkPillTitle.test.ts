@@ -51,13 +51,16 @@ test('★★★ Cores dark for 62 days, panel fresh: the pill is LIVE, and the t
   assert.match(LINK_PILL_TITLE, /A Core the EcoFlow cloud lists offline[^.]*is not part of this check\./);
 });
 
-test('★★ v1.216.7 (review): an online wired Core read before the restart and not since turns the pill STALE; one with no reading at all is outside the check', () => {
-  // A retained reading (a projection, no telemetry since this start): STALE, as the tooltip's STALE sentence says.
-  const restored: Any = { ...dpu(C[1], 0, true) };
-  const d = devs(panel(NOW - 42 * S), dpu(C[0], NOW - S, true), restored, dpu(C[2], NOW - S, true));
+test('★★ v1.216.7 (review): a panel not read since the add-on started turns the pill STALE; a Core with no reading at all is outside the check', () => {
+  // A Core's projection is written only with its telemetry stamp and is not restored from disk, so after a restart a
+  // Core not yet read has no projection: it is outside the check. A panel is in the set by identity (productName)
+  // before its first quota, with no reading yet: STALE, as the tooltip's STALE sentence says.
+  const unreadPanel: Any = { sn: 'TESTSN0000000009', deviceName: 'SHP2', online: true, lastUpdated: NOW - S, productName: 'Smart Home Panel 2' };
+  const d = devs(unreadPanel, dpu(C[0], NOW - S, true), dpu(C[1], NOW - S, true), dpu(C[2], NOW - S, true));
+  assert.ok(homeDevices(d).some((x: Any) => x.sn === 'TESTSN0000000009'), 'the panel is in the set before its first quota');
   assert.equal(linkState('open', d, NOW), 'stale');
   assert.match(LINK_PILL_TITLE, /or has not arrived since the add-on started/);
-  // No reading at all (no projection): left out, so the pill stays LIVE, as the tooltip's exclusion says.
+  // An online Core with no reading at all (no projection): left out, so the pill stays LIVE, as the tooltip's exclusion says.
   const none: Any = { sn: C[1], deviceName: C[1], online: true, lastUpdated: NOW - S };
   const e = devs(panel(NOW - 42 * S), dpu(C[0], NOW - S, true), none, dpu(C[2], NOW - S, true));
   assert.equal(linkState('open', e, NOW), 'live');

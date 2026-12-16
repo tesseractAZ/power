@@ -19,6 +19,7 @@ import {
   forecastTakeaway, noSolarInfoText, hourSourceBadge, typicalSolarSub,
 } from '../../web/src/cards/forecastText.js';
 import { forecastChartRows, anyModelledHour } from '../../web/src/cards/forecastChart.js';
+import { forecastInfoText, forecastView } from '../../web/src/cards/cardText.js';
 
 const H = 3_600_000;
 const ZONE = 'America/Phoenix';
@@ -208,7 +209,7 @@ test('★★★ Cores reporting with a fitted model: the caption is the text pri
   assert.equal(forecastChartCaption({ reason: null, hasWeather: false, anyModelled: false, reserveSoc: 16, restored: false }),
     'Solar = your typical-day production scaled by the Open-Meteo cloud forecast; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the 16% reserve). Sharpens as more history accumulates.');
   assert.equal(forecastChartCaption({ reason: null, hasWeather: true, anyModelled: true, reserveSoc: 16, restored: true }),
-    "Solar = your equipment-tuned GHI response model applied to the Open-Meteo radiation forecast; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the 16% reserve). While home Cores are offline in the cloud, solar and SoC are rebuilt from each offline Core's own recorded production; the dashed SoC line is the runway alarm's, which counts only the Cores reporting live. Sharpens as more history accumulates.");
+    "Solar = your equipment-tuned GHI response model applied to the Open-Meteo radiation forecast; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the 16% reserve). While home Cores are offline in the cloud, solar and SoC are rebuilt from each offline Core's own recorded production; the dashed SoC line is the runway alarm's, which counts only the Cores the add-on has read since it started. Sharpens as more history accumulates.");
 });
 
 test('★★ weather but no fitted hour: the caption names the typical-day curve, not a response model', () => {
@@ -223,6 +224,94 @@ test('★ the Solar tab\'s model line: no "typical-day curve" fallback is claime
     'Solar not forecast — no Core PV history (Cores not reporting): there is no response model and no typical-day curve to fall back to.');
   assert.equal(modelFallbackText(null),
     'Not enough recorded PV paired with sunlight data yet — the model falls back to a typical-day curve with a cloud derate.');
+});
+
+/* ── v1.216.7 (final review): the Solar tab card's info popover ────────────────────────────────── */
+
+const OPEN_METEO = 'Open-Meteo supplies an hourly cloud-cover and solar-radiation (GHI) forecast for your location.';
+const NO_WEATHER = 'No Open-Meteo cloud-cover or solar-radiation (GHI) forecast was on hand when this forecast was built.';
+const SOC_TRACK = 'That PV is integrated against the typical-day load curve into a battery SoC track — the runtime forecast.';
+/** The capture's hour flags: every hour modelled:false (no response fitted with every Core dark). */
+const CAPTURE_HOURS_INFO = [{ modelled: false }, { modelled: false }, { modelled: false }];
+const TYPICAL_SCALED = "No hour here was projected by a fitted response model: each hour's PV is based on your typical-day production, scaled by the cloud forecast where it covers the hour.";
+/** v1.216.7 (final review, round 2) — every hour is also multiplied by the forecast's PV bias correction (analytics.ts
+ *  pvBiasFactor), so a typical-day hour is "based on" the typical day, never "is" it. */
+const TYPICAL_ONLY = "Each hour's PV is based on your typical-day production.";
+const TYPICAL_REST = "every other hour's PV is based on your typical-day production, scaled by the cloud forecast where it covers the hour.";
+
+test('★★★ the info popover, Cores dark with no PV forecast: no model claim, and it says no PV is projected (once, not after a model sentence)', () => {
+  for (const hasWeather of [true, false]) {
+    const t = forecastInfoText({ reason: 'cores', hasWeather, anyModelled: false, restored: false });
+    assert.equal(t,
+      `${hasWeather ? OPEN_METEO : NO_WEATHER} Solar not forecast — no Core PV history (Cores not reporting): no PV is projected, and the SoC track assumes no solar. The SoC track — the runtime forecast — integrates the typical-day load curve alone.`);
+    assert.doesNotMatch(t, /response model|project PV|typical-day production/);
+  }
+  assert.equal(forecastInfoText({ reason: 'no-data', hasWeather: true, anyModelled: false, restored: false }),
+    `${OPEN_METEO} Solar not forecast — no PV history: no PV is projected, and the SoC track assumes no solar. The SoC track — the runtime forecast — integrates the typical-day load curve alone.`);
+  // The live capture (every Core dark, every hour modelled:false): the same popover, built from the payload.
+  const reason = solarNotForecastReason(DARK);
+  assert.equal(forecastInfoText({ reason, hasWeather: true, anyModelled: anyModelledHour(CAPTURE_HOURS_INFO), restored: false }),
+    forecastInfoText({ reason: 'cores', hasWeather: true, anyModelled: false, restored: false }));
+});
+
+test('★★★ the info popover, Cores reporting with a fitted model: the model (below) for the hours it made, the typical day for the rest', () => {
+  const t = forecastInfoText({ reason: null, hasWeather: true, anyModelled: true, restored: false });
+  assert.equal(t,
+    `${OPEN_METEO} Each hour the Source column marks "model" has its GHI run through the equipment-tuned response model (below) to project PV; ${TYPICAL_REST} ${SOC_TRACK}`);
+  // Cores reporting, PV forecast, no hour modelled (weather but no fitted response): no model claim.
+  assert.equal(forecastInfoText({ reason: null, hasWeather: true, anyModelled: false, restored: false }), `${OPEN_METEO} ${TYPICAL_SCALED} ${SOC_TRACK}`);
+  // No weather on hand: no GHI, no cloud scaling, no model.
+  assert.equal(forecastInfoText({ reason: null, hasWeather: false, anyModelled: false, restored: false }),
+    `${NO_WEATHER} ${TYPICAL_ONLY} ${SOC_TRACK}`);
+  assert.equal(forecastInfoText({ reason: null, hasWeather: false, anyModelled: true, restored: false }),
+    `${NO_WEATHER} ${TYPICAL_ONLY} ${SOC_TRACK}`, 'a model flag with no weather names no GHI model');
+});
+
+test('★★ the info popover on the restored basis (Cores dark, records restored): the hours marked "model" are the refit\'s, not the card below', () => {
+  assert.equal(forecastInfoText({ reason: null, hasWeather: true, anyModelled: true, restored: true }),
+    `${OPEN_METEO} Each hour the Source column marks "model" has its GHI run through the equipment-tuned response model refitted with the restored Cores' own recorded production to project PV; ${TYPICAL_REST} ${SOC_TRACK}`);
+  assert.doesNotMatch(forecastInfoText({ reason: null, hasWeather: true, anyModelled: true, restored: true }), /\(below\)/);
+  assert.equal(forecastInfoText({ reason: null, hasWeather: true, anyModelled: false, restored: true }), `${OPEN_METEO} ${TYPICAL_SCALED} ${SOC_TRACK}`);
+  // The flag is read from the hours SHOWN: on the restored basis, the restored model's own (forecastView).
+  const fc = {
+    hours: [{ ts: H0, forecastPvW: 0, projectedSocPct: 50, modelled: false }],
+    forecastPvWhNext24: 0, typicalPvWhPerDay: 0, minProjectedSoc: 50, minProjectedSocTs: H0,
+    hoursDisplay: [{ ts: H0, forecastPvW: 900, projectedSocPct: 60, modelled: true }],
+    restoredCoreCount: 2,
+  };
+  const v = forecastView(fc);
+  assert.equal(anyModelledHour(v.hours), true, 'the restored hour was modelled');
+  assert.equal(anyModelledHour(forecastView({ ...fc, restoredCoreCount: 0 }).hours), false, 'the alarm hour was not');
+});
+
+test('★★★ the info popover never says an hour\'s PV IS the typical day: every hour carries the bias correction too (final review, round 2)', () => {
+  for (const restored of [false, true]) {
+    for (const hasWeather of [true, false]) {
+      for (const anyModelled of [true, false]) {
+        const t = forecastInfoText({ reason: null, hasWeather, anyModelled, restored });
+        const at = JSON.stringify({ restored, hasWeather, anyModelled });
+        assert.doesNotMatch(t, /PV is your typical-day|uses your typical-day/, at);
+        assert.match(t, /PV is based on your typical-day production/, at);
+      }
+    }
+  }
+});
+
+test('★★★ the restored-basis popover does not call the restored Cores offline: some may be listed online with a first reading pending (final review, round 2)', () => {
+  const fc = {
+    hours: [{ ts: H0, forecastPvW: 0, projectedSocPct: 50, modelled: false }],
+    forecastPvWhNext24: 0, typicalPvWhPerDay: 0, minProjectedSoc: 50, minProjectedSocTs: H0,
+    hoursDisplay: [{ ts: H0, forecastPvW: 900, projectedSocPct: 60, modelled: true }],
+    restoredCoreCount: 2,
+  };
+  for (const homeBasisPending of [false, true]) {
+    const v = forecastView({ ...fc, homeBasisPending });
+    assert.equal(v.restored, true);
+    assert.equal(v.pending, homeBasisPending);
+    const t = forecastInfoText({ reason: null, hasWeather: true, anyModelled: anyModelledHour(v.hours), restored: v.restored });
+    assert.match(t, /refitted with the restored Cores' own recorded production/, `pending ${homeBasisPending}`);
+    assert.doesNotMatch(t, /offline/, `pending ${homeBasisPending}`);
+  }
 });
 
 /* ── the chart's rows ─────────────────────────────────────────────────────────────────────────── */
@@ -293,7 +382,10 @@ test('SOURCE PIN: both cards render the basis, the low and the rows through the 
   assert.ok(detail.includes('const socShift = fc.hours.length > 0 ? socShiftMs(fc.generatedAt, fc.hours[0].ts) : 0;'));
   assert.ok(detail.includes('<Th>{projectedSocHeader(socShift)}</Th>') && !detail.includes('after hour'), 'the SoC column header');
   assert.ok(detail.includes('takeaway={forecastTakeaway(view.pvWh, loadWh, solarReason)}'), 'the takeaway');
-  assert.ok(detail.includes('const noSolarInfo = noSolarInfoText(solarReason);') && detail.includes('{noSolarInfo != null && <> {noSolarInfo}</>}'), 'the info line');
+  // v1.216.7 (final review) — the info popover through cardText.forecastInfoText, on the hours SHOWN (the view's).
+  assert.match(detail, /const infoText = forecastInfoText\(\{\s*reason: solarReason, hasWeather: fc\.hasWeather, anyModelled: anyModelledHour\(view\.hours\), restored: view\.restored,\s*\}\);/);
+  assert.ok(detail.includes('info={infoText}'), 'the info popover');
+  assert.ok(!detail.includes("Each hour's GHI is run through"), 'no unconditional model claim left in the card');
   assert.ok(detail.includes('const source = hourSourceBadge(solarShown, h.modelled);')
     && detail.includes("${source.tone === 'ok' ? 'badge-ok' : 'badge-muted'}`}>{source.label}</span>"), 'the Source badge');
 });

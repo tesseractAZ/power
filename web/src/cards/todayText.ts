@@ -6,9 +6,9 @@
  * it — the figures Home Assistant's Energy counters add — in place of its absent samples
  * (`fleet.bridged`: server/src/aggregator.ts BridgedTotals). A figure with a panel-metered part says
  * so: "via panel". Solar booked on the bridge's inferred basis is a lower bound (net slot output plus
- * the stored-energy rise, short of the Cores' own draw) and says that too. At night the bridge books
- * no solar (the sun is down: physics, not a reading), so a night-only bridged span leaves the Solar
- * figure unmarked. Pure, so the server suite runs it (server/test/todayBridge.test.ts).
+ * the stored-energy rise, short of the Cores' own draw) and says that too, a window that booked 0 Wh
+ * on it included (v1.216.7 review). At night the bridge books no solar (the sun is down: physics, not
+ * a reading), so a night-only bridged span leaves the Solar figure unmarked. Pure, so the server suite runs it (server/test/todayBridge.test.ts).
  */
 
 import { fmtLocaleIn } from '../siteTime';
@@ -41,8 +41,11 @@ export function todayNotes(b: TodayBridged | undefined | null): TodayNotes {
   const daylight = w.measured + w.inferred > 0;
   let solar: string | null = null;
   if (daylight) {
-    if (b.pvInferredWh > 0 && w.measured === 0) solar = 'via panel · lower bound';
-    else if (b.pvInferredWh > 0) solar = 'via panel · partly a lower bound';
+    // v1.216.7 review — by window, as the battery tile (todaySolarInferred): an inferred window that booked 0 Wh is a lower
+    // bound too (the true Solar there may exceed it by up to the Cores' draw), so it is marked as one.
+    const inferredSolar = todaySolarInferred(b);
+    if (inferredSolar === 'all') solar = 'via panel · lower bound';
+    else if (inferredSolar === 'part') solar = 'via panel · partly a lower bound';
     else solar = 'via panel';
   }
   return { solar, acOut: booked ? 'via panel' : null, battery: booked ? 'via panel' : null };
@@ -80,9 +83,10 @@ export interface TodayFleet {
  *  - 'pack':  the Cores' own pack readings (energy into and out of the packs), no panel share.
  *  - 'ac':    every figure on the card is the energy bridge's: the AC exchange at the panel's battery
  *             slots, so battery net in = Solar + AC input − AC output exactly (energyBridge.ts:
- *             net = acOut − acIn − pv per window). It includes the Cores' charging and inverter loss
- *             and their standby draw: on 2026-12-15 it read 37.94 kWh in while the pool rose about
- *             25.4 kWh on the measured basis.
+ *             net = acOut − acIn − pv per window). Where Solar is measured, and at night, it includes the
+ *             Cores' charging and inverter loss and their standby draw: on 2026-12-15 it read 37.94 kWh in
+ *             while the pool rose about 25.4 kWh on the measured basis. Where Solar is inferred it
+ *             includes them in part or not at all (todaySolarInferred).
  *  - 'mixed': both, summed (a Core reporting for part of the day, or beside a dark one).
  */
 export type TodayBatteryBasis = 'pack' | 'ac' | 'mixed';
@@ -112,10 +116,44 @@ export interface TodayTile {
 const AC_FORMULA = 'Solar + AC input − AC output';
 
 /**
+ * v1.216.7 review — which of the day's bridged daylight windows are on the energy bridge's inferred
+ * basis (energyBridge.ts: its 'inferred' windows, and the 'unchecked' ones it books the same way): 'none',
+ * 'all' (no daylight window on the measured basis) or 'part' — the split todayNotes marks "lower
+ * bound" / "partly a lower bound" (it calls this), so the battery tile and the Solar tile say it together.
+ * Counted by window, not by the Solar booked (pvInferredWh): an inferred window whose envelope stayed flat
+ * books 0 Wh (every morning until the true PV exceeds the Cores' draw, or a whole overcast day) while the
+ * true Solar there may exceed it by up to the draw, so the measured-basis texts are false there as well.
+ *
+ * What the AC-side battery figure F = Solar + AC input − AC output then is. At each slot the energy
+ * balance is true Solar + AC input = AC output + the stored-energy change S + the Cores' own draw D
+ * (conversion loss and standby). Measured Solar (the checked field) and the night's 0 stand for true
+ * Solar, so F = S + D: the figure includes the draw (the measured-basis text). Inferred Solar is the rise of the envelope
+ * max(prev, Σ(AC output − AC input) + Δpct × capacity), i.e. the running maximum of Σ(true Solar − D):
+ * never above true Solar, never below true Solar − D, and short of it by up to D (energyBridge.ts:
+ * 0.83–0.90 of the measured PV, short by the Cores' own draw). F is short by the same amount, so
+ * S ≤ F ≤ S + D, give or take a 1 % SoC step per Core per anchor and the error in the capacity the
+ * percent is scaled by (Δpct × capWh: energyBridge.ts, "the capacity error"): where the envelope rises the window
+ * books the stored-energy rise itself (windowSplit: net = −ΔS), where it is flat it books the AC side
+ * and a later rise pays that back. Neither "measured" nor "includes the loss and standby" is then
+ * true; the bounds are, whatever the mix of measured, inferred and night windows.
+ */
+export function todaySolarInferred(b: TodayBridged | undefined | null): 'none' | 'all' | 'part' {
+  if (!b || !(b.windows.inferred > 0)) return 'none';
+  return b.windows.measured > 0 ? 'part' : 'all';
+}
+
+/** The inferred bound's own error, both parts of it: the readings' 1 % quantization and the capacity figure the percent is
+ *  scaled by (energyBridge.ts: "one SoC step of quantization at each end and the capacity error"). */
+const SOC_STEPS = 'give or take the 1 % steps of the state-of-charge readings and the error in the packs\' capacity figure';
+
+/**
  * v1.216.7 — the battery tile. The value is a magnitude and the direction is a word: the server's
  * sign (positive = out) went straight to the screen beside a direction word ("-37.94 kWh ·
  * charged"). On the AC basis the label names what was measured, energy into (or out of) the battery
  * units at the AC side, and the tooltip says the loss and standby sit between it and the packs.
+ * v1.216.7 review — except where Solar is inferred (todaySolarInferred): the loss and standby are then
+ * missing from Solar in part or in whole, so the tooltip gives the bounds the stored energy lies in,
+ * and nothing on it is called measured. The measured-basis texts are as before.
  */
 export function todayBatteryTile(f: TodayFleet | null | undefined): TodayTile {
   if (!f) return { label: 'Batteries (net)', value: fmtWh(null) };
@@ -131,7 +169,30 @@ export function todayBatteryTile(f: TodayFleet | null | undefined): TodayTile {
       title: 'From the Cores\' own pack readings: energy into the packs and out of them, netted.',
     };
   }
+  const inferred = todaySolarInferred(f.bridged);
   if (basis === 'ac') {
+    if (inferred !== 'none') {
+      // v1.216.7 review — Solar (partly) inferred: the figure is bounded by the stored-energy change, S ≤ F ≤ S + D
+      // (todaySolarInferred), and none of it is called measured or said to include the loss and standby.
+      const solarIs = `${inferred === 'part' ? 'Part of the Solar' : 'Solar'} is inferred from the slots' net AC output and state-of-charge rise, short by up to the Cores' own loss and standby draw`;
+      const inferredSub = inferred === 'part' ? 'via panel · solar partly inferred' : 'via panel · solar inferred';
+      if (dir === 'in') {
+        return {
+          label: 'Into batteries (AC, net)', value, accent, sub: inferredSub,
+          title: `On the AC side at the panel's battery slots: ${AC_FORMULA}. ${solarIs}, so the packs stored at most this, and at least this less that loss and draw, ${SOC_STEPS}.`,
+        };
+      }
+      if (dir === 'out') {
+        return {
+          label: 'Out of batteries (AC, net)', value, accent, sub: inferredSub,
+          title: `On the AC side at the panel's battery slots: AC output − AC input − Solar. ${solarIs}, so the packs supplied at least this, and at most this plus that loss and draw, ${SOC_STEPS}.`,
+        };
+      }
+      return {
+        label: 'Batteries (AC, net)', value, accent, sub: 'no net flow · via panel',
+        title: `On the AC side at the panel's battery slots: ${AC_FORMULA}. ${solarIs}, ${SOC_STEPS}.`,
+      };
+    }
     if (dir === 'in') {
       return {
         label: 'Into batteries (AC, net)', value, accent, sub: 'via panel · incl. loss and standby',
@@ -150,9 +211,12 @@ export function todayBatteryTile(f: TodayFleet | null | undefined): TodayTile {
     };
   }
   const mixedDir = dir === 'in' ? 'net in' : dir === 'out' ? 'net out' : 'no net flow';
+  const mixedAcPart = inferred === 'none'
+    ? 'which includes their charging loss and standby draw.'
+    : `which includes at most their own loss and standby draw: ${inferred === 'part' ? 'part of their Solar' : 'their Solar'} is inferred from the slots' net AC output and state-of-charge rise, short by up to that loss and draw, ${SOC_STEPS}.`;
   return {
     label: 'Batteries (net)', value, accent, sub: `${mixedDir} · partly AC side, via panel`,
-    title: `The reporting Cores' own pack readings, plus, for the Cores metered at the panel, the AC-side figure at their slots (${AC_FORMULA}), which includes their charging loss and standby draw.`,
+    title: `The reporting Cores' own pack readings, plus, for the Cores metered at the panel, the AC-side figure at their slots (${AC_FORMULA}), ${mixedAcPart}`,
   };
 }
 

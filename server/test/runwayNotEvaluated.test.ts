@@ -20,6 +20,7 @@ import {
   type RunwaySolarReason,
 } from '../../web/src/cards/runwayText.js';
 import { POLL_STALE_MISSES } from '../../web/src/freshness.js';
+import { runwayDrainW } from '../src/analytics.js';
 
 const H = 3_600_000;
 const G = Date.UTC(2026, 11, 16, 3, 11, 10, 874); // the runway's build, Tue 20:11 MST
@@ -33,7 +34,7 @@ const FC_DARK = { pvForecastUnavailable: true, solarModelSns: [] as string[], ho
 const FC_RESTORED = { pvForecastUnavailable: false, solarModelSns: [] as string[], homeDpusConnected: 3, homeDpusReporting: 0 };
 const FC_REPORTING = {
   pvForecastUnavailable: false,
-  solarModelSns: ['TESTSN0000000001', 'TESTSN0000000002', 'TESTSN0000000005'],
+  solarModelSns: ['COREXXX00XXX0001', 'COREXXX00XXX0002', 'COREXXX00XXX0005'],
   homeDpusConnected: 3,
   homeDpusReporting: 3,
 };
@@ -44,24 +45,24 @@ const FRESH = { lastOkAt: G, nowMs: G + 60_000, pollMs: FC_POLL_MS };
 test('★★★ no PV forecast at all: the runway\'s solar is "not forecast" — never a 0.0 kWh forecast', () => {
   assert.equal(runwayPvNotEvaluated(FC_DARK, RUNWAY, FRESH), 'cores', 'no PV forecast at all, Cores not reporting');
   assert.deepEqual(runwayPvStat(RUNWAY, 'cores'), { value: '—', sub: 'not evaluated · Cores not reporting' });
-  assert.equal(runwayPvNotEvaluated({ ...FC_DARK, solarModelSns: ['TESTSN0000000001'], homeDpusReporting: 1 }, RUNWAY, FRESH), 'no-data',
+  assert.equal(runwayPvNotEvaluated({ ...FC_DARK, solarModelSns: ['COREXXX00XXX0001'], homeDpusReporting: 1 }, RUNWAY, FRESH), 'no-data',
     'a Core reporting with no PV history yet');
   assert.deepEqual(runwayPvStat(RUNWAY, 'no-data'), { value: '—', sub: 'not evaluated · no data yet' });
 });
 
 test('★★★ a forecast restored from the offline Cores\' records: "no solar counted", never "not forecast"', () => {
   // Cores dark for less than the PV history window: the forecast card shows a solar figure restored from their
-  // records ("Solar restored from 3 offline Cores' records"), and the runway counts only Cores reporting live —
+  // records ("Solar restored from 3 offline Cores' records"), and the runway counts only the Cores read since the add-on started —
   // none. Solar IS forecast, so "not forecast" would be false; what is true is that the runway counts none.
   const reason = runwayPvNotEvaluated(FC_RESTORED, RUNWAY, FRESH);
   assert.equal(reason, 'not-counted');
-  assert.equal(runwayBasisHeader(RUNWAY, reason), 'typical load, no solar counted (no panel-wired Core reporting live)');
-  assert.equal(runwayBasisHeader({ ...RUNWAY, loadModelDegraded: true }, reason), 'last-hour load, no solar counted (no panel-wired Core reporting live)');
+  assert.equal(runwayBasisHeader(RUNWAY, reason), 'typical load, no solar counted (no panel-wired Core read since the add-on started)');
+  assert.equal(runwayBasisHeader({ ...RUNWAY, loadModelDegraded: true }, reason), 'last-hour load, no solar counted (no panel-wired Core read since the add-on started)');
   assert.match(runwayBasisTitle(reason),
-    / PV: none counted — the runway counts only the panel-wired Cores reporting live, and none is; the projection assumes no solar\. Islanded:/);
-  assert.deepEqual(runwayPvStat(RUNWAY, reason), { value: '—', sub: 'none counted · no panel-wired Core reporting live' });
+    / PV: none counted — the runway counts only the panel-wired Cores the add-on has read since it started, and there are none; the projection assumes no solar\. Islanded:/);
+  assert.deepEqual(runwayPvStat(RUNWAY, reason), { value: '—', sub: 'none counted · no panel-wired Core read since the add-on started' });
   assert.equal(runwayDrainCaption(RUNWAY, reason),
-    "Drain over the 24 h: 31.7 kWh load (no predicted EV), plus the inverter's conversion loss on it, plus a fixed 270 W Core overhead (6.5 kWh) that the panel's load does not include. No solar counted (the runway counts only the panel-wired Cores reporting live, and none is); the projection assumes no solar.");
+    "Drain over the 24 h: 31.7 kWh load (no predicted EV), plus the inverter's conversion loss on it, plus a fixed 270 W Core overhead (6.5 kWh) that the panel's load does not include. No solar counted (the runway counts only the panel-wired Cores the add-on has read since it started, and there are none); the projection assumes no solar.");
   const shown = [runwayBasisHeader(RUNWAY, reason), runwayBasisTitle(reason), runwayPvStat(RUNWAY, reason).sub, runwayDrainCaption(RUNWAY, reason)];
   for (const t of shown) assert.doesNotMatch(t, /not forecast|not evaluated/, t);
   // An older server without solarModelSns: none reporting by homeDpusReporting, the same state.
@@ -72,7 +73,7 @@ test('★★★ a runway that counted solar is never labelled "no solar", whatev
   // After a restart or a Core's return the runway (polled every 60 s) can count solar while the forecast basis
   // (polled every 5 min) still lists no Core: the hours shown already include that solar.
   const counted = { ...RUNWAY, forecastPvUsedKwh: 20 };
-  for (const fc of [FC_DARK, FC_RESTORED, { ...FC_DARK, solarModelSns: ['TESTSN0000000001'], homeDpusReporting: 1 }]) {
+  for (const fc of [FC_DARK, FC_RESTORED, { ...FC_DARK, solarModelSns: ['COREXXX00XXX0001'], homeDpusReporting: 1 }]) {
     assert.equal(runwayPvNotEvaluated(fc, counted, FRESH), null, JSON.stringify(fc));
   }
   assert.equal(runwayPvNotEvaluated(FC_RESTORED, { forecastPvUsedKwh: 0.01 }, FRESH), null, 'any counted solar');
@@ -95,7 +96,7 @@ test('★★★ a stale forecast-basis poll labels nothing: the basis is not kno
 
 test('★★★ Cores reporting (or the forecast not loaded): the figure and its load line, exactly as before', () => {
   assert.equal(runwayPvNotEvaluated(FC_REPORTING, RUNWAY, FRESH), null);
-  assert.equal(runwayPvNotEvaluated({ ...FC_REPORTING, solarModelSns: ['TESTSN0000000001'], homeDpusReporting: 1 }, RUNWAY, FRESH), null,
+  assert.equal(runwayPvNotEvaluated({ ...FC_REPORTING, solarModelSns: ['COREXXX00XXX0001'], homeDpusReporting: 1 }, RUNWAY, FRESH), null,
     'one of three reporting: its solar IS counted (the forecast card shows the partial basis)');
   assert.equal(runwayPvNotEvaluated(null, RUNWAY, FRESH), null, 'no forecast fetched yet: the runway\'s own figure, as before');
   assert.equal(runwayPvNotEvaluated({}, RUNWAY, FRESH), null, 'an older forecast payload without the basis fields');
@@ -121,10 +122,18 @@ test('★★ the header and its tooltip drop "forecast PV" while no solar is cou
 test('★★★ the drain line names the overhead and the inverter loss from the payload, so the low adds up', () => {
   assert.equal(runwayDrainCaption({ ...RUNWAY, drainEfficiency: 0.94 }, null),
     "Drain over the 24 h: 31.7 kWh load (no predicted EV) at 94% inverter efficiency, plus a fixed 270 W Core overhead (6.5 kWh) that the panel's load does not include.");
-  // The card's own figures now give its low as printed: 67.18 − 31.68 / 0.94 − 0.270 × 24 ≈ 27.0, where the
-  // tiles alone gave 67.18 − 31.68 = 35.5.
-  assert.equal((67.18 - 31.68 / 0.94 - (270 * 24) / 1000).toFixed(1), '27.0');
-  assert.equal(RUNWAY.troughKwh.toFixed(1), '27.0');
+  // The card's own figures now give its low as printed: 67.18 − 24 h × (270 W + 1320 W / 0.94) ≈ 27.0, where the tiles
+  // alone gave 67.18 − 31.68 = 35.5. Walked with the server's own drain (runwayDrainW, the function the trough is walked
+  // with) on the terms the caption prints, a flat load and no solar: what the caption names is what the low deducts.
+  const caption = runwayDrainCaption({ ...RUNWAY, drainEfficiency: 0.94 }, null);
+  const terms = /: (\d+\.\d) kWh load .* at (\d+)% inverter efficiency, plus a fixed (\d+) W Core overhead/.exec(caption);
+  assert.ok(terms, caption);
+  const [loadKwh, etaPct, overheadW] = [Number(terms[1]), Number(terms[2]), Number(terms[3])];
+  const drainW = runwayDrainW((loadKwh * 1000) / RUNWAY.horizonHours, overheadW, etaPct / 100);
+  const lowKwh = RUNWAY.backupRemainingKwh - (drainW * RUNWAY.horizonHours) / 1000;
+  assert.match(holdsLabel(RUNWAY), new RegExp(`^falls to ≈ ${lowKwh.toFixed(1).replace('.', '\\.')} kWh `), 'the low the card prints');
+  // The server sends η only where the drain has that form (runwayDrainEfficiencyShown: η_marginal ≤ η_discharge, covered
+  // in runwayDischargeEfficiency.test.ts), so the walk above is the server's whenever the caption names an η.
   assert.equal(runwayDrainCaption({ ...RUNWAY, overheadW: 180, drainEfficiency: 0.9 }, null),
     "Drain over the 24 h: 31.7 kWh load (no predicted EV) at 90% inverter efficiency, plus a fixed 180 W Core overhead (4.3 kWh) that the panel's load does not include.",
     'the figures come from the payload, not from constants');

@@ -126,23 +126,35 @@ export interface CoreColumnView {
   dim: boolean;
 }
 
+/** Does the matrix draw any pack cell for this Core? The cells are pack positions 1..`maxPacks` of its projection,
+ *  which a Core keeps through a cloud-offline flip (and which a Core the cloud lists offline may still update). */
+export function packCellsShown(packs: ReadonlyArray<{ num: number }> | null | undefined, maxPacks: number): boolean {
+  return (packs ?? []).some((p) => p.num >= 1 && p.num <= maxPacks);
+}
+
+/** What the dimmed pack cells under a cloud-offline Core are: its latest pack telemetry, when the matrix draws any. */
+const OFFLINE_CELLS_NOTE = 'the dimmed pack cells show the latest pack telemetry received from it';
+
 /** A Core's column header. A Core reporting its own telemetry is drawn as before. A cloud-offline Core a panel
  *  lists in a connected slot is told apart from one no panel lists: the slot, and its state of charge while the
- *  panel's reading is fresh. */
-export function coreColumnView(online: boolean, listing: CoreSlotListing | null): CoreColumnView {
+ *  panel's reading is fresh. `cellsShown` (packCellsShown): the matrix draws pack cells under it, which the title
+ *  then names as its latest pack telemetry rather than saying it has none. */
+export function coreColumnView(online: boolean, listing: CoreSlotListing | null, cellsShown: boolean): CoreColumnView {
   if (online) return { dot: 'ok', lines: [], dim: false };
   if (listing == null) {
-    return { dot: 'offline', lines: ['offline'], title: 'Offline in the EcoFlow cloud, and no panel lists it in a connected slot.', dim: true };
+    const cells = cellsShown ? `; ${OFFLINE_CELLS_NOTE}` : '';
+    return { dot: 'offline', lines: ['offline'], title: `Offline in the EcoFlow cloud, and no panel lists it in a connected slot${cells}.`, dim: true };
   }
   const soc = listing.panelFresh && listing.socPct != null && Number.isFinite(listing.socPct) ? Math.round(listing.socPct) : null;
   const via = `via ${listing.panelLabel} · slot ${listing.slot}${soc != null ? ` · ${soc}%` : ''}`;
   const reads = soc != null
     ? ` and reads its state of charge, ${soc}%`
     : listing.panelFresh ? '' : "; the panel's own reading is not fresh";
+  const own = cellsShown ? OFFLINE_CELLS_NOTE : 'no pack telemetry of its own';
   return {
     dot: 'panel',
     lines: ['cloud offline', via],
-    title: `Offline in the EcoFlow cloud: no pack telemetry of its own. The panel lists it in slot ${listing.slot}${reads}.`,
+    title: `Offline in the EcoFlow cloud: ${own}. The panel lists it in slot ${listing.slot}${reads}.`,
     dim: false,
   };
 }
