@@ -4708,8 +4708,12 @@ export function createRecorder(
     // in the failed window's import. Where the main reads over the entries' own span, its import there only lowers the
     // cap; with no reading of the main over the span, the slots' grid is booked without the check. Grid is booked only
     // where Grid Import (Home) advanced: while it holds, the dark slots' grid is held, uncapped (`held`), for the rollup
-    // that books the reporting grid, which caps it with its own entries or drops it (above). Intake above the cap is
-    // energy from another Core or PV crossing the panel's bus: cut, totalled, and never booked as solar. A panel with no
+    // that books the reporting grid, which caps it with its own entries or drops it (above). Intake above the cap is cut,
+    // totalled, and never booked as solar. Where it came from is not known (v1.216.6): energy from another Core or PV crossing
+    // the panel's bus, a step in the charge that the slot readings and the main's reading place at different moments (the
+    // likely cause of the 2026-12-15 02:51 cut of 0.074 kWh: one panel, every Core charging, at night, as the force-charge
+    // switched on), or, after a failed write, a dark slot's own grid (above).
+    // It is not booked back: where the slot readings over-state the step, that would over-count grid. A panel with no
     // slot window this rollup was not evaluated: its episodes stay as they are. After a return from v1.216.0–v1.216.1,
     // the cap is also less what that release booked over the span at rollups that held the reporting grid
     // (battery_sources_booked, read at start and dropped at the next booking).
@@ -4784,7 +4788,7 @@ export function createRecorder(
       if (cap.cutWh > 0) {
         const pvOutWh = es.reduce((a, e) => a + (e.pvOutWh ?? 0), 0);
         sourcesEpisodes.note('cut', sn, now, label,
-          (e) => `battery sources: ${label} — the slots' grid before the check (${sourcesKwh(gridBeforeCapWh)} kWh) exceeds the panel's grid import (${sourcesKwh(capWh ?? 0)} kWh) this rollup: ${sourcesKwh(cap.cutWh)} kWh is cut from Battery Energy from Grid and not booked as solar (energy from another Core or solar crossing the panel; the dark slots' output solar served: ${sourcesKwh(pvOutWh)} kWh); ${sourcesKwh(e.wh)} kWh cut over ${e.rollups} rollup(s) since ${new Date(e.sinceMs).toISOString()}`,
+          (e) => `battery sources: ${label} — the slots' grid before the check (${sourcesKwh(gridBeforeCapWh)} kWh) exceeds the panel's grid import (${sourcesKwh(capWh ?? 0)} kWh) this rollup: ${sourcesKwh(cap.cutWh)} kWh is cut from Battery Energy from Grid and not booked as solar (the readings do not say from where: energy from another Core or solar crossing the panel, a step in the charge that the slots and the main read at different moments, or, after a failed write, a dark slot's own grid; the dark slots' output solar served: ${sourcesKwh(pvOutWh)} kWh); ${sourcesKwh(e.wh)} kWh cut over ${e.rollups} rollup(s) since ${new Date(e.sinceMs).toISOString()}`,
           cap.cutWh, SOURCES_CUT_LOG_WH);
       } else {
         sourcesEpisodes.close('cut', sn, cutClose);

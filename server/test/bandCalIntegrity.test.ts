@@ -31,7 +31,9 @@ const {
   pvBandRealizedHalfFrac,
   computeProbabilisticForecast,
   resetForecastCachesForTesting,
+  bandCoverageFracOf,
 } = await import('../src/analytics.js');
+const { solarBasisGate } = await import('../src/nightChargeAdvisor.js');
 const { setWeatherCacheForTesting, clearWeatherTestOverride } = await import('../src/weather.js');
 const { createRecorder } = await import('../src/recorder.js');
 const { SnapshotStore } = await import('../src/snapshot.js');
@@ -134,13 +136,30 @@ test('v1.31.0 — payload publishes calScoredDays + bandRealizedCoveragePct (tig
   assert.equal(r.calScoredDays, 20);
   // Floored band (≈0.4 × raw ≫ 8%) covers every scored day.
   assert.equal(r.bandRealizedCoveragePct, 100);
+  assert.equal(r.bandCoveredDays, 20, 'v1.216.6 — the count the percent rounds');
   assert.ok(r.bandSigmaCal != null && r.bandSigmaCal < 1, 'calibration engaged');
+});
+
+test('★★★ v1.216.6 — a saturated band with 21 of 27 days inside it: the count is 21, the percent 78, and the basis gate refuses', async () => {
+  // 21 days 2 % off, 6 days 90 % off. The 23rd smallest error (k = ceil(0.8·28)) is 90 %, past the produced half-width, so the
+  // calibrator saturates at 1 and the band's own half-width separates the two groups.
+  const days = [...Array.from({ length: 21 }, () => day(50, 51)), ...Array.from({ length: 6 }, () => day(50, 95))];
+  const r = await computeProbabilisticForecast(forecast24(), skillReport(days));
+  assert.equal(r.calScoredDays, 27);
+  assert.equal(r.bandSigmaCalBasis, 'saturated');
+  assert.equal(r.bandCoveredDays, 21);
+  assert.equal(r.bandRealizedCoveragePct, 78, 'the whole percent the gate used to read');
+  const gate = (frac: number) => solarBasisGate({ forecastPresent: true, confidenceTier: 'forecast', calScoredDays: 27,
+    minCalScoredDays: 14, provisionalMinCalScoredDays: 4, bandCoverageFrac: frac });
+  assert.equal(gate(bandCoverageFracOf(r)).basisComplete, false, 'refused on the exact share');
+  assert.equal(gate(r.bandRealizedCoveragePct! / 100).basisComplete, true, 'the rounded percent passed it');
 });
 
 test('v1.31.0 — no skill report ⇒ diagnostics are 0 scored days / null coverage', async () => {
   const r = await computeProbabilisticForecast(forecast24(), null);
   assert.equal(r.calScoredDays, 0);
   assert.equal(r.bandRealizedCoveragePct, null);
+  assert.equal(r.bandCoveredDays, null);
 });
 
 /* ── 5. forecast archive series ──────────────────────────────────── */

@@ -189,7 +189,7 @@ test('★ basisBlockedBy names the failing gate, not the conjunction', () => {
     /no PV forecast available/,
     /climatology-tier/,
     /scored calibration day\(s\), need/,
-    /PV band coverage \$\{Math\.round\(bandCoverageFrac \* 100\)\}% < /,
+    /PV band coverage \$\{coveragePctText\(bandCoverageFrac\)\}% < /,
   ]) assert.match(s, clause, `missing branch: ${clause}`);
 });
 

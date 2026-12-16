@@ -140,6 +140,8 @@ import {
   mpcFallbackPair,
   // v1.201.0 — the runway's overhead rule, read by the cushion standby's door alone (cushionStandbyOverheadW).
   runwayPoolOverheadW,
+  // v1.216.6 — the band's exact share of covered days, the basis gate's input.
+  bandCoverageFracOf,
 } from './analytics.js';
 import type {
   ProbabilisticForecast, MultiDayForecast, DayForecast, EvWindowPrediction, ForecastHour,
@@ -371,7 +373,7 @@ import {
   nextForceChargeOpenMs, withLiveTrailing, MISSED_APPLY_FALLBACK_REASON,
   type ChargeCycleState, type ChargeLegState,
 } from './chargeCycle.js';
-import { parsePersistedIslandedLoad, eveningBasisDefers, cushionOnlyFills } from './nightChargeAdvisor.js';
+import { parsePersistedIslandedLoad, eveningBasisDefers, cushionOnlyFills, planBandLogText } from './nightChargeAdvisor.js';
 // v1.191.0 (S6) — the night-charge schedule of the tariff in effect (the APS constants on the preset).
 import { nightScheduleOf, nightScheduleLogLine, nightScheduleRepairIssues, fmtMinuteOfDay, type NightSchedule } from './nightSchedule.js';
 // v1.213.0 — the evening announcement when the phone push fails.
@@ -3865,6 +3867,11 @@ interface NightPlanExtras {
   /** v1.187.0 — the Cores the PV band's solar model was fitted on (sorted, comma-joined);
    *  null = unknown. Optional: a plan snapshot persisted before v1.187.0 has none. */
   pvModelSns?: string | null;
+  /** v1.216.6 — the plan's band: how many of its calScoredDays fell inside it (the basis gate's exact share is this over
+   *  calScoredDays), and how its σ-cal was set. For the evening's plan-row line only (no ledger column). Optional: a plan snapshot
+   *  persisted before v1.216.6 has neither. */
+  bandCoveredDays?: number | null;
+  bandSigmaCalBasis?: string | null;
   /** R4 — a shadow leg only: the P50 PV and the median house load over its window, kWh (null unless
    *  the band covers every hour of it). Absent on every live plan. */
   windowPvP50Kwh?: number | null;
@@ -4348,7 +4355,8 @@ async function recomputeNightChargePlan(
   const bandGateOf = (p: ProbabilisticForecast | null) => solarBasisGate({
     forecastPresent: (p?.hours ?? []).some((pb) => dayAheadByEpoch.has(Math.floor(pb.ts / HOUR_MS))),
     confidenceTier, calScoredDays: p?.calScoredDays ?? 0, minCalScoredDays: NIGHT_MIN_CAL_DAYS,
-    provisionalMinCalScoredDays: NIGHT_PROVISIONAL_MIN_CAL_DAYS, bandCoverageFrac: (p?.bandRealizedCoveragePct ?? 0) / 100,
+    // v1.216.6 — the exact share (bandCoverageFracOf), never the whole percent: 21 of 27 days (77.8 %) read 78 % and passed.
+    provisionalMinCalScoredDays: NIGHT_PROVISIONAL_MIN_CAL_DAYS, bandCoverageFrac: bandCoverageFracOf(p),
   });
   const houseSlots = (Array.isArray(sp.sources) ? sp.sources : [])
     .filter((c: any) => c?.isConnected === true && typeof c?.sn === 'string' && c.sn !== '' && Number.isInteger(c?.slot))
@@ -4437,7 +4445,7 @@ async function recomputeNightChargePlan(
   // carry by k × the band's own lower half-width instead (buildNightChargeInputs).
   const realizedDailyErrHalfFrac = prob?.realizedDailyErrHalfFrac ?? 0;
   const calScoredDays = prob?.calScoredDays ?? 0;
-  const bandCoverageFrac = (prob?.bandRealizedCoveragePct ?? 0) / 100;
+  const bandCoverageFrac = bandCoverageFracOf(prob); // v1.216.6 — exact, as bandGateOf reads it
 
 
   // morningPvSurplusP90Kwh — the over-buy ceiling headroom. Sum over the next
@@ -4716,6 +4724,8 @@ async function recomputeNightChargePlan(
     // a genuine saturated reading. Null over fabrication, as everywhere else.
     bandSigmaCal: prob?.bandSigmaCal ?? null,
     calScoredDays,
+    bandCoveredDays: prob?.bandCoveredDays ?? null, // v1.216.6
+    bandSigmaCalBasis: prob?.bandSigmaCalBasis ?? null, // v1.216.6
     forecastBasis: confidenceTier,
     weatherCovered: dayAhead?.hasWeather ? 1 : 0,
     tariffSnapshot,
@@ -5823,7 +5833,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
       const winStr = w
         ? `${new Date(w.startMs).toISOString()}→${new Date(w.endMs).toISOString()} (${round1((w.endMs - w.startMs) / 3_600_000)}h)`
         : 'none';
-      app.log.info(`night-charge: plan row recorded for ${today} — chargeTonight=${fresh.plan.chargeTonight} buyKwh=${fresh.plan.buyKwh ?? 'null'} expectedBuyKwh=${fresh.plan.expectedBuyKwh ?? 'null'} window=${winStr}`);
+      app.log.info(`night-charge: plan row recorded for ${today} — chargeTonight=${fresh.plan.chargeTonight} buyKwh=${fresh.plan.buyKwh ?? 'null'} expectedBuyKwh=${fresh.plan.expectedBuyKwh ?? 'null'} window=${winStr}${planBandLogText(fresh.extras)}`);
     } else {
       app.log.info(`night-charge: no plan row for ${today} — inputs unavailable (SHP2 offline / missing battery fields); the night will count as an exclusion.`);
     }
@@ -6810,7 +6820,9 @@ function forceChargeDriftActive(act: NightActuationState, nowMs: number): boolea
 function runSettingsDriftTick(): void {
   try {
     const surface = extractSettingsSurface(settingsSurfaceDevices());
-    const evaln = evaluateDrift(settingsDriftState, surface);
+    // v1.216.6 — on the tick's clock: each change keeps when it was first seen (a force-charge movement seen before the add-on
+    // issued the command it matches is not its write).
+    const evaln = evaluateDrift(settingsDriftState, surface, Date.now());
     // v1.187.20 — adopt, or classify → commit → flush (the flush on EVERY tick): settleDriftTick
     // in settingsDriftHold.ts. The classify and commit run before it returns; the push resolves later.
     void settleDriftTick({

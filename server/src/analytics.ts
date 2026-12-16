@@ -6594,7 +6594,7 @@ export function dayHasGhiCoverage(ghiByEpoch: Map<number, number>, dayStartMs: n
 /** v1.173.0 (GHI stage 2) — which irradiance a forecast-skill hindcast scores against.
  *  'first-write' — recorder `ghi_wm2` (the FIRST value written per hour = a ~3-4-day-lead
  *    forecast) winning over the live cache: the pre-stage-2 basis, byte-identical, and the
- *    DEFAULT. The PV band calibrator (skillFrac, bandSigmaCal, bandRealizedCoveragePct → the
+ *    DEFAULT. The PV band calibrator (skillFrac, bandSigmaCal, bandCoveredDays / bandRealizedCoveragePct → the
  *    night-charge basis gate, realizedDailyErrHalfFrac → the night-charge multi-day widening)
  *    stays on it until a policy decision; an omitted argument can never move the gate.
  *  'realized' — `ghi_wm2_realized` > live cache > `ghi_wm2`, for MODEL-skill display. */
@@ -9902,6 +9902,9 @@ export interface ProbabilisticForecast {
   // to revisit the floor, a reading below it is a regression.
   calScoredDays?: number;
   bandRealizedCoveragePct?: number | null;
+  /** v1.216.6 — how many of the calScoredDays fell inside the band (the count bandRealizedCoveragePct rounds): the night-charge
+   *  basis gate reads the exact share from it (bandCoverageFracOf), never the whole percent. Null where the percent is. */
+  bandCoveredDays?: number | null;
   /** v1.187.0 — the Cores the band's day forecast fitted its solar model on
    *  (DayForecast.solarModelSns); null/absent = unknown. The night-charge ledger records
    *  it beside the band so the scorer can tell a band graded against another fleet's
@@ -9913,6 +9916,22 @@ export interface ProbabilisticForecast {
  * Its calibration (bandSigmaCal et al.) is tuned under that assumption.
  * Wiring ANY field above into mqttDiscovery, alerts.ts, runwayAlarm.ts, or the
  * broadcast path requires re-auditing the calibration first. */
+
+/**
+ * v1.216.6 — the share of the band's scored days that fell inside it, EXACT: bandCoveredDays / calScoredDays, the night-charge basis
+ * gate's input (BASIS_MIN_BAND_COVERAGE). Until this release the gate read bandRealizedCoveragePct / 100, a whole percent, so 21 of
+ * 27 days (77.8 %) read 0.78 and passed (the 2026-12-14 evening passed on 21 or 22 of 27; its share was not logged). A band that
+ * carries no count (one built without it) reads its
+ * percent as before; 0 when it carries neither, as the gate always read a missing figure. PURE.
+ */
+export function bandCoverageFracOf(
+  p: Pick<ProbabilisticForecast, 'bandCoveredDays' | 'calScoredDays' | 'bandRealizedCoveragePct'> | null | undefined,
+): number {
+  const covered = p?.bandCoveredDays;
+  const scored = p?.calScoredDays;
+  if (covered != null && scored != null && scored > 0) return covered / scored;
+  return (p?.bandRealizedCoveragePct ?? 0) / 100;
+}
 
 // v1.186.5 — `forecastTs`: the generatedAt of the DayForecast the band was built on.
 let probabilisticCache: { ts: number; forecastTs: number; value: ProbabilisticForecast } | null = null;
@@ -10384,6 +10403,13 @@ export async function computeProbabilisticForecast(
   const pFullCharge = maxScored.length > 0
     ? Math.round((maxScored.filter((m) => m >= 99).length / maxScored.length) * 100)
     : null;
+  // Relative epsilon on the edge comparison: when bandCal is exactly
+  // realized/produced, the q80 error sits ON the band edge and a bare `<=`
+  // can flip on FP rounding — spuriously reading below the 80% regression
+  // threshold this diagnostic documents.
+  const bandCoveredDays = calErrs.length > 0 && producedHalfFrac != null
+    ? calErrs.filter((e) => e <= producedHalfFrac * bandCal * (1 + 1e-9)).length
+    : null;
   const value: ProbabilisticForecast = {
     generatedAt: now,
     hours: bands,
@@ -10403,16 +10429,9 @@ export async function computeProbabilisticForecast(
     // is "≥80%, conservatively wide" (the 0.4 floor binds by design); this
     // makes that claim measurable release-over-release instead of asserted.
     calScoredDays: calErrs.length,
-    // Relative epsilon on the edge comparison: when bandCal is exactly
-    // realized/produced, the q80 error sits ON the band edge and a bare `<=`
-    // can flip on FP rounding — spuriously reading below the 80% regression
-    // threshold this diagnostic documents.
-    bandRealizedCoveragePct:
-      calErrs.length > 0 && producedHalfFrac != null
-        ? Math.round(
-            (calErrs.filter((e) => e <= producedHalfFrac * bandCal * (1 + 1e-9)).length / calErrs.length) * 100,
-          )
-        : null,
+    bandRealizedCoveragePct: bandCoveredDays != null ? Math.round((bandCoveredDays / calErrs.length) * 100) : null,
+    // v1.216.6 — and the count itself: 21 of 27 days is 77.8 %, which the rounded percent shows as 78 and the basis gate passed.
+    bandCoveredDays,
   };
   // v1.186.5 — a band built on a structurally incomplete forecast is served but never
   // cached: its skill was empty (calScoredDays 0), and caching it for PROB_TTL_MS would

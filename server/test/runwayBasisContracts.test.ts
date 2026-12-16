@@ -16,6 +16,7 @@ import {
   RUNWAY_DISCHARGE_EFFICIENCY,
   RUNWAY_CHARGE_EFFICIENCY,
   DISPATCH_ROUND_TRIP_EFFICIENCY,
+  bandCoverageFracOf,
   type DayForecast,
   type ForecastHour,
   type ProbabilisticForecast,
@@ -148,7 +149,8 @@ function plannerView({ fc, prob, multi }: Reports) {
     prob: {
       hours: prob.hours.map((h) => ({ ts: h.ts, p10W: h.p10W, p50W: h.p50W, p90W: h.p90W })),
       realizedDailyErrHalfFrac: prob.realizedDailyErrHalfFrac, calScoredDays: prob.calScoredDays,
-      bandRealizedCoveragePct: prob.bandRealizedCoveragePct, bandSigmaCal: prob.bandSigmaCal, solarModelSns: prob.solarModelSns,
+      bandRealizedCoveragePct: prob.bandRealizedCoveragePct, bandCoveredDays: prob.bandCoveredDays, bandSigmaCal: prob.bandSigmaCal,
+      solarModelSns: prob.solarModelSns,
     },
     multi: multi.days.map((d) => d.hours.map((h) => ({ ts: h.ts, pvW: h.pvW, loadW: h.loadW }))),
   };
@@ -190,7 +192,7 @@ function planFrom(r: Reports, nowMs: number, over: Partial<NightChargeInputDeps>
     bandHours, dayRollups, realizedDailyErrHalfFrac: r.prob.realizedDailyErrHalfFrac ?? 0, nextRechargeMs: nextWindow?.startMs ?? null,
     ev: null, evMaxLoadW: 11_520,
     confidenceTier: 'forecast', forecastPresent: bandHours.length > 0, calScoredDays: r.prob.calScoredDays ?? 0, minCalScoredDays: 14,
-    bandCoverageFrac: (r.prob.bandRealizedCoveragePct ?? 0) / 100,
+    bandCoverageFrac: bandCoverageFracOf(r.prob), // v1.216.6 — as index.ts reads it
     morningPvSurplusP90Kwh: morningHas ? Math.round(morning * 100) / 100 : null, minBuyKwh: 1,
     ...over,
   };

@@ -494,6 +494,50 @@ test('★★ outside a force-charge every force-charge key stays EXTERNAL, whate
   assert.equal(classifyChange(slot(2, 'FORCE_CHARGE_OFF', 'FORCE_CHARGE_ON'), ctx), 'external');
 });
 
+/* ══ v1.216.6 — a movement first seen BEFORE the command it matches is not ours ═══════════════
+ * 2026-12-15: the panel's own 80 % stop turned slot 2 OFF at 04:31:22 (pool-diag); the drift tick confirmed it at 04:32:22, a
+ * moment after the add-on's OFF was stamped, and logged it as "this add-on's night-charge write". */
+
+const seen = (n: number, from: string, to: string, firstSeenMs: number | null) =>
+  ({ key: `Smart Home Panel 2 · ch${n}ForceCharge`, from, to, firstSeenMs }) as never;
+
+test('★★★ v1.216.6 — an OFF first seen before our OFF was issued is PANEL-SIDE, though our OFF is issued by its confirmation', () => {
+  const offAt = WIN_START + 5 * H;
+  const n = tenOne({ forceChargeOffAtMs: offAt, forceChargeOffReason: 'target' });
+  assert.equal(forceChargeCommandsOf(n).offIssuedAtMs, offAt);
+  assert.equal(forceChargeCommandsOf(n).onIssuedAtMs, n.forceChargeOnAtMs);
+  assert.equal(classifyChange(seen(2, 'FORCE_CHARGE_ON', 'FORCE_CHARGE_OFF', offAt - 60_000), fcCtx(n)), 'panel-side');
+  assert.equal(classifyChange(seen(2, 'FORCE_CHARGE_ON', 'FORCE_CHARGE_OFF', offAt - 1), fcCtx(n)), 'panel-side');
+  // At or after the OFF: ours, as before (the write-ahead stamp precedes the write, so a sighting at the stamp may be ours).
+  assert.equal(classifyChange(seen(2, 'FORCE_CHARGE_ON', 'FORCE_CHARGE_OFF', offAt), fcCtx(n)), 'own-write');
+  assert.equal(classifyChange(seen(2, 'FORCE_CHARGE_ON', 'FORCE_CHARGE_OFF', offAt + 60_000), fcCtx(n)), 'own-write');
+  // Unknown first sighting (a caller with no clock): judged as before.
+  assert.equal(classifyChange(seen(2, 'FORCE_CHARGE_ON', 'FORCE_CHARGE_OFF', null), fcCtx(n)), 'own-write');
+  assert.equal(classifyChange(slot(2, 'FORCE_CHARGE_ON', 'FORCE_CHARGE_OFF'), fcCtx(n)), 'own-write');
+});
+
+test('★★ v1.216.6 — an ON first seen before our ON was issued is panel-side; after it, ours', () => {
+  const n = tenOne();
+  const onAt = n.forceChargeOnAtMs!;
+  assert.ok(Number.isFinite(onAt));
+  assert.equal(classifyChange(seen(1, 'FORCE_CHARGE_OFF', 'FORCE_CHARGE_ON', onAt - 30_000), fcCtx(n)), 'panel-side',
+    'a Charge Now already on before ours was issued');
+  assert.equal(classifyChange(seen(1, 'FORCE_CHARGE_OFF', 'FORCE_CHARGE_ON', onAt + 30_000), fcCtx(n)), 'own-write');
+  // The OFF time never judges an ON, nor the ON time an OFF.
+  const off = tenOne({ forceChargeOffAtMs: onAt + 2 * H });
+  assert.equal(classifyChange(seen(1, 'FORCE_CHARGE_ON', 'FORCE_CHARGE_OFF', onAt + 1 * H), fcCtx(off)), 'panel-side',
+    'seen before the OFF, after the ON: the panel');
+  assert.equal(classifyChange(seen(1, 'FORCE_CHARGE_ON', 'FORCE_CHARGE_OFF', onAt + 3 * H), fcCtx(off)), 'own-write');
+  // A record with no OFF: no OFF time.
+  assert.equal(forceChargeCommandsOf(n).offIssuedAtMs, null);
+});
+
+test('★★ v1.216.6 — a commands record without the times (absent) judges as before', () => {
+  const ctx = { targetPct: null, priorReservePct: null, nightActive: true, forceChargeActive: true,
+    forceChargeCommands: { onSlots: [2], offIssued: true, ceilingPcts: [] } };
+  assert.equal(classifyChange(seen(2, 'FORCE_CHARGE_ON', 'FORCE_CHARGE_OFF', 1), ctx), 'own-write');
+});
+
 /* ══ wiring pin (index.ts has no seam a unit test can drive) — a SOURCE PIN, labelled ══ */
 // v1.187.20 — the classify-and-log step moved into settingsDriftHold.ts's settleDriftTick, where
 // settingsDriftHold.test.ts drives the panel-side and own-write lines behaviourally. index.ts keeps
@@ -504,6 +548,8 @@ test('★★ SOURCE PIN: the drift tick classifies with the commanded writes', (
   assert.ok(body.includes('    forceChargeCommands: forceChargeCommandsOf(act),'));
   const tick = idx.slice(idx.indexOf('function runSettingsDriftTick('), idx.indexOf('\n}\n', idx.indexOf('function runSettingsDriftTick(')));
   assert.ok(tick.includes('      context: driftActuatorContext,'));
+  // v1.216.6 — and on the tick's clock, so each change keeps when it was first seen.
+  assert.ok(tick.includes('evaluateDrift(settingsDriftState, surface, Date.now())'), tick);
 });
 
 /* ══ the announcement says what the panel will be told ════════════════════ */
