@@ -358,6 +358,37 @@ forecasts, the dispatch plan or the night-charge planner reads them, and Home As
 `projected_low_soc_percent` / `projected_low_soc_at` and the calendar's battery-dip event stay on the
 alarm basis (`forecastDisplayBasis.test.ts` pins this by behaviour and by source).
 
+**The panel display basis (v1.217.0, the forecast cards only).** With no home Core PV in the window
+(`pvForecastUnavailable`) and no Core in the alarm series (`solarModelSns` empty: no panel-wired Core read
+since the add-on started), the cards had only "Solar not forecast" to show, while the house panel still reads
+each slot's solar and the night plan derives a solar basis from those readings
+([chapter 15.5](15-5-night-charge-panel-solar-basis.md)). `panelSolarForCards` reads the same derivation as of
+today for `GET /api/forecast` alone, through the `forecastCards` report, as `panelSolar`
+(`PanelSolarDisplay`): for each of the forecast's own hours, the PV from a response fitted on each slot's
+resolved readings (`panelBasisInputs`: a slot's Core's own `pv_total` where it covers the hour, else the panel's
+reading on a day the night plan's checks admitted, else a gap) against the forecast's own GHI, bias-corrected over
+the 7 days before today and capped as the alarm series is, and a SoC walk from the alarm walk's start on the
+same load and step — the planning layer's walk (`getPlanningForecast`, not refactored), so with the planning
+layer built for today the two are equal hour for hour. It carries `pvWhNext24`, `typicalPvWhPerDay`,
+`minProjectedSoc` / `minProjectedSocTs` (the first of equal lows), the counts the cards print (`panelDays`: site
+days with a daylight hour that resolved to the panel's reading; `coreHours`; `slotsConnected` /
+`slotsWithReadings`), `forecastTs` (the forecast it was walked on), `basisBuiltAt` and `asOfDay`. It is null
+unless `pvForecastUnavailable` is true, `solarModelSns` is empty, no other panel lists a connected source, the
+forecast is one this worker built, at least one daylight hour resolved to the panel's reading and the response
+holds a (GHI, PV) pair. The slot basis is built in the background, only while the house panel's reading is
+fresh (`shp2ReadbackFresh`), after the alarm-path reports in flight have settled (`reports.ts`
+`afterAlarmReports`: forecast, runway and the three alert feeds), a slot-day at a time with a macrotask yield
+(`prewarmPanelBasisMemos`), and with `keepConstants: false`: it never writes `panel-pv-constants.json` and
+memoises no fit the record does not hold. A fresh reading rebuilds it once it is 30 min old
+(`PANEL_SOLAR_BASIS_TTL_MS`), for another site day or for another slot listing (a fresh listing of other
+slots is not served the old basis); a reading that is not fresh (replayed, offline, old) builds nothing and the
+last basis is served with its own `basisBuiltAt`. The first answer after a restart carries none. An error
+yields null and one throttled log line naming no serial. `panelSolar` is not a `DayForecast` field: `hours[]`,
+`pvForecastUnavailable`, the runway, every alert, Home Assistant, the calendar and the night plan read what they
+read before (`planningGoldenIdentity.test.ts` holds the alarm reports and the planning layer byte-identical to
+v1.216.7 with it built in each world; `panelSolarDisplay.test.ts`). Its two caches (`panelSolarBasisCache`,
+`panelSolarCache`) are reset with the worker's report caches and written only under `cacheWritable()`.
+
 #### Structural-incompleteness gate
 
 ```
@@ -402,7 +433,7 @@ negative-cache TTL.
 
 #### Endpoint
 
-`GET /api/forecast` → `analytics.report('forecast')`, HTTP cache 60 s. The route adds `siteTimeZone` (v1.191.1), the zone the hours were computed in; the web labels each hour in it, never in the browser's zone.
+`GET /api/forecast` → `analytics.report('forecastCards')` (v1.217.0: the `forecast` report's day forecast plus `panelSolar`, above; it was `report('forecast')`), HTTP cache 60 s. It is the only reader of `forecastCards`; every other reader of the day forecast reads `forecast`. The route adds `siteTimeZone` (v1.191.1), the zone the hours were computed in; the web labels each hour in it, never in the browser's zone.
 
 ---
 

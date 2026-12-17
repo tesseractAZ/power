@@ -760,7 +760,12 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
   window the forecast cards read "Solar not forecast — no PV history", or "Solar not forecast — no
   Core PV history (Cores not reporting)" when none of the panel's Cores reports, and project the
   SoC with no solar (v1.216.7). Both are built only from the Cores' own PV readings, so waiting
-  does not fill them while the Cores are dark.
+  does not fill them while the Cores are dark. Since v1.217.0, in the second case (with no other
+  panel listing a connected Core), once the night plan's checks admit days of the panel's own
+  per-slot readings and a basis has been built on a fresh panel reading, the forecast cards show the solar
+  from those readings instead ("Solar from N days of the panel's readings", the runway alarm's own
+  figures beside it); the learned response model, the runway, every alert and Home Assistant's
+  forecast sensors do not read them.
 - **AppArmor profile change → container won't start / alarm dark.** There are two causes. A bad
   mask (e.g. `wal`) fails the profile compile, so the container cannot start. A wrong deny in the s6
   init trees compiles but makes init crash-loop. Validate with a fresh, cache-skipping

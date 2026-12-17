@@ -437,6 +437,13 @@ Open **Power** in the Home Assistant sidebar. The dashboard has five pages:
 - **Alerts**: active, learned and cleared alerts, and **Alert Settings**: the broadcast switch,
   one card per priority with its switch, tone and spoken preview, and the tone library.
 
+While none of the Cores' own solar records is in the forecast's 30-day window, the add-on has read
+none of the house panel's Cores since it started and no other panel lists a connected Core, the
+forecast cards show the solar from the panel's own per-slot readings once the night plan's checks
+admit days of them, badged "Solar from N days of the panel's readings", with the runway alarm's own
+figures beside them. The runway alarm, the alerts and Home Assistant's forecast sensors do not read
+it.
+
 On your LAN the dashboard is also at `http://<host>:8787`. The control-room console is in the
 browser at `http://<host>:8787/console`, and over SSH on port 2323 once `SSH_ENABLED` is on:
 `ssh -p 2323 <user>@<host>`, with the Console Username (`TUI_USERNAME`, `operator` when empty)

@@ -455,7 +455,8 @@ const MUTANTS = [
     to: "  if (!reason) return null; /* MUTANT */",
     why: "A model with paired hours would read \"no hour of PV is paired\"." },
   { id: "I4 ForecastDetail keeps \"Fit from 0 pairs … still calibrating\"", file: F_CARDS_FORECASTDETAIL, tests: ["test/forecastSolarBasisText.test.ts"],
-    find: "{learnedModelNotFittedText(solarNotForecastReason(fc), m.pairCount) ?? <>",
+    // v1.217.0 — re-pointed: the line also takes the panel display basis's sentence (panel).
+    find: "{learnedModelNotFittedText(solarNotForecastReason(fc), m.pairCount, panel) ?? <>",
     to: "{null /* MUTANT */ ?? <>",
     why: "The takeaway would read as a model still accruing data while no Core reports." },
   { id: "I5 orientation reads not-evaluated with PV recorded", file: F_CARDS_FORECASTTEXT, tests: ["test/forecastSolarBasisText.test.ts"],
@@ -463,8 +464,9 @@ const MUTANTS = [
     to: "  return !reason /* MUTANT */\n    ? `${notEvaluatedLead('cores')} — array orientation is inferred from recorded PV.`",
     why: "The two branches swap: \"not enough PV yet\" with no Core reporting, \"not evaluated\" with one." },
   { id: "I6 soiling keeps \"needs 6 clear-sky days\" while not evaluated", file: F_CARDS_FORECASTDETAIL, tests: ["test/forecastSolarBasisText.test.ts"],
-    find: "        ? soilingNotAssessedText(solarNotForecastReason(fc))",
-    to: "        ? soilingNotAssessedText(null) /* MUTANT */",
+    // v1.217.0 — re-pointed: the line also takes the panel display basis (panel).
+    find: "        ? soilingNotAssessedText(solarNotForecastReason(fc), panel)",
+    to: "        ? soilingNotAssessedText(null, panel) /* MUTANT */",
     why: "Soiling would read as history still accruing." },
   { id: "I7 the drain efficiency is shown where max() takes the other leg", file: F_ANALYTICS, tests: ["test/runwayDischargeEfficiency.test.ts"],
     find: "etaM > 0 && etaM <= etaD ? etaM : null;",

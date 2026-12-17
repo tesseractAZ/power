@@ -691,7 +691,8 @@ are cached (~30 min) on the worker.
   the panel reports a channel; the nine
   alarm counts until the monitor has evaluated once; `audible_usable_speakers` until the
   first speaker probe; the forecast PV pair while `pvForecastUnavailable` (no PV history on
-  the published display basis, which re-adds connected-but-unprojected Cores' own records);
+  the published display basis, which re-adds connected-but-unprojected Cores' own records; the forecast
+  cards' panel display basis, v1.217.0, is not published, so the pair stays withheld while the cards show it);
   the clipping trio while the array peak is 0; the curtailment four, CO2 7 d and the tariff
   three while their report's `basisComplete` is false (curtailment: home Cores, the panel,
   weather and a solar posterior — the analytics worker's weather cache is empty after every
