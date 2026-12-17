@@ -16,12 +16,14 @@
  * on the server's clock without a store change. The cause only picks words, in the server's order
  * (nightPlanPanelVerdict): listed offline, then a replayed cloud copy, then no new reading.
  *
- * NOT FRESH. State figures (backup %, stored kWh, slot SoC, slot temperature, badges, limits) stay, dimmed, and are
- * labelled as the panel's latest reading on hand; this panel's measured power figures (circuits, slots) and its two time
- * estimates read "—"; its last-hour charts are not drawn (a note stands in); the banner says exactly that.
+ * NOT FRESH. State figures (backup %, reserve, the nameplate kWh rows, slot SoC, slot temperature, badges, limits) stay,
+ * dimmed, and the figures among them carry a tooltip that they are the panel's latest reading on hand; this panel's
+ * measured power figures (circuits, slots) and its two time estimates read "—"; its last-hour charts are not drawn (a
+ * note stands in); the banner says exactly that on its second line, visible without hover (a wall tablet has none).
  */
 import type { DeviceSnapshot, GridBackstop, Shp2Circuit, Shp2EnergySource, Shp2PairedCircuit, Shp2Projection } from '../types';
 import { fmtPct, fmtRel, fmtTemp, fmtW, socColor } from '../format';
+import { PANEL_READBACK_WINDOW_MS } from '../freshness';
 import { panelReadingFresh } from '../pages/batteryPanelModel';
 import { slotSparkNote } from './cardText';
 import {
@@ -52,7 +54,8 @@ export const PANEL_STALE_TAIL =
 /** The class that dims a not-fresh panel's state figures (the Battery tab's EMS tiles use the same). */
 export const PANEL_DIM_CLASS = 'opacity-60';
 
-/** The title on a dimmed state figure (backup %, slot SoC, slot temperature). */
+/** The title on a dimmed state figure (backup %, reserve, slot SoC, slot temperature), and the first sentence of a kept
+ *  nameplate kWh row's title. */
 export const PANEL_STATE_STALE_TITLE = "The panel's latest reading on hand; the panel's own reading is not fresh.";
 
 /** The title on a power figure read "—" (circuit tiles, slot rows, the circuit pop-up's Now). */
@@ -71,6 +74,9 @@ export const PANEL_SPARK_STALE_NOTE: { text: string; title: string } = {
 export const CIRCUIT_MODAL_STALE_LINE =
   "Panel reading not fresh · Peak, Average, Today and the charts are recorded history and hold no reading newer than the panel's last one received.";
 
+/** The pool's "Stored now (nameplate)" row while not fresh: the figure is the panel's latest reading on hand. */
+export const POOL_STORED_LABEL_LAST = 'Stored (nameplate)';
+
 const validMs = (t: unknown): number | null => (typeof t === 'number' && Number.isFinite(t) && t > 0 ? t : null);
 
 /** The cause, in the server's order: listed offline, then a replayed cloud copy, then no new reading in the window. */
@@ -86,7 +92,9 @@ export interface PanelFreshView {
   fresh: boolean;
   cause: PanelReadingCause;
   chip: { text: string; title: string } | null;
-  banner: { text: string; title: string } | null;
+  /** `text`: the lead, the cause and the age. `detail`: the banner's second line, PANEL_STALE_TAIL, shown (not only in
+   *  the tooltip) so a touch display without hover says what is blanked. */
+  banner: { text: string; detail: string; title: string } | null;
 }
 
 /** The chip and banner. Ages are on the server's clock (`serverNowMs`); with no clock, the age clause is left out. */
@@ -97,8 +105,13 @@ export function panelFreshView(d: PanelFreshFields | null | undefined, serverNow
   const rel = (t: number): string => fmtRel(t, serverNowMs);
   // The last REST quota's arrival (for a panel the same instant as lastTelemetryAtMs), and the replay latch's onset:
   // the first sighting of the body the cloud then kept repeating.
-  const last = validMs(d?.lastQuotaAtMs) ?? validMs(d?.lastTelemetryAtMs);
+  const quota = validMs(d?.lastQuotaAtMs);
+  const last = quota ?? validMs(d?.lastTelemetryAtMs);
   const onset = validMs(d?.contentStaleSinceMs);
+  // No new reading: the server built this frame more than the window after the last quota (shp2ReadbackFresh), but the
+  // card's clock is App's 5 s tick, which can still be up to 5 s short of that. That age is read no earlier than the
+  // window's end, so a frame just past the boundary never reads "4m ago" beside "for more than 5 minutes".
+  const windowClock = quota != null ? Math.max(serverNowMs, quota + PANEL_READBACK_WINDOW_MS) : serverNowMs;
   const parts: string[] = [PANEL_STALE_LEAD];
   let why: string;
   if (cause === 'offline') {
@@ -124,16 +137,17 @@ export function panelFreshView(d: PanelFreshFields | null | undefined, serverNow
   } else {
     parts.push('listed online');
     if (last != null) {
-      if (clock) parts.push(`last reading received ${rel(last)}`);
+      const age = fmtRel(last, windowClock);
+      if (clock) parts.push(`last reading received ${age}`);
       why = 'The EcoFlow cloud lists this panel online, but no new reading of it has reached the add-on for more than 5 minutes' +
-        (clock ? ` (last reading received ${rel(last)})` : '') + ', so the add-on does not count its reading as fresh. ';
+        (clock ? ` (last reading received ${age})` : '') + ', so the add-on does not count its reading as fresh. ';
     } else {
       parts.push('no reading received since the add-on started');
       why = 'The EcoFlow cloud lists this panel online, but no reading of it has reached the add-on since the add-on started. ';
     }
   }
   const title = why + PANEL_STALE_TAIL;
-  return { fresh: false, cause, chip: { text: PANEL_STALE_CHIP, title }, banner: { text: parts.join(' · '), title } };
+  return { fresh: false, cause, chip: { text: PANEL_STALE_CHIP, title }, banner: { text: parts.join(' · '), detail: PANEL_STALE_TAIL, title } };
 }
 
 /* ── the grid line ─────────────────────────────────────────────────────────────────────── */
@@ -157,6 +171,31 @@ export const GRID_NOT_KNOWN_TITLE =
   'No current signal reports the grid present or absent: no fresh panel grid status, no grid flow at or above the import threshold, ' +
   'no grid declaration in force, and no usable grid entity reporting it absent. The add-on counts no grid in this state (off_grid on), the alarm-safe direction.';
 
+/**
+ * The veto line's title when the server's reason does not name the panel's reading. With no grid declaration in force the
+ * resolver's reason is its fallback ("off-grid (no grid declared, no import)", or "grid entity reports not present (or
+ * unknown)" with an entity configured but unknown or stale): a present-tense verdict that a panel's last reading cannot
+ * support. Every clause is a condition of reaching that line (present false, shp2GridConnected neither true nor false,
+ * entityAbsent false, presenceUnknown false: the absence evidence is a panel's last reading, gridMeasuredAbsent).
+ */
+export const GRID_LAST_READING_TITLE =
+  "The add-on counts no grid (off_grid on) because a panel's last grid reading was not Grid OK. Nothing current reports the grid " +
+  'present: no fresh panel grid status, no grid flow at or above the import threshold, no grid declaration in force, ' +
+  'and no usable grid entity reporting it present.';
+
+/** "No grid counted" (an older server: no entityAbsent) in place of the resolver's fallback "off-grid (no grid declared,
+ *  no import)": true whenever the server counts no grid (present false), whatever its evidence. */
+export const GRID_COUNTED_ABSENT_TITLE =
+  'The add-on counts no grid (off_grid on): no grid flow at or above the import threshold, no grid declaration in force, ' +
+  'and no panel grid status of Grid OK that it counts.';
+
+/** The resolver's reason names the panel's reading only in its declared-grid veto variant (gridState.ts). */
+const reasonNamesPanelReading = (reason: string | undefined): boolean =>
+  reason != null && reason.startsWith('grid declared present but the SHP2 reports ');
+
+/** The resolver's reason when nothing is declared and nothing flows: its words for the off-grid verdict itself. */
+const RESOLVER_UNDECLARED_REASON = 'off-grid (no grid declared, no import)';
+
 const line = (state: GridLineState, dot: GridLineView['dot'], parts: GridLinePart[], detail: string | null, title: string | undefined): GridLineView =>
   ({ state, dot, parts, label: parts.map((p) => p.text).join(''), detail, title });
 
@@ -171,8 +210,10 @@ const line = (state: GridLineState, dot: GridLineView['dot'], parts: GridLinePar
  *  2. Nothing reports it either way (presenceUnknown): "Grid: not known". It had read "Off-grid (islanded) · no grid —
  *     running on battery + PV" on no evidence.
  *  3. The evidence is a panel's LAST grid reading (the declared-grid veto: shp2GridConnected not false, no entity
- *     reporting absent): "Grid: not known", and the detail says what that last reading was.
- *  4. An older server that sends no entityAbsent: "No grid counted", the server's verdict and nothing more.
+ *     reporting absent): "Grid: not known", and the detail says what that last reading was. Its title is the server's
+ *     reason only when that names the panel's reading; else GRID_LAST_READING_TITLE.
+ *  4. An older server that sends no entityAbsent: "No grid counted", the server's verdict and nothing more (its
+ *     undeclared reason "off-grid (…)" gives way to GRID_COUNTED_ABSENT_TITLE).
  * Then, with the grid counted present: a measured flow (active, unchanged; its watts come only from fresh meters), else
  * standby. Standby's detail "connected, not needed — battery/PV covering" is an inference from a measured flow, so it
  * is kept only while the card's reading is fresh.
@@ -189,9 +230,11 @@ export function gridLineView(grid: GridBackstop | undefined, offGrid: boolean | 
     if (grid?.presenceUnknown === true) return line('not-known', 'muted', notKnown, notFresh, GRID_NOT_KNOWN_TITLE);
     if (grid?.entityAbsent === false) {
       return line('not-known', 'bad', notKnown,
-        `last panel grid reading was not Grid OK${notFresh ? ` · ${notFresh}` : ''}`, reason);
+        `last panel grid reading was not Grid OK${notFresh ? ` · ${notFresh}` : ''}`,
+        reasonNamesPanelReading(reason) ? reason : GRID_LAST_READING_TITLE);
     }
-    return line('counted-absent', 'bad', [{ text: 'No grid counted', tone: 'bad', weight: 'semibold' }], notFresh, reason);
+    return line('counted-absent', 'bad', [{ text: 'No grid counted', tone: 'bad', weight: 'semibold' }], notFresh,
+      reason === RESOLVER_UNDECLARED_REASON ? GRID_COUNTED_ABSENT_TITLE : reason);
   }
   if (!grid) return null;
   const homeWatts = grid.homeGridWatts ?? 0;
@@ -307,6 +350,11 @@ export interface SlotView {
   detail: SlotDetailView | null;
 }
 
+/** A nameplate kWh row kept while not fresh: the not-fresh sentence before the row's own title (its basis). */
+function keptRow(r: KvRow): KvRow {
+  return { ...r, title: `${PANEL_STATE_STALE_TITLE} ${r.title}` };
+}
+
 /** One energy-source slot. `sourceW` is the panel's chWatt for it (negative while its Core delivers). */
 export function slotView(s: Shp2EnergySource, sourceW: number | null | undefined, panelSn: string, fresh: boolean): SlotView {
   // chWatt is reported as negative when the source is contributing power to SHP2: flipped, positive = discharging.
@@ -328,7 +376,7 @@ export function slotView(s: Shp2EnergySource, sourceW: number | null | undefined
     ...(fresh ? {} : { tempTitle: PANEL_STATE_STALE_TITLE }),
     detail: s.sn
       ? {
-          energyRows: slotEnergyRows(s.fullCap, s.batteryPercentage),
+          energyRows: slotEnergyRows(s.fullCap, s.batteryPercentage).map((r) => (fresh ? r : keptRow(r))),
           ratedPower: fmtW(s.ratePower),
           hwLink: s.hwConnect ? 'connected' : 'no link',
           errors: s.errorCodeNum ?? 0,
@@ -347,6 +395,7 @@ export interface PoolView {
   pct: string;
   pctTitle?: string;
   reserve: string;
+  reserveTitle?: string;
   barPct: number;
   barClass: string;
   pctSpark: SparkOrNote;
@@ -359,10 +408,12 @@ export interface PoolView {
 
 /** The backup pool column. Both timers on the server's backupTimers verdict AND the card's own (backupTimerText). */
 export function poolView(d: DeviceSnapshot, p: Shp2Projection, fresh: boolean): PoolView {
+  const [full, stored] = poolEnergyRows(p.backupFullCapWh, p.backupRemainWh);
   return {
     pct: fmtPct(p.backupBatPercent),
     ...(fresh ? {} : { pctTitle: PANEL_STATE_STALE_TITLE }),
     reserve: fmtPct(p.backupReserveSoc),
+    ...(fresh ? {} : { reserveTitle: PANEL_STATE_STALE_TITLE }),
     barPct: p.backupBatPercent ?? 0,
     barClass: socColor(p.backupBatPercent),
     pctSpark: sparkOr(fresh, { sn: d.sn, metric: 'backup_pct', percent: true }, PANEL_SPARK_STALE_NOTE),
@@ -378,7 +429,8 @@ export function poolView(d: DeviceSnapshot, p: Shp2Projection, fresh: boolean): 
       value: backupTimerText(p.backupChargeTimeMin, d.backupTimers?.charge, fresh),
       ...(fresh ? {} : { valueTitle: PANEL_CHARGE_TIMER_STALE_TITLE }),
     },
-    energyRows: poolEnergyRows(p.backupFullCapWh, p.backupRemainWh),
+    // "Stored now" is a present-tense label; while not fresh the figure is the panel's latest reading on hand.
+    energyRows: fresh ? [full, stored] : [keptRow(full), { ...keptRow(stored), label: POOL_STORED_LABEL_LAST }],
     chargeLimit: chargeLimitView(p.chargeWattPower, connectedSlotCount(p.sources)),
   };
 }

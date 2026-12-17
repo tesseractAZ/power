@@ -159,10 +159,12 @@ export const Shp2Card = memo(function Shp2Card({
         </div>
       </div>
 
-      {/* v1.217.0 — the panel's own reading is not fresh: why, and how old (shp2CardModel.panelFreshView). */}
+      {/* v1.217.0 — the panel's own reading is not fresh: why, and how old (shp2CardModel.panelFreshView); the second
+          line says what is blanked and kept, on screen, for a touch display with no hover. */}
       {v.banner && (
         <div className="mb-1 rounded-md px-2.5 py-1.5 text-xs bg-warn/15 text-warn border border-warn/40" title={v.banner.title}>
-          {v.banner.text}
+          <div>{v.banner.text}</div>
+          <div className="mt-0.5 text-[10px]">{v.banner.detail}</div>
         </div>
       )}
 
@@ -178,7 +180,7 @@ export const Shp2Card = memo(function Shp2Card({
             <div className="text-xs uppercase tracking-widest text-muted mb-2">Backup pool</div>
             <div className="flex items-baseline gap-3">
               <span className="text-4xl font-bold tabular-nums" title={pool.pctTitle}>{pool.pct}</span>
-              <span className="text-xs text-muted">reserve {pool.reserve}</span>
+              <span className="text-xs text-muted" title={pool.reserveTitle}>reserve {pool.reserve}</span>
             </div>
             <div className="bar mt-2"><div className={pool.barClass} style={{ width: `${pool.barPct}%` }} /></div>
             <div className="mt-3">

@@ -24,10 +24,14 @@ import {
   shp2CardView, panelFreshView, panelReadingCause, gridLineView, legTileView, pairedTileView, slotView, poolView,
   circuitModalNow, circuitModalStaleLine,
   PANEL_STALE_TAIL, PANEL_FLOW_STALE_TITLE, PANEL_SPARK_STALE_NOTE, PANEL_STATE_STALE_TITLE, PANEL_DIM_CLASS,
-  CIRCUIT_MODAL_STALE_LINE, GRID_NOT_KNOWN_TITLE, PANEL_STALE_CHIP, type GridLineView,
+  CIRCUIT_MODAL_STALE_LINE, GRID_NOT_KNOWN_TITLE, GRID_LAST_READING_TITLE, GRID_COUNTED_ABSENT_TITLE, PANEL_STALE_CHIP,
+  POOL_STORED_LABEL_LAST, type GridLineView,
 } from '../../web/src/cards/shp2CardModel.js';
 import { PANEL_CHARGE_TIMER_STALE_TITLE, PANEL_DISCHARGE_TIMER_STALE_TITLE, DISCHARGE_TIMER_TITLE } from '../../web/src/cards/shp2ChargeText.js';
-import { SLOT_STALE_BADGE, SLOT_STALE_BADGE_LAST, SLOT_STALE_BANNER_TITLE, SLOT_STALE_BANNER_TITLE_LAST } from '../../web/src/cards/shp2PoolText.js';
+import {
+  SLOT_STALE_BADGE, SLOT_STALE_BADGE_LAST, SLOT_STALE_BANNER_TITLE, SLOT_STALE_BANNER_TITLE_LAST, POOL_NAMEPLATE_TITLE, SLOT_NAMEPLATE_TITLE,
+  poolEnergyRows, slotEnergyRows,
+} from '../../web/src/cards/shp2PoolText.js';
 import { coreSlotFallbacks, slotSparkNote } from '../../web/src/cards/cardText.js';
 import { energyFlowModel } from '../../web/src/cards/energyFlowModel.js';
 import { panelReadingFresh, emsTileView } from '../../web/src/pages/batteryPanelModel.js';
@@ -182,7 +186,21 @@ test('★★★ the titles: the cause in words, then exactly what the card blank
     const v = shp2CardView(F[k], NOW);
     assert.equal(v.chip?.text, PANEL_STALE_CHIP);
     assert.equal(v.chip?.title, v.banner?.title, `${k}: the chip and the banner say the same`);
+    // On screen, not only in the tooltip: a wall tablet has no hover.
+    assert.equal(v.banner?.detail, PANEL_STALE_TAIL, `${k}: the banner's second line says what is blanked and kept`);
   }
+});
+
+test('★★ just past the window, on a clock one tick behind the frame: the age never reads under the 5-minute window', () => {
+  // The server built this frame 302 s after the last quota (not fresh); App's 5 s tick is still 4 s behind it.
+  const d = clientPanel(rawPanel({ quotaAgo: 5 * MIN + 2 * S }));
+  assert.equal(d.readbackFresh, false);
+  const v = panelFreshView(d, NOW - 4 * S);
+  assert.equal(v.banner!.text, 'Panel reading not fresh · listed online · last reading received 5m ago', 'not "4m ago"');
+  assert.match(v.banner!.title, /for more than 5 minutes \(last reading received 5m ago\)/);
+  assert.match(panelFreshView(d, NOW + 2 * MIN).banner!.text, /last reading received 7m ago$/, 'and it still ages past the window');
+  // The other causes are not the window: a panel listed offline 40 s after its last quota reads 40 s.
+  assert.match(panelFreshView(F.OFFLINE_JUST_FLIPPED, NOW).banner!.text, /last reading received 40s ago$/);
 });
 
 test('the banner ages on the clock it is given (the 5 s tick), and drops the age with no clock', () => {
@@ -261,7 +279,12 @@ test('★★★ the pool: the state figures stay (dimmed, titled), both timers r
     assert.equal(pool.pct, '79%', `${k}: the backup % is kept`);
     assert.equal(pool.pctTitle, PANEL_STATE_STALE_TITLE);
     assert.equal(pool.reserve, '10%');
-    assert.deepEqual(pool.energyRows.map((r) => r.value), ['92.16 kWh', '72.81 kWh'], 'the stored kWh are kept');
+    assert.equal(pool.reserveTitle, PANEL_STATE_STALE_TITLE);
+    assert.deepEqual(pool.energyRows, [
+      { label: 'Nameplate capacity (full)', value: '92.16 kWh', title: `${PANEL_STATE_STALE_TITLE} ${POOL_NAMEPLATE_TITLE}` },
+      { label: POOL_STORED_LABEL_LAST, value: '72.81 kWh', title: `${PANEL_STATE_STALE_TITLE} ${POOL_NAMEPLATE_TITLE}` },
+    ], 'the stored kWh are kept, titled, and the stored row says no "now"');
+    assert.deepEqual([pool.barPct, pool.barClass], [79, 'bg-ok'], `${k}: the kept backup % keeps its bar`);
     assert.equal(pool.chargeLimit.value, '7.20 kW', 'a configured limit, not a measured figure: kept');
     assert.equal(pool.discharge.value, '—', `${k}: the frozen estimate is not "Remain"`);
     assert.equal(pool.discharge.valueTitle, PANEL_DISCHARGE_TIMER_STALE_TITLE);
@@ -273,6 +296,14 @@ test('★★★ the pool: the state figures stay (dimmed, titled), both timers r
   }
   const fresh = shp2CardView(F.FRESH, NOW).body!.pool;
   assert.equal(fresh.pctTitle, undefined);
+  assert.equal(fresh.reserveTitle, undefined);
+  assert.deepEqual(fresh.energyRows, poolEnergyRows(92_160, 72_806.4), 'fresh: the v1.216.7 rows, byte-identical');
+  assert.equal(fresh.energyRows[1].label, 'Stored now (nameplate)');
+  assert.deepEqual([fresh.barPct, fresh.barClass], [79, 'bg-ok']);
+  const low = poolView(F.FRESH, { ...F.FRESH.projection, backupBatPercent: 30 }, true);
+  assert.deepEqual([low.barPct, low.barClass], [30, 'bg-warn'], 'the bar is the backup %, coloured by it');
+  const none = poolView(F.FRESH, { ...F.FRESH.projection, backupBatPercent: null }, true);
+  assert.deepEqual([none.pct, none.barPct, none.barClass], ['—', 0, 'bg-muted']);
   assert.equal(fresh.discharge.value, '2d 3h', 'the Cores dark and the pool draining: the discharge timer applies (backupTimerGate)');
   assert.equal(fresh.charge.value, '—');
   assert.equal(fresh.discharge.valueTitle, undefined);
@@ -296,8 +327,11 @@ test('★★★ the slots: SoC and temperature kept (titled), power "—", the b
       const note = slotSparkNote(false, { panelFresh: false });
       assert.deepEqual(s.detail!.soc, { spark: null, note });
       assert.deepEqual(s.detail!.watts, { spark: null, note });
-      assert.deepEqual(s.detail!.energyRows.map((r) => r.value), ['24.27 kWh', '30.72 kWh'], 'the nameplate rows are kept');
+      assert.deepEqual(s.detail!.energyRows, slotEnergyRows(30_720, 79).map((r) => ({ ...r, title: `${PANEL_STATE_STALE_TITLE} ${SLOT_NAMEPLATE_TITLE}` })),
+        'the nameplate rows are kept, titled');
+      assert.deepEqual(s.detail!.energyRows.map((r) => r.value), ['24.27 kWh', '30.72 kWh']);
       assert.equal(s.detail!.ratedPower, '7.20 kW');
+      assert.deepEqual([s.socBarPct, s.socBarClass], [79, 'bg-ok'], 'the kept state of charge keeps its bar');
     }
   }
   const fresh = shp2CardView(F.FRESH, NOW).sources!;
@@ -307,6 +341,12 @@ test('★★★ the slots: SoC and temperature kept (titled), power "—", the b
   assert.deepEqual(fresh[0].detail!.watts, { spark: { sn: PANEL, metric: 'src1_w', negate: true }, note: null });
   assert.deepEqual(fresh[0].detail!.soc, { spark: { sn: PANEL, metric: 'src1_pct', percent: true }, note: null });
   assert.equal(fresh[0].socTitle, undefined);
+  for (const s of fresh) {
+    assert.deepEqual([s.socTitle, s.wattsTitle, s.tempTitle], [undefined, undefined, undefined], `fresh slot ${s.slot}: no not-fresh tooltip`);
+    assert.deepEqual(s.detail!.energyRows, slotEnergyRows(30_720, 79), 'fresh: the v1.216.7 rows, byte-identical');
+    assert.deepEqual(s.status, { text: 'active', tone: 'ok' }, 'connected and AC open');
+    assert.deepEqual([s.soc, s.temp, s.socBarPct, s.socBarClass], ['79%', '84°F', 79, 'bg-ok']);
+  }
   assert.ok(SLOT_STALE_BADGE_LAST.includes("the panel's last reading") && !/still/.test(SLOT_STALE_BADGE_LAST));
   assert.ok(!/still/.test(SLOT_STALE_BANNER_TITLE_LAST), '"still counts" is a present-tense claim a not-fresh reading cannot support');
   assert.match(SLOT_STALE_BANNER_TITLE_LAST, /^In its last reading on hand the panel counted this slot's battery in the backup pool; the panel's own reading is not fresh\. /);
@@ -321,6 +361,30 @@ test('a spare connector (no serial) has no detail block, fresh or not; a slot wi
     assert.deepEqual(v.status, { text: 'disconnected', tone: 'muted' });
     assert.equal(v.soc, '—');
   }
+});
+
+test('★★ a slot’s status badge and bar: active (AC open), connected (not open), its state of charge coloured', () => {
+  const base = F.FRESH.projection.sources[0];
+  for (const fresh of [true, false]) {
+    assert.deepEqual(slotView(base, -100, PANEL, fresh).status, { text: 'active', tone: 'ok' });
+    assert.deepEqual(slotView({ ...base, isAcOpen: false }, -100, PANEL, fresh).status, { text: 'connected', tone: 'warn' });
+    assert.deepEqual(slotView({ ...base, isConnected: false }, null, PANEL, fresh).status, { text: 'disconnected', tone: 'muted' });
+    const low = slotView({ ...base, batteryPercentage: 20 }, -100, PANEL, fresh);
+    assert.deepEqual([low.soc, low.socBarPct, low.socBarClass], ['20%', 20, 'bg-bad']);
+  }
+});
+
+test('★★ the online badge is the EcoFlow cloud listing alone; the stale chip carries the verdict', () => {
+  for (const k of Object.keys(F) as Array<keyof typeof F>) {
+    const d = F[k];
+    assert.deepEqual(shp2CardView(d, NOW).online, d.online === true ? { text: 'online', tone: 'ok' } : { text: 'offline', tone: 'bad' }, k);
+  }
+  assert.deepEqual(shp2CardView(F.FRESH, NOW).online, { text: 'online', tone: 'ok' });
+  assert.deepEqual(shp2CardView(F.OFFLINE, NOW).online, { text: 'offline', tone: 'bad' });
+  const online = shp2CardView(F.OUTSIDE_WINDOW, NOW);
+  assert.deepEqual([online.online.text, online.chip?.text], ['online', PANEL_STALE_CHIP], 'listed online, its reading not fresh');
+  const card = src('web/src/cards/Shp2Card.tsx');
+  assert.ok(card.includes("<span className={`badge ${v.online.tone === 'ok' ? 'badge-ok' : 'badge-bad'}`}>{v.online.text}</span>"));
 });
 
 test('★★ the banner says exactly what is blanked: every power figure still on a not-fresh card is not this panel’s measured reading', () => {
@@ -451,6 +515,7 @@ test('★★ the server’s wiring: one cache for the connect send and the chang
   assert.ok(idx.includes('return `{"type":"snapshot","serverNowMs":${Date.now()},"data":${wsDataStr}}`;'), 'the stamp is per send');
   const refresh = idx.slice(idx.indexOf('const stopWsFrameRefresh = startFrameRefresh('), idx.indexOf("app.get('/ws', {"));
   assert.ok(refresh.includes('for (const socket of wsSockets)') && refresh.includes('socket.send(snapshotFrame())'));
+  assert.ok(refresh.includes('if (socket.readyState === socket.OPEN) socket.send(snapshotFrame());'), 'only to an open socket');
   assert.ok(!/emit\(|store\./.test(refresh), 'the refresh never touches the store');
   assert.ok(idx.includes('wsSockets.add(socket);') && idx.includes('wsSockets.delete(socket);'));
   assert.ok(idx.includes('stopWsFrameRefresh();'), 'stopped at shutdown');
@@ -493,10 +558,13 @@ test('★★★ a present-tense "Off-grid (islanded)" only from a fresh panel re
   assert.equal(veto.state, 'not-known');
   assert.equal(veto.label, 'Grid: not known');
   assert.equal(veto.detail, 'last panel grid reading was not Grid OK · panel reading not fresh');
-  assert.match(veto.title!, /last reading; panel offline/);
-  // An older server (no entityAbsent): the server's verdict and nothing more.
+  assert.match(veto.title!, /last reading; panel offline/, 'the declared variant names the panel reading: kept');
+  // An older server (no entityAbsent): the server's verdict and nothing more; its undeclared "off-grid (…)" reason is not
+  // repeated as a present-tense verdict, any other reason is the server's own words.
   const older = gridLineView(grid({ entityAbsent: undefined }), true, false)!;
-  assert.deepEqual([older.state, older.label, older.detail], ['counted-absent', 'No grid counted', 'panel reading not fresh']);
+  assert.deepEqual([older.state, older.label, older.detail, older.title], ['counted-absent', 'No grid counted', 'panel reading not fresh', GRID_COUNTED_ABSENT_TITLE]);
+  assert.equal(gridLineView(grid({ entityAbsent: undefined, reason: 'grid entity reports not present (or unknown)' }), true, true)!.title,
+    'grid entity reports not present (or unknown)');
 });
 
 test('★★★ the veto on the real resolver: the panel’s last reading gridSta=0, the panel offline, GRID_AVAILABLE set', () => {
@@ -509,6 +577,91 @@ test('★★★ the veto on the real resolver: the panel’s last reading gridSt
   const v = gridLineView({ ...g, entityAbsent: gridEntityReportsAbsent(null, false, false) }, true, false)!;
   assert.equal(v.label, 'Grid: not known');
   assert.match(v.detail!, /^last panel grid reading was not Grid OK/);
+  assert.match(g.reason, /^grid declared present but the SHP2 reports /);
+  assert.equal(v.title, g.reason, 'the resolver’s declared-veto reason names the panel reading: kept');
+});
+
+const ent = (state: string): Any => ({ entityId: 'binary_sensor.grid', state, attributes: {}, watts: null, fetchedAt: NOW });
+
+test('★★★ the veto with no grid declaration, on the real resolver: no off-grid claim in the line, its detail or its title', () => {
+  // No GRID_AVAILABLE; the house panel's last quota read gridSta=0, then it dropped offline in the cloud. With no entity,
+  // an entity reading unavailable, and an entity reading off from a stale cache, the resolver's reason is its fallback.
+  const raw = rawPanel({ online: false, quotaAgo: 2 * H, flipAgo: 2 * H });
+  raw.projection = { ...raw.projection, gridConnected: false, gridSta: 0 };
+  for (const e of [{ configured: false, entity: null, stale: false }, { configured: true, entity: ent('unavailable'), stale: false }, { configured: true, entity: ent('off'), stale: true }]) {
+    const g = resolveGridBackstop({ devices: withCores(raw), gridEntity: e.entity, gridEntityConfigured: e.configured, gridAvailableFallback: false, gridEntityStale: e.stale, nowMs: NOW });
+    assert.equal(g.present, false);
+    assert.equal(g.presenceUnknown, false, 'the panel’s last reading is evidence of absence');
+    assert.equal(g.shp2GridConnected, null);
+    assert.ok(['off-grid (no grid declared, no import)', 'grid entity reports not present (or unknown)'].includes(g.reason), g.reason);
+    const d = { ...clientPanel(raw), grid: { ...g, entityAbsent: gridEntityReportsAbsent(e.entity, e.configured, e.stale) }, off_grid: !g.present };
+    const v = shp2CardView(d, NOW).grid!;
+    assert.deepEqual([v.state, v.label, v.detail, v.title], ['not-known', 'Grid: not known', 'last panel grid reading was not Grid OK · panel reading not fresh', GRID_LAST_READING_TITLE]);
+    assert.ok(!/off-grid|islanded|running on battery/i.test(`${v.label} ${v.detail} ${v.title}`), `${v.label} ${v.detail} ${v.title}`);
+  }
+  // A FRESH panel whose latest reply omitted gridSta: the veto rests on its last reply that carried it (lastGridReading).
+  // The title makes no not-fresh claim, and the card no not-fresh detail.
+  const fresh = rawPanel();
+  fresh.projection = { ...fresh.projection, gridConnected: null };
+  fresh.lastGridReading = { connected: false, sta: 0, atMs: NOW - 10 * MIN };
+  const g = resolveGridBackstop({ devices: withCores(fresh), gridEntity: null, gridEntityConfigured: false, gridAvailableFallback: false, gridEntityStale: false, nowMs: NOW });
+  assert.deepEqual([g.present, g.presenceUnknown, g.shp2GridConnected], [false, false, null]);
+  const v = shp2CardView({ ...clientPanel(fresh), grid: { ...g, entityAbsent: false }, off_grid: true }, NOW);
+  assert.equal(v.fresh, true);
+  assert.deepEqual([v.grid!.label, v.grid!.detail, v.grid!.title], ['Grid: not known', 'last panel grid reading was not Grid OK', GRID_LAST_READING_TITLE]);
+  assert.ok(!/not fresh|offline/.test(GRID_LAST_READING_TITLE));
+});
+
+test('★★★ every grid line state: its dot, each part’s words, tone and weight, its detail and its title', () => {
+  const view = (g: Any, fresh: boolean) => {
+    const v = gridLineView(g, !g.present, fresh)!;
+    return { state: v.state, dot: v.dot, parts: v.parts, label: v.label, detail: v.detail, title: v.title };
+  };
+  const notKnown = [{ text: 'Grid: ', tone: 'muted' }, { text: 'not known', tone: 'ink', weight: 'medium' }];
+  const islanded = [{ text: 'Off-grid (islanded)', tone: 'bad', weight: 'semibold' }];
+  assert.deepEqual(view(grid({ shp2GridConnected: false }), true), {
+    state: 'islanded', dot: 'bad', parts: islanded, label: 'Off-grid (islanded)', detail: 'no grid — running on battery + PV',
+    title: 'off-grid (no grid declared, no import)',
+  }, 'islanded on a fresh panel reading: red, the resolver’s reason');
+  assert.deepEqual(view(grid({ entityAbsent: true, reason: 'grid entity reports not present (or unknown)' }), false), {
+    state: 'islanded', dot: 'bad', parts: islanded, label: 'Off-grid (islanded)', detail: 'panel reading not fresh',
+    title: 'grid entity reports not present (or unknown)',
+  }, 'islanded on the entity: red');
+  assert.deepEqual(view(grid({ presenceUnknown: true }), false), {
+    state: 'not-known', dot: 'muted', parts: notKnown, label: 'Grid: not known', detail: 'panel reading not fresh', title: GRID_NOT_KNOWN_TITLE,
+  }, 'nothing reports either way: muted, no alarm colour');
+  assert.deepEqual(view(grid({}), true), {
+    state: 'not-known', dot: 'bad', parts: notKnown, label: 'Grid: not known', detail: 'last panel grid reading was not Grid OK', title: GRID_LAST_READING_TITLE,
+  }, 'a panel’s last reading not Grid OK: a red dot, the words not present tense');
+  assert.deepEqual(view(grid({ entityAbsent: undefined }), false), {
+    state: 'counted-absent', dot: 'bad', parts: [{ text: 'No grid counted', tone: 'bad', weight: 'semibold' }], label: 'No grid counted',
+    detail: 'panel reading not fresh', title: GRID_COUNTED_ABSENT_TITLE,
+  }, 'an older server: red');
+  const standbyParts = [{ text: 'Grid: ', tone: 'muted' }, { text: 'available', tone: 'ink', weight: 'medium' }, { text: ' (standby backup)', tone: 'muted' }];
+  assert.deepEqual(view(grid({ present: true, declared: true, reason: 'grid declared present' }), true), {
+    state: 'standby', dot: 'grid', parts: standbyParts, label: 'Grid: available (standby backup)', detail: 'connected, not needed — battery/PV covering',
+    title: 'grid declared present',
+  });
+  assert.deepEqual(view(grid({ present: true, importLive: true, homeGridWatts: 2400, reason: 'live home-grid 2400 W (SHP2 main)' }), false), {
+    state: 'active', dot: 'grid', parts: [{ text: 'Grid 2.4 kW', tone: 'ink', weight: 'semibold' }, { text: ' → home', tone: 'muted' }],
+    label: 'Grid 2.4 kW → home', detail: 'supplying the home now', title: 'live home-grid 2400 W (SHP2 main)',
+  });
+  // The card maps the model's dot and tones to the theme, and nothing else.
+  const card = src('web/src/cards/Shp2Card.tsx');
+  assert.ok(card.includes("const dot = view.dot === 'grid' ? HUES.grid : view.dot === 'bad' ? UI.bad : UI.muted;"));
+  assert.ok(card.includes("const tone = (t: 'ink' | 'muted' | 'bad') => (t === 'ink' ? UI.ink : t === 'bad' ? UI.bad : UI.muted);"));
+  assert.ok(card.includes("className={part.weight === 'semibold' ? 'font-semibold' : part.weight === 'medium' ? 'font-medium' : undefined} style={{ color: tone(part.tone) }}"));
+});
+
+test('★★ the two new grid titles hold in every state that reaches them', () => {
+  // GRID_LAST_READING_TITLE: present false, no fresh Grid OK and no fresh not-OK, no entity absent, presence not unknown.
+  // GRID_COUNTED_ABSENT_TITLE: present false, whatever the evidence. Neither claims what the grid is doing, nor the future.
+  for (const t of [GRID_LAST_READING_TITLE, GRID_COUNTED_ABSENT_TITLE]) {
+    assert.ok(!/off-grid|islanded|running on|\bnow\b|\bwill\b|until/i.test(t), t);
+    assert.match(t, /^The add-on counts no grid \(off_grid on\)/);
+    assert.match(t, /no grid flow at or above the import threshold/);
+  }
+  assert.match(GRID_LAST_READING_TITLE, /because a panel's last grid reading was not Grid OK\./);
 });
 
 test('★★ the whole-card view hands the grid line the card’s own verdict', () => {
@@ -660,11 +813,18 @@ function servedTexts(): string[] {
     out.add(v.banner!.text); out.add(v.banner!.title);
     const b = v.body!;
     for (const t of [...b.legs, ...b.paired]) { out.add(t.wattsTitle!); if (t.lastHour?.note) { out.add(t.lastHour.note.text); out.add(t.lastHour.note.title); } }
-    out.add(b.pool.discharge.valueTitle!); out.add(b.pool.charge.valueTitle!); out.add(b.pool.pctTitle!);
-    for (const s of v.sources!) { if (s.staleBadge) { out.add(s.staleBadge.text); out.add(s.staleBadge.title); } out.add(s.socTitle!); }
+    out.add(b.pool.discharge.valueTitle!); out.add(b.pool.charge.valueTitle!); out.add(b.pool.pctTitle!); out.add(b.pool.reserveTitle!);
+    out.add(v.banner!.detail);
+    for (const r of b.pool.energyRows) { out.add(r.label); out.add(r.title); }
+    for (const s of v.sources!) {
+      if (s.staleBadge) { out.add(s.staleBadge.text); out.add(s.staleBadge.title); }
+      out.add(s.socTitle!); out.add(s.tempTitle!);
+      for (const r of s.detail!.energyRows) { out.add(r.label); out.add(r.title); }
+    }
   }
   for (const g of [
     grid({ presenceUnknown: true }), grid({ entityAbsent: true }), grid({}), grid({ entityAbsent: undefined }),
+    grid({ reason: 'grid entity reports not present (or unknown)' }),
     grid({ present: true, declared: true, reason: 'grid declared present' }),
   ]) {
     const v = gridLineView(g, !g.present, false)!;
@@ -694,7 +854,7 @@ test('★★ no serial, address or token in a served text; no new label is a glo
   const glossary = src('web/src/glossary.ts');
   const terms = new Set([...glossary.matchAll(/def\('([^']+)'/g)].flatMap((m) => m[1].split('|')));
   const normalize = (s: string) => s.split('·')[0].split('(')[0].replace(/\s+/g, ' ').trim().toLowerCase();
-  for (const leaf of [PANEL_STALE_CHIP, PANEL_SPARK_STALE_NOTE.text, SLOT_STALE_BADGE_LAST, 'Grid: not known', 'not known', 'No grid counted', '—']) {
+  for (const leaf of [PANEL_STALE_CHIP, PANEL_SPARK_STALE_NOTE.text, SLOT_STALE_BADGE_LAST, POOL_STORED_LABEL_LAST, 'Grid: not known', 'not known', 'No grid counted', '—']) {
     assert.ok(!terms.has(normalize(leaf)), `${leaf} is not a glossary term`);
   }
 });
@@ -708,7 +868,10 @@ test('★★ the card lays out the model, once per render, on the server clock A
   assert.ok(card.includes('<div className={`grid lg:grid-cols-[1fr_2fr] gap-6 ${v.dimClass}`}>'), 'the pool and circuits dim');
   assert.ok(card.includes('<div className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 ${v.dimClass}`}>'), 'the slots dim');
   assert.ok(card.includes('{v.chip && <span className="badge badge-warn" title={v.chip.title}>{v.chip.text}</span>}'));
-  assert.ok(card.includes('title={v.banner.title}') && card.includes('{v.banner.text}'));
+  assert.ok(card.includes('title={v.banner.title}') && card.includes('<div>{v.banner.text}</div>'));
+  assert.ok(card.includes('<div className="mt-0.5 text-[10px]">{v.banner.detail}</div>'), 'the banner’s second line is drawn');
+  assert.ok(card.includes('<span className="text-xs text-muted" title={pool.reserveTitle}>reserve {pool.reserve}</span>'));
+  assert.ok(card.includes('<div key={r.label} className="kv" title={r.title}><span className="kv-k">{r.label}</span>'), 'each kept row carries its title');
   assert.ok(card.includes('<GridStatusLine view={v.grid} />'));
   assert.ok(card.includes('panelFresh={v.fresh}'), 'the circuit pop-up gets the card’s verdict');
   assert.ok(card.includes('{(showLegs ? body.legs : body.paired).map((t) => ('));

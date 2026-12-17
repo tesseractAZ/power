@@ -111,8 +111,10 @@ test('★★ the panel card renders the labelled rows, not bare fmtWh figures un
   // v1.217.0 — the card lays out shp2CardModel's view; the model builds the rows from these helpers.
   const card = src('web/src/cards/Shp2Card.tsx');
   const model = src('web/src/cards/shp2CardModel.ts');
-  assert.ok(model.includes('energyRows: poolEnergyRows(p.backupFullCapWh, p.backupRemainWh),'));
-  assert.ok(model.includes('energyRows: slotEnergyRows(s.fullCap, s.batteryPercentage),'));
+  // (While the panel's reading is not fresh the model keeps these rows with a not-fresh title: shp2CardStaleCue.test.ts.)
+  assert.ok(model.includes('const [full, stored] = poolEnergyRows(p.backupFullCapWh, p.backupRemainWh);'));
+  assert.ok(model.includes('energyRows: fresh ? [full, stored] : [keptRow(full), { ...keptRow(stored), label: POOL_STORED_LABEL_LAST }],'));
+  assert.ok(model.includes('energyRows: slotEnergyRows(s.fullCap, s.batteryPercentage).map((r) => (fresh ? r : keptRow(r))),'));
   assert.ok(model.includes('staleBadge: s.dpuStale ? slotStaleBadge(fresh) : null,'));
   assert.ok(model.includes('rowTitle: DISCHARGE_TIMER_TITLE,') && model.includes('label: DISCHARGE_TIMER_LABEL,'));
   assert.ok(card.includes('{pool.energyRows.map((r) =>') && card.includes('{detail.energyRows.map((r) =>'));
