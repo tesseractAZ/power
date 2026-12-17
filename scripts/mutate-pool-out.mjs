@@ -1563,8 +1563,8 @@ const MUTANTS = [
   {
     id: 'PO-X-xxvi. ★★★ the return notice is bypassed',
     file: AM, tests: [T_MONITOR],
-    find: "    const returned = kind === 'resolved' ? poolOutResolveText(alert, (sn) => store.poolOutEndNotice(sn, Date.now())) : null;",
-    to: "    const returned = kind === 'never' as string ? poolOutResolveText(alert, (sn) => store.poolOutEndNotice(sn, Date.now())) : null; /* MUTANT */",
+    find: "        : poolOutResolveText(alert, (sn) => store.poolOutEndNotice(sn, Date.now()));",
+    to: "        : null; /* MUTANT */",
     why: 'The resolve push repeats the stale shortfall with "(condition cleared)".',
   },
   {
@@ -1577,8 +1577,8 @@ const MUTANTS = [
   {
     id: 'PO-X-xxviii. ★★★ the boot sweep does not read the orphan hold',
     file: AM, tests: [T_ALERT, T_MONITOR],
-    find: '        }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn, rec.ts)),',
-    to: '        }) || heldForHydration(id), /* MUTANT */',
+    find: '        }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn, rec.ts)))),',
+    to: '        }) || heldForHydration(id))), /* MUTANT */',
     why: 'A lost state file: "Resolved … cleared while the add-on was restarting", ten minutes after boot, for a Core still out.',
   },
   {
@@ -2341,8 +2341,8 @@ const MUTANTS = [
   {
     id: 'PO-M-iii. ★★★ the boot sweep sends its own text for this alarm',
     file: AM, tests: [T_MONITOR],
-    find: '        const returned = poolOutResolveText({ id, sourceSn: rec.sourceSn }, (sn) => store.poolOutEndNotice(sn, Date.now(), rec.ts));',
-    to: '        const returned = null as { title: string; body: string } | null; /* MUTANT */',
+    find: '          : poolOutResolveText({ id, sourceSn: rec.sourceSn }, (sn) => store.poolOutEndNotice(sn, Date.now(), rec.ts));',
+    to: '          : null; /* MUTANT */',
     why: 'A restart while the return notice waits for the quiet hours: "cleared while the add-on was restarting".',
   },
   {
@@ -2892,8 +2892,8 @@ const MUTANTS = [
   {
     id: "PO-Z-lxxi. ★★★ the sweep asks the hold without the time of the push",
     file: AM, tests: [T_MONITOR, T_ALERT],
-    find: "        }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn, rec.ts)),",
-    to: "        }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn)), /* MUTANT */",
+    find: "        }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn, rec.ts)))),",
+    to: "        }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn)))), /* MUTANT */",
     why: "On a panel with an empty slot the return notice is never sent.",
   },
 ];

@@ -147,8 +147,8 @@ const MUTANTS = [
   {
     id: 'xvi. ★★ the boot orphan sweep resolves while a feed is cold',
     file: AM,
-    find: '        unevaluable: (id, rec) => coldFeedOwns(id) || fallingEdgeFrozenByEvidence({',
-    to: '        unevaluable: (id, rec) => /* MUTANT */ fallingEdgeFrozenByEvidence({',
+    find: '        unevaluable: (id, rec) => coldFeedOwns(id) || (isPanelSlotTempId(id) ? panelSlotTempOrphanHeld(id, rec.ts) : (fallingEdgeFrozenByEvidence({',
+    to: '        unevaluable: (id, rec) => /* MUTANT */ (isPanelSlotTempId(id) ? panelSlotTempOrphanHeld(id, rec.ts) : (fallingEdgeFrozenByEvidence({',
     why: 'A pushed worker-served alert gets "Resolved: … cleared while the add-on was restarting" on no evidence.',
   },
   // ── v1.186.0 boot sequencing ──
@@ -184,8 +184,8 @@ const MUTANTS = [
   {
     id: 'xxi. ★★ the boot orphan sweep holds EVERY id while any feed is cold again',
     file: AM,
-    find: '        unevaluable: (id, rec) => coldFeedOwns(id) || fallingEdgeFrozenByEvidence({',
-    to: '        unevaluable: (id, rec) => !alertFeedsWarm() /* MUTANT */ || fallingEdgeFrozenByEvidence({',
+    find: '        unevaluable: (id, rec) => coldFeedOwns(id) || (isPanelSlotTempId(id) ? panelSlotTempOrphanHeld(id, rec.ts) : (fallingEdgeFrozenByEvidence({',
+    to: '        unevaluable: (id, rec) => !alertFeedsWarm() /* MUTANT */ || (isPanelSlotTempId(id) ? panelSlotTempOrphanHeld(id, rec.ts) : (fallingEdgeFrozenByEvidence({',
     why: 'A wedged worker holds a cleared offline/vdiff alarm for 6 h and then drops its "Resolved:" silently.',
   },
   {

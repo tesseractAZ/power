@@ -1,0 +1,124 @@
+/**
+ * v1.217.0 — the panel-slot battery temperature alarm (panelSlotTemp.ts) on device maps from a REAL SnapshotStore fed
+ * REST bodies, across a restart: what the store calls a new body (contentNewAtMs), the cloud-replay latch
+ * (contentStaleSinceMs) and the baseline rule decide what is counted.
+ *
+ * THE SCENARIO. Before a restart the alarm stands at warning on 38 °C. The cloud then serves, after the restart, a body
+ * that reads 25 °C and repeats it (a replayed shadow). Without the baseline rule that first body would be counted and the
+ * alarm cleared from a value nobody re-measured; the control without a restart shows the same body IS counted when it is
+ * new content to a process that already holds a baseline.
+ *
+ * Bodies are the pool-out fixture builder's (synthetic; placeholder serials; a moving circuit vector per `seq`).
+ */
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve, join } from 'node:path';
+
+const ROOT = mkdtempSync(resolve(tmpdir(), 'ef-slot-temp-store-'));
+process.env.DB_PATH = resolve(ROOT, 'ecoflow.db');
+process.env.SITE_TIMEZONE = 'America/Phoenix';
+process.env.SHADOW_WITNESS_PATH = join(ROOT, 'shadow-witness.json');
+process.env.POOL_UNKNOWN_PATH = '';
+process.env.GRID_READING_PATH = join(ROOT, 'grid-reading.json');
+process.env.HOUSE_PANEL_PATH = join(ROOT, 'house-panel.json');
+
+const { computeAlerts } = await import('../src/alerts.js');
+const { SnapshotStore } = await import('../src/snapshot.js');
+const S = await import('../src/panelSlotTemp.js');
+const fx = await import('./fixtures/poolOutFixtures.js');
+const { PANEL_SN, CORE_SNS, MIN, synthBody } = fx;
+
+after(() => rmSync(ROOT, { recursive: true, force: true }));
+
+const T0 = Date.UTC(2026, 6, 15, 20, 0, 0); // 13:00 at the site
+let clock = T0;
+const realNow = Date.now.bind(Date);
+Date.now = () => clock;
+after(() => { Date.now = realNow; });
+
+const LISTED = [
+  { sn: PANEL_SN, deviceName: 'Smart Home Panel 2', productName: 'Smart Home Panel 2', online: 1 },
+  ...CORE_SNS.map((sn, i) => ({ sn, deviceName: `Core ${i + 1}`, productName: 'DELTA Pro Ultra', online: 0 })),
+] as any[];
+const body = (seq: number, temp1: number) => synthBody({ seq, slots: [{ temp: temp1 }, { temp: 25 }, { temp: 25 }] });
+
+function newStore() {
+  const store = new SnapshotStore({ poolOutPath: null, poolEventsDir: null });
+  store.setClock(() => clock);
+  return {
+    store,
+    /** One poll a minute on: the device list, then the panel's body. */
+    feed: (b: Record<string, unknown>) => { clock += MIN; store.setDeviceList(LISTED); store.setDeviceQuota(PANEL_SN, b); },
+    alerts: () => computeAlerts(store.get().devices).filter((a) => S.isPanelSlotTempId(a.id)),
+    panel: () => store.get().devices[PANEL_SN] as any,
+  };
+}
+const ID = `temp-slot-${CORE_SNS[0]}-warning`;
+
+/** Process 1: baseline, then two counted 38 °C bodies: warning. */
+function warmUp(file: string) {
+  S.restorePanelSlotTemp(file, clock, () => {});
+  const p = newStore();
+  p.feed(body(1, 38));
+  assert.deepEqual(p.alerts(), [], 'the first body: baseline');
+  p.feed(body(2, 38));
+  assert.equal(p.alerts()[0]?.severity, 'info');
+  p.feed(body(3, 38));
+  assert.deepEqual(p.alerts().map((a) => a.id), [ID]);
+  S.persistPanelSlotTemp(file, clock);
+  return p;
+}
+
+test('control: without a restart, a new 25 °C body is counted and ends the warning', () => {
+  clock = T0;
+  const p = warmUp(join(ROOT, 'control.json'));
+  p.feed(body(99, 25));
+  assert.equal(p.panel().contentNewAtMs, clock, 'new content');
+  assert.deepEqual(p.alerts(), [], 'counted: ended');
+  assert.equal(S.panelSlotTempRecords().at(-1)?.kind, 'cleared');
+});
+
+test('★★★ after a restart, the same 25 °C body served and replayed by the cloud is never counted: the warning holds until a body with new content', () => {
+  clock = T0;
+  const file = join(ROOT, 'restart.json');
+  warmUp(file);
+  clock += 3 * MIN; // the restart
+  const logs: string[] = [];
+  S.restorePanelSlotTemp(file, clock, (m) => logs.push(m));
+  const p = newStore();
+  const replayed = body(99, 25);
+  p.feed(replayed);
+  assert.equal(p.panel().contentNewAtMs, clock, 'control: to the new store the first body IS new content');
+  let a = p.alerts();
+  assert.deepEqual(a.map((x) => x.id), [ID], 'held at warning: the same id, so nothing is pushed again');
+  assert.ok(a[0].detail.includes('no report from Smart Home Panel 2 with new content has been read since the add-on started at 13:06'), a[0].detail);
+  for (let i = 0; i < 6; i++) {
+    p.feed(replayed);
+    a = p.alerts();
+    assert.deepEqual(a.map((x) => x.id), [ID], `replay ${i + 1}: still held`);
+  }
+  assert.notEqual(p.panel().contentStaleSinceMs ?? null, null, 'control: the store latched the replay');
+  assert.ok(a[0].detail.includes("Smart Home Panel 2's reports have carried the same content since at least"), a[0].detail);
+  assert.deepEqual(S.panelSlotTempRecords().filter((r) => r.kind !== 'up'), [], 'no end recorded while held');
+  p.feed(body(100, 25));
+  assert.notEqual(p.panel().contentStaleSinceMs ?? null, null, 'control: the first new body after a latch does not yet release it');
+  assert.deepEqual(p.alerts().map((x) => x.id), [ID], 'so it is still held');
+  p.feed(body(101, 25));
+  assert.equal(p.panel().contentStaleSinceMs ?? null, null, 'control: released');
+  assert.deepEqual(p.alerts(), [], 'new content from a current panel: counted, ended');
+  assert.equal(S.panelSlotTempRecords().at(-1)?.kind, 'cleared');
+});
+
+test('★★★ a partial body (no slot table) through the store ends nothing and raises nothing', () => {
+  clock = T0;
+  const p = warmUp(join(ROOT, 'partial.json'));
+  const partial = body(200, 25);
+  for (const k of Object.keys(partial)) if (k.startsWith('pd303_mc.backupIncreInfo.Energy')) delete partial[k];
+  p.feed(partial);
+  const a = p.alerts();
+  assert.deepEqual(a.map((x) => x.id), [ID], 'held at warning');
+  assert.ok(/No reading has been counted since then: .*\. The alarm is held, not cleared\./.test(a[0].detail), a[0].detail);
+  assert.deepEqual(S.panelSlotTempRecords().filter((r) => r.kind !== 'up'), []);
+});

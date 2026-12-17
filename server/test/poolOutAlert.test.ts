@@ -453,7 +453,7 @@ test('★★★ the orphan hold: a pool-out id is unevaluable until ITS panel\'s
     assert.equal(poolOutOrphanHeld(id, PANEL_SN, () => { throw new Error('not asked'); }), false, id);
   }
   const monitor = readFileSync(new URL('../src/alertMonitor.ts', import.meta.url), 'utf8');
-  assert.equal(monitor.includes('        }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn, rec.ts)),'), true, 'the boot sweep\'s unevaluable leg reads it, and asks with the time of the push it would resolve');
+  assert.equal(monitor.includes('        }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn, rec.ts)))),'), true, 'the boot sweep\'s unevaluable leg reads it, and asks with the time of the push it would resolve');
 });
 
 /* ══ a push that failed, and an alarm raised again ══════════════════════════════════════════════════ */
