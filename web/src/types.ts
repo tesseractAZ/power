@@ -426,6 +426,36 @@ export interface DayForecast {
    *  /api/forecast; the cards label an hour in it, never the browser's zone. Absent from an older
    *  server: no hour shown. */
   siteTimeZone?: string;
+  /** v1.186.5 — the Cores the alarm-basis solar model is fitted on (the panel-wired Cores the add-on has read
+   *  since it started). Absent from an older server. */
+  solarModelSns?: string[];
+  /** v1.217.0 — the forecast cards' solar on the panel's own per-slot readings, sent by GET /api/forecast while no
+   *  Core PV is in the forecast's window and no Core is counted (null otherwise; absent from an older server). Display
+   *  only: the runway alarm, every alert and Home Assistant read the fields above (cardText.forecastView). */
+  panelSolar?: PanelSolarDisplay | null;
+}
+
+/** v1.217.0 — GET /api/forecast `panelSolar` (server analytics.ts PanelSolarDisplay). Slot numbers only. */
+export interface PanelSolarDisplay {
+  /** The forecast (generatedAt) it was walked on: shown only beside that forecast. */
+  forecastTs: number;
+  basisBuiltAt: number;
+  asOfDay: string;
+  pvWhNext24: number;
+  typicalPvWhPerDay: number;
+  typicalPvCurveWhPerHour: number[];
+  hours: Array<{ ts: number; forecastPvW: number; projectedSocPct: number | null; modelled: boolean }>;
+  minProjectedSoc: number | null;
+  minProjectedSocTs: number | null;
+  pairCount: number;
+  /** Site days with a daylight hour that resolved to the panel's reading. */
+  panelDays: number;
+  panelHours: number;
+  /** Hours that took a slot's Core's own records. */
+  coreHours: number;
+  slotsConnected: number;
+  slotsWithReadings: number;
+  fit: { usedFullCoverageOnly: boolean; fullHours: number; unionHours: number };
 }
 
 export type DegradeStatus = 'projecting' | 'stable' | 'learning' | 'no-data';

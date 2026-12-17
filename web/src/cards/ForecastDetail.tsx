@@ -11,6 +11,7 @@ import {
   projectedLowTiming, projectedLowSub, forecastRuntimeNote, projectedSocHeader,
   solarNotForecastReason, solarBadge, modelFallbackText, forecastTakeaway, hourSourceBadge,
   learnedModelNotFittedText, orientationNotInferredText, soilingNotAssessedText,
+  displaySolarReason, panelSolarBadge, type PanelShown,
 } from './forecastText';
 import { forecastView, restoredSolarBadge, alarmBasisLine, forecastInfoText } from './cardText';
 import { anyModelledHour } from './forecastChart';
@@ -131,7 +132,8 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
   const lowTiming = projectedLowTiming(view.minSoc, view.minSocTs, fc.generatedAt, fc.hours);
   const lowSub = projectedLowSub(lowAt, lowTiming, fc.hours.length);
   // v1.216.7 — no PV forecast at all (pvForecastUnavailable): say so wherever solar is named.
-  const solarReason = solarNotForecastReason(fc);
+  // v1.217.0 — unless the card shows the panel display basis (forecastText.displaySolarReason: null then).
+  const solarReason = displaySolarReason(fc);
   const badge = solarBadge(solarReason, fc.hasWeather, 'typical-day fallback');
   const runtimeNote = forecastRuntimeNote({
     minSoc: view.minSoc, reserveSoc: fc.reserveSoc, solarReason, lowAt, timing: lowTiming, windowHours: fc.hours.length,
@@ -142,6 +144,7 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
   // no PV forecast (cardText.forecastInfoText).
   const infoText = forecastInfoText({
     reason: solarReason, hasWeather: fc.hasWeather, anyModelled: anyModelledHour(view.hours), restored: view.restored,
+    panel: view.panel ? { coreRecords: view.panel.coreHours > 0 } : null,
   });
   const pvText = view.pvWh != null ? kwh(view.pvWh) : '—';
   return (
@@ -160,6 +163,8 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
           <span className="flex items-center gap-1.5 flex-wrap">
             <span className={`badge ${badge.tone === 'ok' ? 'badge-ok' : 'badge-muted'}`}>{badge.label}</span>
             {view.restored && <span className="badge badge-muted">{restoredSolarBadge(view.restoredCores, view.pending)}</span>}
+            {/* v1.217.0 — on the panel display basis, what it is built from (forecastText.panelSolarBadge). */}
+            {view.panel && <span className="badge badge-muted">{panelSolarBadge(view.panel)}</span>}
           </span>
         }
         takeaway={forecastTakeaway(view.pvWh, loadWh, solarReason)}
@@ -183,8 +188,9 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
       <div className="border border-line rounded-md bg-panel2/50 px-3 py-2 text-sm mb-4">
         <span className="text-[10px] uppercase tracking-widest text-muted mr-2">Runtime</span>
         {runtimeNote}
-        {/* v1.195.0 — on the restored basis, the runway alarm's own figures beside it. */}
-        {view.restored && <div className="text-xs text-muted mt-1">{alarmBasisLine(view.alarm)}.</div>}
+        {/* v1.195.0 — on the restored basis, the runway alarm's own figures beside it. v1.217.0 — and on the panel
+            display basis. */}
+        {view.alarmBeside && <div className="text-xs text-muted mt-1">{alarmBasisLine(view.alarm)}.</div>}
       </div>
       {/* Purely-predictive per-hour projection — collapsed so the summary tiles +
           runtime note lead. Safe to collapse per readability rules (day-ahead
@@ -200,13 +206,13 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
                 <Th>Forecast PV</Th>
                 <Th>Forecast load</Th>
                 <Th>{projectedSocHeader(socShift)}</Th>
-                {view.restored && <Th>Alarm-basis SoC</Th>}
+                {view.alarmBeside && <Th>Alarm-basis SoC</Th>}
                 <Th>Source</Th>
               </tr>
             </thead>
             <tbody>
               {view.hours.map((h) => (
-                <HourRow key={h.ts} h={h} zone={zone} alarmSocPct={view.restored ? h.alarmSocPct : undefined} solarShown={solarReason == null} />
+                <HourRow key={h.ts} h={h} zone={zone} alarmSocPct={view.alarmBeside ? h.alarmSocPct : undefined} solarShown={solarReason == null} />
               ))}
             </tbody>
           </table>
@@ -242,6 +248,12 @@ function HourRow({ h, zone, alarmSocPct, solarShown }: { h: ForecastHour; zone: 
 function ModelCard({ fc }: { fc: DayForecast }) {
   const site = useSite();
   const m = fc.solarModel;
+  // v1.217.0 — this card is the Cores' own fit. While the forecast above shows the panel display basis, its
+  // not-fitted lines say so and name what that forecast uses instead (forecastText.panelForecastSentence).
+  const shownView = forecastView(fc);
+  const panel: PanelShown | null = shownView.panel
+    ? { anyModelled: anyModelledHour(shownView.hours), hasWeather: fc.hasWeather }
+    : null;
   const daylight = m.hourly.filter((h) => h.coeff != null || h.observedMaxPvW > 0);
   const fleetPeak = peakResponse(m);
   const centroidHour = productionCentroidHour(m);
@@ -259,7 +271,7 @@ function ModelCard({ fc }: { fc: DayForecast }) {
         title="Learned response model · equipment-tuned"
         takeaway={
           <>
-            {learnedModelNotFittedText(solarNotForecastReason(fc), m.pairCount) ?? <>
+            {learnedModelNotFittedText(solarNotForecastReason(fc), m.pairCount, panel) ?? <>
             Fit from {m.pairCount} hourly (GHI, PV) pairs over {m.historyDays.toFixed(1)} days · peak{' '}
             {/* v0.41.0 (Copilot follow-up) — render the GATED peak (fleetPeak = peakResponse(m),
                 brightness/sample-gated since v1.20.0) not raw m.peakCoeff: the backend gate can
@@ -280,10 +292,10 @@ function ModelCard({ fc }: { fc: DayForecast }) {
         }
       />
 
-      <SoilingNote fc={fc} />
+      <SoilingNote fc={fc} panel={panel} />
 
       {daylight.length === 0 ? (
-        <div className="text-sm text-muted mb-4">{modelFallbackText(solarNotForecastReason(fc))}</div>
+        <div className="text-sm text-muted mb-4">{modelFallbackText(solarNotForecastReason(fc), panel)}</div>
       ) : (
         // Purely-predictive per-hour response coefficients — collapsed per
         // readability rules (no live/alarm content; the fleet-peak headline is
@@ -320,7 +332,7 @@ function ModelCard({ fc }: { fc: DayForecast }) {
             }.`}
           />
         ) : (
-          <div className="text-muted">{orientationNotInferredText(solarNotForecastReason(fc))}</div>
+          <div className="text-muted">{orientationNotInferredText(solarNotForecastReason(fc), panel)}</div>
         )}
         {fc.deviceModels.map((dm) => (
           <DeviceInference key={dm.sn} dm={dm} site={site} />
@@ -415,14 +427,14 @@ function Tile({ label, value, sub, accent }: { label: string; value: string; sub
 }
 
 /** Panel-soiling status derived from the clear-sky response coefficient. */
-function SoilingNote({ fc }: { fc: DayForecast }) {
+function SoilingNote({ fc, panel }: { fc: DayForecast; panel: PanelShown | null }) {
   const s = fc.soiling;
   const bad = s != null && s.dropPct >= 12;
   return (
     <div className={`border rounded-md px-3 py-2 text-sm mb-4 ${bad ? 'border-warn/55 bg-warn/10' : 'border-line bg-panel2/50'}`}>
       <span className="text-[10px] uppercase tracking-widest text-muted mr-2">Soiling</span>
       {s == null
-        ? soilingNotAssessedText(solarNotForecastReason(fc))
+        ? soilingNotAssessedText(solarNotForecastReason(fc), panel)
         : s.dropPct >= 12
           ? `Clear-sky output is ~${s.dropPct}% below the cleanest day on record (${s.cleanDays} clear days analysed) — consistent with dust on the panels. A wash should recover most of it.`
           : s.dropPct >= 6

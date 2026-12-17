@@ -865,6 +865,12 @@ function forecast(): DayForecast {
     homeDpusConnected: 3,
     homeDpusReporting: 3,
     homeDpusCoveragePartial: false,
+    // v1.217.0 — the payload a current server sends with every Core reporting: the Cores counted, Core PV in the
+    // window, and no panel display basis (GET /api/forecast `panelSolar` is null unless no Core PV is in the window
+    // and no Core is counted), so the README cards show the forecast's own figures.
+    pvForecastUnavailable: false,
+    solarModelSns: [...CORE_SNS],
+    panelSolar: null,
     siteTimeZone: SITE_ZONE,
   };
 }

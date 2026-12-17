@@ -226,9 +226,13 @@ test('T6: one clock — the snapshot, its readings and every series stop at FIXT
   assert.equal(day.length, 1441);
   assert.equal(day[0].ts, FIXTURE_NOW_MS - 86_400_000);
   assert.ok(day[day.length - 1].ts <= FIXTURE_NOW_MS);
-  const fc = ROUTES['api/forecast'](new URLSearchParams()) as { hours: Array<{ ts: number }> };
+  const fc = ROUTES['api/forecast'](new URLSearchParams()) as { hours: Array<{ ts: number }>; panelSolar?: unknown; pvForecastUnavailable?: boolean; solarModelSns?: string[] };
   assert.equal(fc.hours.length, 24);
   assert.ok(fc.hours[0].ts > FIXTURE_NOW_MS && fc.hours[0].ts - FIXTURE_NOW_MS <= 3_600_000);
+  // v1.217.0 — a current server's payload with every Core reporting: no panel display basis, solar forecast.
+  assert.equal(fc.panelSolar, null);
+  assert.equal(fc.pvForecastUnavailable, false);
+  assert.equal(fc.solarModelSns?.length, 3);
 });
 
 test('T7: the dashboard reads one consistent plant — energy flow, panel, Cores and history agree', () => {

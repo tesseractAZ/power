@@ -28,6 +28,7 @@ import {
   computeProbabilisticForecast,
   computeMultiDayForecast,
   getPlanningForecast,
+  panelSolarForCards,
   unfittedDaylightHourTs,
   computeBayesianSolarModel,
   diurnalBaselinePredictor,
@@ -162,6 +163,14 @@ type Builder = (ctx: ReportCtx, args: ReportArgs) => unknown | Promise<unknown>;
 
 const BUILDERS: Record<string, Builder> = {
   forecast: (ctx, a) => getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log, weatherAgeOpts(a)),
+  // v1.217.0 — GET /api/forecast alone: the day forecast as the 'forecast' report serves it, plus `panelSolar`, the
+  // forecast cards' solar on the panel's own per-slot readings while no Core PV is in the window (analytics.ts
+  // panelSolarForCards; null otherwise). Its slot readings basis is built in the background after the alarm-path
+  // reports in flight (afterAlarmReports) and never on this request; no alarm, alert or publisher reads this report.
+  forecastCards: async (ctx) => {
+    const fc = await getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log);
+    return { ...fc, panelSolar: panelSolarForCards(devicesOf(ctx), ctx.recorder, fc, { log: ctx.log, afterAlarmReports }) };
+  },
   degradation: (ctx) => computeDegradation(devicesOf(ctx), ctx.recorder),
   runway: async (ctx) => {
     const fc = await getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log);
@@ -236,7 +245,8 @@ const BUILDERS: Record<string, Builder> = {
   },
   // v1.204.0 — the planning layer as of E (getPlanningForecast): the panel-measured solar basis, its
   // verdict (the 7-day energy balance) and figures. Null for a malformed E, an E after today, or no
-  // house panel. The night-charge planner's alone: no alarm and no published report reads it.
+  // house panel. The night-charge planner's alone: no alarm and no published report reads it. (v1.217.0 — the
+  // forecast cards read a layer built with the same derivation as of today, from their own caches: 'forecastCards'.)
   planningForecast: (ctx, a) => getPlanningForecast(devicesOf(ctx), ctx.recorder, ctx.log, a.asOfDay ?? ''),
   // v1.204.0 — the band on the planning layer as of E: the same 30-day realized-GHI skill window and
   // band math as 'probabilisticForecast', on the planning model, the resolver's per-slot actuals and
@@ -350,6 +360,8 @@ export const buildFlightKey = (name: string, args: ReportArgs): string => {
 export interface KeyedFlights {
   run<T>(key: string, fn: () => T | Promise<T>): Promise<T>;
   size(): number;
+  /** v1.217.0 — the flights in progress whose key passes `pick` (each settles, success or failure). */
+  inFlight(pick: (key: string) => boolean): Array<Promise<unknown>>;
 }
 
 export function keyedSingleFlight(maxJoinMs: number = FLIGHT_MAX_JOIN_MS, now: () => number = Date.now): KeyedFlights {
@@ -368,10 +380,32 @@ export function keyedSingleFlight(maxJoinMs: number = FLIGHT_MAX_JOIN_MS, now: (
       return p;
     },
     size: () => flights.size,
+    inFlight: (pick) => [...flights].filter(([k]) => pick(k)).map(([, f]) => f.p),
   };
 }
 
 const reportFlights = keyedSingleFlight();
+
+/** Test-only seam: the worker's report flights (to hold one in flight). */
+export function reportFlightsForTesting(): KeyedFlights { return reportFlights; }
+
+/**
+ * v1.217.0 — the reports the alarm path asks the worker for: the alert monitor's feeds (forecast, curtailmentAlerts,
+ * baselineAlerts, forecastAlerts; alertMonitor.ts DEVICE_MAP_ALERT_FEEDS) and the runway.
+ */
+export const ALARM_PATH_REPORTS: readonly string[] = ['forecast', 'runway', 'curtailmentAlerts', 'baselineAlerts', 'forecastAlerts'];
+
+/** v1.217.0 — the report name of a flight key (`name`, `name {args}`, then ` @basis #gen`). */
+export const flightReportName = (key: string): string => key.split(' ')[0];
+
+/**
+ * v1.217.0 — resolves once every alarm-path report in flight NOW has settled, and then a macrotask turn later: the
+ * forecast cards' panel display basis is built after them (analytics.ts panelSolarForCards), never ahead of one.
+ */
+export async function afterAlarmReports(): Promise<void> {
+  await Promise.allSettled(reportFlights.inFlight((k) => ALARM_PATH_REPORTS.includes(flightReportName(k))));
+  await yieldTurn();
+}
 
 /**
  * v1.187.18 — a report is served only on the device basis it was computed on.
@@ -560,6 +594,9 @@ export const WARM_REPORTS: ReportName[] = [
   'probabilisticForecast',
   'multiDayForecast',
   'bayesianSolar',
+  // v1.217.0 — last: it serves at once and asks for its slot readings basis in the background, after the
+  // alarm-path reports in flight (afterAlarmReports).
+  'forecastCards',
 ];
 
 export type { Alert };

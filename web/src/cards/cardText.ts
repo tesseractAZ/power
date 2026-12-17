@@ -4,7 +4,7 @@
  * server/test/dpuCardPanelFallback.test.ts).
  */
 import { fmtW } from '../format';
-import { fmtProjectedSoc, noSolarInfoText, type SolarNotForecastReason } from './forecastText';
+import { fmtProjectedSoc, noSolarInfoText, panelSolarShown, type PanelSolarInput, type SolarNotForecastReason } from './forecastText';
 import type { DeviceSnapshot, Shp2EnergySource, Shp2Projection } from '../types';
 import { allPanels, connectedSourceListings } from '../shp2Membership';
 import { panelReadingFresh } from '../pages/batteryPanelModel';
@@ -114,6 +114,21 @@ export interface ForecastViewInput<H extends ForecastHourLike> {
   /** v1.195.0 — built while a home Core listed ONLINE had sent no first reading yet (the boot race;
    *  DayForecast.homeBasisPending). Such a Core is restored from its records but is not offline. */
   homeBasisPending?: boolean;
+  /** v1.217.0 — what forecastText.panelSolarShown reads: the build time, the Cores counted and listed, and the
+   *  panel display basis (GET /api/forecast `panelSolar`; absent from an older server). */
+  generatedAt?: number;
+  solarModelSns?: ReadonlyArray<string> | null;
+  homeDpusConnected?: number;
+  homeDpusReporting?: number;
+  panelSolar?: PanelSolarViewInput | null;
+}
+/** v1.217.0 — the `panelSolar` fields forecastView reads (types.ts PanelSolarDisplay). */
+export interface PanelSolarViewInput extends PanelSolarInput {
+  pvWhNext24: number;
+  typicalPvWhPerDay: number;
+  hours: ReadonlyArray<{ ts: number; forecastPvW: number; projectedSocPct: number | null; modelled: boolean }>;
+  minProjectedSoc: number | null;
+  minProjectedSocTs: number | null;
 }
 /** v1.195.0 — what the forecast cards show (forecastView). */
 export interface ForecastView<H extends ForecastHourLike> {
@@ -135,8 +150,15 @@ export interface ForecastView<H extends ForecastHourLike> {
    *  restored basis when `restored`. `alarmSocPct` is the runway alarm's own SoC path, set only when
    *  `restored` (the chart's dashed line); `alarmPvW` the alarm's solar. */
   hours: Array<H & { alarmSocPct: number | null; alarmPvW: number }>;
-  /** The runway alarm's basis (the reporting Cores only), for the line beside the tiles. */
+  /** The runway alarm's basis (the Cores the add-on has read since it started), for the line beside the tiles. */
   alarm: { pvWh: number; minSoc: number | null; minSocTs: number | null };
+  /** v1.217.0 — the figures are the PANEL DISPLAY BASIS (forecastText.panelSolarShown): solar from the panel's own
+   *  per-slot readings, while no Core PV is in the window and no Core is counted. Null otherwise (and never while
+   *  `restored`). The hours then carry the alarm's SoC path (`alarmSocPct`) as on the restored basis. */
+  panel: PanelSolarViewInput | null;
+  /** v1.217.0 — the alarm basis is shown beside the figures (its line, its dashed SoC path, its table column):
+   *  `restored` or `panel`. */
+  alarmBeside: boolean;
 }
 
 /**
@@ -155,16 +177,22 @@ export interface ForecastView<H extends ForecastHourLike> {
  */
 export function forecastView<H extends ForecastHourLike>(fc: ForecastViewInput<H>): ForecastView<H> {
   const restored = (fc.restoredCoreCount ?? 0) > 0 && fc.hoursDisplay != null;
-  const byTs = new Map((restored ? fc.hoursDisplay! : []).map((d) => [d.ts, d] as const));
+  // v1.217.0 — the panel display basis, only beside the forecast it was walked on and only off the restored basis.
+  const panel = !restored && panelSolarShown(fc) ? fc.panelSolar! : null;
+  const byTs = new Map<number, ForecastHourDisplayLike>(
+    (restored ? fc.hoursDisplay! : panel ? panel.hours : []).map((d) => [d.ts, d] as const),
+  );
   const noPv = fc.pvForecastUnavailable === true;
   return {
     restored,
     restoredCores: restored ? fc.restoredCoreCount! : 0,
     pending: restored && fc.homeBasisPending === true,
-    pvWh: noPv ? null : restored ? (fc.forecastPvWhNext24Display ?? fc.forecastPvWhNext24) : fc.forecastPvWhNext24,
-    typicalWh: noPv ? null : restored ? (fc.typicalPvWhPerDayDisplay ?? fc.typicalPvWhPerDay) : fc.typicalPvWhPerDay,
-    minSoc: restored ? (fc.minProjectedSocDisplay ?? null) : fc.minProjectedSoc,
-    minSocTs: restored ? (fc.minProjectedSocTsDisplay ?? null) : fc.minProjectedSocTs,
+    pvWh: panel ? panel.pvWhNext24 : noPv ? null : restored ? (fc.forecastPvWhNext24Display ?? fc.forecastPvWhNext24) : fc.forecastPvWhNext24,
+    typicalWh: panel ? panel.typicalPvWhPerDay : noPv ? null : restored ? (fc.typicalPvWhPerDayDisplay ?? fc.typicalPvWhPerDay) : fc.typicalPvWhPerDay,
+    minSoc: panel ? panel.minProjectedSoc : restored ? (fc.minProjectedSocDisplay ?? null) : fc.minProjectedSoc,
+    minSocTs: panel ? panel.minProjectedSocTs : restored ? (fc.minProjectedSocTsDisplay ?? null) : fc.minProjectedSocTs,
+    panel,
+    alarmBeside: restored || panel != null,
     hours: fc.hours.map((h) => {
       const d = byTs.get(h.ts);
       return d
@@ -197,7 +225,9 @@ export function restoredSolarBadge(n: number, pending: boolean): string {
  *  "low 10%", at the floor rather than under it, beside a "Projected low SoC" tile printing one decimal. */
 export function alarmBasisLine(alarm: ForecastView<ForecastHourLike>['alarm']): string {
   const low = fmtProjectedSoc(alarm.minSoc);
-  return `Runway alarm basis (reporting Cores only): ${(alarm.pvWh / 1000).toFixed(1)} kWh solar, low ${low}`;
+  // v1.217.0 — "reporting Cores only" said more than the alarm reads: its solar counts the panel-wired Cores the
+  // add-on has read since it started (DayForecast.solarModelSns), reporting now or not.
+  return `Runway alarm basis (Cores the add-on has read since it started): ${(alarm.pvWh / 1000).toFixed(1)} kWh solar, low ${low}`;
 }
 
 /**
@@ -223,12 +253,26 @@ export function forecastInfoText(o: {
   hasWeather: boolean;
   anyModelled: boolean;
   restored: boolean;
+  /** v1.217.0 — the panel display basis is shown (ForecastView.panel), and whether a slot's Core's own records stand in it. */
+  panel?: { coreRecords: boolean } | null;
 }): string {
   const weather = o.hasWeather
     ? 'Open-Meteo supplies an hourly cloud-cover and solar-radiation (GHI) forecast for your location.'
     : 'No Open-Meteo cloud-cover or solar-radiation (GHI) forecast was on hand when this forecast was built.';
   if (o.reason != null) {
     return `${weather} ${noSolarInfoText(o.reason)} The SoC track — the runtime forecast — integrates the typical-day load curve alone.`;
+  }
+  if (o.panel) {
+    // v1.217.0 — the panel display basis (analytics.ts panelSolarForCards): the panel's per-slot readings over the
+    // last 30 days, on the days the night plan's checks admitted; the response model below is the Cores' own.
+    const core = o.panel.coreRecords ? " (and a slot's Core's own records where they cover an hour)" : '';
+    const source = `The solar here is rebuilt from the panel's own readings of each slot's solar over the last 30 days${core}, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total: the response model below is fitted on the Cores' own PV alone, and there is no Core PV history in the forecast's window.`;
+    const pv = o.hasWeather && o.anyModelled
+      ? `Each hour the Source column marks "model" has its GHI run through a response fitted on those readings, not the model below; every other hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour.`
+      : o.hasWeather
+        ? "No hour here was projected by a fitted response: each hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour."
+        : "Each hour's PV is based on the typical-day production of those readings.";
+    return `${weather} ${source} ${pv} That PV is integrated against the typical-day load curve into a battery SoC track. The runway alarm counts none of it: its own SoC track is the Alarm-basis SoC column.`;
   }
   let pv: string;
   if (o.hasWeather && o.anyModelled) {

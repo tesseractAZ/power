@@ -357,14 +357,15 @@ test('★★ built on the hour: each SoC lands on the next hour\'s row (merged),
 
 test('SOURCE PIN: both cards render the basis, the low and the rows through the helpers', () => {
   const card = web('ForecastCard.tsx');
-  assert.ok(card.includes('const solarReason = fc ? solarNotForecastReason(fc) : null;'));
+  // v1.217.0 — the reason ON THE CARDS: null while they show the panel display basis (forecastText.displaySolarReason).
+  assert.ok(card.includes('const solarReason = fc ? displaySolarReason(fc) : null;'));
   assert.ok(card.includes("solarBadge(solarReason, fc.hasWeather, 'history only')") && card.includes('{badge.label}'));
   assert.match(card, /\{solarReason == null && \(\s*<Area yAxisId="w" type="monotone" dataKey="forecastPvW" name="Solar"/, 'no Solar series with no PV forecast');
   assert.ok(card.includes('forecastChartCaption({'), 'the caption');
   assert.ok(card.includes('const shift = fc && fc.hours.length > 0 ? socShiftMs(fc.generatedAt, fc.hours[0].ts) : 0;'));
   assert.match(card, /dataKey="forecastLoadW" name="Load"[^>]*connectNulls/, 'the load line is not broken by the SoC-only rows');
   const detail = web('ForecastDetail.tsx');
-  assert.ok(detail.includes('const solarReason = solarNotForecastReason(fc);'));
+  assert.ok(detail.includes('const solarReason = displaySolarReason(fc);'));
   assert.ok(detail.includes("solarBadge(solarReason, fc.hasWeather, 'typical-day fallback')"));
   assert.ok(detail.includes("value={view.minSoc != null ? lowSoc : '—'}") && detail.includes('const lowSoc = fmtProjectedSoc(view.minSoc);'));
   assert.ok(detail.includes("{solarShown ? fmtW(h.forecastPvW) : '—'}"), 'no "0 W" per hour with no PV forecast');
@@ -383,7 +384,7 @@ test('SOURCE PIN: both cards render the basis, the low and the rows through the 
   assert.ok(detail.includes('<Th>{projectedSocHeader(socShift)}</Th>') && !detail.includes('after hour'), 'the SoC column header');
   assert.ok(detail.includes('takeaway={forecastTakeaway(view.pvWh, loadWh, solarReason)}'), 'the takeaway');
   // v1.216.7 (final review) — the info popover through cardText.forecastInfoText, on the hours SHOWN (the view's).
-  assert.match(detail, /const infoText = forecastInfoText\(\{\s*reason: solarReason, hasWeather: fc\.hasWeather, anyModelled: anyModelledHour\(view\.hours\), restored: view\.restored,\s*\}\);/);
+  assert.match(detail, /const infoText = forecastInfoText\(\{\s*reason: solarReason, hasWeather: fc\.hasWeather, anyModelled: anyModelledHour\(view\.hours\), restored: view\.restored,\s*panel: view\.panel \? \{ coreRecords: view\.panel\.coreHours > 0 \} : null,\s*\}\);/);
   assert.ok(detail.includes('info={infoText}'), 'the info popover');
   assert.ok(!detail.includes("Each hour's GHI is run through"), 'no unconditional model claim left in the card');
   assert.ok(detail.includes('const source = hourSourceBadge(solarShown, h.modelled);')
@@ -415,9 +416,10 @@ test('★★ orientation and soiling say why there is nothing to assess while so
 
 test('★ ForecastDetail wires the three lines to the forecast\'s own reason (SOURCE PIN: a React render no test drives)', () => {
   const src = readFileSync(new URL('../../web/src/cards/ForecastDetail.tsx', import.meta.url), 'utf8');
-  assert.match(src, /\{learnedModelNotFittedText\(solarNotForecastReason\(fc\), m\.pairCount\) \?\? <>/);
-  assert.match(src, /\{orientationNotInferredText\(solarNotForecastReason\(fc\)\)\}/);
-  assert.match(src, /\? soilingNotAssessedText\(solarNotForecastReason\(fc\)\)/);
+  // v1.217.0 — with the panel sentence (PanelShown) while the forecast above shows the panel display basis.
+  assert.match(src, /\{learnedModelNotFittedText\(solarNotForecastReason\(fc\), m\.pairCount, panel\) \?\? <>/);
+  assert.match(src, /\{orientationNotInferredText\(solarNotForecastReason\(fc\), panel\)\}/);
+  assert.match(src, /\? soilingNotAssessedText\(solarNotForecastReason\(fc\), panel\)/);
   // v1.216.7 review — the two solar tiles say why there is no figure (not "no PV history" while Cores are the cause).
   assert.ok(src.includes(`<Tile label="Solar next 24 h" value={pvText} accent="text-accent" sub={view.pvWh == null ? notEvaluatedCaption(solarReason ?? 'no-data') : undefined} />`), 'Solar next 24 h');
   assert.ok(src.includes(`sub={view.typicalWh == null ? notEvaluatedCaption(solarReason ?? 'no-data') : undefined}`), 'Typical solar / day');

@@ -20,6 +20,14 @@
  * change touched analytics/panelBasisInputs.ts; the test holds the current tree to it byte for byte. Re-capture
  * only on a tree whose night plan or alarm basis is meant to change, never to make the test pass. Test serials
  * are placeholders.
+ *
+ * v1.217.0 — with CAPTURE_WITH_DISPLAY=1 it first builds the forecast cards' panel display basis in each world
+ * ('forecastCards', its background build awaited, then served once), and then the same reports: the output is
+ * { reports, display, variants }, where `reports` must still equal the golden byte for byte (the display changes
+ * no alarm or night-plan figure), `display` is each world's served `panelSolar` (proof it was built where it
+ * should be), and `variants` holds worlds the golden has no capture of (the panel replayed, offline or old after
+ * the basis was built, a Core returned, a second panel listing a connected source), each built twice — `plain`
+ * and `withDisplay` — which must be equal.
  */
 const NOW = Date.UTC(2026, 11, 17, 2, 30); // Tue 2026-12-16 19:30 at the site (America/Phoenix, UTC−7)
 const RealDate = Date;
@@ -40,6 +48,7 @@ const {
 } = await import('../../src/analytics/panelBasisInputs.js');
 const { setWeatherCacheForTesting } = await import('../../src/weather.js');
 const { buildReport, resetReportBasisForTesting } = await import('../../src/reports.js');
+const { panelSolarRefreshForTesting } = await import('../../src/analytics.js');
 
 type Any = any;
 const WORLDS: Record<string, { startDays: number; darkFromDays: Array<number | null>; projected: boolean[] }> = {
@@ -49,9 +58,8 @@ const WORLDS: Record<string, { startDays: number; darkFromDays: Array<number | n
   real: { startDays: 60, darkFromDays: [31, 31, 31], projected: [false, false, false] },
 };
 
-const out: Record<string, Record<string, unknown>> = {};
-for (const [name, w] of Object.entries(WORLDS)) {
-  const world = buildPanelWorld({ now: NOW, startDays: w.startDays, darkFromDays: w.darkFromDays });
+type World = ReturnType<typeof buildPanelWorld>;
+function prepare(world: World): void {
   resetForecastCachesForTesting();
   resetWorkerReportCaches();
   resetPanelBasisMemos();
@@ -62,7 +70,9 @@ for (const [name, w] of Object.entries(WORLDS)) {
   setPanelBasisConstantsPathForTesting(null);
   setPanelBasisSunForTesting(world.sun);
   setWeatherCacheForTesting(world.weather(NOW) as Any);
-  const ctx = { recorder: world.recorder, snapshot: { generatedAt: NOW, devices: worldDevices({ now: NOW, projected: w.projected }) } as Any, log: () => {} };
+}
+const ctxOf = (world: World, devices: Any) => ({ recorder: world.recorder, snapshot: { generatedAt: NOW, devices } as Any, log: () => {} });
+async function reportsOf(world: World, ctx: Any): Promise<Record<string, unknown>> {
   const r: Record<string, unknown> = {};
   r.forecast = await buildReport('forecast', ctx);
   r.runway = await buildReport('runway', ctx);
@@ -72,9 +82,50 @@ for (const [name, w] of Object.entries(WORLDS)) {
   r.planningForecast = await buildReport('planningForecast', ctx, { asOfDay: world.E });
   r.planningProbabilisticForecast = await buildReport('planningProbabilisticForecast', ctx, { asOfDay: world.E });
   r.planningMultiDayForecast = await buildReport('multiDayForecast', ctx, { days: 3, basis: 'planning', asOfDay: world.E });
-  out[name] = r;
+  return r;
 }
-process.stdout.write(JSON.stringify(out, null, 1) + '\n');
+/** The forecast cards' panel display basis built (its background build awaited) and served once on `ctx`. */
+async function display(ctx: Any): Promise<unknown> {
+  await buildReport('forecastCards', ctx);
+  await panelSolarRefreshForTesting();
+  return ((await buildReport('forecastCards', ctx)) as Any)?.panelSolar ?? null;
+}
+
+const withDisplay = process.env.CAPTURE_WITH_DISPLAY === '1';
+const out: Record<string, Record<string, unknown>> = {};
+const shown: Record<string, unknown> = {};
+for (const [name, w] of Object.entries(WORLDS)) {
+  const world = buildPanelWorld({ now: NOW, startDays: w.startDays, darkFromDays: w.darkFromDays });
+  prepare(world);
+  const ctx = ctxOf(world, worldDevices({ now: NOW, projected: w.projected }));
+  if (withDisplay) shown[name] = await display(ctx);
+  out[name] = await reportsOf(world, ctx);
+}
+if (!withDisplay) {
+  process.stdout.write(JSON.stringify(out, null, 1) + '\n');
+} else {
+  // The variants: the display built on the real state with a fresh panel, then the device map moves on.
+  const REAL = WORLDS.real;
+  const VARIANTS: Record<string, Any> = {
+    replayed: { panel: { contentStaleSinceMs: NOW - 60_000 } },
+    offline: { panel: { online: false } },
+    oldReading: { panel: { lastQuotaAtMs: NOW - 3_600_000 } },
+    coreReturned: { projected: [true, false, false] },
+    secondPanel: { secondPanel: { connected: true } },
+  };
+  const variants: Record<string, unknown> = {};
+  for (const [name, v] of Object.entries(VARIANTS)) {
+    const world = buildPanelWorld({ now: NOW, startDays: REAL.startDays, darkFromDays: REAL.darkFromDays });
+    prepare(world);
+    const plain = await reportsOf(world, ctxOf(world, worldDevices({ now: NOW, ...v })));
+    prepare(world);
+    const builtOn = await display(ctxOf(world, worldDevices({ now: NOW })));
+    const after = ctxOf(world, worldDevices({ now: NOW, ...v }));
+    const served = await display(after);
+    variants[name] = { plain, withDisplay: await reportsOf(world, after), builtOn: builtOn != null, served: served != null };
+  }
+  process.stdout.write(JSON.stringify({ reports: out, display: shown, variants }, null, 1) + '\n');
+}
 
 // A module (top-level await); every import above is dynamic, so it runs after the clock is frozen.
 export {};

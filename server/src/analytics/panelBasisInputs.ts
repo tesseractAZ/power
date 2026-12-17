@@ -189,7 +189,7 @@ const validKept = (k: KeptFit | undefined): k is KeptFit =>
  */
 function constantsFor(
   recorder: Recorder, panelSn: string, slot: number, core: string, capacityWh: number, beforeMs: number,
-  history: MembershipHistory | null, sun: (ms: number) => boolean,
+  history: MembershipHistory | null, sun: (ms: number) => boolean, keep: boolean,
 ): ConstantsFit {
   const firstLast = recorder.queryFirstLast?.(core, 'pv_total', 0, beforeMs - 1) ?? [];
   const lastPvTs = firstLast.length > 0 ? firstLast[firstLast.length - 1].ts : 0;
@@ -214,6 +214,9 @@ function constantsFor(
     days.push({ day, hours: slotDayHours(recorder, panelSn, slot, day, core, sun).hours });
   }
   const fit = fitPlantConstants(days, capacityWh);
+  // v1.217.0 — a caller that keeps nothing (the forecast cards' display basis) neither writes the kept record nor
+  // memoises a fit the record does not hold: the night plan's own call then fits it and keeps it, as before.
+  if (!keep) return fit;
   memoSet(fitMemo, mk, fit);
   if (fit.constants != null) {
     kept[keptKey] = { lastPvTs, capacityWh, fit };
@@ -245,8 +248,19 @@ export interface PanelBasisInputs {
   /** Field hours the resolver would take WITHOUT admission (the identity test: none means the planning
    *  model is the alarm model's data). */
   fieldHoursUnadmitted: number;
+  /** v1.217.0 — the site days of the window holding at least one DAYLIGHT hour that resolved to the panel's reading
+   *  (admission applied), ascending. The forecast cards' "from N days of the panel's readings" counts these, not the
+   *  admitted slot-days (an admitted day's hours can all be refused when resolved). */
+  fieldDaylightDays: string[];
+  /** v1.217.0 — slot → the daylight hours of the window that resolved to the panel's reading (admission applied). */
+  fieldDaylightHoursBySlot: Map<number, number>;
   table: UcTable;
 }
+
+/** v1.217.0 — what a caller of panelBasisInputs keeps. `keepConstants` false: no fitted constants are written to the
+ *  kept record (panel-pv-constants.json) or memoised unless the record already holds them (the forecast cards'
+ *  display basis; the night plan keeps, the default). */
+export interface PanelBasisOpts { keepConstants?: boolean }
 
 /**
  * The panel basis as of the evening `asOfDay` (E), or null with no house panel. E after today is
@@ -256,7 +270,9 @@ export function panelBasisInputs(
   devices: Record<string, DeviceSnapshot>,
   recorder: Recorder,
   asOfDay: string,
+  opts: PanelBasisOpts = {},
 ): PanelBasisInputs | null {
+  const keep = opts.keepConstants !== false;
   const shp2 = findShp2(devices) as (DeviceSnapshot & { projection: Shp2Projection }) | undefined;
   if (!shp2) return null;
   const panelSn = shp2.sn;
@@ -285,7 +301,7 @@ export function panelBasisInputs(
     if (cap == null || !needsFit.has(slot)) return null;
     const k = `${slot}|${core}`;
     let f = fits.get(k);
-    if (!f) fits.set(k, (f = constantsFor(recorder, panelSn, slot, core, cap, startE, history, sun)));
+    if (!f) fits.set(k, (f = constantsFor(recorder, panelSn, slot, core, cap, startE, history, sun, keep)));
     return f;
   };
   const days = ucTableDays(asOfDay);
@@ -345,9 +361,12 @@ export function panelBasisInputs(
   const slotMaps = new Map<string, Map<number, number>>();
   const hourSources: Record<HourSource, number> = { core: 0, field: 0, 'core-partial': 0, gap: 0 };
   let fieldHoursUnadmitted = 0;
+  const fieldDays = new Set<string>();
+  const fieldDaylightHoursBySlot = new Map<number, number>();
   for (const s of connected) {
     const map = new Map<number, number>();
     const adm = admitted.get(s) ?? new Set<string>();
+    let fieldDaylight = 0;
     for (const day of days) {
       if (day < planningFrom) continue;
       for (const h of hoursOf(s, day)) {
@@ -356,14 +375,54 @@ export function panelBasisInputs(
         const r = resolveSlotHour(h, { ...ctx, admitted: adm.has(day) });
         hourSources[r.source]++;
         if (r.w != null) map.set(Math.floor(h.startMs / H), r.w);
+        // v1.217.0 — a daylight hour the panel's reading stands for (the display basis's day and hour counts).
+        if (r.source === 'field' && h.sun) { fieldDaylight++; fieldDays.add(day); }
       }
     }
     slotMaps.set(slotKey(panelSn, s), map);
+    fieldDaylightHoursBySlot.set(s, fieldDaylight);
   }
   return {
     asOfDay, panelSn, slots: connected, keys: connected.map((s) => slotKey(panelSn, s)), coreOfSlot,
-    verdict, admitted, provedUnderCharge: proved, slotMaps, hourSources, fieldHoursUnadmitted, table,
+    verdict, admitted, provedUnderCharge: proved, slotMaps, hourSources, fieldHoursUnadmitted,
+    fieldDaylightDays: [...fieldDays].sort(), fieldDaylightHoursBySlot, table,
   };
+}
+
+/**
+ * v1.217.0 — fill the closed-day memos panelBasisInputs reads for E (`asOfDay`), one slot-day at a time with `turn()`
+ * (a macrotask yield) after each, so a cold build does not hold the analytics worker for its whole read: the forecast
+ * cards' display basis calls this first, in the background, and the build that follows reads the memos. The same
+ * slot-days, Cores and bridge days panelBasisInputs reads (each slot-day under the Core the membership record names
+ * for it); the constants' own days are read by the build unless the kept record or the fit memo holds the fit. Reads
+ * rows only: nothing is fitted, kept or returned, and an empty answer (no house panel) does nothing.
+ */
+export async function prewarmPanelBasisMemos(
+  devices: Record<string, DeviceSnapshot>,
+  recorder: Recorder,
+  asOfDay: string,
+  turn: () => Promise<void>,
+): Promise<void> {
+  const shp2 = findShp2(devices) as (DeviceSnapshot & { projection: Shp2Projection }) | undefined;
+  if (!shp2) return;
+  const panelSn = shp2.sn;
+  const sun = sunTest();
+  const history = membership();
+  const slots = new Set<number>((shp2.projection.sources ?? []).filter((s) => s.isConnected && !!s.sn && Number.isInteger(s.slot)).map((s) => s.slot));
+  const days = ucTableDays(asOfDay);
+  const mapByDay = new Map<string, Record<number, string> | null>();
+  for (const day of days) {
+    const m = slotMapOfDay(history, panelSn, day);
+    mapByDay.set(day, m);
+    if (m) for (const k of Object.keys(m)) slots.add(Number(k));
+  }
+  for (const day of days) {
+    bridgeRowsOf(recorder, day);
+    for (const s of slots) {
+      slotDayHours(recorder, panelSn, s, day, mapByDay.get(day)?.[s] ?? null, sun);
+      await turn();
+    }
+  }
 }
 
 /** A slot map as hour-mean points (one per hour, mid-hour, so an inclusive hour slice holds one), for the
