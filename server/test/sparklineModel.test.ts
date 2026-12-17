@@ -122,9 +122,13 @@ test('★★ no card plots a raw src{n}_w series any more', () => {
   assert.ok(dpu.includes('const sparks = dpuSparkSpecs(directOk, d.sn, viaShp2);'));
   assert.ok(dpu.includes('<Sparkline {...sparks.output} color={HUES.soc} />'));
   assert.ok(dpu.includes('<Sparkline {...sparks.soc} color={HUES.battery} />'));
-  assert.ok(shp2.includes('const wattsSpark = slotWattsSpark(shp2Sn, slot);'));
-  assert.ok(shp2.includes('<Sparkline {...wattsSpark} color={HUES.violet} />'));
-  assert.ok(shp2.includes('metric="backup_pct" percent'), 'the pool % sparkline has the minimum span');
+  // v1.217.0 — the panel card's sparklines come from shp2CardModel (a sparkline, or the not-fresh note in its place).
+  const model = src('web/src/cards/shp2CardModel.ts');
+  assert.ok(model.includes('watts: sparkOr(fresh, slotWattsSpark(panelSn, s.slot), note),'));
+  assert.ok(model.includes('soc: sparkOr(fresh, slotSocSpark(panelSn, s.slot), note),'));
+  assert.ok(shp2.includes('<SparkSlot v={detail.watts} color={HUES.violet} />'));
+  assert.ok(shp2.includes('return <Sparkline {...v.spark} color={color} height={height} />;'));
+  assert.ok(model.includes("{ sn: d.sn, metric: 'backup_pct', percent: true }"), 'the pool % sparkline has the minimum span');
 });
 
 test('v1.216.7 review — the percent span never clips a point outside 0..100 off the sparkline', () => {

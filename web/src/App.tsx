@@ -265,8 +265,9 @@ function NormalApp() {
 
           {/* OVERVIEW REORDER — the SHP2 card and the active/online DPU cards sit
               directly under the Today summary section. */}
-          {shp2 && <Shp2Card d={shp2 as DeviceSnapshot & { projection?: Shp2Projection }} />}
-          {otherPanels.map((p) => <Shp2Card key={p.sn} d={p as DeviceSnapshot & { projection?: Shp2Projection }} />)}
+          {/* v1.217.0 — each panel card ages its stale banner on the server's clock (serverNow, the 5 s tick). */}
+          {shp2 && <Shp2Card d={shp2 as DeviceSnapshot & { projection?: Shp2Projection }} serverNowMs={serverNow} />}
+          {otherPanels.map((p) => <Shp2Card key={p.sn} d={p as DeviceSnapshot & { projection?: Shp2Projection }} serverNowMs={serverNow} />)}
           {dpus.map((d) => (
             <DpuCard key={d.sn} d={d as DeviceSnapshot & { projection?: DpuProjection }} viaShp2={dpuViaShp2.get(d.sn)}
               maintenance={snapshot?.maintenance?.find((w) => w.sn === d.sn)} />

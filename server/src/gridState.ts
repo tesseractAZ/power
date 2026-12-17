@@ -638,6 +638,24 @@ function liveGridBackstopOver(devices: Record<string, DeviceSnapshot>): GridBack
 }
 
 /**
+ * v1.217.0 — DISPLAY ONLY. Does a usable grid-presence entity report the grid ABSENT? The resolver's own entity term
+ * (resolveGridBackstop: `entityUsable && entityPresent === false`, one of its three kinds of absence evidence), restated
+ * for the panel card's grid line, which says "Off-grid (islanded)" in the present tense only on a fresh panel reading or
+ * on this. PURE. Nothing in the resolver, the alarms or the night plan reads it.
+ */
+export function gridEntityReportsAbsent(entity: CachedEntity | null, configured: boolean, stale: boolean): boolean {
+  return configured && !stale && interpretGridEntity(entity) === false;
+}
+
+/** v1.217.0 — DISPLAY ONLY: gridEntityReportsAbsent on the live entity, read as liveGridBackstopOver reads it. */
+export function liveGridEntityAbsent(): boolean {
+  const entityId = gridPresenceEntityId();
+  if (entityId.length === 0) return false;
+  const stale = haStateCache.getCacheAgeMs() > GRID_ENTITY_MAX_AGE_MS;
+  return gridEntityReportsAbsent(haStateCache.getCachedEntity(entityId), true, stale);
+}
+
+/**
  * Downgrade an audible alarm priority when the grid is backstopping: a low
  * backup pool is a non-event (it just transfers to mains), so the emergency
  * tiers (high/critical) collapse to a low advisory. Medium/low are left intact

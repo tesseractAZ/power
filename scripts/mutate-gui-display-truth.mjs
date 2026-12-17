@@ -28,6 +28,8 @@ const F_CARDS_CARDTEXT = resolve(REPO, 'web/src/cards/cardText.ts');
 const F_CARDS_DPUCARD = resolve(REPO, 'web/src/cards/DpuCard.tsx');
 const F_CARDS_SHP2POOLTEXT = resolve(REPO, 'web/src/cards/shp2PoolText.ts');
 const F_CARDS_SHP2CARD = resolve(REPO, 'web/src/cards/Shp2Card.tsx');
+// v1.217.0 — the panel card's rows are built by its pure model; the card lays them out.
+const F_CARDS_SHP2CARDMODEL = resolve(REPO, 'web/src/cards/shp2CardModel.ts');
 const F_CARDS_SHP2CHARGETEXT = resolve(REPO, 'web/src/cards/shp2ChargeText.ts');
 const F_FRESHNESS = resolve(REPO, 'web/src/freshness.ts');
 const F_APP = resolve(REPO, 'web/src/App.tsx');
@@ -120,9 +122,9 @@ const MUTANTS = [
     find: "{ label: 'Nameplate capacity', value: fmtWh(fullCapWh), title: SLOT_NAMEPLATE_TITLE },",
     to: "{ label: 'Capacity (nameplate)', value: fmtWh(fullCapWh), title: SLOT_NAMEPLATE_TITLE },",
     why: "The glossary scanner replaces the nameplate tooltip with its generic 'capacity' line on hover." },
-  { id: "P-F1-card-wiring", file: F_CARDS_SHP2CARD, tests: ["test/shp2PoolText.test.ts"],
-    find: "{poolEnergyRows(p.backupFullCapWh, p.backupRemainWh).map((r) => (",
-    to: "{[{ label: 'Capacity (full)', value: String(p.backupFullCapWh), title: '' }].map((r) => (",
+  { id: "P-F1-card-wiring", file: F_CARDS_SHP2CARDMODEL, tests: ["test/shp2PoolText.test.ts"],
+    find: "energyRows: poolEnergyRows(p.backupFullCapWh, p.backupRemainWh),",
+    to: "energyRows: [{ label: 'Capacity (full)', value: String(p.backupFullCapWh), title: '' }],",
     why: "The card stops rendering the labelled nameplate rows." },
   { id: "P-F2-banner", file: F_CARDS_SHP2POOLTEXT, tests: ["test/shp2PoolText.test.ts"],
     find: "\"The pool capacity on this card is the panel's nameplate figure, not a measured capacity. \" +",

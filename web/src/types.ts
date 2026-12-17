@@ -198,6 +198,12 @@ export interface DeviceSnapshot {
   /** v1.176.0 — server clock: when telemetry CONTENT last landed (REST quota or MQTT delta).
    *  Not bumped by a /status online flip or a failed poll. */
   lastTelemetryAtMs?: number;
+  /** v1.217.0 — mirrored from the server (snapshot.ts, sent since v1.142.0): server clock of the last REST quota
+   *  write, the clock the server's readbackFresh verdict reads. For a panel it equals lastTelemetryAtMs. */
+  lastQuotaAtMs?: number;
+  /** v1.217.0 — mirrored from the server (snapshot.ts, sent since v1.143.0): server clock of the last change of
+   *  `online`. Absent when the flag has not changed since the add-on started. */
+  onlineChangedAtMs?: number;
   /** v1.175.0 — mirrored from the server (snapshot.ts): ms epoch since which a panel that is
    *  still answering has been replaying an identical payload (a cloud shadow), else null.
    *  Its figures are frozen while this is set; the server already zeroes its grid reading. */
@@ -322,6 +328,15 @@ export interface GridBackstop {
   panelFresh?: boolean | null;
   /** v1.184.0 — the veto rests on a panel reading that is not being refreshed; clearable. */
   vetoClearable?: boolean;
+  /** v1.217.0 — mirrored from the server (gridState.ts, sent since v1.179.0): `present` is false only because
+   *  nothing reports the grid present or absent, not because anything reports it absent. */
+  presenceUnknown?: boolean;
+  /** v1.217.0 — mirrored from the server (gridState.ts, sent since v0.89.0): the grid status of every FRESH panel
+   *  reading (gridSta): false = a fresh reading not Grid OK, true = Grid OK, null = no fresh reading of it. */
+  shp2GridConnected?: boolean | null;
+  /** v1.217.0 — display only (index.ts snapshotForClient, gridState.ts liveGridEntityAbsent): a usable grid-presence
+   *  entity reports the grid absent. Absent from an older server. */
+  entityAbsent?: boolean;
 }
 
 export interface FleetSnapshot {

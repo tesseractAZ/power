@@ -1,0 +1,430 @@
+/**
+ * v1.217.0 — the Smart Home Panel card's display decisions, as a pure function of the panel's snapshot and the
+ * server's clock (the style of energyFlowModel.ts). Shp2Card.tsx only lays these out; server/test/shp2CardStaleCue.test.ts
+ * runs this file.
+ *
+ * THE STALE CUE. The card read no freshness signal: its only cue was the online/offline badge, so a panel the cloud
+ * listed offline, one whose cloud copy was being replayed, or one whose reading had stopped arriving was drawn with
+ * every figure as current — circuit watts in green, the frozen discharge estimate as "Remain" (Home Assistant published
+ * both timer sensors as unknown in the same state), the last recorded stretch of each sparkline drawn edge to edge under
+ * "(1h)", and the slot badge saying the panel "still counts" the battery.
+ *
+ * ONE VERDICT. The card keys on panelReadingFresh (batteryPanelModel.ts): the server's own `readbackFresh`
+ * (shp2ReadbackFresh: online, a quota inside its 5-minute window, not a replayed cloud copy), the verdict the Core cards'
+ * slot fallback (cardText.coreSlotFallbacks) and the Battery tab's EMS tiles read for the same panel. The server rebuilds
+ * the dashboard frame when none has gone out for WS_FRAME_MAX_AGE_MS (server/src/wsFrameCache.ts), so the verdict ages
+ * on the server's clock without a store change. The cause only picks words, in the server's order
+ * (nightPlanPanelVerdict): listed offline, then a replayed cloud copy, then no new reading.
+ *
+ * NOT FRESH. State figures (backup %, stored kWh, slot SoC, slot temperature, badges, limits) stay, dimmed, and are
+ * labelled as the panel's latest reading on hand; this panel's measured power figures (circuits, slots) and its two time
+ * estimates read "—"; its last-hour charts are not drawn (a note stands in); the banner says exactly that.
+ */
+import type { DeviceSnapshot, GridBackstop, Shp2Circuit, Shp2EnergySource, Shp2PairedCircuit, Shp2Projection } from '../types';
+import { fmtPct, fmtRel, fmtTemp, fmtW, socColor } from '../format';
+import { panelReadingFresh } from '../pages/batteryPanelModel';
+import { slotSparkNote } from './cardText';
+import {
+  backupTimerText, chargeLimitView, connectedSlotCount, DISCHARGE_TIMER_LABEL, DISCHARGE_TIMER_TITLE,
+  PANEL_CHARGE_TIMER_STALE_TITLE, PANEL_DISCHARGE_TIMER_STALE_TITLE, type ChargeLimitView,
+} from './shp2ChargeText';
+import { poolEnergyRows, slotEnergyRows, slotStaleBadge, type KvRow } from './shp2PoolText';
+import { slotSocSpark, slotWattsSpark, type SparkSpec } from '../charts/sparklineModel';
+
+/* ── the panel's own verdict, its cause and its age ─────────────────────────────────────── */
+
+/** Why the panel's reading is not fresh, in the server's order (nightPlanPanelVerdict); 'fresh' when it is. */
+export type PanelReadingCause = 'fresh' | 'offline' | 'replay' | 'no-new-reading';
+
+type PanelFreshFields = Pick<DeviceSnapshot, 'online' | 'readbackFresh' | 'contentStaleSinceMs' | 'lastTelemetryAtMs' | 'lastQuotaAtMs'>;
+
+/** The chip beside the online/offline badge: the Battery tab's EMS chip word. */
+export const PANEL_STALE_CHIP = 'stale';
+
+/** The banner's first clause. */
+export const PANEL_STALE_LEAD = 'Panel reading not fresh';
+
+/** What the card does while not fresh: exactly what it blanks and what it keeps. */
+export const PANEL_STALE_TAIL =
+  "This panel's measured power readings (circuits and slots) and its time estimates read —, and its last-hour charts are not drawn; " +
+  'its other figures are its latest reading on hand, dimmed.';
+
+/** The class that dims a not-fresh panel's state figures (the Battery tab's EMS tiles use the same). */
+export const PANEL_DIM_CLASS = 'opacity-60';
+
+/** The title on a dimmed state figure (backup %, slot SoC, slot temperature). */
+export const PANEL_STATE_STALE_TITLE = "The panel's latest reading on hand; the panel's own reading is not fresh.";
+
+/** The title on a power figure read "—" (circuit tiles, slot rows, the circuit pop-up's Now). */
+export const PANEL_FLOW_STALE_TITLE =
+  "The panel's own reading is not fresh, so its last power figure is not shown as the power now.";
+
+/** What stands in for a panel-level 1-hour sparkline (Backup %, Panel load, a circuit's last hour). Same words as
+ *  the Core cards' note (cardText.slotSparkNote). */
+export const PANEL_SPARK_STALE_NOTE: { text: string; title: string } = {
+  text: 'panel reading not fresh',
+  title: "The panel's own reading is not fresh, so its recorded history is not drawn as the last hour.",
+};
+
+/** The circuit pop-up's muted line while not fresh. Its Peak, Average, Today and charts are recorded history; the
+ *  recorder writes no panel reading newer than the last one received, so the history stops there. */
+export const CIRCUIT_MODAL_STALE_LINE =
+  "Panel reading not fresh · Peak, Average, Today and the charts are recorded history and hold no reading newer than the panel's last one received.";
+
+const validMs = (t: unknown): number | null => (typeof t === 'number' && Number.isFinite(t) && t > 0 ? t : null);
+
+/** The cause, in the server's order: listed offline, then a replayed cloud copy, then no new reading in the window. */
+export function panelReadingCause(d: PanelFreshFields | null | undefined): PanelReadingCause {
+  if (panelReadingFresh(d)) return 'fresh';
+  if (d?.online !== true) return 'offline';
+  if (d.contentStaleSinceMs != null) return 'replay';
+  return 'no-new-reading';
+}
+
+export interface PanelFreshView {
+  /** panelReadingFresh: the only input that decides what is dimmed or blanked. */
+  fresh: boolean;
+  cause: PanelReadingCause;
+  chip: { text: string; title: string } | null;
+  banner: { text: string; title: string } | null;
+}
+
+/** The chip and banner. Ages are on the server's clock (`serverNowMs`); with no clock, the age clause is left out. */
+export function panelFreshView(d: PanelFreshFields | null | undefined, serverNowMs: number): PanelFreshView {
+  const cause = panelReadingCause(d);
+  if (cause === 'fresh') return { fresh: true, cause, chip: null, banner: null };
+  const clock = Number.isFinite(serverNowMs);
+  const rel = (t: number): string => fmtRel(t, serverNowMs);
+  // The last REST quota's arrival (for a panel the same instant as lastTelemetryAtMs), and the replay latch's onset:
+  // the first sighting of the body the cloud then kept repeating.
+  const last = validMs(d?.lastQuotaAtMs) ?? validMs(d?.lastTelemetryAtMs);
+  const onset = validMs(d?.contentStaleSinceMs);
+  const parts: string[] = [PANEL_STALE_LEAD];
+  let why: string;
+  if (cause === 'offline') {
+    parts.push('listed offline in the EcoFlow cloud');
+    if (onset != null) {
+      if (clock) parts.push(`cloud replay detected, repeated reading received ${rel(onset)}`);
+      why = 'The EcoFlow cloud lists this panel offline, so the add-on does not count its reading as fresh. ' +
+        `A cloud replay was also detected: unchanged copies of the reading received ${clock ? rel(onset) : 'earlier'}. `;
+    } else if (last != null) {
+      if (clock) parts.push(`last reading received ${rel(last)}`);
+      why = 'The EcoFlow cloud lists this panel offline, so the add-on does not count its reading as fresh' +
+        (clock ? ` (last reading received ${rel(last)}). ` : '. ');
+    } else {
+      parts.push('no reading received since the add-on started');
+      why = 'The EcoFlow cloud lists this panel offline, and no reading of it has reached the add-on since the add-on started. ';
+    }
+  } else if (cause === 'replay') {
+    parts.push('cloud replay detected');
+    if (onset != null && clock) parts.push(`repeated reading received ${rel(onset)}`);
+    why = 'The EcoFlow cloud answered with unchanged copies of this panel\'s reading' +
+      (onset != null && clock ? ` received ${rel(onset)}` : '') +
+      ' (a cloud replay), so the add-on does not count the panel\'s reading as fresh. ';
+  } else {
+    parts.push('listed online');
+    if (last != null) {
+      if (clock) parts.push(`last reading received ${rel(last)}`);
+      why = 'The EcoFlow cloud lists this panel online, but no new reading of it has reached the add-on for more than 5 minutes' +
+        (clock ? ` (last reading received ${rel(last)})` : '') + ', so the add-on does not count its reading as fresh. ';
+    } else {
+      parts.push('no reading received since the add-on started');
+      why = 'The EcoFlow cloud lists this panel online, but no reading of it has reached the add-on since the add-on started. ';
+    }
+  }
+  const title = why + PANEL_STALE_TAIL;
+  return { fresh: false, cause, chip: { text: PANEL_STALE_CHIP, title }, banner: { text: parts.join(' · '), title } };
+}
+
+/* ── the grid line ─────────────────────────────────────────────────────────────────────── */
+
+export type GridLineState = 'active' | 'standby' | 'islanded' | 'not-known' | 'counted-absent';
+export type GridLineTone = 'ink' | 'muted' | 'bad';
+export interface GridLinePart { text: string; tone: GridLineTone; weight?: 'semibold' | 'medium' }
+export interface GridLineView {
+  state: GridLineState;
+  /** The dot's colour: the grid hue, the card's bad token, or muted. */
+  dot: 'grid' | 'bad' | 'muted';
+  parts: GridLinePart[];
+  /** The parts joined (what the line reads). */
+  label: string;
+  detail: string | null;
+  title: string | undefined;
+}
+
+/** The "not known" line's title. Every clause is a condition of the server's presenceUnknown (gridState.ts). */
+export const GRID_NOT_KNOWN_TITLE =
+  'No current signal reports the grid present or absent: no fresh panel grid status, no grid flow at or above the import threshold, ' +
+  'no grid declaration in force, and no usable grid entity reporting it absent. The add-on counts no grid in this state (off_grid on), the alarm-safe direction.';
+
+const line = (state: GridLineState, dot: GridLineView['dot'], parts: GridLinePart[], detail: string | null, title: string | undefined): GridLineView =>
+  ({ state, dot, parts, label: parts.map((p) => p.text).join(''), detail, title });
+
+/**
+ * The plant-wide grid line on the house panel's card (the server attaches `grid` and `off_grid` to the house panel
+ * only; another panel's card has none and draws no line). `panelFresh` is the CARD's own verdict.
+ *
+ * Order. While the server counts no grid (`present` false), the line never shows a flow: a sub-threshold reading is
+ * not proof of the grid (the import thresholds exist for that noise), and the card had always put "no grid" first.
+ *  1. A present-tense "Off-grid (islanded)" only from a FRESH panel reading not Grid OK (shp2GridConnected false; the
+ *     server gates it on shp2ReadbackFresh) or a usable grid entity reporting the grid absent (entityAbsent).
+ *  2. Nothing reports it either way (presenceUnknown): "Grid: not known". It had read "Off-grid (islanded) · no grid —
+ *     running on battery + PV" on no evidence.
+ *  3. The evidence is a panel's LAST grid reading (the declared-grid veto: shp2GridConnected not false, no entity
+ *     reporting absent): "Grid: not known", and the detail says what that last reading was.
+ *  4. An older server that sends no entityAbsent: "No grid counted", the server's verdict and nothing more.
+ * Then, with the grid counted present: a measured flow (active, unchanged; its watts come only from fresh meters), else
+ * standby. Standby's detail "connected, not needed — battery/PV covering" is an inference from a measured flow, so it
+ * is kept only while the card's reading is fresh.
+ */
+export function gridLineView(grid: GridBackstop | undefined, offGrid: boolean | undefined, panelFresh: boolean): GridLineView | null {
+  const reason = grid?.reason;
+  const notFresh = panelFresh ? null : 'panel reading not fresh';
+  if (offGrid === true || grid?.present === false) {
+    if (grid?.shp2GridConnected === false || grid?.entityAbsent === true) {
+      return line('islanded', 'bad', [{ text: 'Off-grid (islanded)', tone: 'bad', weight: 'semibold' }],
+        panelFresh ? 'no grid — running on battery + PV' : notFresh, reason);
+    }
+    const notKnown: GridLinePart[] = [{ text: 'Grid: ', tone: 'muted' }, { text: 'not known', tone: 'ink', weight: 'medium' }];
+    if (grid?.presenceUnknown === true) return line('not-known', 'muted', notKnown, notFresh, GRID_NOT_KNOWN_TITLE);
+    if (grid?.entityAbsent === false) {
+      return line('not-known', 'bad', notKnown,
+        `last panel grid reading was not Grid OK${notFresh ? ` · ${notFresh}` : ''}`, reason);
+    }
+    return line('counted-absent', 'bad', [{ text: 'No grid counted', tone: 'bad', weight: 'semibold' }], notFresh, reason);
+  }
+  if (!grid) return null;
+  const homeWatts = grid.homeGridWatts ?? 0;
+  const importWatts = grid.importWatts ?? 0;
+  // ACTIVE NOW — grid is carrying the home (SHP2 main backstop) or charging the DPUs (ac_in). Prefer the SHP2 main-line
+  // home power; fall back to the DPU ac_in import when only that is flowing.
+  if (homeWatts > 0 || importWatts > 0 || grid.importLive) {
+    const flowWatts = homeWatts > 0 ? homeWatts : importWatts;
+    return line('active', 'grid',
+      [{ text: `Grid ${(flowWatts / 1000).toFixed(1)} kW`, tone: 'ink', weight: 'semibold' }, { text: ' → home', tone: 'muted' }],
+      homeWatts > 0 ? 'supplying the home now' : 'charging the cores (ac-in)', reason);
+  }
+  if (grid.present || grid.declared) {
+    return line('standby', 'grid',
+      [{ text: 'Grid: ', tone: 'muted' }, { text: 'available', tone: 'ink', weight: 'medium' }, { text: ' (standby backup)', tone: 'muted' }],
+      panelFresh ? 'connected, not needed — battery/PV covering' : notFresh, reason);
+  }
+  return null;
+}
+
+/* ── sparklines, tiles, slots ──────────────────────────────────────────────────────────── */
+
+/** A 1-hour sparkline, or the note that stands in for it while the panel's reading is not fresh. */
+export type SparkOrNote =
+  | { spark: SparkSpec; note: null }
+  | { spark: null; note: { text: string; title: string } };
+
+const sparkOr = (fresh: boolean, spec: SparkSpec, note: { text: string; title: string } | null): SparkOrNote =>
+  fresh || note == null ? { spark: spec, note: null } : { spark: null, note };
+
+export interface CircuitTileView {
+  key: number;
+  name: string;
+  /** "20A", or "30A · 240V" for a split-phase pair. */
+  amps: string;
+  watts: string;
+  wattsTitle?: string;
+  /** Green styling: a measured draw over 1 W on a fresh reading. */
+  active: boolean;
+  /** The bar's width, % of the breaker's rating. */
+  pct: number;
+  chLabel: string;
+  /** A paired tile's "last hour": the sparkline (and its hue) or the note. A leg tile has none. */
+  lastHour: (SparkOrNote & { hue: 'soc' | 'grid' }) | null;
+  circuit: Shp2Circuit | undefined;
+  pair?: Shp2PairedCircuit;
+}
+
+/** A circuit leg's tile (the "show legs" view). */
+export function legTileView(c: Shp2Circuit, fresh: boolean): CircuitTileView {
+  const w = c.watts ?? 0;
+  const pct = c.setAmp ? Math.min(100, (w / (c.setAmp * 120)) * 100) : 0;
+  return {
+    key: c.ch,
+    name: c.name,
+    amps: `${c.setAmp ?? '—'}A`,
+    watts: fresh ? fmtW(c.watts) : '—',
+    ...(fresh ? {} : { wattsTitle: PANEL_FLOW_STALE_TITLE }),
+    active: fresh && w > 1,
+    pct: fresh ? pct : 0,
+    chLabel: `ch${c.ch}${c.linkCh != null && c.linkMark ? `↔${c.linkCh}` : ''}`,
+    lastHour: null,
+    circuit: c,
+  };
+}
+
+/** A paired circuit's tile (the default view): 240 V for split-phase, 120 V otherwise. */
+export function pairedTileView(pc: Shp2PairedCircuit, circuits: ReadonlyArray<Shp2Circuit>, panelSn: string, fresh: boolean): CircuitTileView {
+  const w = pc.watts ?? 0;
+  const v = pc.isSplitPhase ? 240 : 120;
+  const pct = pc.breakerAmps ? Math.min(100, (w / (pc.breakerAmps * v)) * 100) : 0;
+  const active = fresh && w > 1;
+  const metric = pc.isSplitPhase ? `pair${pc.primaryCh}_w` : `ch${pc.primaryCh}_w`;
+  return {
+    key: pc.primaryCh,
+    name: pc.name,
+    amps: `${pc.breakerAmps ?? '—'}A${pc.isSplitPhase ? ' · 240V' : ''}`,
+    watts: fresh ? fmtW(pc.watts) : '—',
+    ...(fresh ? {} : { wattsTitle: PANEL_FLOW_STALE_TITLE }),
+    active,
+    pct: fresh ? pct : 0,
+    chLabel: pc.isSplitPhase ? `ch${pc.primaryCh}+${pc.secondaryCh}` : `ch${pc.primaryCh}`,
+    lastHour: { ...sparkOr(fresh, { sn: panelSn, metric }, PANEL_SPARK_STALE_NOTE), hue: active ? 'soc' : 'grid' },
+    circuit: circuits.find((c) => c.ch === pc.primaryCh),
+    pair: pc,
+  };
+}
+
+export interface SlotDetailView {
+  energyRows: KvRow[];
+  ratedPower: string;
+  hwLink: string;
+  errors: number;
+  soc: SparkOrNote;
+  watts: SparkOrNote;
+}
+
+export interface SlotView {
+  slot: number;
+  sn: string | null;
+  status: { text: 'active' | 'connected' | 'disconnected'; tone: 'ok' | 'warn' | 'muted' };
+  staleBadge: { text: string; title: string } | null;
+  soc: string;
+  socTitle?: string;
+  socBarPct: number;
+  socBarClass: string;
+  /** The slot's metered power, sign-flipped (positive = the Core delivering), or "—" while not fresh. */
+  watts: string;
+  wattsTitle?: string;
+  temp: string;
+  tempTitle?: string;
+  /** The in-box DPU detail; null for an empty or spare connector (no serial). */
+  detail: SlotDetailView | null;
+}
+
+/** One energy-source slot. `sourceW` is the panel's chWatt for it (negative while its Core delivers). */
+export function slotView(s: Shp2EnergySource, sourceW: number | null | undefined, panelSn: string, fresh: boolean): SlotView {
+  // chWatt is reported as negative when the source is contributing power to SHP2: flipped, positive = discharging.
+  const liveWatts = sourceW != null ? -sourceW : null;
+  // The Core cards' rule and words for the two "via SHP2" sparklines (cardText.slotSparkNote).
+  const note = slotSparkNote(false, { panelFresh: fresh });
+  return {
+    slot: s.slot,
+    sn: s.sn,
+    status: s.isConnected ? (s.isAcOpen ? { text: 'active', tone: 'ok' } : { text: 'connected', tone: 'warn' }) : { text: 'disconnected', tone: 'muted' },
+    staleBadge: s.dpuStale ? slotStaleBadge(fresh) : null,
+    soc: fmtPct(s.batteryPercentage),
+    ...(fresh ? {} : { socTitle: PANEL_STATE_STALE_TITLE }),
+    socBarPct: s.batteryPercentage ?? 0,
+    socBarClass: socColor(s.batteryPercentage),
+    watts: fresh ? fmtW(liveWatts) : '—',
+    ...(fresh ? {} : { wattsTitle: PANEL_FLOW_STALE_TITLE }),
+    temp: fmtTemp(s.emsBatTemp),
+    ...(fresh ? {} : { tempTitle: PANEL_STATE_STALE_TITLE }),
+    detail: s.sn
+      ? {
+          energyRows: slotEnergyRows(s.fullCap, s.batteryPercentage),
+          ratedPower: fmtW(s.ratePower),
+          hwLink: s.hwConnect ? 'connected' : 'no link',
+          errors: s.errorCodeNum ?? 0,
+          soc: sparkOr(fresh, slotSocSpark(panelSn, s.slot), note),
+          watts: sparkOr(fresh, slotWattsSpark(panelSn, s.slot), note),
+        }
+      : null,
+  };
+}
+
+/* ── the pool column ───────────────────────────────────────────────────────────────────── */
+
+export interface TimerView { label: string; rowTitle?: string; value: string; valueTitle?: string }
+
+export interface PoolView {
+  pct: string;
+  pctTitle?: string;
+  reserve: string;
+  barPct: number;
+  barClass: string;
+  pctSpark: SparkOrNote;
+  loadSpark: SparkOrNote;
+  discharge: TimerView;
+  charge: TimerView;
+  energyRows: KvRow[];
+  chargeLimit: ChargeLimitView;
+}
+
+/** The backup pool column. Both timers on the server's backupTimers verdict AND the card's own (backupTimerText). */
+export function poolView(d: DeviceSnapshot, p: Shp2Projection, fresh: boolean): PoolView {
+  return {
+    pct: fmtPct(p.backupBatPercent),
+    ...(fresh ? {} : { pctTitle: PANEL_STATE_STALE_TITLE }),
+    reserve: fmtPct(p.backupReserveSoc),
+    barPct: p.backupBatPercent ?? 0,
+    barClass: socColor(p.backupBatPercent),
+    pctSpark: sparkOr(fresh, { sn: d.sn, metric: 'backup_pct', percent: true }, PANEL_SPARK_STALE_NOTE),
+    loadSpark: sparkOr(fresh, { sn: d.sn, metric: 'panel_load' }, PANEL_SPARK_STALE_NOTE),
+    discharge: {
+      label: DISCHARGE_TIMER_LABEL,
+      rowTitle: DISCHARGE_TIMER_TITLE,
+      value: backupTimerText(p.backupDischargeTimeMin, d.backupTimers?.discharge, fresh),
+      ...(fresh ? {} : { valueTitle: PANEL_DISCHARGE_TIMER_STALE_TITLE }),
+    },
+    charge: {
+      label: 'Charge time',
+      value: backupTimerText(p.backupChargeTimeMin, d.backupTimers?.charge, fresh),
+      ...(fresh ? {} : { valueTitle: PANEL_CHARGE_TIMER_STALE_TITLE }),
+    },
+    energyRows: poolEnergyRows(p.backupFullCapWh, p.backupRemainWh),
+    chargeLimit: chargeLimitView(p.chargeWattPower, connectedSlotCount(p.sources)),
+  };
+}
+
+/* ── the circuit pop-up ────────────────────────────────────────────────────────────────── */
+
+/** The pop-up's "Now" stat: the panel's figure while fresh, else "—" with the reason. */
+export function circuitModalNow(watts: number | null | undefined, panelFresh: boolean): { value: string; title?: string } {
+  return panelFresh ? { value: fmtW(watts) } : { value: '—', title: PANEL_FLOW_STALE_TITLE };
+}
+
+/** The pop-up's muted line, or null while fresh. */
+export function circuitModalStaleLine(panelFresh: boolean): string | null {
+  return panelFresh ? null : CIRCUIT_MODAL_STALE_LINE;
+}
+
+/* ── the whole card ────────────────────────────────────────────────────────────────────── */
+
+export interface Shp2CardView extends PanelFreshView {
+  /** PANEL_DIM_CLASS while not fresh, else ''. */
+  dimClass: string;
+  online: { text: 'online' | 'offline'; tone: 'ok' | 'bad' };
+  grid: GridLineView | null;
+  /** The pool and circuits; null with no projection ("No telemetry yet."). */
+  body: { pool: PoolView; legs: CircuitTileView[]; paired: CircuitTileView[] } | null;
+  /** The energy-source slots; null with no projection. */
+  sources: SlotView[] | null;
+}
+
+/** Every string, dim flag, tile state and sparkline-or-note the card shows. */
+export function shp2CardView(d: DeviceSnapshot & { projection?: Shp2Projection }, serverNowMs: number): Shp2CardView {
+  const v = panelFreshView(d, serverNowMs);
+  const fresh = v.fresh;
+  const p = d.projection?.kind === 'shp2' ? d.projection : undefined;
+  return {
+    ...v,
+    dimClass: fresh ? '' : PANEL_DIM_CLASS,
+    online: d.online ? { text: 'online', tone: 'ok' } : { text: 'offline', tone: 'bad' },
+    grid: gridLineView(d.grid, d.off_grid, fresh),
+    body: p
+      ? {
+          pool: poolView(d, p, fresh),
+          legs: (p.circuits ?? []).map((c) => legTileView(c, fresh)),
+          paired: (p.pairedCircuits ?? []).map((pc) => pairedTileView(pc, p.circuits ?? [], d.sn, fresh)),
+        }
+      : null,
+    sources: p ? (p.sources ?? []).map((s, i) => slotView(s, p.sourceWatts?.[i], d.sn, fresh)) : null,
+  };
+}

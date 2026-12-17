@@ -98,21 +98,29 @@ test('★★★ the discharge timer is labelled as the panel’s estimate and th
   assert.match(DISCHARGE_TIMER_TITLE, /Whether the panel counts to its reserve or to empty is not known here\./);
   assert.ok(!/vendor/i.test(DISCHARGE_TIMER_LABEL));
   assert.ok(!/will |wrong|right|correct/i.test(DISCHARGE_TIMER_TITLE), 'no verdict on which is right, no future claim');
-  // The value is unchanged: the panel's minutes, on the server's verdict.
-  assert.equal(backupTimerText(3099, true), '2d 3h');
-  assert.equal(backupTimerText(3099, false), '—');
+  // The value is unchanged: the panel's minutes, on the server's verdict (v1.217.0 — and while its reading is fresh).
+  assert.equal(backupTimerText(3099, true, true), '2d 3h');
+  assert.equal(backupTimerText(3099, false, true), '—');
+  assert.equal(backupTimerText(3099, true, false), '—', 'not fresh: the frozen estimate is not shown');
+  assert.match(DISCHARGE_TIMER_TITLE, /\(— while the pool is charging, or while the panel's own reading is not fresh\)/);
 });
 
 /* ══ 5. the wiring ══════════════════════════════════════════════════════════ */
 
 test('★★ the panel card renders the labelled rows, not bare fmtWh figures under generic labels', () => {
+  // v1.217.0 — the card lays out shp2CardModel's view; the model builds the rows from these helpers.
   const card = src('web/src/cards/Shp2Card.tsx');
-  assert.ok(card.includes('poolEnergyRows(p.backupFullCapWh, p.backupRemainWh).map((r) =>'));
-  assert.ok(card.includes('slotEnergyRows(source.fullCap, source.batteryPercentage).map((r) =>'));
-  assert.ok(card.includes('title={SLOT_STALE_BANNER_TITLE}'));
-  assert.ok(card.includes('<div className="kv" title={DISCHARGE_TIMER_TITLE}><span className="kv-k">{DISCHARGE_TIMER_LABEL}</span>'));
+  const model = src('web/src/cards/shp2CardModel.ts');
+  assert.ok(model.includes('energyRows: poolEnergyRows(p.backupFullCapWh, p.backupRemainWh),'));
+  assert.ok(model.includes('energyRows: slotEnergyRows(s.fullCap, s.batteryPercentage),'));
+  assert.ok(model.includes('staleBadge: s.dpuStale ? slotStaleBadge(fresh) : null,'));
+  assert.ok(model.includes('rowTitle: DISCHARGE_TIMER_TITLE,') && model.includes('label: DISCHARGE_TIMER_LABEL,'));
+  assert.ok(card.includes('{pool.energyRows.map((r) =>') && card.includes('{detail.energyRows.map((r) =>'));
+  assert.ok(card.includes('<div className="mt-1" title={s.staleBadge.title}>'));
+  assert.ok(card.includes('<div className="kv" title={pool.discharge.rowTitle}><span className="kv-k">{pool.discharge.label}</span>'));
   for (const gone of ['>Capacity (full)<', '>Capacity (now)<', '>Remain (est)<', '>Capacity<', '>Remain (disch, vendor)<', 'measures it directly', 'fmtWh(']) {
     assert.ok(!card.includes(gone), `no ${gone}`);
+    assert.ok(!model.includes(gone), `no ${gone} in the model`);
   }
 });
 
