@@ -263,7 +263,8 @@ test('★★★ the walk: null with no daylight hour on the panel\'s reading; th
 test('★★★ a build whose basis generation moved on writes nothing (and none starts in a superseded flight)', async () => {
   const { world, ctx } = setup();
   let reads = 0;
-  const recorder = { ...ctx.recorder, queryMulti: (...a: Any[]) => { reads++; return (ctx.recorder.queryMulti as Any)(...a); } } as Recorder;
+  let edges = 0; // the first/last reads: the prewarm's and, in a build, the constants' own
+  const recorder = { ...ctx.recorder, queryMulti: (...a: Any[]) => { reads++; return (ctx.recorder.queryMulti as Any)(...a); }, queryFirstLast: (...a: Any[]) => { edges++; return (ctx.recorder.queryFirstLast as Any)(...a); } } as Recorder;
   const devices = ctx.snapshot.devices;
   const fc = await getDayForecast(devices, recorder);
   const old = basisGeneration();
@@ -274,11 +275,20 @@ test('★★★ a build whose basis generation moved on writes nothing (and none
   assert.ok(p, 'a build was asked for');
   advanceBasisGeneration();
   reads = 0;
+  edges = 0;
   release();
   await p;
-  assert.equal(reads, 3 * 60, 'the closed slot-days were read; no basis was built on a superseded map');
+  assert.equal(reads, 3 * 60, 'the closed slot-days were read');
+  const dropped = edges;
   assert.equal(panelSolarForCards(devices, recorder, fc), null, 'nothing was written');
+  // The build that call asked for runs whole, its slot-days held: the same prewarm, then the basis. The dropped one
+  // stopped before the basis (its constants' first/last reads never ran).
+  edges = 0;
   await panelSolarRefreshForTesting();
+  assert.ok(panelSolarForCards(devices, recorder, fc), 'built on the live generation');
+  assert.equal(reads, 3 * 60, 'no slot-day read twice');
+  assert.equal(dropped, 3 * 2, 'the prewarm\'s two per slot');
+  assert.equal(edges, 2 * dropped, 'the prewarm\'s, then the constants\' own');
   // Asked from inside a superseded flight: no build starts.
   resetForecastCachesForTesting();
   const fc2 = await getDayForecast(devices, recorder);

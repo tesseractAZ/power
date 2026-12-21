@@ -875,6 +875,57 @@ function forecast(): DayForecast {
   };
 }
 
+/**
+ * v1.217.0 — GET /api/forecast while no Core's PV is in the forecast's window and no Core is counted by the runway
+ * alarm, with the panel display basis built: the same hours, their solar in `panelSolar` and none in the alarm's own
+ * series. Not on a README page (ROUTES serves forecast()); screenshotFixture.test.ts reads the cards' texts from it.
+ */
+export function panelBasisForecast(): DayForecast {
+  const fc = forecast();
+  let socWh = (poolSocNow() / 100) * POOL_WH;
+  const hours = fc.hours.map((h) => {
+    socWh = Math.max(0, socWh - h.forecastLoadW);
+    return { ...h, forecastPvW: 0, projectedSocPct: r1((socWh / POOL_WH) * 100), modelled: false };
+  });
+  const low = hours.reduce((m, h) => (h.projectedSocPct! < m.projectedSocPct! ? h : m));
+  const none = Array.from({ length: 24 }, (_, hour) => ({ hour, coeff: null, r2: 0, samples: 0, observedMaxPvW: 0, meanGhiWm2: 0 }));
+  return {
+    ...fc,
+    hours,
+    forecastPvWhNext24: 0,
+    typicalPvWhPerDay: 0,
+    minProjectedSoc: low.projectedSocPct,
+    minProjectedSocTs: low.ts,
+    solarModel: { hourly: none, peakCoeff: 0, peakGateMinGhiWm2: 300, pairCount: 0, historyDays: 0 },
+    deviceModels: [],
+    soiling: null,
+    homeDpusReporting: 0,
+    homeDpusCoveragePartial: true,
+    pvForecastUnavailable: true,
+    solarModelSns: [],
+    restoredCoreCount: 0,
+    panelSolar: {
+      forecastTs: fc.generatedAt,
+      basisBuiltAt: fc.generatedAt - 12 * MIN,
+      asOfDay: '2026-06-17',
+      basisDaysOld: 0,
+      pvWhNext24: fc.forecastPvWhNext24,
+      typicalPvWhPerDay: fc.typicalPvWhPerDay,
+      typicalPvCurveWhPerHour: Array.from({ length: 24 }, (_, h) => Math.round(clearSky(h + 0.5) * 11_800)),
+      hours: fc.hours.map((h) => ({ ts: h.ts, forecastPvW: h.forecastPvW, projectedSocPct: h.projectedSocPct, modelled: (h.ghiWm2 ?? 0) > 0 })),
+      minProjectedSoc: fc.minProjectedSoc,
+      minProjectedSocTs: fc.minProjectedSocTs,
+      pairCount: 402,
+      panelDays: 30,
+      panelHours: 1_170,
+      coreHours: 0,
+      slotsConnected: 3,
+      slotsWithReadings: 3,
+      fit: { usedFullCoverageOnly: true, fullHours: 390, unionHours: 402 },
+    },
+  };
+}
+
 function runway(): RunwayProjection {
   const { islanded: s, past: p } = sims();
   const horizon = 24;
