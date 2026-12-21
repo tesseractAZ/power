@@ -122,3 +122,65 @@ test('★★★ a partial body (no slot table) through the store ends nothing an
   assert.ok(/No reading has been counted since then: .*\. The alarm is held, not cleared\./.test(a[0].detail), a[0].detail);
   assert.deepEqual(S.panelSlotTempRecords().filter((r) => r.kind !== 'up'), []);
 });
+
+test('★★★ a replay that latches again on a refreshed body: the hold does not say the content has been the same since the first latch', () => {
+  clock = T0;
+  const p = warmUp(join(ROOT, 'relatch.json')); // the last body at 13:03
+  const a0 = body(300, 25);
+  for (let i = 0; i < 6; i++) p.feed(a0); // first seen at 13:04, latched
+  p.feed(body(301, 25)); // the cloud serves a refreshed body at 13:10, and replays that
+  const held = (what: string) => {
+    const a = p.alerts();
+    assert.deepEqual(a.map((x) => x.id), [ID], what);
+    assert.ok(a[0].detail.includes("the add-on takes Smart Home Panel 2's reports as a replay of an earlier report; their content first stopped moving at or before 13:04."), a[0].detail);
+  };
+  held('the latch holds through one refreshed body');
+  for (let i = 0; i < 6; i++) p.feed(body(301, 25));
+  held('latched again on it');
+});
+
+test('★★★ a Core the cloud lists online and answers with a cached body does not end the alarm; telemetry of its own that keeps changing does', () => {
+  clock = T0;
+  const p = warmUp(join(ROOT, 'core-replay.json'));
+  const CORE = CORE_SNS[0];
+  const online = LISTED.map((d) => (d.sn === CORE ? { ...d, online: 1 } : d));
+  const coreBody = (k: number) => ({
+    'hs_yj751_pd_appshow_addr.soc': 60, 'hs_yj751_pd_appshow_addr.wattsOutSum': 900 + k, 'hs_yj751_pd_backend_addr.batVol': 51 + k / 10,
+    'hs_yj751_bms_slave_addr.1.soc': 60, 'hs_yj751_bms_slave_addr.1.maxCellTemp': 30, 'hs_yj751_bms_slave_addr.1.minCellTemp': 28,
+  });
+  let seq = 400;
+  const poll = (k: number) => {
+    clock += MIN;
+    p.store.setDeviceList(online as any[]);
+    p.store.setDeviceQuota(PANEL_SN, body(seq++, 38));
+    p.store.setDeviceQuota(CORE, coreBody(k));
+    return p.alerts();
+  };
+  for (let i = 0; i < 4; i++) {
+    const a = poll(1);
+    assert.deepEqual(a.map((x) => x.id), [ID], `cached body ${i + 1}: the alarm stands`);
+    assert.match(a[0].detail, /Core 1 is listed online, but its own telemetry is not current: it last arrived at 13:0\d, and its readings have not been seen to change since the add-on started\.$/);
+  }
+  assert.equal((p.store.get().devices[CORE] as any).lastTelemetryAtMs, clock, 'control: the cached body did arrive');
+  for (let i = 0; i < 3; i++) assert.deepEqual(poll(2).map((x) => x.id), [ID], 'one other cached body, repeated: the alarm stands');
+  assert.deepEqual(poll(3), [], 'a second change: telemetry of its own');
+  assert.equal(S.panelSlotTempRecords().at(-1)?.kind, 'own-cells');
+});
+
+test('★★★ a slot body with the connect flag but no serial does not end the alarm; one reported disconnected does, on the second report', () => {
+  clock = T0;
+  const p = warmUp(join(ROOT, 'slot-keys.json'));
+  const E1 = 'pd303_mc.backupIncreInfo.Energy1Info.';
+  for (let i = 0; i < 3; i++) {
+    p.feed({ ...synthBody({ seq: 500 + i, slots: [{ temp: 25 }, { temp: 25 }, { temp: 25 }], set: { [`${E1}devInfo.modelInfo.sn`]: undefined } }) });
+    assert.deepEqual(p.alerts().map((x) => x.id), [ID], 'no serial: held');
+  }
+  const noFlag = (i: number) => synthBody({ seq: 510 + i, slots: [{ temp: 25, isConnect: null }, { temp: 25 }, { temp: 25 }] });
+  for (let i = 0; i < 3; i++) { p.feed(noFlag(i)); assert.deepEqual(p.alerts().map((x) => x.id), [ID], 'no connect flag: held'); }
+  const out = (i: number) => synthBody({ seq: 520 + i, slots: [{ temp: 25, isConnect: 0 }, { temp: 25 }, { temp: 25 }] });
+  p.feed(out(0));
+  assert.ok(p.alerts()[0].detail.includes('shows Core 1 gone from slot 1; this alarm ends after 2 such reports in a row (1 so far)'));
+  p.feed(out(1));
+  assert.deepEqual(p.alerts(), []);
+  assert.equal(S.panelSlotTempRecords().at(-1)?.kind, 'unlisted');
+});
