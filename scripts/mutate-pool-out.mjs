@@ -2864,14 +2864,14 @@ const MUTANTS = [
   {
     id: "PO-Z-lxvii. ★★★ an alarm raised again after the one on record ended is taken as already announced",
     file: AM, tests: [T_MONITOR],
-    find: "      if (rec == null || endedAt == null) continue;",
-    to: "      if (rec == null || endedAt == null || endedAt > 0) continue; /* MUTANT */",
+    find: "      if (endedAt == null) continue;",
+    to: "      if (endedAt == null || endedAt > 0) continue; /* MUTANT */",
     why: "A second loss in one night: one push, naming the first slot.",
   },
   {
     id: "PO-Z-lxviii. ★★ the card the earlier alarm put on the phone loses its dismissal",
     file: AM, tests: [T_MONITOR],
-    find: "      packReplaced.set(a.id, { pushSent: rec.sent === true || t?.pushSent === true });",
+    find: "      packReplaced.set(a.id, { pushSent: rec?.sent === true || t?.pushSent === true });",
     to: "      packReplaced.set(a.id, { pushSent: false }); /* MUTANT */",
     why: "The second alarm is never delivered and ends: the first one's card stands.",
   },

@@ -633,6 +633,10 @@ interface TrackedAlert {
    *  row, and the earliest instant of the next try (pushRetryDelayMs). Cleared by a send that does not fail. */
   failedSends?: number;
   retryAtMs?: number;
+  /** v1.217.0 — a panel-slot battery temperature id (panelSlotTemp.ts) that left the set on its producer's record, and
+   *  whose resolve has not gone out (held for the quiet hours, or its send failed): when. The same id standing again is a
+   *  NEW alarm. Told by the order of the evaluations, never by comparing times: the host clock can be set back. */
+  endedOnRecordMs?: number;
 }
 
 /** v1.208.0 — a push that failed, for an alert that is pushed at any hour: the wait before the next try. 20 s after the
@@ -4001,16 +4005,16 @@ export function startAlertMonitor(
     // the one standing is NEW. The old episode is closed at that end, through the path a clear uses, and the
     // rising-edge loop below opens a fresh entry, pushed at the next evaluation under the same card. The card the old
     // episode put on the screen is still owed its dismissal, so the delivered-push flag carries over.
-    // v1.217.0 — the same for a panel-slot battery temperature id: a transition of that id on the module's record at or
-    // after the push (panelSlotTempEndedEpisodeAt) means the alert standing now is a new one under the same id, unless it
-    // was raised at or before that push.
+    // v1.217.0 — the same for a panel-slot battery temperature id. Its tracked entry was marked when the id left the set
+    // (endedOnRecordMs, the falling edge below), so the one standing now is a new alarm, whatever the times say. With no
+    // entry (the first evaluation after a restart) only the times are left: panelSlotTempEndedEpisodeAt.
     for (const a of alerts) {
       const rec = persistedNotified.get(a.id);
-      const endedAt = poolOutEndedEpisodeAt(a, rec, (sn, pushedAtMs) => store.poolOutEndedSince(sn, pushedAtMs))
-        ?? panelSlotTempEndedEpisodeAt(a, rec);
-      if (rec == null || endedAt == null) continue;
       const t = tracked.get(a.id);
-      packReplaced.set(a.id, { pushSent: rec.sent === true || t?.pushSent === true });
+      const endedAt = poolOutEndedEpisodeAt(a, rec, (sn, pushedAtMs) => store.poolOutEndedSince(sn, pushedAtMs))
+        ?? (t ? t.endedOnRecordMs : panelSlotTempEndedEpisodeAt(a, rec));
+      if (endedAt == null) continue;
+      packReplaced.set(a.id, { pushSent: rec?.sent === true || t?.pushSent === true });
       if (t) retireTrackedAlert(a.id, t, endedAt); // reads the OLD onset — must precede the restamp
       persistedNotified.delete(a.id);
       persistNotified();
@@ -4316,6 +4320,7 @@ export function startAlertMonitor(
           t.clearedSince = undefined;
           continue;
         }
+        t.endedOnRecordMs ??= now;
       } else if (fallingEdgeFrozenByEvidence({ id, deviceSns: deviceSnRoster, devices: snap.devices, nowMs: now, sourceSn: t.alert.sourceSn })) {
         t.clearedSince = undefined;
         continue;

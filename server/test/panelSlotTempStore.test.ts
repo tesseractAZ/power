@@ -111,6 +111,54 @@ test('★★★ after a restart, the same 25 °C body served and replayed by the
   assert.equal(S.panelSlotTempRecords().at(-1)?.kind, 'cleared');
 });
 
+test('★★★ an older body the cloud serves again with no replay latch set is not counted: the critical stands, and is said to be held', () => {
+  clock = T0;
+  S.restorePanelSlotTemp(join(ROOT, 'older.json'), clock, () => {});
+  const p = newStore();
+  const old = body(301, 25);
+  p.feed(body(300, 25)); // the baseline
+  assert.deepEqual(p.alerts(), []);
+  p.feed(old);
+  assert.deepEqual(p.alerts(), []);
+  p.feed(body(302, 48));
+  p.alerts();
+  p.feed(body(303, 48));
+  const crit = `temp-slot-${CORE_SNS[0]}-critical`;
+  assert.deepEqual(p.alerts().map((a) => a.id), [crit]);
+  for (let i = 0; i < 7; i++) {
+    p.feed(old);
+    if (i === 0) {
+      assert.equal(p.panel().contentNewAtMs, clock, 'control: to the store it is new content');
+      assert.equal(p.panel().contentStaleSinceMs ?? null, null, 'control: no latch');
+    }
+    const a = p.alerts();
+    assert.deepEqual(a.map((x) => x.id), [crit], `served again ${i + 1}`);
+    assert.ok(a[0].detail.includes('at 13:04, was 118°F (48 °C)') && a[0].detail.includes('The alarm is held, not cleared.'), a[0].detail);
+  }
+  p.feed(body(304, 48));
+  p.feed(body(305, 25));
+  assert.deepEqual(p.alerts(), [], 'new content from a current panel ends it');
+});
+
+test('★★★ the first body after a start, back after a report has been counted: the hold does not say that none has been', () => {
+  clock = T0;
+  S.restorePanelSlotTemp(join(ROOT, 'first-again.json'), clock, () => {}); // the start, at 13:00
+  const p = newStore();
+  const first = body(310, 25);
+  p.feed(first);
+  p.alerts();
+  p.feed(first);
+  assert.deepEqual(p.alerts(), []);
+  p.feed(body(311, 38));
+  assert.equal(p.alerts()[0]?.severity, 'info', 'counted at 13:03');
+  p.feed(first);
+  const a = p.alerts();
+  assert.equal(a.length, 1, 'held');
+  assert.ok(a[0].detail.includes("at 13:03, was 100°F (38 °C)"), a[0].detail);
+  assert.ok(a[0].detail.includes("No reading has been counted since then: Smart Home Panel 2's latest report has the same circuit and pool readings as an earlier one, so it is not taken as a new report."), a[0].detail);
+  assert.ok(!JSON.stringify(a[0]).includes('since the add-on started'), 'nothing in it says that no report was counted since the start');
+});
+
 test('★★★ a partial body (no slot table) through the store ends nothing and raises nothing', () => {
   clock = T0;
   const p = warmUp(join(ROOT, 'partial.json'));

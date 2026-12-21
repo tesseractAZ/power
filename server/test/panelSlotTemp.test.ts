@@ -141,7 +141,7 @@ test('★★★ warning on the second counted reading in a row, word for word; a
     "Smart Home Panel 2's last counted reading for slot 2 (Core 2), at 13:03, was 100°F (38 °C), at or above the 99°F warning line. "
     + "That is the one battery temperature the panel reports for that slot, not Core 2's hottest cell. "
     + 'EcoFlow lists Core 2 offline, so its own cell temperatures are not evaluated.');
-  assert.equal(warn.spokenDetail, "Smart Home Panel 2's last counted reading for Core 2 was 100°F, at or above the warning line. It is the panel's one temperature for that battery, not the hottest cell.");
+  assert.equal(warn.spokenDetail, 'The panel read 100°F for Core 2, not the hottest cell.');
 
   S._resetPanelSlotTempForTest();
   next(38);
@@ -213,7 +213,7 @@ test('★★★ panel offline: the level is held, a cold value in the frozen pro
   assert.equal(offline.severity, 'warning', 'held at warning: the frozen 25 °C did not clear it');
   assert.ok(offline.detail.includes(HELD('EcoFlow lists Smart Home Panel 2 offline')), offline.detail);
   assert.ok(offline.detail.startsWith("Smart Home Panel 2's last counted reading for slot 2 (Core 2), at 13:03, was 100°F (38 °C)"), 'still the last COUNTED reading');
-  assert.match(offline.spokenDetail!, /^Held, not cleared: no reading is counted now\./);
+  assert.equal(offline.spokenDetail, 'The panel read 100°F for Core 2, not the hottest cell. Held: no reading counted since.');
   assert.ok(offline.facts!.some((f) => f.label === 'Held' && f.value === 'EcoFlow lists Smart Home Panel 2 offline'));
   assert.deepEqual(S.panelSlotTempRecords().map((r) => r.kind), ['up'], 'no transition but the raise to warning');
   const back = only(next(38));
@@ -318,7 +318,7 @@ test('★★★ a report that does not show the battery gone from its slot neith
   const n = S.panelSlotTempNotice(r.id, clock)!;
   assert.equal(n.prefix, 'Ended');
   assert.equal(n.title, 'Battery temperature no longer read (panel slot reading)');
-  assert.equal(n.body, "At 13:19 Smart Home Panel 2's last 2 counted reports showed Core 2 gone from slot 2, and no panel's report listed it in a connected slot, so this alarm on the panel's slot reading ended. "
+  assert.equal(n.body, "At 13:19 Smart Home Panel 2's last 2 counted reports showed Core 2 gone from slot 2, and no panel whose reading was current listed it in a connected slot, so this alarm on the panel's slot reading ended. "
     + 'Its last counted reading, at 13:03, was 100°F (38 °C); whether Core 2 has cooled is not known here.');
 
   // Another battery in its slot shows it gone too.
@@ -378,6 +378,36 @@ test('a battery listed by two panels is read at the panel whose reading is curre
   one(38, 2, 2, false);
   assert.equal(only(one(38, 2, 2, true)).severity, 'info', 'not a second reading at the warning line');
   assert.equal(S.panelSlotTempEpisodes()[0].last.panelSn, P2);
+});
+
+test('★★★ a listing another panel left behind when it went offline is neither said to be where the battery is now nor a bar to the end its own panel shows', () => {
+  // Core 2 is on the Garage Panel. The house panel, offline, last reported it in its slot 2.
+  const step = (garage: SlotSpec, house: Partial<PanelSpec> = { online: false }) => { clock += MIN; seq += 1; return slotAlerts(byKey(
+    panel({ now: clock, seq, slots: [{ slot: 2, sn: C2, temp: 60 }], ...house }),
+    panel({ sn: P2, now: clock, seq, slots: [garage] }), core())); };
+  const here: SlotSpec = { slot: 3, sn: C2, temp: 38 };
+  const gone: SlotSpec = { slot: 3, sn: null, connected: false };
+  step(here);
+  assert.equal(only(step(here)).id, `temp-slot-${C2}-info-${P2}`);
+  assert.ok(only(step(gone)).detail.includes(HELD("Garage Panel's latest report shows Core 2 gone from slot 3; this alarm ends after 2 such reports in a row (1 so far)")));
+  assert.deepEqual(step(gone), [], 'the second report from its own panel ends it');
+  assert.equal(S.panelSlotTempRecords().at(-1)!.kind, 'unlisted');
+
+  // The other panel's reading current: the battery is where it lists it, and the run is broken.
+  S._resetPanelSlotTempForTest();
+  step(here);
+  step(here);
+  step(gone);
+  const moved = only(step(gone, { slots: [{ slot: 2, sn: C2, temp: 60, hw: false }] }));
+  assert.ok(moved.detail.includes(HELD("Smart Home Panel 2's latest report lists Core 2 in slot 2, and Smart Home Panel 2 shows slot 2 with no hardware link")), moved.detail);
+  assert.ok(only(step(gone)).detail.includes('(1 so far)'));
+});
+
+test('a battery moved to another slot of the same panel: the report that lists it there is named, not where it is now', () => {
+  raised(38);
+  const slots: SlotSpec[] = [{ slot: 1, sn: C1, temp: 25 }, { slot: 3, sn: C2, temp: 38 }];
+  const a = only(next(null, { slots, panel: { online: false } }));
+  assert.ok(a.detail.includes(HELD("Smart Home Panel 2's latest report lists Core 2 in slot 3, and EcoFlow lists Smart Home Panel 2 offline")), a.detail);
 });
 
 /* ══ the battery's own telemetry ═══════════════════════════════════════════════════════════════════ */
@@ -460,7 +490,17 @@ test('a battery that is not a DELTA Pro Ultra: the same lines, labelled by its o
   assert.ok(a.detail.endsWith('Spare Battery 4 is not a DELTA Pro Ultra, so the add-on reads no cell temperature from it.'), a.detail);
 });
 
-test('a battery on no device of the account is labelled by its slot, and says why', () => {
+test('a battery whose product the add-on does not know is not said to be no DELTA Pro Ultra', () => {
+  for (const product of ['Unknown', '']) {
+    S._resetPanelSlotTempForTest();
+    const spec: CoreSpec = { name: 'Basement battery', product };
+    next(38, { core: spec });
+    const a = only(next(38, { core: spec }));
+    assert.ok(a.detail.endsWith("The add-on does not know Basement battery's product, so it reads no cell temperature from it."), a.detail);
+  }
+});
+
+test('a battery on no device of the account is labelled by its slot, and says why; moved to another slot, it is labelled by the slot it is read in', () => {
   next(38, { core: null });
   const a = only(next(38, { core: null }));
   assert.equal(a.device, 'the battery in Smart Home Panel 2 slot 2');
@@ -468,6 +508,16 @@ test('a battery on no device of the account is labelled by its slot, and says wh
     "Smart Home Panel 2's last counted reading for slot 2, at 13:02, was 100°F (38 °C), at or above the 90°F info line. "
     + "That is the one battery temperature the panel reports for that slot, not the battery's hottest cell. "
     + 'No device on the EcoFlow account matches the battery Smart Home Panel 2 listed in slot 2 at its last counted reading, so no cell temperature of its own is read.');
+  assert.equal(a.spokenDetail, 'Smart Home Panel 2 read 100°F for slot 2, not the hottest cell.');
+
+  const moved = only(next(null, { core: null, slots: [{ slot: 1, sn: C1, temp: 25 }, { slot: 2, sn: C3, temp: 25 }, { slot: 3, sn: C2, temp: 38 }] }));
+  assert.equal(moved.device, 'the battery in Smart Home Panel 2 slot 3');
+  assert.equal(moved.spokenDetail, 'Smart Home Panel 2 read 100°F for slot 3, not the hottest cell.');
+  assert.match(S.panelSlotTempNotice(`temp-slot-${C2}-info`, clock)!.body, /^At 13:03 Smart Home Panel 2's counted reading for slot 3 was /);
+  // A Core that leaves the account keeps the name it had.
+  S._resetPanelSlotTempForTest();
+  raised(38);
+  assert.equal(only(next(38, { core: null })).device, 'Core 2');
 });
 
 test('no served text carries a serial', () => {
@@ -535,6 +585,54 @@ test('★★ a report is told by its content: the one last counted, or the first
   const counted = seq;
   next(null, { panel: { circuits: false }, slots: [] });
   assert.equal(only(back(counted, 38)).severity, 'info', 'the counted body again: not a second reading in a row');
+});
+
+test('★★★ a report seen before another one came in between is not counted again: it neither ends nor raises an alarm, and the hold says why', () => {
+  const REPEAT = "Smart Home Panel 2's latest report has the same circuit and pool readings as an earlier one, so it is not taken as a new report";
+  const back = (at: number, temp: number): Alert[] => { clock += MIN; return slotAlerts(world(temp, { panel: { seq: at } })); };
+  next(25);
+  const first = seq;
+  next(25);
+  const cold = seq;
+  next(48);
+  assert.equal(only(next(48)).severity, 'critical');
+  for (const [what, at] of [['the report counted before the hot ones', cold], ['the first one after the start', first], ['the first again', first]] as const) {
+    const a = only(back(at, 25));
+    assert.equal(a.severity, 'critical', what);
+    assert.ok(a.detail.includes(HELD(REPEAT)), `${what}: ${a.detail}`);
+    assert.ok(a.detail.includes('at 13:04, was 118°F (48 °C)'), a.detail);
+  }
+  assert.deepEqual(next(25), [], 'a new one is counted');
+  assert.deepEqual(back(cold + 1, 48), [], 'a hot one served again raises nothing');
+
+  // One first seen while nothing could be counted is not new when it returns after another.
+  S._resetPanelSlotTempForTest();
+  next(25);
+  next(48, { panel: { online: false } });
+  const missed = seq;
+  next(25);
+  assert.deepEqual(back(missed, 48), []);
+});
+
+test('the reports remembered are bounded, and one served again is the last to be forgotten', async () => {
+  const { SHP2_LATCH_SEEN_MAX } = await import('../src/shp2Shadow.js');
+  const pass = (at: number, temp: number) => { clock += MIN; return S.panelSlotTempPass(world(temp, { panel: { seq: at } }), clock, true); };
+  pass(1, 25);
+  pass(2, 25);
+  pass(3, 25);
+  pass(2, 25); // served again: 3 is now the older of the two
+  for (let i = 0; i < SHP2_LATCH_SEEN_MAX - 1; i++) pass(1000 + i, 25);
+  assert.deepEqual(pass(2, 50), [], 'still remembered');
+  assert.equal(pass(3, 50).length, 1, 'forgotten: taken as new');
+});
+
+test('★★ a reading is dated by when its report arrived, not by when it was counted', () => {
+  next(25);
+  next(38, { panel: { online: false } });
+  const bodyAt = clock;
+  const a = only(again(38, bodyAt, { stepMs: 4 * MIN, panel: { quotaAt: bodyAt } }));
+  assert.ok(a.detail.includes(', at 13:02, was 100°F'), a.detail);
+  assert.deepEqual([S.panelSlotTempEpisodes()[0].last.atMs, S.panelSlotTempEpisodes()[0].peak.atMs], [bodyAt, bodyAt]);
 });
 
 /* ══ what the log says, and what an error costs ════════════════════════════════════════════════════ */
@@ -639,6 +737,26 @@ test('★★★ a restart carries every episode whole: a battery with no Core nu
   const face = (as: Alert[]) => as.map((a) => [a.id, a.severity, a.device, a.coreNum]).sort();
   assert.deepEqual(face(now), face(was), 'the same alerts on the first body after the restart');
   assert.deepEqual(S.panelSlotTempEpisodes().map((e) => e.coreNum).sort(), [3, null].sort());
+});
+
+test('★★★ a restart carries a transition record of every kind whole', () => {
+  const fresh = (): CoreSpec => ({ online: true, packTemps: [30], telemetryAt: clock + MIN, contentAt: clock + MIN });
+  raised(38);
+  next(38); // up
+  next(33); // down
+  next(25); // cleared
+  next(38);
+  for (let i = 0; i < 3; i++) next(38, { core: fresh() }); // own cells
+  next(38);
+  next(null, { slots: [{ slot: 1, sn: C1, temp: 25 }, { slot: 2, sn: null, connected: false }] });
+  next(null, { slots: [{ slot: 1, sn: C1, temp: 25 }, { slot: 2, sn: null, connected: false }] }); // unlisted
+  const before = S.panelSlotTempRecords();
+  assert.deepEqual([...new Set(before.map((r) => r.kind))].sort(), ['cleared', 'down', 'own-cells', 'unlisted', 'up']);
+  assert.equal(typeof before.find((r) => r.kind === 'own-cells')!.ownAtMs, 'number');
+  const file = join(ROOT, 'records.json');
+  S.persistPanelSlotTemp(file, clock);
+  S.restorePanelSlotTemp(file, clock, () => {});
+  assert.deepEqual(S.panelSlotTempRecords(), before);
 });
 
 test('★★★ each panel has its own baseline: a second panel whose first body arrives later raises nothing and clears nothing on it', () => {
@@ -804,6 +922,78 @@ test('delivery as the cells\' own temperature alarms: a critical is never muted 
   assert.equal(isShelvable(warn), true);
   assert.equal(alertNamesDevice(warn, C2), true, 'named by its battery, so a window on that Core holds it');
   assert.equal(familyOf(warn.id), 'temp-slot');
+});
+
+test('★★★ the spoken message of every critical shape fits one spoken pass (poolOut.ts POOL_OUT_SPOKEN_MESSAGE_MAX_CHARS)', async () => {
+  const { buildAlertMessage, verbalizeForTts } = await import('../src/ttsService.js');
+  const { POOL_OUT_SPOKEN_MESSAGE_MAX_CHARS: MAX } = await import('../src/poolOut.js');
+  const LONG = 'A battery or a panel with the longest name kept!'; // snapshot.ts keeps 48 characters
+  assert.equal(LONG.length, 48);
+  const shapes: Array<[string, Partial<PanelSpec>, CoreSpec | null]> = [
+    ['a named Core', {}, {}],
+    ['a Core on a second panel', { sn: P2 }, {}],
+    ['a Core with a long name', {}, { name: `${LONG.slice(0, 41)} Core 2` }],
+    ['a battery not on the account', {}, null],
+    ['the same, on a panel with a long name', { name: LONG }, null],
+    ['another product with a long name', {}, { name: LONG, product: 'DELTA Pro' }],
+  ];
+  const lengths: number[] = [];
+  for (const [what, p, c] of shapes) {
+    S._resetPanelSlotTempForTest();
+    const o: WorldOpts = { panel: p, core: c };
+    next(48, o);
+    next(48, o);
+    const said = only(next(48, o));
+    const held = only(next(48, { ...o, panel: { ...p, online: false } }));
+    assert.ok(held.spokenDetail!.endsWith(' Held: no reading counted since.'), held.spokenDetail);
+    for (const a of [said, held]) {
+      assert.equal(a.severity, 'critical');
+      const en = verbalizeForTts(buildAlertMessage('red', [a]));
+      lengths.push(en.length);
+      assert.ok(en.length <= MAX, `${what}: ${en.length} characters — ${en}`);
+      assert.match(en, /not the hottest cell\./);
+    }
+  }
+  assert.deepEqual([Math.min(...lengths), Math.max(...lengths)], [276, 341], 'as docs/reference/10-audible-broadcast.md states');
+});
+
+/* ══ the Battery tab's slot tile ═════════════════════════════════════════════════════════════════ */
+
+test('★★★ the slot tile is painted on this alarm\'s lines while the battery reports no cell temperatures of its own, and on the cell band while it does', async () => {
+  const M = await import('../../web/src/pages/batteryPanelModel.js');
+  const { panelForClient } = await import('../src/shp2Membership.js');
+  assert.deepEqual({ ...M.PANEL_SLOT_TEMP_LINES_C }, { ...S.PANEL_SLOT_TEMP_LINES_C });
+  const plate = { info: 'warm', warning: 'hot', critical: 'crit' } as const;
+  for (let c = 20; c <= 60; c += 0.5) {
+    const lvl = S.classifyPanelSlotTempC(Math.round(c));
+    assert.equal(M.slotTempPlate(c, false), lvl == null ? null : plate[lvl], `${c} °C`);
+    assert.equal(M.slotTempPlate(c, true), null);
+  }
+  assert.equal(M.slotTempPlate(null, false), null);
+  // Whose cells are current: the alarm's own rule, read by the tile from what the client is sent.
+  const min = MIN;
+  const at = (telemetryAgeMs: number, contentAgeMs: number | null, packTemps: Array<number | null> = [30]): CoreSpec =>
+    ({ online: true, packTemps, telemetryAt: clock - telemetryAgeMs, contentAt: contentAgeMs == null ? null : clock - contentAgeMs });
+  const states: Array<[string, CoreSpec | null, boolean]> = [
+    ['reporting', at(0, 0), true],
+    ['listed offline', { ...at(0, 0), online: false }, false],
+    ['a cached body on every poll', at(0, 30 * min), false],
+    ['never seen to change', at(0, null), false],
+    ['no telemetry since the start', { online: true }, false],
+    ['no cell temperature', at(0, 0, [null]), false],
+    ['another product', { ...at(0, 0), product: 'DELTA Pro' }, false],
+    ['not on the account', null, false],
+  ];
+  for (const [what, spec, own] of states) {
+    const devs = world(38, { core: spec });
+    const sent = panelForClient(devs[P1] as any, devs, clock).projection.sources[1];
+    const dpu = Object.values(devs).filter((d) => d.productName?.toLowerCase().includes('delta pro ultra')).find((d) => d.sn === sent.sn); // as ThermalPanel finds it
+    assert.equal(M.ownCellsCurrent(dpu as any, sent), own, what);
+    assert.equal(S.ownCellsChangedAtMs(devs[C2], clock) != null, own, `the alarm's rule: ${what}`);
+  }
+  const page = readFileSync(new URL('../../web/src/pages/ThermalPanel.tsx', import.meta.url), 'utf8');
+  assert.ok(page.includes('${slotTempClass(s.emsBatTemp, ownCellsCurrent(dpu, s))}'));
+  assert.ok(page.includes('  const plate = slotTempPlate(c, ownCells);\n  return plate ? BAND[plate] : tempCellClass(c);'));
 });
 
 /* ══ the alarm basis does not move ═══════════════════════════════════════════════════════════════ */
