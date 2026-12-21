@@ -97,14 +97,21 @@ export interface PanelFreshView {
   banner: { text: string; detail: string; title: string } | null;
 }
 
-/** The chip and banner. Ages are on the server's clock (`serverNowMs`); with no clock, the age clause is left out. */
+/**
+ * The chip and banner. Ages are on the server's clock (`serverNowMs`); with no clock, the age clause is left out.
+ *
+ * `online` is the LAST status the EcoFlow cloud sent (a device list or a /status message), not what the cloud says now:
+ * it freezes while the device list cannot be fetched (an internet or cloud outage) and while a list leaves the panel out
+ * (snapshot.ts setDeviceList), so the words are "last known". The replay onset is the first sighting, since the add-on
+ * started, of the first body that was then repeated: a restart re-stamps it and a later body that froze in turn keeps it
+ * (shp2Shadow.ts), so its age is a lower bound on the FIRST repeated reading.
+ */
 export function panelFreshView(d: PanelFreshFields | null | undefined, serverNowMs: number): PanelFreshView {
   const cause = panelReadingCause(d);
   if (cause === 'fresh') return { fresh: true, cause, chip: null, banner: null };
   const clock = Number.isFinite(serverNowMs);
   const rel = (t: number): string => fmtRel(t, serverNowMs);
-  // The last REST quota's arrival (for a panel the same instant as lastTelemetryAtMs), and the replay latch's onset:
-  // the first sighting of the body the cloud then kept repeating.
+  // The last REST quota's arrival (for a panel the same instant as lastTelemetryAtMs), and the replay latch's onset.
   const quota = validMs(d?.lastQuotaAtMs);
   const last = quota ?? validMs(d?.lastTelemetryAtMs);
   const onset = validMs(d?.contentStaleSinceMs);
@@ -115,35 +122,35 @@ export function panelFreshView(d: PanelFreshFields | null | undefined, serverNow
   const parts: string[] = [PANEL_STALE_LEAD];
   let why: string;
   if (cause === 'offline') {
-    parts.push('listed offline in the EcoFlow cloud');
+    parts.push('last known offline in the EcoFlow cloud');
     if (onset != null) {
-      if (clock) parts.push(`cloud replay detected, repeated reading received ${rel(onset)}`);
-      why = 'The EcoFlow cloud lists this panel offline, so the add-on does not count its reading as fresh. ' +
-        `A cloud replay was also detected: unchanged copies of the reading received ${clock ? rel(onset) : 'earlier'}. `;
+      if (clock) parts.push(`cloud replay detected, first repeated reading received ${rel(onset)} or earlier`);
+      why = 'The panel was offline in the last EcoFlow cloud status the add-on received, so the add-on does not count its reading as fresh. ' +
+        `A cloud replay was also detected${clock ? ` (first repeated reading received ${rel(onset)} or earlier)` : ''}. `;
     } else if (last != null) {
       if (clock) parts.push(`last reading received ${rel(last)}`);
-      why = 'The EcoFlow cloud lists this panel offline, so the add-on does not count its reading as fresh' +
+      why = 'The panel was offline in the last EcoFlow cloud status the add-on received, so the add-on does not count its reading as fresh' +
         (clock ? ` (last reading received ${rel(last)}). ` : '. ');
     } else {
       parts.push('no reading received since the add-on started');
-      why = 'The EcoFlow cloud lists this panel offline, and no reading of it has reached the add-on since the add-on started. ';
+      why = 'The panel was offline in the last EcoFlow cloud status the add-on received, and no reading of it has reached the add-on since the add-on started. ';
     }
   } else if (cause === 'replay') {
     parts.push('cloud replay detected');
-    if (onset != null && clock) parts.push(`repeated reading received ${rel(onset)}`);
-    why = 'The EcoFlow cloud answered with unchanged copies of this panel\'s reading' +
-      (onset != null && clock ? ` received ${rel(onset)}` : '') +
-      ' (a cloud replay), so the add-on does not count the panel\'s reading as fresh. ';
+    if (onset != null && clock) parts.push(`first repeated reading received ${rel(onset)} or earlier`);
+    why = 'The EcoFlow cloud answered with unchanged copies of this panel\'s reading (a cloud replay' +
+      (onset != null && clock ? `; first repeated reading received ${rel(onset)} or earlier` : '') +
+      '), so the add-on does not count the panel\'s reading as fresh. ';
   } else {
-    parts.push('listed online');
+    parts.push('last known online in the EcoFlow cloud');
     if (last != null) {
       const age = fmtRel(last, windowClock);
       if (clock) parts.push(`last reading received ${age}`);
-      why = 'The EcoFlow cloud lists this panel online, but no new reading of it has reached the add-on for more than 5 minutes' +
+      why = 'The panel was online in the last EcoFlow cloud status the add-on received, but no new reading of it has reached the add-on for more than 5 minutes' +
         (clock ? ` (last reading received ${age})` : '') + ', so the add-on does not count its reading as fresh. ';
     } else {
       parts.push('no reading received since the add-on started');
-      why = 'The EcoFlow cloud lists this panel online, but no reading of it has reached the add-on since the add-on started. ';
+      why = 'The panel was online in the last EcoFlow cloud status the add-on received, but no reading of it has reached the add-on since the add-on started. ';
     }
   }
   const title = why + PANEL_STALE_TAIL;
@@ -172,16 +179,14 @@ export const GRID_NOT_KNOWN_TITLE =
   'no grid declaration in force, and no usable grid entity reporting it absent. The add-on counts no grid in this state (off_grid on), the alarm-safe direction.';
 
 /**
- * The veto line's title when the server's reason does not name the panel's reading. With no grid declaration in force the
- * resolver's reason is its fallback ("off-grid (no grid declared, no import)", or "grid entity reports not present (or
- * unknown)" with an entity configured but unknown or stale): a present-tense verdict that a panel's last reading cannot
- * support. Every clause is a condition of reaching that line (present false, shp2GridConnected neither true nor false,
- * entityAbsent false, presenceUnknown false: the absence evidence is a panel's last reading, gridMeasuredAbsent).
+ * The veto line's title when the server's reason does not mark the panel's reading as a last one (namesLastReading). Every
+ * clause is a condition of reaching that line (present false, shp2GridConnected neither true nor false, entityAbsent and
+ * presenceUnknown false: the absence evidence is a panel's last reading, gridMeasuredAbsent), and it holds with a grid
+ * declared or a grid entity reading on, both of which that reading vetoes.
  */
 export const GRID_LAST_READING_TITLE =
-  "The add-on counts no grid (off_grid on) because a panel's last grid reading was not Grid OK. Nothing current reports the grid " +
-  'present: no fresh panel grid status, no grid flow at or above the import threshold, no grid declaration in force, ' +
-  'and no usable grid entity reporting it present.';
+  "The add-on counts no grid (off_grid on) because a panel's last grid reading was not Grid OK; a grid declaration or a grid entity " +
+  'does not override that reading. No fresh panel grid status and no grid flow at or above the import threshold shows the grid present.';
 
 /** "No grid counted" (an older server: no entityAbsent) in place of the resolver's fallback "off-grid (no grid declared,
  *  no import)": true whenever the server counts no grid (present false), whatever its evidence. */
@@ -189,9 +194,16 @@ export const GRID_COUNTED_ABSENT_TITLE =
   'The add-on counts no grid (off_grid on): no grid flow at or above the import threshold, no grid declaration in force, ' +
   'and no panel grid status of Grid OK that it counts.';
 
-/** The resolver's reason names the panel's reading only in its declared-grid veto variant (gridState.ts). */
-const reasonNamesPanelReading = (reason: string | undefined): boolean =>
+/**
+ * The resolver's reason names a panel's reading only in its declared-grid veto ("grid declared present but the SHP2
+ * reports …"), and marks it "(last reading…" while the panel is offline, replaying, unread since a restart, or its latest
+ * reply omitted gridSta (gridState.ts shp2GridStaText). It does NOT mark a panel last known online whose polls are failing:
+ * "reports grid out of spec (gridSta=2, islanded)" is then a present-tense claim from a reading that is not fresh.
+ */
+const isDeclaredVeto = (reason: string | undefined): boolean =>
   reason != null && reason.startsWith('grid declared present but the SHP2 reports ');
+const namesLastReading = (reason: string | undefined): boolean =>
+  isDeclaredVeto(reason) && reason!.includes(' (last reading');
 
 /** The resolver's reason when nothing is declared and nothing flows: its words for the off-grid verdict itself. */
 const RESOLVER_UNDECLARED_REASON = 'off-grid (no grid declared, no import)';
@@ -211,9 +223,10 @@ const line = (state: GridLineState, dot: GridLineView['dot'], parts: GridLinePar
  *     running on battery + PV" on no evidence.
  *  3. The evidence is a panel's LAST grid reading (the declared-grid veto: shp2GridConnected not false, no entity
  *     reporting absent): "Grid: not known", and the detail says what that last reading was. Its title is the server's
- *     reason only when that names the panel's reading; else GRID_LAST_READING_TITLE.
+ *     reason only when that marks the panel's reading as a last one; else GRID_LAST_READING_TITLE.
  *  4. An older server that sends no entityAbsent: "No grid counted", the server's verdict and nothing more (its
- *     undeclared reason "off-grid (…)" gives way to GRID_COUNTED_ABSENT_TITLE).
+ *     undeclared reason "off-grid (…)", or a veto it does not mark as a last reading, gives way to
+ *     GRID_COUNTED_ABSENT_TITLE).
  * Then, with the grid counted present: a measured flow (active, unchanged; its watts come only from fresh meters), else
  * standby. Standby's detail "connected, not needed — battery/PV covering" is an inference from a measured flow, so it
  * is kept only while the card's reading is fresh.
@@ -231,10 +244,10 @@ export function gridLineView(grid: GridBackstop | undefined, offGrid: boolean | 
     if (grid?.entityAbsent === false) {
       return line('not-known', 'bad', notKnown,
         `last panel grid reading was not Grid OK${notFresh ? ` · ${notFresh}` : ''}`,
-        reasonNamesPanelReading(reason) ? reason : GRID_LAST_READING_TITLE);
+        namesLastReading(reason) ? reason : GRID_LAST_READING_TITLE);
     }
     return line('counted-absent', 'bad', [{ text: 'No grid counted', tone: 'bad', weight: 'semibold' }], notFresh,
-      reason === RESOLVER_UNDECLARED_REASON ? GRID_COUNTED_ABSENT_TITLE : reason);
+      reason === RESOLVER_UNDECLARED_REASON || (isDeclaredVeto(reason) && !namesLastReading(reason)) ? GRID_COUNTED_ABSENT_TITLE : reason);
   }
   if (!grid) return null;
   const homeWatts = grid.homeGridWatts ?? 0;
@@ -436,6 +449,20 @@ export function poolView(d: DeviceSnapshot, p: Shp2Projection, fresh: boolean): 
 }
 
 /* ── the circuit pop-up ────────────────────────────────────────────────────────────────── */
+
+/** The tile that opened the pop-up: its channel (a pair's primary channel), and which of the two views it was on. */
+export interface CircuitSelection { ch: number; paired: boolean }
+
+/**
+ * The pop-up's circuit and pair, looked up in the CURRENT view on every render. The card kept the objects captured at the
+ * click while handing the pop-up its live verdict: opened on a panel that was not fresh, the pop-up showed the click's
+ * watts as "Now" once the panel's reading was fresh again. Null (no pop-up) with no projection or no such tile.
+ */
+export function selectedCircuit(body: Shp2CardView['body'], sel: CircuitSelection | null): { circuit: Shp2Circuit; pair?: Shp2PairedCircuit } | null {
+  if (!body || !sel) return null;
+  const t = (sel.paired ? body.paired : body.legs).find((x) => x.key === sel.ch);
+  return t?.circuit ? { circuit: t.circuit, pair: t.pair } : null;
+}
 
 /** The pop-up's "Now" stat: the panel's figure while fresh, else "—" with the reason. */
 export function circuitModalNow(watts: number | null | undefined, panelFresh: boolean): { value: string; title?: string } {

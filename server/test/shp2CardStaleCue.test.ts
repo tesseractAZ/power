@@ -3,9 +3,9 @@
  * the pill's verdict clause (web/src/freshness.ts), the server's frame refresh (server/src/wsFrameCache.ts), and the
  * card's wiring.
  *
- * Before: the card read no freshness signal. A panel the EcoFlow cloud listed offline, one whose cloud copy was being
- * replayed, and one whose reading had stopped arriving were drawn exactly like a fresh one: circuit watts in green, the
- * frozen discharge estimate as "Remain" (Home Assistant published both timer sensors as unknown in the same state), the
+ * Before: the card read no freshness signal. Apart from the online/offline badge, a panel the EcoFlow cloud listed offline,
+ * one whose cloud copy was being replayed, and one whose reading had stopped arriving were drawn like a fresh one: circuit
+ * watts in green, the frozen discharge estimate as "Remain" (Home Assistant published both timer sensors as unknown in the same state), the
  * last recorded stretch of each sparkline drawn edge to edge under "(1h)", the slot badge saying the panel "still counts"
  * the battery, and "Off-grid (islanded)" whenever the grid's presence was merely unknown. The verdict itself froze in an
  * outage that changed nothing in the store, because frames were built only on a store change.
@@ -17,15 +17,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { readFileSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   shp2CardView, panelFreshView, panelReadingCause, gridLineView, legTileView, pairedTileView, slotView, poolView,
-  circuitModalNow, circuitModalStaleLine,
+  circuitModalNow, circuitModalStaleLine, selectedCircuit,
   PANEL_STALE_TAIL, PANEL_FLOW_STALE_TITLE, PANEL_SPARK_STALE_NOTE, PANEL_STATE_STALE_TITLE, PANEL_DIM_CLASS,
   CIRCUIT_MODAL_STALE_LINE, GRID_NOT_KNOWN_TITLE, GRID_LAST_READING_TITLE, GRID_COUNTED_ABSENT_TITLE, PANEL_STALE_CHIP,
-  POOL_STORED_LABEL_LAST, type GridLineView,
+  POOL_STORED_LABEL_LAST, type CircuitSelection, type GridLineView,
 } from '../../web/src/cards/shp2CardModel.js';
 import { PANEL_CHARGE_TIMER_STALE_TITLE, PANEL_DISCHARGE_TIMER_STALE_TITLE, DISCHARGE_TIMER_TITLE } from '../../web/src/cards/shp2ChargeText.js';
 import {
@@ -41,7 +42,9 @@ import {
 import { panelForClient, SHP2_READBACK_STALE_MS } from '../src/shp2Membership.js';
 import { resolveGridBackstop, gridEntityReportsAbsent, liveGridEntityAbsent } from '../src/gridState.js';
 import { publishReadiness, withholdUnready } from '../src/publishReadiness.js';
-import { createFrameCache, frameDue, startFrameRefresh, WS_FRAME_MAX_AGE_MS, WS_FRAME_REFRESH_TICK_MS } from '../src/wsFrameCache.js';
+import { createFrameCache, frameDue, refreshTick, startFrameRefresh, WS_FRAME_MAX_AGE_MS, WS_FRAME_REFRESH_TICK_MS } from '../src/wsFrameCache.js';
+import { SnapshotStore, refreshAll } from '../src/snapshot.js';
+import { ecoflow } from '../src/ecoflow/rest.js';
 
 type Any = any; // fixtures carry only the fields the code reads
 
@@ -135,16 +138,16 @@ test('★★★ fresh: no chip, no banner, nothing dimmed', () => {
 
 test('★★★ each cause gives its exact banner, in the server’s order (offline, replay, no new reading)', () => {
   const banner = (k: keyof typeof F) => shp2CardView(F[k], NOW).banner?.text;
-  assert.equal(banner('OFFLINE'), 'Panel reading not fresh · listed offline in the EcoFlow cloud · last reading received 2h ago');
-  assert.equal(banner('OFFLINE_JUST_FLIPPED'), 'Panel reading not fresh · listed offline in the EcoFlow cloud · last reading received 40s ago');
-  assert.equal(banner('OFFLINE_NO_READING'), 'Panel reading not fresh · listed offline in the EcoFlow cloud · no reading received since the add-on started');
+  assert.equal(banner('OFFLINE'), 'Panel reading not fresh · last known offline in the EcoFlow cloud · last reading received 2h ago');
+  assert.equal(banner('OFFLINE_JUST_FLIPPED'), 'Panel reading not fresh · last known offline in the EcoFlow cloud · last reading received 40s ago');
+  assert.equal(banner('OFFLINE_NO_READING'), 'Panel reading not fresh · last known offline in the EcoFlow cloud · no reading received since the add-on started');
   assert.equal(banner('OFFLINE_LATCHED'),
-    'Panel reading not fresh · listed offline in the EcoFlow cloud · cloud replay detected, repeated reading received 6m ago');
-  assert.equal(banner('OUTSIDE_WINDOW'), 'Panel reading not fresh · listed online · last reading received 7m ago');
-  assert.equal(banner('ONLINE_NO_READING'), 'Panel reading not fresh · listed online · no reading received since the add-on started');
-  assert.equal(banner('REPLAYED'), 'Panel reading not fresh · cloud replay detected · repeated reading received 6m ago');
-  assert.equal(banner('OLDER_SERVER_REPLAY'), 'Panel reading not fresh · cloud replay detected · repeated reading received 6m ago');
-  assert.equal(banner('OLDER_SERVER_OFFLINE'), 'Panel reading not fresh · listed offline in the EcoFlow cloud · last reading received 2h ago');
+    'Panel reading not fresh · last known offline in the EcoFlow cloud · cloud replay detected, first repeated reading received 6m ago or earlier');
+  assert.equal(banner('OUTSIDE_WINDOW'), 'Panel reading not fresh · last known online in the EcoFlow cloud · last reading received 7m ago');
+  assert.equal(banner('ONLINE_NO_READING'), 'Panel reading not fresh · last known online in the EcoFlow cloud · no reading received since the add-on started');
+  assert.equal(banner('REPLAYED'), 'Panel reading not fresh · cloud replay detected · first repeated reading received 6m ago or earlier');
+  assert.equal(banner('OLDER_SERVER_REPLAY'), 'Panel reading not fresh · cloud replay detected · first repeated reading received 6m ago or earlier');
+  assert.equal(banner('OLDER_SERVER_OFFLINE'), 'Panel reading not fresh · last known offline in the EcoFlow cloud · last reading received 2h ago');
   assert.equal(panelReadingCause(F.OFFLINE_LATCHED), 'offline', 'listed offline outranks the replay, as nightPlanPanelVerdict orders them');
   assert.equal(panelReadingCause(F.REPLAYED), 'replay');
   assert.equal(panelReadingCause(F.OUTSIDE_WINDOW), 'no-new-reading');
@@ -153,7 +156,7 @@ test('★★★ each cause gives its exact banner, in the server’s order (offl
 test('★★★ a replay is aged from the frozen body’s first sighting, never from the replayed copy’s arrival', () => {
   for (const k of ['REPLAYED', 'REPLAY_RELEASING', 'OFFLINE_LATCHED'] as const) {
     const v = shp2CardView(F[k], NOW);
-    assert.match(v.banner!.text, /repeated reading received 6m ago$/, k);
+    assert.match(v.banner!.text, /first repeated reading received 6m ago or earlier$/, k);
     assert.ok(!v.banner!.text.includes('20s ago'), `${k}: the copy arrived 20 s ago; the reading it repeats is 6 min old`);
     assert.ok(!v.banner!.title.includes('20s ago'), k);
   }
@@ -173,13 +176,17 @@ test('★★ the release window (one new body in, the latch still set) keeps the
 test('★★★ the titles: the cause in words, then exactly what the card blanks and keeps', () => {
   const t = (k: keyof typeof F) => shp2CardView(F[k], NOW).banner!.title;
   assert.equal(t('OFFLINE'),
-    'The EcoFlow cloud lists this panel offline, so the add-on does not count its reading as fresh (last reading received 2h ago). ' + PANEL_STALE_TAIL);
+    'The panel was offline in the last EcoFlow cloud status the add-on received, so the add-on does not count its reading as fresh (last reading received 2h ago). ' + PANEL_STALE_TAIL);
+  assert.equal(t('OFFLINE_NO_READING'),
+    'The panel was offline in the last EcoFlow cloud status the add-on received, and no reading of it has reached the add-on since the add-on started. ' + PANEL_STALE_TAIL);
+  assert.equal(t('ONLINE_NO_READING'),
+    'The panel was online in the last EcoFlow cloud status the add-on received, but no reading of it has reached the add-on since the add-on started. ' + PANEL_STALE_TAIL);
   assert.equal(t('REPLAYED'),
-    "The EcoFlow cloud answered with unchanged copies of this panel's reading received 6m ago (a cloud replay), so the add-on does not count the panel's reading as fresh. " + PANEL_STALE_TAIL);
+    "The EcoFlow cloud answered with unchanged copies of this panel's reading (a cloud replay; first repeated reading received 6m ago or earlier), so the add-on does not count the panel's reading as fresh. " + PANEL_STALE_TAIL);
   assert.equal(t('OUTSIDE_WINDOW'),
-    'The EcoFlow cloud lists this panel online, but no new reading of it has reached the add-on for more than 5 minutes (last reading received 7m ago), so the add-on does not count its reading as fresh. ' + PANEL_STALE_TAIL);
+    'The panel was online in the last EcoFlow cloud status the add-on received, but no new reading of it has reached the add-on for more than 5 minutes (last reading received 7m ago), so the add-on does not count its reading as fresh. ' + PANEL_STALE_TAIL);
   assert.equal(t('OFFLINE_LATCHED'),
-    'The EcoFlow cloud lists this panel offline, so the add-on does not count its reading as fresh. A cloud replay was also detected: unchanged copies of the reading received 6m ago. ' + PANEL_STALE_TAIL);
+    'The panel was offline in the last EcoFlow cloud status the add-on received, so the add-on does not count its reading as fresh. A cloud replay was also detected (first repeated reading received 6m ago or earlier). ' + PANEL_STALE_TAIL);
   assert.equal(PANEL_STALE_TAIL,
     "This panel's measured power readings (circuits and slots) and its time estimates read —, and its last-hour charts are not drawn; its other figures are its latest reading on hand, dimmed.");
   for (const k of NOT_FRESH) {
@@ -196,7 +203,7 @@ test('★★ just past the window, on a clock one tick behind the frame: the age
   const d = clientPanel(rawPanel({ quotaAgo: 5 * MIN + 2 * S }));
   assert.equal(d.readbackFresh, false);
   const v = panelFreshView(d, NOW - 4 * S);
-  assert.equal(v.banner!.text, 'Panel reading not fresh · listed online · last reading received 5m ago', 'not "4m ago"');
+  assert.equal(v.banner!.text, 'Panel reading not fresh · last known online in the EcoFlow cloud · last reading received 5m ago', 'not "4m ago"');
   assert.match(v.banner!.title, /for more than 5 minutes \(last reading received 5m ago\)/);
   assert.match(panelFreshView(d, NOW + 2 * MIN).banner!.text, /last reading received 7m ago$/, 'and it still ages past the window');
   // The other causes are not the window: a panel listed offline 40 s after its last quota reads 40 s.
@@ -206,9 +213,104 @@ test('★★ just past the window, on a clock one tick behind the frame: the age
 test('the banner ages on the clock it is given (the 5 s tick), and drops the age with no clock', () => {
   assert.match(panelFreshView(F.OUTSIDE_WINDOW, NOW + 3 * MIN).banner!.text, /last reading received 10m ago$/);
   const noClock = panelFreshView(F.OUTSIDE_WINDOW, Number.NaN);
-  assert.equal(noClock.banner!.text, 'Panel reading not fresh · listed online');
+  assert.equal(noClock.banner!.text, 'Panel reading not fresh · last known online in the EcoFlow cloud');
   assert.ok(!noClock.banner!.title.includes('NaN') && !noClock.banner!.title.includes('never'));
-  assert.equal(panelFreshView(F.REPLAYED, Number.NaN).banner!.text, 'Panel reading not fresh · cloud replay detected');
+  const replay = panelFreshView(F.REPLAYED, Number.NaN).banner!;
+  assert.equal(replay.text, 'Panel reading not fresh · cloud replay detected');
+  assert.match(replay.title, /this panel's reading \(a cloud replay\), so the add-on/);
+  assert.match(panelFreshView(F.OFFLINE_LATCHED, Number.NaN).banner!.title, /A cloud replay was also detected\. This panel's/);
+});
+
+/* The real store, polled by the real refreshAll over a scripted EcoFlow cloud. `list` null: the device list cannot be
+ * fetched (an internet or cloud outage; refreshAll throws before setDeviceList). `quota` null: the panel's quota fetch fails. */
+interface Cloud { list: Any[] | null; quota: Any | null }
+const listed = (online = true): Any => ({ sn: PANEL, deviceName: 'Smart Home Panel 2', productName: 'Smart Home Panel 2', online: online ? 1 : 0 });
+const body = (kitchenW: number, gridSta = 1): Any => ({
+  'loadInfo.hall1Watt': [kitchenW, 134, 104, 302, 341, 70, 287, 70, 512, 88, 240, 60], 'wattInfo.gridWatt': 0, 'pd303_mc.masterIncreInfo.gridSta': gridSta,
+});
+class Rig {
+  t = NOW;
+  store = new SnapshotStore();
+  constructor() { this.store.setClock(() => this.t); }
+  /** `n` poll cycles, 60 s apart. */
+  async poll(cloud: Cloud, n = 1): Promise<void> {
+    const api = ecoflow as Any;
+    const real = { listDevices: api.listDevices, getQuotaAll: api.getQuotaAll };
+    api.listDevices = async () => { if (!cloud.list) throw new Error('getaddrinfo ENOTFOUND'); return cloud.list; };
+    api.getQuotaAll = async () => { if (!cloud.quota) throw new Error('HTTP 502 Bad Gateway'); return cloud.quota; };
+    try {
+      for (let i = 0; i < n; i++) {
+        this.t += MIN;
+        await refreshAll(this.store).catch((e: Error) => { if (cloud.list) throw e; });
+      }
+    } finally { Object.assign(api, real); }
+  }
+  /** The add-on restarts: a new store, the replay witness on disk. */
+  restart(): void { this.store = new SnapshotStore(); this.store.setClock(() => this.t); }
+  get panel(): Any { return this.store.get().devices[PANEL]; }
+  get client(): Any { return panelForClient(this.panel, this.store.get().devices, this.t); }
+  get view() { return shp2CardView(this.client, this.t); }
+}
+async function onRig(run: (rig: Rig) => Promise<void>): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'ef-card-stale-'));
+  const prev = process.env.SHADOW_WITNESS_PATH;
+  process.env.SHADOW_WITNESS_PATH = join(dir, 'shadow-witness.json');
+  try { await run(new Rig()); } finally {
+    if (prev == null) delete process.env.SHADOW_WITNESS_PATH; else process.env.SHADOW_WITNESS_PATH = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('★★★ on the real store, the device list unreachable or without the panel: the words are the last status received, no claim about what the cloud lists', async () => {
+  const noPresentClaim = (rig: Rig) => {
+    for (const s of [rig.view.banner!.text, rig.view.banner!.title]) assert.ok(!/cloud lists|\blisted\b|is (on|off)line/.test(s), s);
+  };
+  await onRig(async (rig) => {
+    await rig.poll({ list: [listed()], quota: body(100) });
+    assert.equal(rig.view.fresh, true);
+    await rig.poll({ list: null, quota: null }, 40); // the home internet is down: nothing reaches setDeviceList
+    assert.equal(rig.panel.online, true, 'the flag is frozen, not refreshed');
+    assert.equal(rig.view.banner!.text, 'Panel reading not fresh · last known online in the EcoFlow cloud · last reading received 40m ago');
+    assert.match(rig.view.banner!.title, /^The panel was online in the last EcoFlow cloud status the add-on received, but no new reading/);
+    noPresentClaim(rig);
+  });
+  await onRig(async (rig) => {
+    await rig.poll({ list: [listed()], quota: body(100) });
+    await rig.poll({ list: [], quota: null }, 8); // eight lists in a row leave the panel out
+    assert.equal(rig.panel.online, true, 'an absent panel keeps its last flag');
+    assert.equal(rig.view.banner!.text, 'Panel reading not fresh · last known online in the EcoFlow cloud · last reading received 8m ago');
+    noPresentClaim(rig);
+  });
+  await onRig(async (rig) => {
+    await rig.poll({ list: [listed()], quota: body(100) });
+    await rig.poll({ list: [listed(false)], quota: null });
+    await rig.poll({ list: null, quota: null }, 39);
+    assert.equal(rig.panel.online, false);
+    assert.equal(rig.view.banner!.text, 'Panel reading not fresh · last known offline in the EcoFlow cloud · last reading received 40m ago');
+    noPresentClaim(rig);
+  });
+});
+
+test('★★★ on the real store, the replay’s age holds across a restart and across a second body that froze in turn', async () => {
+  await onRig(async (rig) => {
+    await rig.poll({ list: [listed()], quota: body(100) });
+    const firstReceived = rig.t;
+    await rig.poll({ list: [listed()], quota: body(100) }, 14);
+    assert.equal(rig.view.banner!.text, 'Panel reading not fresh · cloud replay detected · first repeated reading received 14m ago or earlier');
+    rig.restart();
+    await rig.poll({ list: [listed()], quota: body(100) }, 6); // the cloud keeps replaying; the latch sets again
+    assert.ok(rig.t - firstReceived >= 20 * MIN);
+    assert.equal(rig.view.banner!.text, 'Panel reading not fresh · cloud replay detected · first repeated reading received 5m ago or earlier',
+      'a restart re-stamps the first sighting: "5m ago" alone would be false of a body received 20 min ago');
+    assert.match(rig.view.banner!.title, /first repeated reading received 5m ago or earlier\)/);
+  });
+  await onRig(async (rig) => {
+    await rig.poll({ list: [listed()], quota: body(100) });
+    await rig.poll({ list: [listed()], quota: body(100) }, 7);
+    await rig.poll({ list: [listed()], quota: body(200) }, 7); // one new body, then replayed: the latch never released
+    assert.equal(rig.panel.contentStaleSinceMs, rig.t - 14 * MIN, 'the onset is the first frozen body’s; the one repeated now came 6 min ago');
+    assert.equal(rig.view.banner!.text, 'Panel reading not fresh · cloud replay detected · first repeated reading received 14m ago or earlier');
+  });
 });
 
 /* ══ 2. one verdict across every surface ═══════════════════════════════════════════════════ */
@@ -237,7 +339,7 @@ test('★★ two panels: the verdict is per panel; the Energy flow card freezes 
   const devices = devsOf(house, second, ...CORES.map(darkCore));
   assert.equal(shp2CardView(house, NOW).fresh, true, 'the house card is fresh');
   assert.equal(shp2CardView(second, NOW).fresh, false, 'the second card is not');
-  assert.equal(shp2CardView(second, NOW).banner!.text, 'Panel reading not fresh · listed offline in the EcoFlow cloud · last reading received 2h ago');
+  assert.equal(shp2CardView(second, NOW).banner!.text, 'Panel reading not fresh · last known offline in the EcoFlow cloud · last reading received 2h ago');
   assert.equal(energyFlowModel(devices).panelState, 'frozen', 'a sum half live and half frozen is neither (energyFlowModel.ts)');
   assert.equal(coreSlotFallbacks(devices).get(CORES[0])?.panelFresh, true, 'the Cores listed by the fresh house panel keep its verdict');
 });
@@ -268,7 +370,15 @@ test('★★★ circuit tiles: "—", no green, an empty bar and a note, on ever
     ['0 W', false, 0, '15A', 'ch4', 'ch4_w', 'grid'],
   ]);
   for (const t of [...b.legs, ...b.paired]) assert.equal(t.wattsTitle, undefined);
-  assert.equal(b.paired[1].circuit?.ch, 2, 'a paired tile opens its primary leg');
+  const p = F.FRESH.projection;
+  for (const [i, t] of b.paired.entries()) {
+    assert.equal(t.pair, p.pairedCircuits[i], 'a paired tile opens its pair');
+    assert.equal(t.circuit, p.circuits.find((c: Any) => c.ch === p.pairedCircuits[i].primaryCh), 'and its primary leg');
+  }
+  for (const [i, t] of b.legs.entries()) {
+    assert.equal(t.circuit, p.circuits[i], 'a leg tile opens its own leg');
+    assert.equal(t.pair, undefined);
+  }
 });
 
 test('★★★ the pool: the state figures stay (dimmed, titled), both timers read "—", the sparklines give way to the note', () => {
@@ -371,6 +481,10 @@ test('★★ a slot’s status badge and bar: active (AC open), connected (not o
     assert.deepEqual(slotView({ ...base, isConnected: false }, null, PANEL, fresh).status, { text: 'disconnected', tone: 'muted' });
     const low = slotView({ ...base, batteryPercentage: 20 }, -100, PANEL, fresh);
     assert.deepEqual([low.soc, low.socBarPct, low.socBarClass], ['20%', 20, 'bg-bad']);
+    const up = slotView(base, -100, PANEL, fresh).detail!;
+    assert.deepEqual([up.hwLink, up.errors], ['connected', 0]);
+    const down = slotView({ ...base, hwConnect: false, errorCodeNum: 3 }, -100, PANEL, fresh).detail!;
+    assert.deepEqual([down.hwLink, down.errors], ['no link', 3]);
   }
 });
 
@@ -466,7 +580,7 @@ test('★★★ a frame built at T with the panel fresh, read at T + 6 min with 
   const v = shp2CardView(later, t);
   assert.equal(v.fresh, false);
   assert.equal(v.body!.pool.discharge.value, '—');
-  assert.equal(v.banner!.text, 'Panel reading not fresh · listed online · last reading received 6m ago');
+  assert.equal(v.banner!.text, 'Panel reading not fresh · last known online in the EcoFlow cloud · last reading received 6m ago');
 });
 
 test('★★ the frame cache: rebuilt on a store change and at one frame interval, never otherwise', () => {
@@ -494,18 +608,69 @@ test('★★★ the refresh resends a due frame to every socket and never emits 
   let t = NOW, sent = 0;
   const cache = createFrameCache(() => 'body', () => 1, () => t);
   cache.body();
-  const stop = startFrameRefresh(cache, () => { sent++; cache.body(); }, 5);
+  const stop = startFrameRefresh(cache, () => { sent++; }, 5);
   try {
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(sent, 0, 'not due: nothing sent');
     t += WS_FRAME_MAX_AGE_MS;
     await new Promise((r) => setTimeout(r, 30));
-    assert.equal(sent, 1, 'due: sent once, and the rebuilt body is no longer due');
+    assert.equal(sent, 1, 'due: sent once, and not due again');
     assert.equal(changes, 0, 'no store change');
   } finally {
     stop();
   }
   assert.equal(WS_FRAME_REFRESH_TICK_MS, 5_000);
+});
+
+test('★★★ a client that connects as a frame falls due does not take the other clients’ refresh', () => {
+  let t = NOW, builds = 0;
+  const cache = createFrameCache(() => `built ${++builds} at ${t}`, () => 1, () => t);
+  const a: string[] = [cache.body()]; // display A connects
+  const tick = () => refreshTick(cache, () => a.push(cache.body()));
+  t += WS_FRAME_MAX_AGE_MS + S;
+  const b = cache.body(); // B connects before the tick: the body is due, so its connect rebuilds it, and only B is sent it
+  assert.equal(builds, 2);
+  t += 2 * S;
+  tick();
+  assert.equal(a.length, 2, 'A is sent a frame at the next tick');
+  assert.equal(a[1], `built 3 at ${t}`, 'rebuilt for that send: the verdicts are as of now, not of B’s connect');
+  assert.notEqual(a[1], b);
+  tick();
+  assert.equal(a.length, 2, 'and not again before it is due');
+});
+
+test('★★★ an hour of an outage with other clients reconnecting on any period: display A never goes 35 s without a frame', () => {
+  for (const every of [600, 1000, 15_000, 29_000, 31_000]) {
+    let t = NOW, lastA = NOW, maxGap = 0;
+    const cache = createFrameCache(() => String(t), () => 1, () => t);
+    cache.body(); // A connects
+    for (let ms = 50; ms <= H; ms += 50) {
+      t = NOW + ms;
+      if (ms % every === 0) cache.body(); // another client connects
+      if (ms % WS_FRAME_REFRESH_TICK_MS === 0) {
+        refreshTick(cache, () => {
+          assert.equal(cache.body(), String(t), 'rebuilt for the send');
+          maxGap = Math.max(maxGap, t - lastA);
+          lastA = t;
+        });
+      }
+    }
+    assert.ok(maxGap > 0 && maxGap <= WS_FRAME_MAX_AGE_MS + WS_FRAME_REFRESH_TICK_MS && t - lastA <= WS_FRAME_MAX_AGE_MS + WS_FRAME_REFRESH_TICK_MS,
+      `reconnecting every ${every} ms: A went ${maxGap} ms without a frame`);
+  }
+});
+
+test('★★ a store change reaches every open socket, so it restarts the refresh interval', () => {
+  let t = NOW, seq = 1;
+  const cache = createFrameCache(() => 'body', () => seq, () => t);
+  cache.body();
+  t += 20 * S;
+  seq = 2;
+  cache.body(); // the change's own fan-out asks for the body
+  t += 20 * S;
+  assert.equal(cache.due(), false, '20 s since the change, 40 s since the first frame');
+  t += 10 * S;
+  assert.equal(cache.due(), true);
 });
 
 test('★★ the server’s wiring: one cache for the connect send and the change send, a refresh to every open socket, no emit', () => {
@@ -565,6 +730,10 @@ test('★★★ a present-tense "Off-grid (islanded)" only from a fresh panel re
   assert.deepEqual([older.state, older.label, older.detail, older.title], ['counted-absent', 'No grid counted', 'panel reading not fresh', GRID_COUNTED_ABSENT_TITLE]);
   assert.equal(gridLineView(grid({ entityAbsent: undefined, reason: 'grid entity reports not present (or unknown)' }), true, true)!.title,
     'grid entity reports not present (or unknown)');
+  const marked = 'grid declared present but the SHP2 reports grid not detected (gridSta=0) (last reading; panel offline) — not backstopping';
+  assert.equal(gridLineView(grid({ entityAbsent: undefined, reason: marked }), true, false)!.title, marked, 'a reading marked as the last one: kept');
+  assert.equal(gridLineView(grid({ entityAbsent: undefined, reason: marked.replace(' (last reading; panel offline)', '') }), true, false)!.title,
+    GRID_COUNTED_ABSENT_TITLE, 'an unmarked one, from a reading that is not fresh: not repeated');
 });
 
 test('★★★ the veto on the real resolver: the panel’s last reading gridSta=0, the panel offline, GRID_AVAILABLE set', () => {
@@ -582,6 +751,52 @@ test('★★★ the veto on the real resolver: the panel’s last reading gridSt
 });
 
 const ent = (state: string): Any => ({ entityId: 'binary_sensor.grid', state, attributes: {}, watts: null, fetchedAt: NOW });
+
+test('★★★ the veto on a panel last known online whose quota keeps failing: no "SHP2 reports", no "islanded", and true with the grid declared either way', async () => {
+  for (const sta of [0, 2]) {
+    await onRig(async (rig) => {
+      await rig.poll({ list: [listed()], quota: body(100, sta) });
+      await rig.poll({ list: [listed()], quota: null }, 7); // listed online, every quota fetch failing; the grid may be back
+      assert.deepEqual([rig.panel.online, rig.view.fresh, rig.view.cause], [true, false, 'no-new-reading']);
+      for (const by of [
+        { gridEntity: null, gridEntityConfigured: false, gridAvailableFallback: true }, // GRID_AVAILABLE
+        { gridEntity: ent('on'), gridEntityConfigured: true, gridAvailableFallback: false }, // a grid entity reading on
+      ]) {
+        const g = resolveGridBackstop({ devices: rig.store.get().devices, ...by, gridEntityStale: false, nowMs: rig.t });
+        assert.match(g.reason, /^grid declared present but the SHP2 reports grid (not detected|out of spec) \(gridSta=[02][^)]*\) — not backstopping$/, 'the resolver does not mark it a last reading');
+        const v = shp2CardView({ ...rig.client, grid: { ...g, entityAbsent: gridEntityReportsAbsent(by.gridEntity, by.gridEntityConfigured, false) }, off_grid: !g.present }, rig.t).grid!;
+        assert.deepEqual([v.label, v.detail, v.title], ['Grid: not known', 'last panel grid reading was not Grid OK · panel reading not fresh', GRID_LAST_READING_TITLE]);
+      }
+    });
+  }
+  assert.ok(!/islanded|SHP2 reports/.test(GRID_LAST_READING_TITLE));
+  assert.ok(!/no (usable )?grid (entity|declaration)/.test(GRID_LAST_READING_TITLE), 'the grid may be declared, or its entity on: the title does not deny it');
+});
+
+test('★★★ the Energy flow card says "not known" on the panel card’s own rule, never "islanded" beside "Grid: not known"', () => {
+  const dark = { ...rawPanel({ online: false, quotaAgo: 2 * H, flipAgo: 2 * H }) };
+  const withSta = (raw: Any, sta: number) => ({ ...raw, projection: { ...raw.projection, gridConnected: sta === 1, gridSta: sta } });
+  const none = { gridEntity: null, gridEntityConfigured: false, gridAvailableFallback: false };
+  const cases: Array<[string, Any, Any, string]> = [
+    ['the panel dark, nothing declared, its last reading Grid OK', withSta(dark, 1), none, 'unknown'],
+    ['the panel dark, its last reading not Grid OK', withSta(dark, 0), none, 'unknown'],
+    ['the same, the grid declared', withSta(dark, 2), { ...none, gridAvailableFallback: true }, 'unknown'],
+    ['a fresh reading not Grid OK', withSta(rawPanel(), 0), none, 'off'],
+    ['the grid entity off', withSta(dark, 1), { gridEntity: ent('off'), gridEntityConfigured: true, gridAvailableFallback: false }, 'off'],
+    ['the panel dark, the grid declared', withSta(dark, 1), { ...none, gridAvailableFallback: true }, 'standby'],
+  ];
+  for (const [what, raw, by, want] of cases) {
+    const g = { ...resolveGridBackstop({ devices: withCores(raw), ...by, gridEntityStale: false, nowMs: NOW }), entityAbsent: gridEntityReportsAbsent(by.gridEntity, by.gridEntityConfigured, false) };
+    const client = clientPanel(raw);
+    assert.equal(energyFlowModel(withCores(client), g).gridState, want, what);
+    assert.equal(shp2CardView({ ...client, grid: g, off_grid: !g.present }, NOW).grid!.state === 'not-known', want === 'unknown', `${what}: the panel card agrees`);
+  }
+  assert.equal(energyFlowModel(withCores(F.OFFLINE), grid({ entityAbsent: undefined })).gridState, 'off', 'an older server: its verdict, as before');
+  const card = src('web/src/cards/EnergyFlow.tsx');
+  assert.ok(card.includes(`) : gridState === 'unknown' ? (\n            <span className="badge badge-muted">grid not known</span>`));
+  assert.ok(card.includes("gridState === 'standby' ? 'available as backup' : gridState === 'unknown' ? 'not known' : 'islanded'}"));
+  assert.ok(card.includes("gridState === 'standby' ? 'available' : gridState === 'unknown' ? '—' : 'off'}"));
+});
 
 test('★★★ the veto with no grid declaration, on the real resolver: no off-grid claim in the line, its detail or its title', () => {
   // No GRID_AVAILABLE; the house panel's last quota read gridSta=0, then it dropped offline in the cloud. With no entity,
@@ -654,14 +869,15 @@ test('★★★ every grid line state: its dot, each part’s words, tone and we
 });
 
 test('★★ the two new grid titles hold in every state that reaches them', () => {
-  // GRID_LAST_READING_TITLE: present false, no fresh Grid OK and no fresh not-OK, no entity absent, presence not unknown.
+  // GRID_LAST_READING_TITLE: present false, no fresh Grid OK and no fresh not-OK, no entity absent, presence not unknown;
+  // the grid declared, its entity on, or neither.
   // GRID_COUNTED_ABSENT_TITLE: present false, whatever the evidence. Neither claims what the grid is doing, nor the future.
   for (const t of [GRID_LAST_READING_TITLE, GRID_COUNTED_ABSENT_TITLE]) {
     assert.ok(!/off-grid|islanded|running on|\bnow\b|\bwill\b|until/i.test(t), t);
     assert.match(t, /^The add-on counts no grid \(off_grid on\)/);
     assert.match(t, /no grid flow at or above the import threshold/);
   }
-  assert.match(GRID_LAST_READING_TITLE, /because a panel's last grid reading was not Grid OK\./);
+  assert.match(GRID_LAST_READING_TITLE, /because a panel's last grid reading was not Grid OK; a grid declaration or a grid entity does not override that reading\./);
 });
 
 test('★★ the whole-card view hands the grid line the card’s own verdict', () => {
@@ -759,6 +975,33 @@ test('★★ the circuit pop-up: "Now" reads "—" and one muted line says the r
   assert.equal(circuitModalStaleLine(false), CIRCUIT_MODAL_STALE_LINE);
   assert.equal(CIRCUIT_MODAL_STALE_LINE,
     "Panel reading not fresh · Peak, Average, Today and the charts are recorded history and hold no reading newer than the panel's last one received.");
+});
+
+test('★★★ an open pop-up follows the current view: opened while not fresh, it never shows the click’s watts as "Now"', () => {
+  const frozen = rawPanel({ online: false, quotaAgo: 2 * H, flipAgo: 2 * H });
+  const now = (d: Any, sel: CircuitSelection) => {
+    const v = shp2CardView(d, NOW);
+    const x = selectedCircuit(v.body, sel)!;
+    return circuitModalNow(x.pair ? x.pair.watts : x.circuit.watts, v.fresh).value;
+  };
+  const kitchen: CircuitSelection = { ch: 1, paired: true };
+  assert.equal(now(clientPanel(frozen), kitchen), '—');
+  // The panel is back, and the Kitchen draws nothing.
+  const back = rawPanel();
+  back.projection = {
+    ...back.projection,
+    circuits: back.projection.circuits.map((c: Any) => (c.ch === 1 ? { ...c, watts: 0 } : c)),
+    pairedCircuits: back.projection.pairedCircuits.map((p: Any) => (p.primaryCh === 1 ? { ...p, watts: 0 } : p)),
+  };
+  const fresh = clientPanel(back);
+  assert.equal(now(fresh, kitchen), '0 W', 'not the 383 W on hand at the click');
+  const v = shp2CardView(fresh, NOW);
+  assert.deepEqual(selectedCircuit(v.body, { ch: 2, paired: true }), { circuit: back.projection.circuits[1], pair: back.projection.pairedCircuits[1] }, 'a paired tile: its primary leg and the pair');
+  assert.equal(now(fresh, { ch: 2, paired: true }), '1.50 kW', 'the pair’s sum');
+  assert.deepEqual(selectedCircuit(v.body, { ch: 3, paired: false }), { circuit: back.projection.circuits[2], pair: undefined }, 'a leg tile: that leg alone');
+  assert.equal(selectedCircuit(v.body, null), null);
+  assert.equal(selectedCircuit(null, kitchen), null, 'no projection: no pop-up');
+  assert.equal(selectedCircuit(v.body, { ch: 3, paired: true }), null, 'no such tile in that view: no pop-up');
 });
 
 /* ══ 8. the pill ═══════════════════════════════════════════════════════════════════════════ */
@@ -871,7 +1114,18 @@ test('★★ the card lays out the model, once per render, on the server clock A
   assert.ok(card.includes('title={v.banner.title}') && card.includes('<div>{v.banner.text}</div>'));
   assert.ok(card.includes('<div className="mt-0.5 text-[10px]">{v.banner.detail}</div>'), 'the banner’s second line is drawn');
   assert.ok(card.includes('<span className="text-xs text-muted" title={pool.reserveTitle}>reserve {pool.reserve}</span>'));
-  assert.ok(card.includes('<div key={r.label} className="kv" title={r.title}><span className="kv-k">{r.label}</span>'), 'each kept row carries its title');
+  // Every kept figure's tooltip, each list of kept rows on its own (the same markup stands twice in the card).
+  assert.ok(card.includes('title={pool.pctTitle}>{pool.pct}</span>') && card.includes('title={s.socTitle}>{s.soc}</span>'));
+  const row = '<div key={r.label} className="kv" title={r.title}><span className="kv-k">{r.label}</span><span className="kv-v">{r.value}</span></div>';
+  assert.ok(card.includes(`{pool.energyRows.map((r) => (\n                ${row}`), 'each kept pool row carries its title');
+  assert.ok(card.includes(`{detail.energyRows.map((r) => (\n          ${row}`), 'each kept slot row carries its title');
+  // The grid line's tooltip and detail.
+  assert.ok(card.includes('      title={view.title}\n    >'));
+  assert.ok(card.includes('{view.detail ? <span className="text-[10px] ml-auto text-right" style={{ color: UI.muted }}>{view.detail}</span> : null}'));
+  // The pop-up: the tile's channel and view kept at the click, the circuit and pair looked up in the current view.
+  assert.ok(card.includes('onSelect={() => t.circuit && setSelected({ ch: t.key, paired: !showLegs })}'));
+  assert.ok(card.includes('const opened = selectedCircuit(v.body, selected);') && card.includes('{opened && ('));
+  assert.ok(card.includes('            circuit={opened.circuit}\n            pair={opened.pair}\n'));
   assert.ok(card.includes('<GridStatusLine view={v.grid} />'));
   assert.ok(card.includes('panelFresh={v.fresh}'), 'the circuit pop-up gets the card’s verdict');
   assert.ok(card.includes('{(showLegs ? body.legs : body.paired).map((t) => ('));
@@ -886,6 +1140,18 @@ test('★★ the card lays out the model, once per render, on the server clock A
   assert.ok(!/fmtW\(|fmtPct\(|backupTimerText\(|resolveGridStatus/.test(card), 'no figure is formatted outside the model');
   const app = src('web/src/App.tsx');
   assert.equal(app.match(/serverNowMs=\{serverNow\}/g)?.length, 2, 'both panel cards get the server clock');
+  // Every output of the model reaches the card: a field added to a view and not drawn fails here.
+  const v = shp2CardView({ ...F.OFFLINE, grid: grid({}), off_grid: true }, NOW);
+  const drawn = (prefix: string, view: object, not: string[] = []) => {
+    for (const k of Object.keys(view)) if (!not.includes(k)) assert.ok(new RegExp(`\\b${prefix}\\.${k}\\b`).test(card), `${prefix}.${k} is not drawn`);
+  };
+  drawn('v', v, ['cause']);
+  drawn('v.banner', v.banner!);
+  drawn('view', v.grid!, ['state', 'label']); // label: the parts joined
+  drawn('pool', v.body!.pool);
+  drawn('t', v.body!.paired[0], ['pair']); // looked up again by selectedCircuit
+  drawn('s', v.sources![0]);
+  drawn('detail', v.sources![0].detail!);
   const modal = src('web/src/components/CircuitModal.tsx');
   assert.ok(modal.includes('const now = circuitModalNow(useCombined ? pair!.watts : circuit.watts, panelFresh);'));
   assert.ok(modal.includes('<Stat label="Now" value={now.value} title={now.title} />'));

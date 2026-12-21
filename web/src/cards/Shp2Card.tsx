@@ -1,8 +1,8 @@
 import { lazy, memo, Suspense, useState } from 'react';
-import type { DeviceSnapshot, Shp2Circuit, Shp2PairedCircuit, Shp2Projection } from '../types';
+import type { DeviceSnapshot, Shp2Projection } from '../types';
 // v1.217.0 — every string, dim flag, tile state and sparkline-or-note this card shows, as a pure function of the
 // panel's snapshot and the server clock (server/test/shp2CardStaleCue.test.ts). The JSX below only lays it out.
-import { shp2CardView, type CircuitTileView, type GridLineView, type SlotDetailView, type SparkOrNote } from './shp2CardModel';
+import { selectedCircuit, shp2CardView, type CircuitSelection, type CircuitTileView, type GridLineView, type SlotDetailView, type SparkOrNote } from './shp2CardModel';
 // v0.22.0 — LazySparkline keeps recharts off the dashboard's first-paint path.
 import { LazySparkline as Sparkline } from '../charts/LazySparkline';
 import { RefreshCloudButton } from '../components/RefreshCloudButton';
@@ -137,8 +137,10 @@ export const Shp2Card = memo(function Shp2Card({
 }) {
   const v = shp2CardView(d, serverNowMs);
   // v0.9.8 — track both the leg (for breaker/single-leg fields) and the pair
-  // (for combined 240 V chart + kWh history) when the user clicks a paired tile.
-  const [selected, setSelected] = useState<{ circuit: Shp2Circuit; pair?: Shp2PairedCircuit } | null>(null);
+  // (for combined 240 V chart + kWh history) when the user clicks a paired tile. v1.217.0 — only the tile's channel is
+  // kept; both are looked up in the current view on each render (selectedCircuit).
+  const [selected, setSelected] = useState<CircuitSelection | null>(null);
+  const opened = selectedCircuit(v.body, selected);
   const [showLegs, setShowLegs] = useState(false);
   const body = v.body;
   const pool = body?.pool;
@@ -232,7 +234,7 @@ export const Shp2Card = memo(function Shp2Card({
                   key={t.key}
                   t={t}
                   paired={!showLegs}
-                  onSelect={() => t.circuit && setSelected({ circuit: t.circuit, pair: t.pair })}
+                  onSelect={() => t.circuit && setSelected({ ch: t.key, paired: !showLegs })}
                 />
               ))}
             </div>
@@ -279,12 +281,12 @@ export const Shp2Card = memo(function Shp2Card({
         </div>
       )}
 
-      {selected && body && (
+      {opened && (
         <Suspense fallback={null}>
           <CircuitModal
             sn={d.sn}
-            circuit={selected.circuit}
-            pair={selected.pair}
+            circuit={opened.circuit}
+            pair={opened.pair}
             panelFresh={v.fresh}
             onClose={() => setSelected(null)}
           />

@@ -2491,7 +2491,8 @@ function snapshotFrame(): string {
   const wsDataStr = wsFrameCache.body();
   return `{"type":"snapshot","serverNowMs":${Date.now()},"data":${wsDataStr}}`;
 }
-// v1.217.0 — no frame for a frame interval (nothing changed the store): rebuild and resend to every open socket.
+// v1.217.0 — no frame to every open socket for a frame interval (nothing changed the store; a connect's own frame does
+// not count): rebuild and send to every open socket.
 // Never emits 'change': the recorder, the analytics and the alarms see nothing of it.
 const stopWsFrameRefresh = startFrameRefresh(wsFrameCache, () => {
   for (const socket of wsSockets) {
