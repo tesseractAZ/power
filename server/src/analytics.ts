@@ -3434,7 +3434,8 @@ export interface AlarmSolar {
  *  for its newest day, UC_NEWEST_MAX_AGE_DAYS). */
 export const ALARM_BASIS_MAX_AGE_DAYS = 2;
 /** v1.220.0 — how long the figures may stay 'pending'. Under the alert monitor's five minutes to a stuck-feed warning and its ten
- *  to pruning the onsets of a feed that has not delivered since boot. */
+ *  to pruning the onsets of a feed that has not delivered since boot. Over its 90 s bound on the alert counts
+ *  (ALERT_COUNTS_READY_MAX_MS), which waits this out instead while a feed is refused as pending. */
 export const PANEL_BASIS_WAIT_MAX_MS = 4 * 60_000;
 /** v1.220.0 — what the reads that carry no pending mark of their own reject with (the 'forecastAlerts' report, the alert monitor's
  *  forecast feed). */
@@ -3456,14 +3457,12 @@ type PanelSource = Shp2Projection['sources'][number];
 /** The site days from `day` to `today`. */
 const siteDaysBetween = (day: string, today: string): number => Math.round((siteDayStartMs(today) - siteDayStartMs(day)) / 86_400_000);
 
-/** A whole day left uncounted because the energy bridge does not trust a slot's solar field: a verdict on the readings (it holds
- *  for every day of the slot), not a want of them. */
-const bridgeDistrusts = (r: UcReason): boolean =>
-  r.code === 'too-few-field-days' && r.uncounted.some((u) => u.cause === 'slot-incomplete' && u.what === 'bridge');
-
+// Too few whole days is a want of evidence whatever left the days out, the energy bridge's distrust of a slot's field included:
+// the bridge withdraws it only on a field reading BELOW the plant's own energy (energyBridge.ts), never above, so the last
+// accepted basis standing in for it overstates nothing.
 const whyOfReason = (r: UcReason | null): AlarmSolarWhy =>
   r == null ? 'not-judged'
-    : (r.code === 'too-few-field-days' && !bridgeDistrusts(r)) || r.code === 'stale' ? 'few-days'
+    : r.code === 'too-few-field-days' || r.code === 'stale' ? 'few-days'
       : r.code === 'restart' ? 'slots-changed'
         : 'refused';
 
@@ -3490,7 +3489,6 @@ export function alarmSolarWhyText(why: AlarmSolarWhy, reason: UcReason | null): 
       case 'overlap-hold': return "on a recent day they read above a Core's own figure";
       case 'night-reading': return 'on a recent night they read solar in the dark';
       case 'vendor-mismatch': return "on a recent day they do not add up to the panel's own daily total";
-      case 'too-few-field-days': return "the add-on's energy bridge does not trust the panel's solar reading of a slot";
       default: return 'the check cannot be made on the records so far';
     }
   }
@@ -3512,11 +3510,13 @@ function thinSlots(b: PanelBasisInputs, slots: readonly number[]): number[] {
 
 /** Of the `standing` slots, those the panel's pool capacity leaves room for. The pool is short of what every CONNECTED slot holds
  *  (a slot that is not the basis's still takes its place in the pool); standing slots are dropped, the one with the most solar in
- *  the window first, until what they hold covers that shortfall. A slot with no capacity of its own is no part of any pool. */
+ *  the window first, until what they hold covers that shortfall. A slot whose capacity reads 0 is out of the pool as the panel
+ *  reports it (no part of either sum); one whose capacity is not reported holds the largest a connected slot reports. */
 function slotsInPool(b: PanelBasisInputs, standing: readonly PanelSource[], connected: readonly PanelSource[], poolWh: number): number[] {
   const solar = (s: PanelSource): number => { let w = 0; for (const v of b.slotMaps.get(`${b.panelSn}#${s.slot}`)?.values() ?? []) w += v; return w; };
   const kept = standing.filter((s) => (s.fullCap ?? 0) > 0).sort((x, y) => solar(x) - solar(y) || x.slot - y.slot);
-  let short = connected.reduce((n, s) => n + Math.max(0, s.fullCap ?? 0), 0) - poolWh - POOL_OUT_CAP_TOLERANCE_WH;
+  const most = connected.reduce((m, s) => Math.max(m, s.fullCap ?? 0), 0);
+  let short = connected.reduce((n, s) => n + (s.fullCap == null ? most : Math.max(0, s.fullCap)), 0) - poolWh - POOL_OUT_CAP_TOLERANCE_WH;
   while (kept.length > 0 && short > 0) short -= kept.pop()!.fullCap as number;
   return kept.map((s) => s.slot).sort((x, y) => x - y);
 }

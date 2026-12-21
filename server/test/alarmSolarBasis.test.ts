@@ -321,20 +321,20 @@ test('★★★ a refusal ends the last accepted basis: a softer reason after it
   assert.deepEqual([fresh.alarmSolar!.basis, why(fresh)], ['cores', 'few-days']);
 });
 
-test('★★★ the energy bridge no longer trusting the slots\' fields is a refusal, not too few days: the accepted basis does not stand in', async () => {
+test('★★ the energy bridge no longer trusting the slots\' fields leaves too few days, a want of evidence: the accepted basis stands in', async () => {
+  // The bridge withdraws its trust only from a field reading BELOW the plant's own energy, so the basis kept overstates nothing; a
+  // refusal here would drop the runway's solar on each of the bridge's false withdrawals.
   let trusted = true;
   const s = setup({ recorder: (r) => new Proxy(r as Any, { get: (t, k) => k === 'listLifetimeKeys' ? (...a: Any[]) => (trusted ? t.listLifetimeKeys(...a) : []) : t[k] }) as Recorder });
-  assert.equal((await settled(s.ctx)).alarmSolar!.basis, 'panel');
+  const ok = await settled(s.ctx);
+  assert.equal(ok.alarmSolar!.basis, 'panel');
   trusted = false;
   resetPanelBasisMemos();
   resetWorkerReportCaches();
+  const v = panelBasisInputs(s.ctx.snapshot.devices, s.ctx.recorder, s.world.E, { keepConstants: false })!.verdict;
+  assert.deepEqual([v.state, v.reason!.code], ['refused', 'too-few-field-days']);
   const f = await settled(s.ctx);
-  assert.deepEqual([f.alarmSolar!.basis, why(f), f.alarmSolar!.code], ['cores', 'refused', 'too-few-field-days']);
-  assert.equal(f.alarmSolar!.whyText, "the add-on's energy bridge does not trust the panel's solar reading of a slot");
-  trusted = true;
-  resetPanelBasisMemos();
-  resetWorkerReportCaches();
-  assert.equal((await settled(s.ctx)).alarmSolar!.basis, 'panel', 'a new pass brings it back');
+  assert.deepEqual([f.alarmSolar!.basis, f.alarmSolar!.basisBuiltAt], ['panel', ok.alarmSolar!.basisBuiltAt]);
 });
 
 test('★★★ too few whole days: not counted, with the count; the last basis that passed stands in only while it is recent', async () => {
@@ -435,6 +435,10 @@ test('★★★ a Core out of the pool and another slot\'s Core swapped: the swa
   const ra = computeRunway(s.ctx.snapshot.devices, s.ctx.recorder, a);
   const rb = computeRunway(s.ctx.snapshot.devices, s.ctx.recorder, b);
   assert.notEqual(rb.forecastPvUsedKwh, ra.forecastPvUsedKwh);
+  // A connected slot whose capacity the panel does not report holds the largest one reported: with slot 3 out, slot 1 unknown.
+  s.panel.projection.backupFullCapWh = 2 * WORLD_CAP;
+  s.panel.projection.sources = src.map((x: Any) => (x.slot === 1 ? { ...x, sn: 'COREXXX00XXX0019', fullCap: null } : x));
+  assert.deepEqual(alarmDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, raw, {}).alarmSolar!.slots, [2]);
 });
 
 test('★★★ a Core out of the pool whose slot capacity reads 0 with the pool\'s is not counted either', async () => {
@@ -688,7 +692,7 @@ test('★★ every reason has its own sentence, and none promises when it ends',
   const whys: AlarmSolarWhy[] = ['pending', 'no-fresh-reading', 'not-built', 'old', 'other-panel', 'few-days', 'slots-changed', 'refused', 'not-judged', 'pool-short', 'pool-unknown', 'no-readings'];
   const all = [
     ...whys.map((w) => alarmSolarWhyText(w, null)),
-    ...(['balance', 'overlap-hold', 'night-reading', 'vendor-mismatch', 'too-few-field-days'] as const).map((code) => alarmSolarWhyText('refused', { code } as Any)),
+    ...(['balance', 'overlap-hold', 'night-reading', 'vendor-mismatch'] as const).map((code) => alarmSolarWhyText('refused', { code } as Any)),
     alarmSolarWhyText('few-days', { code: 'too-few-field-days', n: 3, need: 5 } as Any),
   ];
   assert.equal(new Set(all).size, all.length);
