@@ -516,10 +516,12 @@ clocks sit under it: `contentChangedAtMs` (a Core's content witness changed; the
 Core-import gate, `dpuContentFresh` and the recorder's gate for a Core read it) and, for the
 SHP2, `contentNewAtMs` (a body not seen since the content froze, `advanceBodySeen`), which lets
 the recorder write the first new body under a shadow latch that the alarm path still holds. The
-panel-slot battery temperature alarm (`panelSlotTemp.ts`) reads it too: it counts a slot reading
-only from a body that moved it since the reading it last counted, never while the latch is set,
-and never from the first body the process saw from that panel (`bodySeen` is in memory only, so
-after a restart that body is "new" even when the cloud is replaying it).
+panel-slot battery temperature alarm (`panelSlotTemp.ts`) dates its readings by it. That alarm
+tells a new body by its content witness, not by this clock (the host clock can be set back): it
+counts a slot reading only from a body that differs from the one it last counted, never while the
+latch is set, and never from the first body the process saw from that panel (`bodySeen` is in
+memory only, so after a restart that body is "new" even when the cloud is replaying it). It reads
+`contentChangedAtMs` for whether a Core's own cell temperatures are current.
 `setDeviceList` carries all three across its rebuild of each device.
 
 > ★ `setDeviceList` rebuilds every device object from an explicit literal on each
@@ -643,7 +645,9 @@ primary = smaller channel (carries name + breaker rating), watts = sum of both l
 **Energy sources / slots (1..3):** each `Shp2EnergySource` reads
 `pd303_mc.backupIncreInfo.Energy{i}Info.*`: `devInfo.modelInfo.sn`,
 `batteryPercentage`, `isConnect`, `isAcOpen`, `devInfo.fullCap`, `devInfo.ratePower`,
-`emsBatTemp`, `hwConnect`, `errorCodeNum`, plus each slot's `ch{i}ForceCharge` (the flat key,
+`emsBatTemp`, `hwConnect`, `errorCodeNum` (`disconnectReported` is set only when `isConnect` is
+reported as 0, so a body that leaves the key out can be told from a disconnected slot, v1.217.0),
+plus each slot's `ch{i}ForceCharge` (the flat key,
 else the `pd303_mc.`-prefixed one; v1.80.0) as `forceCharge`. That is the EcoFlow app's "Charge
 Now" switch, which the Charge Now responder and the house-panel pin guard read. The same
 subtree's power fields project as `pvWatts` (`pvChargeWatts`), `pvHighWatts`

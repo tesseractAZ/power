@@ -142,8 +142,8 @@ export interface DeviceSnapshot {
    * newest body is new: the latch releases only after SHP2_SHADOW_CLEAR_DISTINCT distinct new
    * bodies (its hysteresis), and the first of them is a reading. The latch itself is unchanged.
    * v1.217.0 — one alarm path reads it: the panel-slot battery temperature alarm (panelSlotTemp.ts)
-   * counts a slot reading only from a body that moved it since the last reading it counted, and never
-   * from the first body this process saw from that panel.
+   * dates its readings by it. Whether a body is a new one it tells by the content witness, never by
+   * this time: the host clock can be set back.
    */
   contentNewAtMs?: number;
   projection?: Projection;
