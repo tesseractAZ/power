@@ -3023,7 +3023,7 @@ export function planningDayForecast(fc: DayForecast, p: PlanningForecast): DayFo
 }
 
 /* ===================================================================
- * v1.217.0 — THE PANEL DISPLAY BASIS: the forecast cards' solar from the panel's own per-slot readings while no Core
+ * v1.218.0 — THE PANEL DISPLAY BASIS: the forecast cards' solar from the panel's own per-slot readings while no Core
  * PV is in the forecast's window.
  *
  * With every home Core dark for longer than the forecast's 30-day window, the Cores' own PV records are gone from it
@@ -3049,7 +3049,7 @@ export function planningDayForecast(fc: DayForecast, p: PlanningForecast): DayFo
  *    the night plan never read it, and pvForecastUnavailable keeps its meaning.
  * =================================================================== */
 
-/** v1.217.0 — one hour of the panel display basis, aligned to the forecast's own hours. */
+/** v1.218.0 — one hour of the panel display basis, aligned to the forecast's own hours. */
 export interface PanelSolarHour {
   ts: number;
   forecastPvW: number;
@@ -3058,7 +3058,7 @@ export interface PanelSolarHour {
   modelled: boolean;
 }
 
-/** v1.217.0 — the forecast cards' solar on the panel's readings (GET /api/forecast `panelSolar`). Slot numbers only. */
+/** v1.218.0 — the forecast cards' solar on the panel's readings (GET /api/forecast `panelSolar`). Slot numbers only. */
 export interface PanelSolarDisplay {
   /** The DayForecast (generatedAt) this was walked on: the cards show it only beside that forecast. */
   forecastTs: number;
@@ -3093,15 +3093,15 @@ export interface PanelSolarDisplay {
   fit: { usedFullCoverageOnly: boolean; fullHours: number; unionHours: number };
 }
 
-/** v1.217.0 — the slot readings basis is rebuilt on a fresh panel once it is this old (G3 trust and the vendor's daily
+/** v1.218.0 — the slot readings basis is rebuilt on a fresh panel once it is this old (G3 trust and the vendor's daily
  *  solar can move during a day). */
 export const PANEL_SOLAR_BASIS_TTL_MS = FORECAST_DAY_TTL_MS;
 
 interface PanelSolarBasis { asOfDay: string; keys: string; builtAt: number; inputs: PanelBasisInputs | null }
-// v1.217.0 — the slot readings basis (built in the background, on a fresh panel), and the walk on one forecast.
+// v1.218.0 — the slot readings basis (built in the background, on a fresh panel), and the walk on one forecast.
 let panelSolarBasisCache: PanelSolarBasis | null = null;
 let panelSolarCache: { forecastTs: number; basisBuiltAt: number; value: PanelSolarDisplay | null } | null = null;
-/** v1.217.0 — the one background build in flight and the basis generation it runs (and may write) in (as chargeCurve's). */
+/** v1.218.0 — the one background build in flight and the basis generation it runs (and may write) in (as chargeCurve's). */
 let panelSolarRefresh: { gen: number; done: Promise<void> } | null = null;
 let lastPanelSolarErrorLogMs = 0;
 
@@ -3115,7 +3115,7 @@ function connectedSlotKeys(shp2: DeviceSnapshot & { projection: Shp2Projection }
 }
 
 /**
- * v1.217.0 — is the panel display basis wanted for this forecast on this map? No Core PV in the window
+ * v1.218.0 — is the panel display basis wanted for this forecast on this map? No Core PV in the window
  * (pvForecastUnavailable) and none counted by the alarm series (solarModelSns empty), a forecast this worker built,
  * a house panel, and no other panel listing a connected source. PURE but for the WeakMap read.
  */
@@ -3135,7 +3135,7 @@ function allShp2Projections(devices: Record<string, DeviceSnapshot>): Array<Devi
 }
 
 /**
- * v1.217.0 — the panel display basis for the forecast cards (the 'forecastCards' report), or null. Synchronous: the
+ * v1.218.0 — the panel display basis for the forecast cards (the 'forecastCards' report), or null. Synchronous: the
  * slot readings basis is never built here, only asked for in the background (`afterAlarmReports` resolves once the
  * alarm-path reports in flight have settled), and the last one is served. Never throws.
  */
@@ -3192,7 +3192,7 @@ export function panelSolarWalkForTesting(
 }
 
 /**
- * v1.217.0 — start the background build of the slot readings basis unless one is already running on this basis
+ * v1.218.0 — start the background build of the slot readings basis unless one is already running on this basis
  * generation. It waits for the alarm-path reports in flight, reads the closed slot-days a turn at a time, then judges
  * the panel's freshness again and builds from the same device map with no await between them. That map is the one the
  * report was asked with (the worker takes each later snapshot as a new object), so the second judgement refuses a
@@ -3225,7 +3225,7 @@ function refreshPanelSolarBasis(
 }
 
 /**
- * v1.217.0 — the forecast's own hours walked on the slot readings basis: the same steps as the planning layer's
+ * v1.218.0 — the forecast's own hours walked on the slot readings basis: the same steps as the planning layer's
  * non-identity walk (getPlanningForecast, left untouched), as of `basis.asOfDay`. Null with no daylight hour that
  * resolved to the panel's reading, or no (GHI, PV) pair fitted. No log: a slot key carries the panel's serial.
  */
@@ -3300,7 +3300,7 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
   // shortfall into "how much is cloud cover" vs "how much is everything
   // else (shading, soiling, model error)". Helps the user understand WHY,
   // not just THAT, the forecast is low.
-  // v1.217.0 — averaged over the hours the weather forecast covers, null when it covers none: an hour with no weather
+  // v1.218.0 — averaged over the hours the weather forecast covers, null when it covers none: an hour with no weather
   // row counted as 0, and the alerts printed "0%" cloud cover.
   const clouds = df.hours.flatMap((h) => h.cloudCoverPct ?? []);
   const driverCloud = clouds.length ? mean(clouds) : null;
@@ -3317,7 +3317,7 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
     const hoursBelowReserve = df.hours.filter(
       (h) => h.projectedSocPct != null && h.projectedSocPct < df.reserveSoc,
     ).length;
-    // v1.217.0 — with solar counted, the explanation says how much and from whom, and names no cause. By the average
+    // v1.218.0 — with solar counted, the explanation says how much and from whom, and names no cause. By the average
     // cloud cover alone it put the dip down to the clouds or to the load, and it called the sum of each clock hour's
     // highest recorded output a clear-sky ceiling: with some of the Cores counted, or one just back with a few recorded
     // hours, the solar is small because Cores or hours are missing, whatever the sky.
@@ -11955,7 +11955,7 @@ export function resetWorkerReportCaches(): void {
   planningForecastCache.clear();
   planningProbabilisticCache.clear();
   planningMultiDayCache.clear();
-  // v1.217.0 — the forecast cards' panel display basis and its walk.
+  // v1.218.0 — the forecast cards' panel display basis and its walk.
   panelSolarBasisCache = null;
   panelSolarCache = null;
 }

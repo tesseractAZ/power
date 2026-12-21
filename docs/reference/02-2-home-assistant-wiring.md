@@ -523,7 +523,8 @@ first); surfaced at **`GET /api/writes/log`**.
 #### `snapshotForClient()`
 
 Wraps `store.get()` with the live grid backstop (`liveGridBackstop(devices)` → `grid`,
-`off_grid = !grid.present`), and **immutably** enriches the SHP2 device: shallow-copies
+`off_grid = !grid.present`; since v1.217.0 `grid` also carries `entityAbsent`, whether a usable
+grid entity reports the grid absent, for the dashboard's words only), and **immutably** enriches the SHP2 device: shallow-copies
 the devices map + SHP2 device, attaches `grid`/`off_grid`, and maps each source to add
 `dpuStale`. The immutability is load-bearing — `/api/ha-state` and the broadcast path
 read raw `store.get()` and must stay byte-identical. Since v1.188.1 every panel goes through
@@ -692,7 +693,7 @@ are cached (~30 min) on the worker.
   alarm counts until the monitor has evaluated once; `audible_usable_speakers` until the
   first speaker probe; the forecast PV pair while `pvForecastUnavailable` (no PV history on
   the published display basis, which re-adds connected-but-unprojected Cores' own records; the forecast
-  cards' panel display basis, v1.217.0, is not published, so the pair stays withheld while the cards show it);
+  cards' panel display basis, v1.218.0, is not published, so the pair stays withheld while the cards show it);
   the clipping trio while the array peak is 0; the curtailment four, CO2 7 d and the tariff
   three while their report's `basisComplete` is false (curtailment: home Cores, the panel,
   weather and a solar posterior — the analytics worker's weather cache is empty after every

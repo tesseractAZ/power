@@ -67,13 +67,13 @@ test('the reset names only caches that exist (a typo there resets nothing)', () 
 
 // v1.204.0 — 27: the planning layer's three (planningForecastCache, planningProbabilisticCache,
 // planningMultiDayCache), keyed by the evening E and reset with the rest.
-// v1.217.0 — 29: the forecast cards' panel display basis (panelSolarBasisCache) and its walk on one forecast
+// v1.218.0 — 29: the forecast cards' panel display basis (panelSolarBasisCache) and its walk on one forecast
 // (panelSolarCache), reset with the rest and written only under cacheWritable().
-test('the inventory as of v1.217.0: 29 reset, 5 exempt', () => {
+test('the inventory as of v1.218.0: 29 reset, 5 exempt', () => {
   const body = resetBody();
   const caches = moduleCaches();
   assert.equal(caches.filter((c) => resetsIt(body, c)).length, 29);
-  // v1.217.0 — the two by name: the scan sees them (a `let …Cache` at the top level) and the reset names them.
+  // v1.218.0 — the two by name: the scan sees them (a `let …Cache` at the top level) and the reset names them.
   for (const c of ['panelSolarBasisCache', 'panelSolarCache']) {
     assert.ok(caches.includes(c), `${c} is a module cache the scan sees`);
     assert.ok(resetsIt(body, c), `${c} is reset on a basis change`);

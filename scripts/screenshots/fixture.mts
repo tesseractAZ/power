@@ -865,7 +865,7 @@ function forecast(): DayForecast {
     homeDpusConnected: 3,
     homeDpusReporting: 3,
     homeDpusCoveragePartial: false,
-    // v1.217.0 — the payload a current server sends with every Core reporting: the Cores counted, Core PV in the
+    // v1.218.0 — the payload a current server sends with every Core reporting: the Cores counted, Core PV in the
     // window, and no panel display basis (GET /api/forecast `panelSolar` is null unless no Core PV is in the window
     // and no Core is counted), so the README cards show the forecast's own figures.
     pvForecastUnavailable: false,
@@ -876,7 +876,7 @@ function forecast(): DayForecast {
 }
 
 /**
- * v1.217.0 — GET /api/forecast while no Core's PV is in the forecast's window and no Core is counted by the runway
+ * v1.218.0 — GET /api/forecast while no Core's PV is in the forecast's window and no Core is counted by the runway
  * alarm, with the panel display basis built: the same hours, their solar in `panelSolar` and none in the alarm's own
  * series. Not on a README page (ROUTES serves forecast()); screenshotFixture.test.ts reads the cards' texts from it.
  */

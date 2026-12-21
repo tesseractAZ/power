@@ -358,7 +358,7 @@ forecasts, the dispatch plan or the night-charge planner reads them, and Home As
 `projected_low_soc_percent` / `projected_low_soc_at` and the calendar's battery-dip event stay on the
 alarm basis (`forecastDisplayBasis.test.ts` pins this by behaviour and by source).
 
-**The panel display basis (v1.217.0, the forecast cards only).** With no home Core PV in the window
+**The panel display basis (v1.218.0, the forecast cards only).** With no home Core PV in the window
 (`pvForecastUnavailable`) and no Core in the alarm series (`solarModelSns` empty: no panel-wired Core read
 since the add-on started), the cards had only "Solar not forecast" to show, while the house panel still reads
 each slot's solar and the night plan derives a solar basis from those readings
@@ -440,7 +440,7 @@ negative-cache TTL.
 
 #### Endpoint
 
-`GET /api/forecast` → `analytics.report('forecastCards')` (v1.217.0: the `forecast` report's day forecast plus `panelSolar`, above; it was `report('forecast')`), HTTP cache 60 s. It is the only reader of `forecastCards`; every other reader of the day forecast reads `forecast`. The route adds `siteTimeZone` (v1.191.1), the zone the hours were computed in; the web labels each hour in it, never in the browser's zone.
+`GET /api/forecast` → `analytics.report('forecastCards')` (v1.218.0: the `forecast` report's day forecast plus `panelSolar`, above; it was `report('forecast')`), HTTP cache 60 s. It is the only reader of `forecastCards`; every other reader of the day forecast reads `forecast`. The route adds `siteTimeZone` (v1.191.1), the zone the hours were computed in; the web labels each hour in it, never in the browser's zone.
 
 ---
 

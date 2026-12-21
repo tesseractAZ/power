@@ -316,7 +316,7 @@ test('★★ (h) source pins (a last resort: no React render here): every figure
   assert.match(card, /value=\{fmtProjectedSoc\(view!\.minSoc\)\}/, 'the projected-low tile');
   assert.match(card, /const chartRows = view \? forecastChartRows\(view\.hours, shift, solarReason == null\) : \[\];/, 'the chart rows come from the view\'s hours');
   assert.match(card, /<ComposedChart data=\{chartRows\}/, 'the chart draws those rows');
-  // v1.217.0 — on the restored basis or the panel display basis (ForecastView.alarmBeside), never on the alarm basis.
+  // v1.218.0 — on the restored basis or the panel display basis (ForecastView.alarmBeside), never on the alarm basis.
   assert.match(card, /\{view!\.alarmBeside && \(\s*<Line yAxisId="soc" type="monotone" dataKey="alarmSocPct"/, 'the dashed alarm-basis line, beside the restored or panel basis only');
   // The detail card: its tiles, the runtime note and the hour rows.
   assert.match(detail, /const view = forecastView\(fc\);/);

@@ -132,7 +132,7 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
   const lowTiming = projectedLowTiming(view.minSoc, view.minSocTs, fc.generatedAt, fc.hours);
   const lowSub = projectedLowSub(lowAt, lowTiming, fc.hours.length);
   // v1.216.7 — no PV forecast at all (pvForecastUnavailable): say so wherever solar is named.
-  // v1.217.0 — unless the card shows the panel display basis (forecastText.displaySolarReason: null then).
+  // v1.218.0 — unless the card shows the panel display basis (forecastText.displaySolarReason: null then).
   const solarReason = displaySolarReason(fc);
   const badge = solarBadge(solarReason, fc.hasWeather, 'typical-day fallback');
   const runtimeNote = forecastRuntimeNote({
@@ -163,7 +163,7 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
           <span className="flex items-center gap-1.5 flex-wrap">
             <span className={`badge ${badge.tone === 'ok' ? 'badge-ok' : 'badge-muted'}`}>{badge.label}</span>
             {view.restored && <span className="badge badge-muted">{restoredSolarBadge(view.restoredCores, view.pending)}</span>}
-            {/* v1.217.0 — on the panel display basis, what it is built from (forecastText.panelSolarBadge). */}
+            {/* v1.218.0 — on the panel display basis, what it is built from (forecastText.panelSolarBadge). */}
             {view.panel && <span className="badge badge-muted">{panelSolarBadge(view.panel)}</span>}
           </span>
         }
@@ -188,7 +188,7 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
       <div className="border border-line rounded-md bg-panel2/50 px-3 py-2 text-sm mb-4">
         <span className="text-[10px] uppercase tracking-widest text-muted mr-2">Runtime</span>
         {runtimeNote}
-        {/* v1.195.0 — on the restored basis, the runway alarm's own figures beside it. v1.217.0 — and on the panel
+        {/* v1.195.0 — on the restored basis, the runway alarm's own figures beside it. v1.218.0 — and on the panel
             display basis. */}
         {view.alarmBeside && <div className="text-xs text-muted mt-1">{alarmBasisLine(view.alarm)}.</div>}
       </div>
@@ -248,7 +248,7 @@ function HourRow({ h, zone, alarmSocPct, solarShown }: { h: ForecastHour; zone: 
 function ModelCard({ fc }: { fc: DayForecast }) {
   const site = useSite();
   const m = fc.solarModel;
-  // v1.217.0 — this card is the Cores' own fit. While the forecast above shows the panel display basis, its
+  // v1.218.0 — this card is the Cores' own fit. While the forecast above shows the panel display basis, its
   // not-fitted lines say so and name what that forecast uses instead (forecastText.panelForecastSentence).
   const shownView = forecastView(fc);
   const words = panelWords(shownView.panel);

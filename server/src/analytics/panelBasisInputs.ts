@@ -91,7 +91,7 @@ const proofMemo = new Map<string, number | null>();
 const bridgeMemo = new Map<string, BridgeWindowRow[]>();
 /** Fits by `${panel}|${slot}|${core}|${lastPvTs}|${capacityWh}`. */
 const fitMemo = new Map<string, ConstantsFit>();
-/** v1.217.0 — the fits of a caller that keeps nothing (keepConstants false), by the same key. Apart from fitMemo, so
+/** v1.218.0 — the fits of a caller that keeps nothing (keepConstants false), by the same key. Apart from fitMemo, so
  *  the night plan's own call still fits and keeps. */
 const unkeptFitMemo = new Map<string, ConstantsFit>();
 const MEMO_MAX = 20_000;
@@ -218,7 +218,7 @@ function constantsFor(
     days.push({ day, hours: slotDayHours(recorder, panelSn, slot, day, core, sun).hours });
   }
   const fit = fitPlantConstants(days, capacityWh);
-  // v1.217.0 — a caller that keeps nothing (the forecast cards' display basis) does not write the kept record, and
+  // v1.218.0 — a caller that keeps nothing (the forecast cards' display basis) does not write the kept record, and
   // memoises its fit apart: the night plan's own call then fits it and keeps it, as before.
   if (!keep) { memoSet(unkeptFitMemo, mk, fit); return fit; }
   memoSet(fitMemo, mk, fit);
@@ -229,7 +229,7 @@ function constantsFor(
   return fit;
 }
 
-/** v1.217.0 — the days constantsFor would read for (slot, Core), or none while a fit is held for them (kept or
+/** v1.218.0 — the days constantsFor would read for (slot, Core), or none while a fit is held for them (kept or
  *  memoised). The same tests and the same days, for prewarmPanelBasisMemos alone. */
 function unheldFitDays(
   recorder: Recorder, panelSn: string, slot: number, core: string, capacityWh: number, beforeMs: number, history: MembershipHistory | null,
@@ -274,16 +274,16 @@ export interface PanelBasisInputs {
   /** Field hours the resolver would take WITHOUT admission (the identity test: none means the planning
    *  model is the alarm model's data). */
   fieldHoursUnadmitted: number;
-  /** v1.217.0 — the site days of the window holding at least one DAYLIGHT hour that resolved to the panel's reading
+  /** v1.218.0 — the site days of the window holding at least one DAYLIGHT hour that resolved to the panel's reading
    *  (admission applied), ascending. The forecast cards' "from N days of the panel's readings" counts these, not the
    *  admitted slot-days (an admitted day's hours can all be refused when resolved). */
   fieldDaylightDays: string[];
-  /** v1.217.0 — slot → the daylight hours of the window that resolved to the panel's reading (admission applied). */
+  /** v1.218.0 — slot → the daylight hours of the window that resolved to the panel's reading (admission applied). */
   fieldDaylightHoursBySlot: Map<number, number>;
   table: UcTable;
 }
 
-/** v1.217.0 — what a caller of panelBasisInputs keeps. `keepConstants` false: fitted constants are not written to the
+/** v1.218.0 — what a caller of panelBasisInputs keeps. `keepConstants` false: fitted constants are not written to the
  *  kept record (panel-pv-constants.json) and are memoised apart from the night plan's (the forecast cards' display
  *  basis; the night plan keeps, the default). */
 export interface PanelBasisOpts { keepConstants?: boolean }
@@ -401,7 +401,7 @@ export function panelBasisInputs(
         const r = resolveSlotHour(h, { ...ctx, admitted: adm.has(day) });
         hourSources[r.source]++;
         if (r.w != null) map.set(Math.floor(h.startMs / H), r.w);
-        // v1.217.0 — a daylight hour the panel's reading stands for (the display basis's day and hour counts).
+        // v1.218.0 — a daylight hour the panel's reading stands for (the display basis's day and hour counts).
         if (r.source === 'field' && h.sun) { fieldDaylight++; fieldDays.add(day); }
       }
     }
@@ -416,7 +416,7 @@ export function panelBasisInputs(
 }
 
 /**
- * v1.217.0 — fill the closed-day memos panelBasisInputs reads for E (`asOfDay`), one slot-day at a time with `turn()`
+ * v1.218.0 — fill the closed-day memos panelBasisInputs reads for E (`asOfDay`), one slot-day at a time with `turn()`
  * (a macrotask yield) after each, so a cold build does not hold the analytics worker for its whole read: the forecast
  * cards' display basis calls this first, in the background, and the build that follows reads every slot-day from the
  * memos. The same slot-days, Cores and bridge days panelBasisInputs reads: the table's days (each slot-day under the

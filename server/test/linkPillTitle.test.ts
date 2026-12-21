@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LINK_PILL_TITLE, linkState, homeDevices } from '../../web/src/freshness.js';
+import { LINK_PILL_TITLE, linkState, homeDevices, PANEL_VERDICT_GRACE_MS } from '../../web/src/freshness.js';
 
 type Any = any;
 const here = dirname(fileURLToPath(import.meta.url));
@@ -36,12 +36,60 @@ test('★★★ the tooltip no longer claims every Core reading is fresh', () =>
   assert.ok(!LINK_PILL_TITLE.includes('every panel/Core reading'));
   assert.equal(
     LINK_PILL_TITLE,
-    'LIVE = linked to the server, and the latest reading from each panel and from each online Core wired to a panel ' +
-      '(every online Core, before a panel has listed its slots) is under 3 minutes old. ' +
+    'LIVE = linked to the server; the latest reading from each panel and from each online Core wired to a panel ' +
+      '(every online Core, before a panel has listed its slots) is under 3 minutes old; and no panel\'s reading has been counted not fresh ' +
+      'by the server for 30 seconds or more. ' +
       'A Core the EcoFlow cloud lists offline, or one the add-on has no reading of at all, is not part of this check. ' +
-      'STALE = linked, but one of those readings is older than that or has not arrived since the add-on started; figures on screen may be out of date. ' +
+      'STALE = linked, but one of those readings is older than that or has not arrived since the add-on started, ' +
+      'or the server has counted a panel\'s reading not fresh for 30 seconds or more (the panel last known offline in the EcoFlow cloud, a replayed cloud copy, ' +
+      'or no new reading within the server\'s 5-minute window); figures on screen may be out of date. ' +
       'LINKING = (re)connecting. OFFLINE = no link to the server.',
   );
+});
+
+/* ── v1.217.0 — the server's per-panel verdict is part of the rule ─────────────────────── */
+
+/** The panel as the server sends it, with its verdict and the clocks that explain it. */
+const verdictPanel = (o: { readbackFresh?: boolean; online?: boolean; quotaAgo: number; flipAgo?: number; replayAgo?: number }): Any => ({
+  ...panel(NOW - o.quotaAgo), lastQuotaAtMs: NOW - o.quotaAgo, online: o.online ?? true,
+  ...(o.readbackFresh != null ? { readbackFresh: o.readbackFresh } : {}),
+  ...(o.flipAgo != null ? { onlineChangedAtMs: NOW - o.flipAgo } : {}),
+  ...(o.replayAgo != null ? { contentStaleSinceMs: NOW - o.replayAgo } : {}),
+});
+
+test('★★★ a panel gone offline 40 s ago with a 40-s-old reading: STALE (it read LIVE above a card flagged "last known offline")', () => {
+  const d = devs(verdictPanel({ readbackFresh: false, online: false, quotaAgo: 40 * S, flipAgo: 40 * S }));
+  assert.equal(linkState('open', d, NOW), 'stale');
+  // The LIVE sentence is not true here, and the STALE sentence is: the verdict has stood for 30 s or more.
+  assert.match(LINK_PILL_TITLE, /or the server has counted a panel's reading not fresh for 30 seconds or more \(the panel last known offline in the EcoFlow cloud,/);
+});
+
+test('★★★ a 6-second /status blip does not flip the pill: a verdict younger than one frame interval is not yet counted', () => {
+  assert.equal(PANEL_VERDICT_GRACE_MS, 30_000);
+  const blip = devs(verdictPanel({ readbackFresh: false, online: false, quotaAgo: 40 * S, flipAgo: 6 * S }));
+  assert.equal(linkState('open', blip, NOW), 'live');
+  assert.match(LINK_PILL_TITLE, /no panel's reading has been counted not fresh by the server for 30 seconds or more\./);
+  // The boundary: 30 s is counted, 29.999 s is not.
+  assert.equal(linkState('open', devs(verdictPanel({ readbackFresh: false, online: false, quotaAgo: 40 * S, flipAgo: 30 * S })), NOW), 'stale');
+  assert.equal(linkState('open', devs(verdictPanel({ readbackFresh: false, online: false, quotaAgo: 40 * S, flipAgo: 30 * S - 1 })), NOW), 'live');
+});
+
+test('★★ offline since the add-on started (no flip stamped): the verdict counts as long-standing', () => {
+  assert.equal(linkState('open', devs(verdictPanel({ readbackFresh: false, online: false, quotaAgo: 40 * S })), NOW), 'stale');
+});
+
+test('★★ the server counts the panel fresh, or sends no verdict (an older server): the 3-minute rule alone', () => {
+  assert.equal(linkState('open', devs(verdictPanel({ readbackFresh: true, quotaAgo: 42 * S })), NOW), 'live');
+  assert.equal(linkState('open', devs(verdictPanel({ online: false, quotaAgo: 42 * S, flipAgo: 2 * 60 * S })), NOW), 'live',
+    'no readbackFresh: the age rule alone, as before');
+  assert.equal(linkState('open', devs(verdictPanel({ quotaAgo: 4 * 60 * S })), NOW), 'stale', 'the age rule still applies');
+});
+
+test('★★ a second panel counts too: one panel not fresh for 30 s turns the pill STALE', () => {
+  const second: Any = { ...verdictPanel({ readbackFresh: false, online: false, quotaAgo: 50 * S, flipAgo: 45 * S }), sn: 'TESTSN0000000008', deviceName: 'SHP2 B' };
+  second.projection = { kind: 'shp2', sources: [] };
+  const d = devs(verdictPanel({ readbackFresh: true, quotaAgo: 10 * S }), second);
+  assert.equal(linkState('open', d, NOW), 'stale');
 });
 
 test('★★★ Cores dark for 62 days, panel fresh: the pill is LIVE, and the tooltip says offline Cores are outside the check', () => {

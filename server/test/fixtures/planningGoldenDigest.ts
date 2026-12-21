@@ -1,5 +1,5 @@
 /**
- * v1.217.0 — the form planningGolden.v12167.json is kept in: per world and report of planningGoldenCapture.ts, the
+ * v1.218.0 — the form planningGolden.v12167.json is kept in: per world and report of planningGoldenCapture.ts, the
  * SHA-256 of the report's JSON (so one changed byte of any figure fails, as the whole text would) and, for a failure
  * to name what moved, each top-level field: its value when short, else the first 10 hex digits of its own SHA-256.
  * One line per report. A digest that differs says which field to compare; the figures themselves are printed by

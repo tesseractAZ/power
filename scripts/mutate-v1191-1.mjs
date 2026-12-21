@@ -146,7 +146,7 @@ const MUTANTS = [
     file: DETAIL,
     // v1.195.0 — re-pointed: the rows are the view's, and carry the alarm-basis SoC on the restored basis.
     // v1.216.7 — re-pointed: the rows also carry whether a PV forecast is shown (solarShown).
-    // v1.217.0 — re-pointed: the alarm-basis SoC is carried beside the panel display basis too (alarmBeside).
+    // v1.218.0 — re-pointed: the alarm-basis SoC is carried beside the panel display basis too (alarmBeside).
     find: '<HourRow key={h.ts} h={h} zone={zone} alarmSocPct={view.alarmBeside ? h.alarmSocPct : undefined} solarShown={solarReason == null} />',
     to: '<HourRow key={h.ts} h={h} zone={undefined /* MUTANT */} alarmSocPct={view.alarmBeside ? h.alarmSocPct : undefined} solarShown={solarReason == null} />',
     why: 'Every hourly projection row reads "—" on every install, the reference install included; the count of zone-taking calls is unchanged.',

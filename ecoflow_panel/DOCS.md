@@ -446,6 +446,14 @@ shown while the add-on holds it, and the badge adds "as of" its day once that is
 restart, or a reset of the add-on's cached reports, drops it: the cards then read "Solar not forecast"
 until it is rebuilt. The runway alarm, the alerts and Home Assistant's forecast sensors do not read it.
 
+A panel card whose reading the add-on does not count as fresh (the panel last known offline in
+the EcoFlow cloud, a replayed cloud copy, or no new reading for 5 minutes) carries a **stale**
+chip and a banner with the cause and the age of its last reading; the banner's second line says
+what is blanked and what is kept. Its backup %, reserve, stored energy and slot charge stay,
+dimmed, as its latest reading on hand; its circuit and slot power, both time estimates and its
+last-hour charts are blanked. The header pill reads **STALE** once a panel has been counted not
+fresh for 30 seconds.
+
 On your LAN the dashboard is also at `http://<host>:8787`. The control-room console is in the
 browser at `http://<host>:8787/console`, and over SSH on port 2323 once `SSH_ENABLED` is on:
 `ssh -p 2323 <user>@<host>`, with the Console Username (`TUI_USERNAME`, `operator` when empty)

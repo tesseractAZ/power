@@ -17,6 +17,8 @@ import type { Shp2Circuit, Shp2PairedCircuit, CircuitHistory, CircuitDayTotal } 
 import { apiUrl } from '../api';
 import { CHART, HUES } from '../theme';
 import { dayLabel, siteTodayYmd, todayWhFrom } from './circuitDays';
+// v1.217.0 — the pop-up's "Now" and its muted line while the panel's own reading is not fresh (pure; shp2CardStaleCue.test.ts).
+import { circuitModalNow, circuitModalStaleLine } from '../cards/shp2CardModel';
 
 interface Point {
   ts: number;
@@ -37,16 +39,22 @@ const HISTORY_DAYS = 7;
  *     multi-day kWh history (the server respects `?pair=N`).
  *   - Header/labels switch to "circuits N+M · 240 V · NA double-pole"
  *     so the user understands which slice they're looking at.
+ *
+ * v1.217.0 — `panelFresh`, the panel card's own verdict (shp2CardModel.shp2CardView): while it is false, "Now" reads
+ * "—" (the frozen figure is not the power now) and one muted line says the rest is recorded history, which holds no
+ * reading newer than the panel's last one received.
  */
 export function CircuitModal({
   sn,
   circuit,
   pair,
+  panelFresh,
   onClose,
 }: {
   sn: string;
   circuit: Shp2Circuit;
   pair?: Shp2PairedCircuit;
+  panelFresh: boolean;
   onClose: () => void;
 }) {
   const [points, setPoints] = useState<Point[]>([]);
@@ -58,7 +66,8 @@ export function CircuitModal({
   const useCombined = !!pair && pair.isSplitPhase && pair.secondaryCh != null;
   const seriesMetric = useCombined ? `pair${pair!.primaryCh}_w` : `ch${circuit.ch}_w`;
   const histQuery = useCombined ? `pair=${pair!.primaryCh}` : `ch=${circuit.ch}`;
-  const nowWatts = useCombined ? pair!.watts : circuit.watts;
+  const now = circuitModalNow(useCombined ? pair!.watts : circuit.watts, panelFresh);
+  const staleLine = circuitModalStaleLine(panelFresh);
   const breakerAmps = useCombined ? pair!.breakerAmps : circuit.setAmp;
   const title = useCombined ? pair!.name : circuit.name;
 
@@ -130,8 +139,10 @@ export function CircuitModal({
           <button onClick={onClose} className="text-muted hover:text-ink text-2xl leading-none px-2">×</button>
         </div>
 
+        {staleLine && <div className="text-xs text-muted mb-2">{staleLine}</div>}
+
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
-          <Stat label="Now" value={fmtW(nowWatts)} />
+          <Stat label="Now" value={now.value} title={now.title} />
           <Stat label="Peak (24h)" value={fmtW(peak)} />
           <Stat label="Average (24h)" value={fmtW(avg)} />
           <Stat label="Today" value={fmtWh(todayWh)} />
@@ -293,11 +304,11 @@ function BarTooltip({ active, payload, todayYmd }: { active?: boolean; payload?:
 }
 
 
-function Stat({ label, value }: { label: string; value: string }) {
+function Stat({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
     <div className="bg-panel2 border border-line rounded-xl p-3">
       <div className="text-[10px] uppercase tracking-widest text-muted">{label}</div>
-      <div className="text-lg font-semibold tabular-nums mt-1">{value}</div>
+      <div className="text-lg font-semibold tabular-nums mt-1" title={title}>{value}</div>
     </div>
   );
 }

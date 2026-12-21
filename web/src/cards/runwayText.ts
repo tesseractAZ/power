@@ -128,7 +128,7 @@ export type RunwaySolarReason = SolarNotForecastReason | 'not-counted';
  *    (coresNotReporting: solarModelSns empty, the Cores with a projection):
  *    'not-counted'. Solar IS forecast here — the forecast card shows it — so "not forecast" would be false;
  *    the runway counts none of it by rule.
- *  - v1.217.0 — no Core PV forecast, but the forecast cards show the panel display basis (solar from the panel's
+ *  - v1.218.0 — no Core PV forecast, but the forecast cards show the panel display basis (solar from the panel's
  *    own per-slot readings, forecastText.panelSolarShown): solar is forecast there too, so it is 'not-counted' as
  *    well (forecastText.displaySolarReason), never "not forecast" beside a card that shows it.
  * The forecast basis (GET /api/forecast, SolarBasisInput) is polled apart from the runway and more slowly, so

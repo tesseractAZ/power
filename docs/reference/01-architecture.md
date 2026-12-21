@@ -177,6 +177,8 @@ Every mutating store method ends with `this.emit('change', this.snap, sn?)`.
 on `frameSeq` — not `generatedAt`, which can collide within a millisecond under
 sub-second MQTT bursts. This lets `index.ts` serialize the WS snapshot frame
 **once per emit** (`snapshotFrame()`), reusing the same bytes across all clients.
+Since v1.217.0 the frame is also rebuilt, with no emit, once it is 30 s old
+(`wsFrameCache.ts`; see "WebSocket `/ws`" below).
 
 ---
 
@@ -922,7 +924,7 @@ HTTP GET /api/forecast
                   returns 304 if If-None-Match matches, else the body
 ```
 
-The route's name and its report's differ here (v1.217.0): the alarm path reads the `forecast`
+The route's name and its report's differ here (v1.218.0): the alarm path reads the `forecast`
 report, and `forecastCards` is that forecast plus `panelSolar` ([chapter 3](03-solar-forecast.md)),
 for this route alone.
 
@@ -1002,6 +1004,10 @@ private, max-age=N`, and returns a `304` (via `reply.code(304).send()`) on an
 
 On connect, sends the current `snapshotFrame()`; on every store `'change'`, sends
 the (frame-sequence-cached) `{type:'snapshot', serverNowMs, data: snapshotForClient()}`. The body is serialized once per emit; `serverNowMs` is stamped at send time (v1.176.0) so the dashboard measures data age on the server's clock.
+Since v1.217.0 a frame is also rebuilt and sent to every open socket when none has gone to them all for
+30 s (`wsFrameCache.ts`, checked every 5 s), with no `'change'`: the verdicts in the body that depend on
+the time are judged when it is built. A refresh that throws (the build can write a
+`bridge_offline_*` row to the recorder's database) is logged, and the next one falls due 30 s later.
 Cross-origin upgrades are rejected (`isAllowedOrigin`); missing-Origin
 (same-origin / HA dashboards / curl) passes. Registered with permessage-deflate
 and a 64 KiB inbound frame cap.

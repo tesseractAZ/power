@@ -760,7 +760,7 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
   window the forecast cards read "Solar not forecast — no PV history", or "Solar not forecast — no
   Core PV history (Cores not reporting)" when none of the panel's Cores reports, and project the
   SoC with no solar (v1.216.7). Both are built only from the Cores' own PV readings, so waiting
-  does not fill them while the Cores are dark. Since v1.217.0, in the second case (with no other
+  does not fill them while the Cores are dark. Since v1.218.0, in the second case (with no other
   panel listing a connected Core), once the night plan's checks admit days of the panel's own
   per-slot readings and while the add-on holds a basis built on a fresh panel reading (a restart drops
   it), the forecast cards show the solar

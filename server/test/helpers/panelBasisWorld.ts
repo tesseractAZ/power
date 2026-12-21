@@ -1,5 +1,5 @@
 /**
- * v1.217.0 — a synthetic plant for the panel-measured solar basis, built through the recorder interface (the
+ * v1.218.0 — a synthetic plant for the panel-measured solar basis, built through the recorder interface (the
  * planningForecast.test.ts world, generalised): one house panel with three slots, each slot's Core metering its
  * own solar (pv_total) until the day it goes dark, after which only the panel's per-slot field (src{n}_pv_w)
  * reads it, with the energy bridge's windows measured, the bridge's trust in each dark slot's field persisted,

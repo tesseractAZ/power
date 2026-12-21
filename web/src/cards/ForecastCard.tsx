@@ -69,7 +69,7 @@ export const ForecastCard = memo(function ForecastCard() {
   // v1.216.7 — a low on the window's last hour is where the projection stops, and a 0% low (the walk's clamp) is
   // reached inside its step: both read "by …", not "at …" (forecastText.projectedLowTiming).
   const lowTiming = view && fc ? projectedLowTiming(view.minSoc, view.minSocTs, fc.generatedAt, fc.hours) : 'at';
-  // v1.216.7 — no PV forecast at all: no Solar series, and the badge and caption say so. v1.217.0 — unless the
+  // v1.216.7 — no PV forecast at all: no Solar series, and the badge and caption say so. v1.218.0 — unless the
   // card shows the panel display basis (forecastText.displaySolarReason: null then).
   const solarReason = fc ? displaySolarReason(fc) : null;
   const badge = fc ? solarBadge(solarReason, fc.hasWeather, 'history only') : null;
@@ -92,7 +92,7 @@ export const ForecastCard = memo(function ForecastCard() {
           {view?.restored && (
             <span className="badge badge-muted normal-case tracking-normal">{restoredSolarBadge(view.restoredCores, view.pending)}</span>
           )}
-          {/* v1.217.0 — on the panel display basis, what it is built from (forecastText.panelSolarBadge). */}
+          {/* v1.218.0 — on the panel display basis, what it is built from (forecastText.panelSolarBadge). */}
           {view?.panel && (
             <span className="badge badge-muted normal-case tracking-normal">{panelSolarBadge(view.panel)}</span>
           )}
@@ -130,7 +130,7 @@ export const ForecastCard = memo(function ForecastCard() {
               sub={view!.minSoc == null ? 'no projection yet' : undefined}
             />
           </div>
-          {/* v1.195.0 — on the restored basis, the runway alarm's own figures beside it. v1.217.0 — and on the
+          {/* v1.195.0 — on the restored basis, the runway alarm's own figures beside it. v1.218.0 — and on the
               panel display basis. */}
           {view!.alarmBeside && (
             <div className="text-[11px] text-muted -mt-1 mb-3">{alarmBasisLine(view!.alarm)}</div>
@@ -178,7 +178,7 @@ export const ForecastCard = memo(function ForecastCard() {
                 <Line yAxisId="w" type="monotone" dataKey="forecastLoadW" name="Load" stroke={HUES.battery} strokeWidth={1.5} dot={false} isAnimationActive={false} connectNulls />
                 <Line yAxisId="soc" type="monotone" dataKey="projectedSocPct" name="Projected SoC" stroke={HUES.soc} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
                 {/* v1.195.0 — on the restored basis, the runway alarm's own SoC path (the Cores the add-on has read
-                    since it started). v1.217.0 — and on the panel display basis. */}
+                    since it started). v1.218.0 — and on the panel display basis. */}
                 {view!.alarmBeside && (
                   <Line yAxisId="soc" type="monotone" dataKey="alarmSocPct" name="Alarm-basis SoC" stroke={HUES.soc} strokeWidth={1.5} strokeDasharray="5 4" strokeOpacity={0.6} dot={false} isAnimationActive={false} connectNulls />
                 )}

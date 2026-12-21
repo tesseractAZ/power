@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * mutate-panel-solar-display.mjs — committed mutation harness for v1.217.0, the forecast cards' solar from the panel's
+ * mutate-panel-solar-display.mjs — committed mutation harness for v1.218.0, the forecast cards' solar from the panel's
  * per-slot readings (GET /api/forecast `panelSolar`) while no Core's PV is in the forecast's window and no Core is
  * counted by the runway alarm.
  *
@@ -390,8 +390,8 @@ const MUTANTS = [
 
   /* ── C: the cache inventory ──────────────────────────────────────────────────────────────── */
   { id: 'C1-reset-basis', file: F_ANALYTICS, tests: [T_INVENTORY],
-    find: "  // v1.217.0 — the forecast cards' panel display basis and its walk.\n  panelSolarBasisCache = null;\n",
-    to: "  // v1.217.0 — the forecast cards' panel display basis and its walk.\n  /* MUTANT */\n",
+    find: "  // v1.218.0 — the forecast cards' panel display basis and its walk.\n  panelSolarBasisCache = null;\n",
+    to: "  // v1.218.0 — the forecast cards' panel display basis and its walk.\n  /* MUTANT */\n",
     why: 'A new device basis keeps the last basis (built on another map).' },
   { id: 'C2-reset-walk', file: F_ANALYTICS, tests: [T_INVENTORY],
     find: '  panelSolarBasisCache = null;\n  panelSolarCache = null;\n}',
@@ -548,8 +548,8 @@ const MUTANTS = [
     to: 'Runway alarm basis (Cores the add-on has read since it started): /* MUTANT */ ',
     why: 'A bench spare the add-on has read is named as counted; the alarm counts panel-wired Cores alone.' },
   { id: 'T28-info-panel', file: F_CARDS_CARDTEXT, tests: [T_TEXT],
-    find: "  if (o.panel) {\n    // v1.217.0 — the panel display basis (analytics.ts panelSolarForCards)",
-    to: "  if (o.panel && Math.random() < 0) { /* MUTANT */\n    // v1.217.0 — the panel display basis (analytics.ts panelSolarForCards)",
+    find: "  if (o.panel) {\n    // v1.218.0 — the panel display basis (analytics.ts panelSolarForCards)",
+    to: "  if (o.panel && Math.random() < 0) { /* MUTANT */\n    // v1.218.0 — the panel display basis (analytics.ts panelSolarForCards)",
     why: 'The info popover says "Solar not forecast" beside the panel basis.' },
   { id: 'T29-info-core-records', file: F_CARDS_CARDTEXT, tests: [T_TEXT],
     find: "const core = o.panel.coreRecords ? \", and from a slot's Core's own records where they cover an hour\" : '';",

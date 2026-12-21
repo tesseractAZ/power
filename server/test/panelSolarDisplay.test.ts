@@ -1,5 +1,5 @@
 /**
- * v1.217.0 — the forecast cards' PANEL DISPLAY BASIS (analytics.ts panelSolarForCards, the 'forecastCards' report):
+ * v1.218.0 — the forecast cards' PANEL DISPLAY BASIS (analytics.ts panelSolarForCards, the 'forecastCards' report):
  * solar from the panel's own per-slot readings while no Core PV is in the forecast's window.
  *
  * Every state the decisions name, on the synthetic plant of test/helpers/panelBasisWorld.ts (real clock, in process):

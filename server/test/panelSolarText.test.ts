@@ -1,5 +1,5 @@
 /**
- * v1.217.0 — the forecast cards' words on the PANEL DISPLAY BASIS (GET /api/forecast `panelSolar`): web/src/cards
+ * v1.218.0 — the forecast cards' words on the PANEL DISPLAY BASIS (GET /api/forecast `panelSolar`): web/src/cards
  * forecastText.ts (panelSolarShown, displaySolarReason, panelSolarBadge, panelWords, panelForecastSentence, the caption
  * and the Solar tab's model-card lines), cardText.ts (forecastView, forecastInfoText, alarmBasisLine) and runwayText.ts
  * (runwayPvNotEvaluated).

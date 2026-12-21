@@ -357,7 +357,7 @@ test('★★ built on the hour: each SoC lands on the next hour\'s row (merged),
 
 test('SOURCE PIN: both cards render the basis, the low and the rows through the helpers', () => {
   const card = web('ForecastCard.tsx');
-  // v1.217.0 — the reason ON THE CARDS: null while they show the panel display basis (forecastText.displaySolarReason).
+  // v1.218.0 — the reason ON THE CARDS: null while they show the panel display basis (forecastText.displaySolarReason).
   assert.ok(card.includes('const solarReason = fc ? displaySolarReason(fc) : null;'));
   assert.ok(card.includes("solarBadge(solarReason, fc.hasWeather, 'history only')") && card.includes('{badge.label}'));
   assert.match(card, /\{solarReason == null && \(\s*<Area yAxisId="w" type="monotone" dataKey="forecastPvW" name="Solar"/, 'no Solar series with no PV forecast');
@@ -416,7 +416,7 @@ test('★★ orientation and soiling say why there is nothing to assess while so
 
 test('★ ForecastDetail wires the three lines to the forecast\'s own reason (SOURCE PIN: a React render no test drives)', () => {
   const src = readFileSync(new URL('../../web/src/cards/ForecastDetail.tsx', import.meta.url), 'utf8');
-  // v1.217.0 — with the panel sentence (PanelShown) while the forecast above shows the panel display basis.
+  // v1.218.0 — with the panel sentence (PanelShown) while the forecast above shows the panel display basis.
   assert.match(src, /\{learnedModelNotFittedText\(solarNotForecastReason\(fc\), m\.pairCount, panel\) \?\? <>/);
   assert.match(src, /\{orientationNotInferredText\(solarNotForecastReason\(fc\), panel\)\}/);
   assert.match(src, /\? soilingNotAssessedText\(solarNotForecastReason\(fc\), panel\)/);

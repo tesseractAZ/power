@@ -87,7 +87,7 @@ def('charging power', 'Power the EV charger is drawing, over the last 24 hours.'
 def('direct telemetry', 'Raw data straight from the device over MQTT, rather than inferred.');
 
 /* ── Forecast & learned ── */
-// v1.217.0 — no source is named: the same label heads the Cores' forecast, the panel's readings and a day with no weather.
+// v1.218.0 — no source is named: the same label heads the Cores' forecast, the panel's readings and a day with no weather.
 def('solar next 24 h|solar next 24h', 'Projected solar production over the next 24 hours.');
 def('typical solar / day', 'Recorded solar production of a typical day: the average for each clock hour, added up.');
 def('forecast load|forecast load 24 h', 'Projected household load from the typical-day consumption curve.');

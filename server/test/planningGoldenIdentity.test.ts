@@ -1,7 +1,7 @@
 /**
- * v1.217.0 — the night plan's planning layer and the alarm basis are unchanged by the panel display basis.
+ * v1.218.0 — the night plan's planning layer and the alarm basis are unchanged by the panel display basis.
  *
- * v1.217.0 builds a display-only solar basis for the forecast cards from the night plan's own derivation
+ * v1.218.0 builds a display-only solar basis for the forecast cards from the night plan's own derivation
  * (analytics/panelBasisInputs.ts, read as of today, with a no-save flag and two added counts). The night plan
  * drives device writes, and the alarm basis drives the runway alarm, the projected-dip and forecast-runtime alerts
  * and Home Assistant's projected-low sensors: neither may move. Property tests cannot show that (a changed start
@@ -11,7 +11,7 @@
  * and a reduced environment: per world (dark, mixed, identity, and real — every Core dark past the 30-day window),
  * planningForecast, planningProbabilisticForecast and multiDayForecast {basis: 'planning'}, and the alarm-basis
  * reports forecast, runway, forecastAlerts, clipping, probabilisticForecast and multiDayForecast, with the alert
- * monitor's forecastDayAlerts (of its projected dip, not the words, the fact labels and the clear-sky fact that v1.217.0
+ * monitor's forecastDayAlerts (of its projected dip, not the words, the fact labels and the clear-sky fact that v1.218.0
  * changed). planningGolden.v12167.json is that capture on v1.216.7 (3d9bbaa9), kept as the
  * SHA-256 of each report's JSON plus its short fields (planningGoldenDigest.ts), so a failure names the report and
  * the field; the current tree must write the same bytes — and the same again with the panel display basis built

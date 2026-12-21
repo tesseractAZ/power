@@ -114,7 +114,7 @@ export interface ForecastViewInput<H extends ForecastHourLike> {
   /** v1.195.0 — built while a home Core listed ONLINE had sent no first reading yet (the boot race;
    *  DayForecast.homeBasisPending). Such a Core is restored from its records but is not offline. */
   homeBasisPending?: boolean;
-  /** v1.217.0 — what forecastText.panelSolarShown reads: the build time, the Cores counted and listed, and the
+  /** v1.218.0 — what forecastText.panelSolarShown reads: the build time, the Cores counted and listed, and the
    *  panel display basis (GET /api/forecast `panelSolar`; absent from an older server). */
   generatedAt?: number;
   solarModelSns?: ReadonlyArray<string> | null;
@@ -122,7 +122,7 @@ export interface ForecastViewInput<H extends ForecastHourLike> {
   homeDpusReporting?: number;
   panelSolar?: PanelSolarViewInput | null;
 }
-/** v1.217.0 — the `panelSolar` fields forecastView reads (types.ts PanelSolarDisplay). */
+/** v1.218.0 — the `panelSolar` fields forecastView reads (types.ts PanelSolarDisplay). */
 export interface PanelSolarViewInput extends PanelSolarInput {
   pvWhNext24: number;
   typicalPvWhPerDay: number;
@@ -152,11 +152,11 @@ export interface ForecastView<H extends ForecastHourLike> {
   hours: Array<H & { alarmSocPct: number | null; alarmPvW: number }>;
   /** The runway alarm's basis (the panel-wired Cores the add-on has read since it started), for the line beside the tiles. */
   alarm: { pvWh: number; minSoc: number | null; minSocTs: number | null };
-  /** v1.217.0 — the figures are the PANEL DISPLAY BASIS (forecastText.panelSolarShown): solar from the panel's own
+  /** v1.218.0 — the figures are the PANEL DISPLAY BASIS (forecastText.panelSolarShown): solar from the panel's own
    *  per-slot readings, while no Core PV is in the window and no Core is counted. Null otherwise (and never while
    *  `restored`). The hours then carry the alarm's SoC path (`alarmSocPct`) as on the restored basis. */
   panel: PanelSolarViewInput | null;
-  /** v1.217.0 — the alarm basis is shown beside the figures (its line, its dashed SoC path, its table column):
+  /** v1.218.0 — the alarm basis is shown beside the figures (its line, its dashed SoC path, its table column):
    *  `restored` or `panel`. */
   alarmBeside: boolean;
 }
@@ -177,7 +177,7 @@ export interface ForecastView<H extends ForecastHourLike> {
  */
 export function forecastView<H extends ForecastHourLike>(fc: ForecastViewInput<H>): ForecastView<H> {
   const restored = (fc.restoredCoreCount ?? 0) > 0 && fc.hoursDisplay != null;
-  // v1.217.0 — the panel display basis, only beside the forecast it was walked on and only off the restored basis.
+  // v1.218.0 — the panel display basis, only beside the forecast it was walked on and only off the restored basis.
   const panel = !restored && panelSolarShown(fc) ? fc.panelSolar! : null;
   const byTs = new Map<number, ForecastHourDisplayLike>(
     (restored ? fc.hoursDisplay! : panel ? panel.hours : []).map((d) => [d.ts, d] as const),
@@ -225,7 +225,7 @@ export function restoredSolarBadge(n: number, pending: boolean): string {
  *  "low 10%", at the floor rather than under it, beside a "Projected low SoC" tile printing one decimal. */
 export function alarmBasisLine(alarm: ForecastView<ForecastHourLike>['alarm']): string {
   const low = fmtProjectedSoc(alarm.minSoc);
-  // v1.217.0 — "reporting Cores only" said more than the alarm reads: its solar counts the panel-wired Cores the
+  // v1.218.0 — "reporting Cores only" said more than the alarm reads: its solar counts the panel-wired Cores the
   // add-on has read since it started (DayForecast.solarModelSns), reporting now or not.
   return `Runway alarm basis (panel-wired Cores the add-on has read since it started): ${(alarm.pvWh / 1000).toFixed(1)} kWh solar, low ${low}`;
 }
@@ -253,7 +253,7 @@ export function forecastInfoText(o: {
   hasWeather: boolean;
   anyModelled: boolean;
   restored: boolean;
-  /** v1.217.0 — set while the panel display basis is shown (forecastText.panelWords of ForecastView.panel). */
+  /** v1.218.0 — set while the panel display basis is shown (forecastText.panelWords of ForecastView.panel). */
   panel?: PanelWords | null;
 }): string {
   const weather = o.hasWeather
@@ -263,7 +263,7 @@ export function forecastInfoText(o: {
     return `${weather} ${noSolarInfoText(o.reason)} The SoC track — the runtime forecast — integrates the typical-day load curve alone.`;
   }
   if (o.panel) {
-    // v1.217.0 — the panel display basis (analytics.ts panelSolarForCards): the panel's per-slot readings over the
+    // v1.218.0 — the panel display basis (analytics.ts panelSolarForCards): the panel's per-slot readings over the
     // last 30 days, on the days the night plan's checks admitted; the response model below is the Cores' own. A basis
     // last built on an earlier day (no fresh panel reading since) names that day: its 30 days end there.
     const over = o.panel.asOf == null ? 'over the last 30 days'

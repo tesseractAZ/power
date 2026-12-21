@@ -51,7 +51,7 @@ Diagnostic endpoints with a documented validation role (e.g. the forecast backte
 |---|---|---|---|---|
 | GHI→PV response model | Per-hour through-origin OLS `β = Σ(pv·ghi)/Σ(ghi²)`; `peakCoeff` gated on GHI ≥ 300 W/m² + ≥3 samples (§3.1) | Recorder `pv_total`, Open-Meteo GHI | `getDayForecast`, `SolarResponseCard`, backtest | measured-and-active |
 | Full-coverage fitting gate | `fullCoverageFleetPv` excludes cloud-gap hours from fitting (§3.1) | Per-Core coverage | Response model | measured-and-active |
-| Day-ahead forecast | Per-hour `forecastPvW`/`forecastLoadW`; PV bias correction; structural-incompleteness gate; restored display basis; the forecast cards' panel display basis (v1.217.0, `panelSolar` on `/api/forecast` only, while no Core PV is in the window); cached 30 min (150 s when incomplete) while a Core or the house panel is projected, keyed on the projected and the restored home Cores (§3.2) | Response model, weather, load history, EV prediction | Runway, runway/forecast alarms, HA sensors, cards, TUI, calendar, MPC | measured-and-active |
+| Day-ahead forecast | Per-hour `forecastPvW`/`forecastLoadW`; PV bias correction; structural-incompleteness gate; restored display basis; the forecast cards' panel display basis (v1.218.0, `panelSolar` on `/api/forecast` only, while no Core PV is in the window); cached 30 min (150 s when incomplete) while a Core or the house panel is projected, keyed on the projected and the restored home Cores (§3.2) | Response model, weather, load history, EV prediction | Runway, runway/forecast alarms, HA sensors, cards, TUI, calendar, MPC | measured-and-active |
 | PV bias correction | `pvBiasFactor = Σactual/Σpredicted` multiplier (§3.3) | Forecast vs recorded PV | Day-ahead forecast, `/api/confidence` | measured-and-active |
 | EV-window prediction | `computeEvWindowPrediction` expected-value `evLoadByHour`; subtracted from the alarm load (safety invariant §5.1.5) | EVSE circuit history | Forecast load, runway (subtraction), calendar, insights cards | measured-and-active |
 | Forecast skill | Day-level replay MAE/bias/r² over covered days (§3.4) | Forecast archive vs actuals | Probabilistic band calibration, `/api/confidence.forecastDayR2`, repair issues, insights | measured-and-active |
@@ -192,7 +192,7 @@ Diagnostic endpoints with a documented validation role (e.g. the forecast backte
 
 | Feature | Core math / mechanism | Field-data inputs | Consumers | Evidence status |
 |---|---|---|---|---|
-| `/ws` snapshot spine | Full-snapshot frame on connect and on every store change (body serialized once per change) (§11, "The shared data spine") | SnapshotStore | Web dashboard, wsConsole | measured-and-active |
+| `/ws` snapshot spine | Full-snapshot frame on connect, on every store change (body serialized once per change), and when none has gone to every open socket for 30 s (§11, "The shared data spine") | SnapshotStore | Web dashboard, wsConsole | measured-and-active |
 | Web dashboard (React PWA) | Tabs: Dashboard/Solar/Battery/Strategy/Alerts/Console (§11.1) | `/ws` + 30+ `/api/*` | Operator | measured-and-active |
 | SSH TUI | Plant Operator console over SSH (password login, ed25519 host key in `/data`), DoS-hardened, port 2323, off by default; the same console is always served in the browser at `/console` (§11.2) | dataProvider (`totals`/`forecast`/`degradation`) + snapshot | Operator | measured-and-active |
 | HACS Lovelace cards | REMOVED in v1.47.0 (duplicated the web dashboard; consumer had pinned a stale CDN snapshot) | — | — | removed |

@@ -255,7 +255,7 @@ test('★★★ the published band, the published rollup and the runway are unto
   assert.deepEqual(bandP.solarModelSns, p.planningModelKeys);
   assert.ok(mdP.days.some((d) => d.pvKwh > 0) && md0.days.every((d) => d.pvKwh === 0));
   assert.notEqual(skill0, sp);
-  // computeRunway's source never names a planning field. v1.217.0 — nor the forecast cards' panel display basis
+  // computeRunway's source never names a planning field. v1.218.0 — nor the forecast cards' panel display basis
   // (panelSolar, panelSolarForCards, its walk, the 'forecastCards' report), which reads the same derivation.
   const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/analytics.ts'), 'utf8');
   const at = src.indexOf('export function computeRunway(');

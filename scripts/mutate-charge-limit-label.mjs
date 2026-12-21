@@ -23,6 +23,8 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SERVER = resolve(REPO, 'server');
 const TEXT = resolve(REPO, 'web/src/cards/shp2ChargeText.ts');
 const CARD = resolve(REPO, 'web/src/cards/Shp2Card.tsx');
+// v1.217.0 — the card's figures are built by its pure model (shp2CardModel.ts); the card lays them out.
+const MODEL = resolve(REPO, 'web/src/cards/shp2CardModel.ts');
 const MEM = resolve(SERVER, 'src/shp2Membership.ts');
 
 const SUBSET = ['test/shp2ChargeLabel.test.ts'];
@@ -45,8 +47,8 @@ const MUTANTS = [
   {
     id: 'iii. ★★★ backupTimerText ignores the verdict',
     file: TEXT,
-    find: "  return applicable === true ? fmtMins(minutes) : '—';",
-    to: '  return fmtMins(minutes); /* MUTANT */',
+    find: "  return panelFresh === true && applicable === true ? fmtMins(minutes) : '—';",
+    to: "  return panelFresh === true ? fmtMins(minutes) : '—'; /* MUTANT */",
     why: 'The panel’s charge timer shows during a drain ("38 min" to full while the pool fell 3.4 kW).',
   },
   {
@@ -65,9 +67,9 @@ const MUTANTS = [
   },
   {
     id: 'vi. ★★★ the card gates the charge timer on chargeWattPower again',
-    file: CARD,
-    find: 'backupTimerText(p.backupChargeTimeMin, d.backupTimers?.charge)',
-    to: 'backupTimerText(p.backupChargeTimeMin, (p.chargeWattPower ?? 0) > 50) /* MUTANT */',
+    file: MODEL,
+    find: 'backupTimerText(p.backupChargeTimeMin, d.backupTimers?.charge, fresh)',
+    to: 'backupTimerText(p.backupChargeTimeMin, (p.chargeWattPower ?? 0) > 50, fresh) /* MUTANT */',
     why: 'The v1.188.1 review’s "38 m during a drain" comes back: a limit is not a direction.',
   },
   {

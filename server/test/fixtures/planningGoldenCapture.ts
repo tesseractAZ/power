@@ -1,5 +1,5 @@
 /**
- * v1.217.0 — the night plan's planning layer and the alarm basis, built on four fixed panel worlds, for
+ * v1.218.0 — the night plan's planning layer and the alarm basis, built on four fixed panel worlds, for
  * planningGoldenIdentity.test.ts.
  *
  *   node --import tsx test/fixtures/planningGoldenCapture.ts            (cwd server/, TZ=America/Phoenix)
@@ -15,12 +15,12 @@
  *  - mixed: Core 1 keeps reporting (projected, its own meter to E), Cores 2 and 3 dark from E−19;
  *  - identity: every Core projected and metering its own solar to E (no field hour);
  *  - real: every Core dark from E−31, so no Core PV is in the forecast's 30-day window (pvForecastUnavailable),
- *    the state the v1.217.0 panel display basis runs in.
+ *    the state the v1.218.0 panel display basis runs in.
  *
  * planningGolden.v12167.json is this script's --digest output on v1.216.7 (3d9bbaa9): the tree of that commit with
  * this file, planningGoldenDigest.ts and panelBasisWorld.ts copied in. The test holds the current tree to it.
  * Re-capture only on a tree whose night plan or alarm basis is meant to change, never to make the test pass.
- * v1.217.0 reworded forecastDayAlerts' dip explanation and solar fact and dropped its clear-sky ceiling; of that alert
+ * v1.218.0 reworded forecastDayAlerts' dip explanation and solar fact and dropped its clear-sky ceiling; of that alert
  * the capture keeps the id, level, title and the other figures, not those words. Test serials are placeholders.
  *
  * With CAPTURE_WITH_DISPLAY=1 it first builds the forecast cards' panel display basis in each world
@@ -75,7 +75,7 @@ function prepare(world: World): void {
   setWeatherCacheForTesting(world.weather(NOW) as Any);
 }
 const ctxOf = (world: World, devices: Any) => ({ recorder: world.recorder, snapshot: { generatedAt: NOW, devices } as Any, log: () => {} });
-/** forecastDayAlerts of a forecast, the projected dip without the words and the figure v1.217.0 changed (see above). */
+/** forecastDayAlerts of a forecast, the projected dip without the words and the figure v1.218.0 changed (see above). */
 function dayAlerts(fc: Any): unknown {
   return (forecastDayAlerts(fc) as Any[]).map((alert) => {
     if (alert.id !== 'forecast-soc-dip') return alert;

@@ -231,13 +231,13 @@ test('T6: one clock — the snapshot, its readings and every series stop at FIXT
   const fc = ROUTES['api/forecast'](new URLSearchParams()) as { hours: Array<{ ts: number }>; panelSolar?: unknown; pvForecastUnavailable?: boolean; solarModelSns?: string[] };
   assert.equal(fc.hours.length, 24);
   assert.ok(fc.hours[0].ts > FIXTURE_NOW_MS && fc.hours[0].ts - FIXTURE_NOW_MS <= 3_600_000);
-  // v1.217.0 — a current server's payload with every Core reporting: no panel display basis, solar forecast.
+  // v1.218.0 — a current server's payload with every Core reporting: no panel display basis, solar forecast.
   assert.equal(fc.panelSolar, null);
   assert.equal(fc.pvForecastUnavailable, false);
   assert.equal(fc.solarModelSns?.length, 3);
 });
 
-test('T6b: the forecast with the panel display basis (v1.217.0) — the cards read the panel figures, the alarm series holds no solar', () => {
+test('T6b: the forecast with the panel display basis (v1.218.0) — the cards read the panel figures, the alarm series holds no solar', () => {
   const fc = panelBasisForecast();
   const plain = ROUTES['api/forecast'](new URLSearchParams()) as typeof fc;
   assert.equal(displaySolarReason(fc), null, 'the cards show solar');
