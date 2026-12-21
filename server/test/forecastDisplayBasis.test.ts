@@ -232,10 +232,10 @@ test('★★★ (f) the cards: the restored view while Cores are dark, the alarm
   assert.equal(restoredSolarBadge(1, false), "Solar restored from 1 offline Core's records");
   // v1.216.7 (final review) — the low on the projected-SoC rule both cards use (one decimal, fmtProjectedSoc), as the
   // "Projected low SoC" tile beside it: a whole percent rounded 22.7 up to 23, and a 9.6 low under a 10% reserve to 10.
-  assert.equal(alarmBasisLine(v.alarm), 'Runway alarm basis (reporting Cores only): 0.0 kWh solar, low 22.7%');
-  assert.equal(alarmBasisLine({ pvWh: 1_250, minSoc: 9.6, minSocTs: null }), 'Runway alarm basis (reporting Cores only): 1.3 kWh solar, low 9.6%');
-  assert.equal(alarmBasisLine({ pvWh: 0, minSoc: 0, minSocTs: null }), 'Runway alarm basis (reporting Cores only): 0.0 kWh solar, low 0.0%');
-  assert.equal(alarmBasisLine({ pvWh: 0, minSoc: null, minSocTs: null }), 'Runway alarm basis (reporting Cores only): 0.0 kWh solar, low —');
+  assert.equal(alarmBasisLine(v.alarm), 'Runway alarm basis (panel-wired Cores the add-on has read since it started): 0.0 kWh solar, low 22.7%');
+  assert.equal(alarmBasisLine({ pvWh: 1_250, minSoc: 9.6, minSocTs: null }), 'Runway alarm basis (panel-wired Cores the add-on has read since it started): 1.3 kWh solar, low 9.6%');
+  assert.equal(alarmBasisLine({ pvWh: 0, minSoc: 0, minSocTs: null }), 'Runway alarm basis (panel-wired Cores the add-on has read since it started): 0.0 kWh solar, low 0.0%');
+  assert.equal(alarmBasisLine({ pvWh: 0, minSoc: null, minSocTs: null }), 'Runway alarm basis (panel-wired Cores the add-on has read since it started): 0.0 kWh solar, low —');
 
   // A payload from an older server (none of the v1.195.0 fields): exactly the alarm basis.
   const { hoursDisplay: _h, minProjectedSocDisplay: _m, minProjectedSocTsDisplay: _t, restoredCoreCount: _c, ...old } = fc;
@@ -316,7 +316,8 @@ test('★★ (h) source pins (a last resort: no React render here): every figure
   assert.match(card, /value=\{fmtProjectedSoc\(view!\.minSoc\)\}/, 'the projected-low tile');
   assert.match(card, /const chartRows = view \? forecastChartRows\(view\.hours, shift, solarReason == null\) : \[\];/, 'the chart rows come from the view\'s hours');
   assert.match(card, /<ComposedChart data=\{chartRows\}/, 'the chart draws those rows');
-  assert.match(card, /\{view!\.restored && \(\s*<Line yAxisId="soc" type="monotone" dataKey="alarmSocPct"/, 'the dashed alarm-basis line, on the restored basis only');
+  // v1.218.0 — on the restored basis or the panel display basis (ForecastView.alarmBeside), never on the alarm basis.
+  assert.match(card, /\{view!\.alarmBeside && \(\s*<Line yAxisId="soc" type="monotone" dataKey="alarmSocPct"/, 'the dashed alarm-basis line, beside the restored or panel basis only');
   // The detail card: its tiles, the runtime note and the hour rows.
   assert.match(detail, /const view = forecastView\(fc\);/);
   assert.match(detail, /const pvText = view\.pvWh != null \?/, 'the solar tile');
@@ -325,7 +326,7 @@ test('★★ (h) source pins (a last resort: no React render here): every figure
   // v1.216.7 — the runtime note through forecastText.forecastRuntimeNote, from the view's low.
   assert.match(detail, /const runtimeNote = forecastRuntimeNote\(\{\s*minSoc: view\.minSoc,/, 'the runtime note');
   // v1.216.7 — the rows also hear whether solar is forecast at all (no PV forecast: no "0 W" per hour).
-  assert.match(detail, /\{view\.hours\.map\(\(h\) => \(\s*<HourRow key=\{h\.ts\} h=\{h\} zone=\{zone\} alarmSocPct=\{view\.restored \? h\.alarmSocPct : undefined\} solarShown=\{solarReason == null\} \/>/, 'the hour rows');
+  assert.match(detail, /\{view\.hours\.map\(\(h\) => \(\s*<HourRow key=\{h\.ts\} h=\{h\} zone=\{zone\} alarmSocPct=\{view\.alarmBeside \? h\.alarmSocPct : undefined\} solarShown=\{solarReason == null\} \/>/, 'the hour rows');
 });
 
 test('★★★ (i) v1.195.0 — the restored walk stores a surplus through the charge leg (v1.194.0), as the alarm walk does', async () => {

@@ -303,9 +303,9 @@ const MUTANTS = [
   {
     id: 'V-xxxv. ★★★ the worker\'s basis reset wipes the measured basis',
     file: ANALYTICS,
-    // v1.204.0 — anchor moved: the planning layer's caches are reset after it.
-    find: '  multiDayCache = null;\n  bayesCache = null;\n  planningForecastCache.clear();\n  planningProbabilisticCache.clear();\n  planningMultiDayCache.clear();\n}\n',
-    to: '  multiDayCache = null;\n  bayesCache = null;\n  planningForecastCache.clear();\n  planningProbabilisticCache.clear();\n  planningMultiDayCache.clear();\n  poolBasisTracker.reset(); /* MUTANT */\n}\n',
+    // v1.204.0 — anchor moved: the planning layer's caches are reset after it. v1.218.0 — and the panel display basis's.
+    find: '  planningMultiDayCache.clear();\n  // v1.218.0 — the forecast cards\' panel display basis and its walk.\n  panelSolarBasisCache = null;\n  panelSolarCache = null;\n}\n',
+    to: '  planningMultiDayCache.clear();\n  // v1.218.0 — the forecast cards\' panel display basis and its walk.\n  panelSolarBasisCache = null;\n  panelSolarCache = null;\n  poolBasisTracker.reset(); /* MUTANT */\n}\n',
     why: 'Every boot-basis step forgets the held ratios: a Core still reporting in runs on the lowest known.',
   },
   {

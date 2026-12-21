@@ -1,3 +1,31 @@
+## 1.218.0
+
+### A solar forecast from the panel's own readings while the Cores are dark
+
+- **The forecast cards show solar from the panel's readings while no Core's PV is in the window.** With every Core's own solar record older than the forecast's 30-day window and none of the house panel's Cores read since the add-on started, the dashboard's 24-hour forecast and the Solar tab's day-ahead card read "Solar not forecast". They now show the solar from the panel's own per-slot readings, on the days the night plan's checks admitted (among them a 7-day energy balance and the panel's daily solar total), badged "Solar from N days of the panel's readings". N counts the days with a daylight hour that took the panel's reading.
+  - The solar, the typical day, the projected low and the Outlook come from those readings. The runway alarm's own figures stay beside them: the line under the tiles, the dashed "Alarm-basis SoC" line on the chart and the "Alarm-basis SoC" column in the hour table.
+  - The caption and the info popover say what each hour is built from: a response fitted on the panel's readings for the hours marked "model", and the typical-day production of those readings, scaled by the cloud forecast where it covers the hour, for the others. With no fitted hour, or no weather, they say only what applies. Where the response was fitted in part on hours when not every slot had a reading, the popover says its hours can read low.
+  - The Solar tab's learned-model card stays the Cores' own fit. Its lines now name the Cores' own PV; the takeaway and the line in place of the coefficient table also say what the forecast above uses.
+  - The runway card's PV tile reads "none counted · no panel-wired Core read since the add-on started" beside such a forecast, not "not forecast".
+  - The basis is built in the background, after the alarm reports in progress, and only from a fresh panel reading. While the panel's reading is not fresh (replayed, offline or old), the last basis is shown as long as the add-on holds it; once its day is not the forecast's own, the badge adds "as of" that day and the popover names the 30 days it read. A restart, or a reset of the add-on's cached reports, drops it: the cards then read "Solar not forecast" until it is rebuilt. With a Core read since the start, Core PV in the window or another panel listing a connected Core, the cards read as before. It writes nothing to `panel-pv-constants.json`.
+  - The runway alarm, the projected-dip and forecast-runtime alerts, Home Assistant's forecast and projected-low sensors and the night plan do not read it. `forecast_pv_next_24h_kwh` and `typical_pv_per_day_kwh` stay unknown in that state. Tests hold the runway and forecast reports and the night plan's planning layer to those of 1.216.7, every figure to ten digits, with and without it built.
+- **The alarm-basis line names whose solar the alarm counts.** It read "Runway alarm basis (reporting Cores only)". It now reads "Runway alarm basis (panel-wired Cores the add-on has read since it started)": the alarm counts each of those, reporting now or not.
+- **The projected-dip alert says what its projection counts, and no longer explains the dip by the average cloud cover alone.** By that average it put the dip down to the clouds or to the load; over 50% it also said the projection would stay above reserve under a clear sky, unchecked. With one of three Cores counted, or a Core just back from a long outage, the solar counted is small because Cores or recorded hours are missing. It now gives the solar counted over the next 24 h, whose it is (the panel-wired Cores the add-on has read since it started) and the average forecast cloud cover. With no Core counted, or only Cores with no solar production on record in the last 30 days, it says the projection counts no solar, and that the dip follows from the projected load and the battery's starting point.
+  - Its solar fact reads "Solar counted (runway alarm basis)". The "Clear-sky ceiling" fact is gone: it added up each clock hour's highest recorded output, which is no clear-sky figure for a Core with a few recorded hours.
+  - Only the wording changed: the trigger and the level are the same.
+- **An hour the weather forecast does not cover is no longer averaged as 0% cloud.** The "Avg cloud cover" of the projected-dip and low-solar alerts is averaged over the hours the weather forecast covers. With no weather forecast on hand the projected-dip alert reads "not known" instead of "0%".
+- **The Solar tab's runtime note names no cause for a low below the reserve.** It read "Consumption outpaces solar" whenever solar was forecast, also on a day whose solar is over its load, with the low before sunrise. It now says how far the pool is projected to fall and when.
+- **The hover text of the solar tiles names no source.** "Solar next 24h" said the figure came from the cloud forecast run through the learned array model, which is not so on the panel's readings or without weather. "Typical solar / day" was described as household load.
+
+### Verification
+
+8,067 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+
+- A golden capture taken from 1.216.7 holds the reports named above in four made-up worlds: every Core reporting, one of three
+  reporting, all dark for 19 days, and all dark for longer than the 30-day window. Each is checked with and without the new
+  basis built.
+- `scripts/mutate-panel-solar-display.mjs` (144 mutants) breaks each rule in turn; each is killed by a named test.
+
 ## 1.217.0
 
 ### The panel card says when its reading is not fresh

@@ -2,8 +2,8 @@ import { memo, useEffect, useState } from 'react';
 import { outlookOf, forecastView, restoredSolarBadge, alarmBasisLine } from './cardText';
 import { kwTick, wholeHourTicks } from '../charts/axisFormat';
 import {
-  socShiftMs, projectedLowAtMs, lowAtLabel, fmtProjectedSoc, solarNotForecastReason, solarBadge, forecastChartCaption,
-  projectedLowTiming, projectedLowSub, typicalSolarSub,
+  socShiftMs, projectedLowAtMs, lowAtLabel, fmtProjectedSoc, displaySolarReason, solarBadge, forecastChartCaption,
+  projectedLowTiming, projectedLowSub, typicalSolarSub, panelSolarBadge, panelWords,
 } from './forecastText';
 import { forecastChartRows, anyModelledHour } from './forecastChart';
 import {
@@ -69,8 +69,9 @@ export const ForecastCard = memo(function ForecastCard() {
   // v1.216.7 — a low on the window's last hour is where the projection stops, and a 0% low (the walk's clamp) is
   // reached inside its step: both read "by …", not "at …" (forecastText.projectedLowTiming).
   const lowTiming = view && fc ? projectedLowTiming(view.minSoc, view.minSocTs, fc.generatedAt, fc.hours) : 'at';
-  // v1.216.7 — no PV forecast at all: no Solar series, and the badge and caption say so.
-  const solarReason = fc ? solarNotForecastReason(fc) : null;
+  // v1.216.7 — no PV forecast at all: no Solar series, and the badge and caption say so. v1.218.0 — unless the
+  // card shows the panel display basis (forecastText.displaySolarReason: null then).
+  const solarReason = fc ? displaySolarReason(fc) : null;
   const badge = fc ? solarBadge(solarReason, fc.hasWeather, 'history only') : null;
   const chartRows = view ? forecastChartRows(view.hours, shift, solarReason == null) : [];
   const xTicks = chartRows.length > 0 ? wholeHourTicks(chartRows[0].ts, chartRows[chartRows.length - 1].ts, 3, zone) : undefined;
@@ -90,6 +91,10 @@ export const ForecastCard = memo(function ForecastCard() {
           )}
           {view?.restored && (
             <span className="badge badge-muted normal-case tracking-normal">{restoredSolarBadge(view.restoredCores, view.pending)}</span>
+          )}
+          {/* v1.218.0 — on the panel display basis, what it is built from (forecastText.panelSolarBadge). */}
+          {view?.panel && (
+            <span className="badge badge-muted normal-case tracking-normal">{panelSolarBadge(view.panel)}</span>
           )}
           {fc && <span>{fc.historyDays.toFixed(1)} days of history</span>}
         </span>
@@ -125,8 +130,9 @@ export const ForecastCard = memo(function ForecastCard() {
               sub={view!.minSoc == null ? 'no projection yet' : undefined}
             />
           </div>
-          {/* v1.195.0 — on the restored basis, the runway alarm's own figures beside it. */}
-          {view!.restored && (
+          {/* v1.195.0 — on the restored basis, the runway alarm's own figures beside it. v1.218.0 — and on the
+              panel display basis. */}
+          {view!.alarmBeside && (
             <div className="text-[11px] text-muted -mt-1 mb-3">{alarmBasisLine(view!.alarm)}</div>
           )}
 
@@ -171,8 +177,9 @@ export const ForecastCard = memo(function ForecastCard() {
                 )}
                 <Line yAxisId="w" type="monotone" dataKey="forecastLoadW" name="Load" stroke={HUES.battery} strokeWidth={1.5} dot={false} isAnimationActive={false} connectNulls />
                 <Line yAxisId="soc" type="monotone" dataKey="projectedSocPct" name="Projected SoC" stroke={HUES.soc} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
-                {/* v1.195.0 — on the restored basis, the runway alarm's own SoC path (reporting Cores only). */}
-                {view!.restored && (
+                {/* v1.195.0 — on the restored basis, the runway alarm's own SoC path (the Cores the add-on has read
+                    since it started). v1.218.0 — and on the panel display basis. */}
+                {view!.alarmBeside && (
                   <Line yAxisId="soc" type="monotone" dataKey="alarmSocPct" name="Alarm-basis SoC" stroke={HUES.soc} strokeWidth={1.5} strokeDasharray="5 4" strokeOpacity={0.6} dot={false} isAnimationActive={false} connectNulls />
                 )}
               </ComposedChart>
@@ -188,6 +195,7 @@ export const ForecastCard = memo(function ForecastCard() {
               anyModelled: anyModelledHour(view!.hours),
               reserveSoc: fc!.reserveSoc,
               restored: view!.restored,
+              panel: panelWords(view!.panel),
             })}
           </div>
         </>

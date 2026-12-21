@@ -437,6 +437,15 @@ Open **Power** in the Home Assistant sidebar. The dashboard has five pages:
 - **Alerts**: active, learned and cleared alerts, and **Alert Settings**: the broadcast switch,
   one card per priority with its switch, tone and spoken preview, and the tone library.
 
+While none of the Cores' own solar records is in the forecast's 30-day window, the add-on has read
+none of the house panel's Cores since it started and no other panel lists a connected Core, the
+forecast cards show the solar from the panel's own per-slot readings once the night plan's checks
+admit days of them, badged "Solar from N days of the panel's readings", with the runway alarm's own
+figures beside them. That solar is rebuilt only on a fresh panel reading. Without one, the last stays
+shown while the add-on holds it, and the badge adds "as of" its day once that is an earlier one. A
+restart, or a reset of the add-on's cached reports, drops it: the cards then read "Solar not forecast"
+until it is rebuilt. The runway alarm, the alerts and Home Assistant's forecast sensors do not read it.
+
 A panel card whose reading the add-on does not count as fresh (the panel last known offline in
 the EcoFlow cloud, a replayed cloud copy, or no new reading for 5 minutes) carries a **stale**
 chip and a banner with the cause and the age of its last reading; the banner's second line says

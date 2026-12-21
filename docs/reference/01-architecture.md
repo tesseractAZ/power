@@ -901,27 +901,32 @@ Using `/api/forecast` as the canonical example:
 ```
 HTTP GET /api/forecast
   → index.ts route handler
-      fc = await analytics.report('forecast')
+      fc = await analytics.report('forecastCards')
       cached(req, reply, { ...fc, siteTimeZone: siteTimeZone() }, 60)
                               │
-        analyticsClient.report('forecast', {})
+        analyticsClient.report('forecastCards', {})
           1) TTL fresh?  → return structuredClone(cachedValue)         [no worker]
           2) in-flight?  → await the coalesced promise, then clone
-          3) miss        → request({kind:'report', name:'forecast', id})
+          3) miss        → request({kind:'report', name:'forecastCards', id})
                               worker.postMessage(...)
                                  │
                   analyticsWorker on('message', {kind:'report'})
-                    buildReport('forecast', ctx, {})
-                       reports.ts BUILDERS.forecast(ctx, args)
-                         = getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log, weatherAgeOpts(args))
+                    buildReport('forecastCards', ctx, {})
+                       reports.ts BUILDERS.forecastCards(ctx)
+                         fc = getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log)
                               reads samples via read-only recorder (readRecorder.ts)
+                         = { ...fc, panelSolar: panelSolarForCards(…) }   [display only]
                                  │
                     postMessage({kind:'result', id, ok:true, result})
                               │
-          cache RAW value under 5s TTL; resolve promise
+          cache RAW value under its TTL (20 s by default); resolve promise
       → cached(): sets Cache-Control: private, max-age=60 + ETag (sha1)
                   returns 304 if If-None-Match matches, else the body
 ```
+
+The route's name and its report's differ here (v1.218.0): the alarm path reads the `forecast`
+report, and `forecastCards` is that forecast plus `panelSolar` ([chapter 3](03-solar-forecast.md)),
+for this route alone.
 
 Two caching layers stack: the **HTTP** `cached()` helper (ETag + `max-age`, per
 browser tab) and the **analyticsClient** TTL/coalesce layer (per process). Under
@@ -986,7 +991,8 @@ macOS resolves `.local` to IPv6). Notable endpoints:
 | `/api/calendar.ics` | forecast + EV windows + active NWS alerts | `public, max-age=300` (5 min; honoured by HA's ics calendar) — a subscribable iCal feed; point a calendar client at it |
 | `/api/circuit/history?sn&(ch\|pair)&days` | `analytics.report('circuitHistory')` | none (worker-cached) |
 | `/api/metrics?sn` | `analytics.listMetrics(sn)` | none |
-| `/api/forecast`, `/api/runway`, `/api/degradation`, … | `analytics.report(name)` (`/api/forecast` adds `siteTimeZone`, the zone its hours were computed in) | 60 s (runway 30 s) |
+| `/api/runway`, `/api/degradation`, … | `analytics.report(name)` | 60 s (runway 30 s) |
+| `/api/forecast` | `analytics.report('forecastCards')`: the `forecast` report plus `panelSolar`, as traced above; the route adds `siteTimeZone`, the zone its hours were computed in | 60 s |
 | `/api/ha-state` | composed multi-report | short |
 | `/api/lifetime-energy`, `/api/telemetry-gaps`, `/api/debug/*` | recorder/store | varies |
 
