@@ -129,8 +129,7 @@ const live: Rig[] = [];
 function rig(opts: { probeMs?: number; targetDriftDelayMs?: number } = {}): Rig {
   process.env.BROADCAST_HEALTH_PROBE_MS = String(opts.probeMs ?? 3_600_000);
   const logs: string[] = [];
-  // v1.187.22 — under the file's ROOT: a render still in flight when the rig stops can re-create
-  // the directory after stop() removed it, and the file-level after() removes ROOT once those land.
+  // Under the file's ROOT, which the file-level after() removes once a render still in flight has landed.
   const cacheDir = mkdtempSync(resolve(ROOT, 'cache-'));
   const mon = B.startBroadcastMonitor(store, (m) => logs.push(m), {
     klaxonDir: KLAXON, cacheDir, cacheUrlPath: '/audio-render', renderTts, tickMs: 10,
@@ -139,9 +138,9 @@ function rig(opts: { probeMs?: number; targetDriftDelayMs?: number } = {}): Rig 
   const r: Rig = {
     mon, logs,
     has: (s) => logs.some((l) => l.includes(s)),
-    // v1.187.22 — retried: a clip the stopped monitor was still rendering can land in the cache
-    // while it is being removed (ENOTEMPTY under parallel load).
-    stop: () => { mon.stop(); rmSync(cacheDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 }); },
+    // v1.219.1 — stops only. A clip still being rendered can land in the cache dir while it is being
+    // removed (ENOTEMPTY, on Node 22 also with retries); the file-level after() removes ROOT.
+    stop: () => { mon.stop(); },
   };
   live.push(r);
   return r;
