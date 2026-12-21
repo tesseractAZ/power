@@ -372,17 +372,22 @@ same load and step — the planning layer's walk (`getPlanningForecast`, not ref
 layer built for today the two are equal hour for hour. It carries `pvWhNext24`, `typicalPvWhPerDay`,
 `minProjectedSoc` / `minProjectedSocTs` (the first of equal lows), the counts the cards print (`panelDays`: site
 days with a daylight hour that resolved to the panel's reading; `coreHours`; `slotsConnected` /
-`slotsWithReadings`), `forecastTs` (the forecast it was walked on), `basisBuiltAt` and `asOfDay`. It is null
+`slotsWithReadings`), `fit` (whether the response was fitted only on hours every slot covers), `forecastTs` (the
+forecast it was walked on), `basisBuiltAt`, `asOfDay` and `basisDaysOld` (site days from `asOfDay` to the
+forecast's own day). It is null
 unless `pvForecastUnavailable` is true, `solarModelSns` is empty, no other panel lists a connected source, the
 forecast is one this worker built, at least one daylight hour resolved to the panel's reading and the response
-holds a (GHI, PV) pair. The slot basis is built in the background, only while the house panel's reading is
+holds a (GHI, PV) pair; tonight's verdict of the night plan is not asked (it also tests how many field days there
+are and how recent, so it can refuse while days are admitted). The slot basis is built in the background, only while the house panel's reading is
 fresh (`shp2ReadbackFresh`), after the alarm-path reports in flight have settled (`reports.ts`
 `afterAlarmReports`: forecast, runway and the three alert feeds), a slot-day at a time with a macrotask yield
-(`prewarmPanelBasisMemos`), and with `keepConstants: false`: it never writes `panel-pv-constants.json` and
-memoises no fit the record does not hold. A fresh reading rebuilds it once it is 30 min old
+(`prewarmPanelBasisMemos`: the table's days and, while no fit is held, the days the constants are fitted on, so the
+build that follows reads no row), and with `keepConstants: false`: it never writes `panel-pv-constants.json`, and its
+own fit is memoised apart from the night plan's. A fresh reading rebuilds it once it is 30 min old
 (`PANEL_SOLAR_BASIS_TTL_MS`), for another site day or for another slot listing (a fresh listing of other
 slots is not served the old basis); a reading that is not fresh (replayed, offline, old) builds nothing and the
-last basis is served with its own `basisBuiltAt`. The first answer after a restart carries none. An error
+last basis is served with its own `basisBuiltAt`, and the cards name its day once `basisDaysOld` is above 0. The first
+answer after a restart carries none. An error
 yields null and one throttled log line naming no serial. `panelSolar` is not a `DayForecast` field: `hours[]`,
 `pvForecastUnavailable`, the runway, every alert, Home Assistant, the calendar and the night plan read what they
 read before (`planningGoldenIdentity.test.ts` holds the alarm reports and the planning layer byte-identical to
