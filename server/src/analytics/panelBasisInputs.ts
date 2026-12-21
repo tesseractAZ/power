@@ -280,7 +280,38 @@ export interface PanelBasisInputs {
   fieldDaylightDays: string[];
   /** v1.218.0 — slot → the daylight hours of the window that resolved to the panel's reading (admission applied). */
   fieldDaylightHoursBySlot: Map<number, number>;
+  /** v1.220.0 — the same per slot: its site days with such an hour (ascending), the daylight hours that took its Core's
+   *  own pv_total (whole or partial), and every hour that did (night included, as hourSources counts them). The alarm
+   *  basis judges each slot by itself and may count fewer slots than are connected (analytics.ts alarmDayForecast). */
+  fieldDaylightDaysBySlot: Map<number, string[]>;
+  coreDaylightHoursBySlot: Map<number, number>;
+  coreHoursBySlot: Map<number, number>;
   table: UcTable;
+}
+
+/**
+ * v1.220.0 — the basis on some of its slots: the maps, the keys and every count that analytics.ts panelSolarWalk reads,
+ * for `slots` alone (each a slot of `b`). All of them: `b` itself. The verdict, the table and the admitted days stay the
+ * whole basis's. PURE.
+ */
+export function panelBasisForSlots(b: PanelBasisInputs, slots: readonly number[]): PanelBasisInputs {
+  const keep = b.slots.filter((s) => slots.includes(s));
+  if (keep.length === b.slots.length) return b;
+  const pick = <V>(m: Map<number, V>): Map<number, V> => new Map([...m].filter(([s]) => keep.includes(s)));
+  const coreHoursBySlot = pick(b.coreHoursBySlot);
+  const fieldDaylightDaysBySlot = pick(b.fieldDaylightDaysBySlot);
+  return {
+    ...b,
+    slots: keep,
+    keys: keep.map((s) => slotKey(b.panelSn, s)),
+    slotMaps: new Map([...b.slotMaps].filter(([k]) => keep.some((s) => slotKey(b.panelSn, s) === k))),
+    hourSources: { ...b.hourSources, core: [...coreHoursBySlot.values()].reduce((a, n) => a + n, 0), 'core-partial': 0 },
+    fieldDaylightDays: [...new Set([...fieldDaylightDaysBySlot.values()].flat())].sort(),
+    fieldDaylightHoursBySlot: pick(b.fieldDaylightHoursBySlot),
+    fieldDaylightDaysBySlot,
+    coreDaylightHoursBySlot: pick(b.coreDaylightHoursBySlot),
+    coreHoursBySlot,
+  };
 }
 
 /** v1.218.0 — what a caller of panelBasisInputs keeps. `keepConstants` false: fitted constants are not written to the
@@ -389,10 +420,16 @@ export function panelBasisInputs(
   let fieldHoursUnadmitted = 0;
   const fieldDays = new Set<string>();
   const fieldDaylightHoursBySlot = new Map<number, number>();
+  const fieldDaylightDaysBySlot = new Map<number, string[]>();
+  const coreDaylightHoursBySlot = new Map<number, number>();
+  const coreHoursBySlot = new Map<number, number>();
   for (const s of connected) {
     const map = new Map<number, number>();
     const adm = admitted.get(s) ?? new Set<string>();
     let fieldDaylight = 0;
+    const slotFieldDays = new Set<string>();
+    let coreDaylight = 0;
+    let coreHours = 0;
     for (const day of days) {
       if (day < planningFrom) continue;
       for (const h of hoursOf(s, day)) {
@@ -402,16 +439,21 @@ export function panelBasisInputs(
         hourSources[r.source]++;
         if (r.w != null) map.set(Math.floor(h.startMs / H), r.w);
         // v1.218.0 — a daylight hour the panel's reading stands for (the display basis's day and hour counts).
-        if (r.source === 'field' && h.sun) { fieldDaylight++; fieldDays.add(day); }
+        if (r.source === 'field' && h.sun) { fieldDaylight++; fieldDays.add(day); slotFieldDays.add(day); }
+        if (r.source === 'core' || r.source === 'core-partial') { coreHours++; if (h.sun) coreDaylight++; }
       }
     }
     slotMaps.set(slotKey(panelSn, s), map);
     fieldDaylightHoursBySlot.set(s, fieldDaylight);
+    fieldDaylightDaysBySlot.set(s, [...slotFieldDays].sort());
+    coreDaylightHoursBySlot.set(s, coreDaylight);
+    coreHoursBySlot.set(s, coreHours);
   }
   return {
     asOfDay, panelSn, slots: connected, keys: connected.map((s) => slotKey(panelSn, s)), coreOfSlot,
     verdict, admitted, provedUnderCharge: proved, slotMaps, hourSources, fieldHoursUnadmitted,
-    fieldDaylightDays: [...fieldDays].sort(), fieldDaylightHoursBySlot, table,
+    fieldDaylightDays: [...fieldDays].sort(), fieldDaylightHoursBySlot,
+    fieldDaylightDaysBySlot, coreDaylightHoursBySlot, coreHoursBySlot, table,
   };
 }
 
