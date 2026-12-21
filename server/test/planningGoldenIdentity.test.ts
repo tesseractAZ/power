@@ -11,7 +11,8 @@
  * and a reduced environment: per world (dark, mixed, identity, and real — every Core dark past the 30-day window),
  * planningForecast, planningProbabilisticForecast and multiDayForecast {basis: 'planning'}, and the alarm-basis
  * reports forecast, runway, forecastAlerts, clipping, probabilisticForecast and multiDayForecast, with the alert
- * monitor's forecastDayAlerts. planningGolden.v12167.json is that capture on v1.216.7 (3d9bbaa9), kept as the
+ * monitor's forecastDayAlerts (of its projected dip, not the words, the fact labels and the clear-sky fact that v1.217.0
+ * changed). planningGolden.v12167.json is that capture on v1.216.7 (3d9bbaa9), kept as the
  * SHA-256 of each report's JSON plus its short fields (planningGoldenDigest.ts), so a failure names the report and
  * the field; the current tree must write the same bytes — and the same again with the panel display basis built
  * first in every world, and in the variants (the panel's reading replayed, offline or old, a Core returned, a

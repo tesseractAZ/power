@@ -57,7 +57,7 @@ function texts(fc: Any, hasWeather: boolean) {
   const reason = displaySolarReason(fc);
   const anyModelled = anyModelledHour(v.hours);
   const panel = v.panel ? panelWords(v.panel as Any) : null;
-  const panelShown = v.panel ? { anyModelled, hasWeather } : null;
+  const panelShown = panel ? { anyModelled, hasWeather, coreRecords: panel.coreRecords } : null;
   const modelReason = solarNotForecastReason(fc);
   const pvReason = runwayPvNotEvaluated(fc, { forecastPvUsedKwh: 0 }, { lastOkAt: 1_000, nowMs: 1_000, pollMs: 60_000 });
   return {
@@ -165,7 +165,7 @@ test('★★★ shown, with weather and a modelled hour', () => {
     fallback: `No response model from the connected Cores' own PV: none of it is in the forecast's window. ${model}`,
     notFitted: `Not evaluated · Cores not reporting — no hour of the Cores' own PV is paired with sunlight data, so this model is not fitted. ${model}`,
   });
-  assert.equal(panelForecastSentence({ anyModelled: true, hasWeather: true }), model);
+  assert.equal(panelForecastSentence({ anyModelled: true, hasWeather: true, coreRecords: false }), model);
 });
 
 test('★★★ shown, with weather and NO modelled hour: no fitted response is claimed', () => {
@@ -204,7 +204,7 @@ test('★★★ shown, with NO weather: no cloud forecast or fitted response is 
   }
 });
 
-test('★★ a slot\'s Core\'s own records in the basis, one day, and a slot with no reading: the badge and caption say so', () => {
+test('★★ a slot\'s Core\'s own records in the basis, one day, and a slot with no reading: the badge, the caption, the popover and the model card say so', () => {
   const today = { asOfDay: '2026-12-16', basisDaysOld: 0 };
   assert.equal(panelSolarBadge({ ...today, panelDays: 30, coreHours: 0, slotsConnected: 3, slotsWithReadings: 3 }), "Solar from 30 days of the panel's readings");
   assert.equal(panelSolarBadge({ ...today, panelDays: 1, coreHours: 0, slotsConnected: 3, slotsWithReadings: 3 }), "Solar from 1 day of the panel's readings");
@@ -214,6 +214,18 @@ test('★★ a slot\'s Core\'s own records in the basis, one day, and a slot wit
   assert.match(t.caption, /each slot's solar \(a slot's Core's own records where they cover an hour\), applied/);
   assert.match(t.info, /over the last 30 days, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total, and from a slot's Core's own records where they cover an hour\. The response model below/);
   assert.equal(t.basisBadge, "Solar from 30 days of the panel's readings and the Cores' own records");
+  // The model card's lines on the forecast above: with a modelled hour, with none, and with no weather.
+  const readings = "the panel's readings (a slot's Core's own records where they cover an hour)";
+  const scaled = 'scaled by the cloud forecast where it covers the hour';
+  for (const [p, wx, says] of [
+    [PANEL, true, `The forecast above uses a response fitted on ${readings} for the hours marked "model", and the typical-day production of those readings, ${scaled}, for the others.`],
+    [unmodelled, true, `The forecast above uses the typical-day production of ${readings}, ${scaled}.`],
+    [PANEL, false, `The forecast above uses the typical-day production of ${readings}.`],
+  ] as Array<[Any, boolean, string]>) {
+    const c = texts({ ...FC, panelSolar: { ...p, coreHours: 40 } }, wx);
+    assert.equal(c.fallback, `No response model from the connected Cores' own PV: none of it is in the forecast's window. ${says}`);
+    assert.equal(c.notFitted, `Not evaluated · Cores not reporting — no hour of the Cores' own PV is paired with sunlight data, so this model is not fitted. ${says}`);
+  }
 });
 
 test('★★★ a basis last built on an earlier day (no fresh panel reading since): the badge and the popover name the day', () => {
@@ -359,8 +371,8 @@ test('★★ the cards read the shown reason, the panel badge and the alarm basi
   assert.match(detail, /panel: panelWords\(view\.panel\),/);
   // The model card stays the Cores' own fit: its reason is solarNotForecastReason, with the panel sentence added.
   for (const f of ['learnedModelNotFittedText(solarNotForecastReason(fc), m.pairCount, panel)', 'modelFallbackText(solarNotForecastReason(fc), panel)',
-    'orientationNotInferredText(solarNotForecastReason(fc), panel)', 'soilingNotAssessedText(solarNotForecastReason(fc), panel)']) {
+    'orientationNotInferredText(solarNotForecastReason(fc), panel)', 'soilingNotAssessedText(solarNotForecastReason(fc), panel)', '<SoilingNote fc={fc} panel={panel} />']) {
     assert.ok(detail.includes(f), f);
   }
-  assert.match(detail, /const panel: PanelShown \| null = shownView\.panel\s*\? \{ anyModelled: anyModelledHour\(shownView\.hours\), hasWeather: fc\.hasWeather \}\s*: null;/);
+  assert.match(detail, /const words = panelWords\(shownView\.panel\);\s*const panel: PanelShown \| null = words\s*\? \{ anyModelled: anyModelledHour\(shownView\.hours\), hasWeather: fc\.hasWeather, coreRecords: words\.coreRecords \}\s*: null;/);
 });

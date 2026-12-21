@@ -3300,8 +3300,8 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
   // shortfall into "how much is cloud cover" vs "how much is everything
   // else (shading, soiling, model error)". Helps the user understand WHY,
   // not just THAT, the forecast is low.
-  // v1.217.0 — averaged over the hours that have a cloud value, null when none has (no weather forecast on hand): a
-  // missing value counted as 0, and the alerts printed "0%" cloud cover.
+  // v1.217.0 — averaged over the hours the weather forecast covers, null when it covers none: an hour with no weather
+  // row counted as 0, and the alerts printed "0%" cloud cover.
   const clouds = df.hours.flatMap((h) => h.cloudCoverPct ?? []);
   const driverCloud = clouds.length ? mean(clouds) : null;
   const cloudFact = { label: 'Avg cloud cover', value: driverCloud == null ? 'not known' : `${Math.round(driverCloud)}%` };

@@ -392,8 +392,8 @@ above 0. It is held in memory only: a restart, or a reset of the worker's report
 moved out of or back into `samples`), drops it, and until a fresh reading has rebuilt it `panelSolar` is null. An error
 yields null and one throttled log line naming no serial. `panelSolar` is not a `DayForecast` field: `hours[]`,
 `pvForecastUnavailable`, the runway, every alert, Home Assistant, the calendar and the night plan read what they
-read before (`planningGoldenIdentity.test.ts` holds the alarm reports and the planning layer byte-identical to
-v1.216.7 with it built in each world; `panelSolarDisplay.test.ts`). Its two caches (`panelSolarBasisCache`,
+read before (`planningGoldenIdentity.test.ts` holds the `forecast`, `runway` and `forecastAlerts` reports and the
+planning layer byte-identical to v1.216.7 with it built; `panelSolarDisplay.test.ts`). Its two caches (`panelSolarBasisCache`,
 `panelSolarCache`) are reset with the worker's report caches and written only under `cacheWritable()`.
 
 #### Structural-incompleteness gate

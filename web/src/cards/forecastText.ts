@@ -263,19 +263,23 @@ export function panelSolarBadge(p: Pick<PanelSolarInput, 'panelDays' | 'coreHour
   return `Solar from ${days} of the panel's readings${core}${slots}${asOf == null ? '' : ` · as of ${asOf}`}`;
 }
 
+/** The parenthesis after "the panel's readings" where a slot's Core's own records stand in the basis too. */
+const coreRecordsNote = (p: Pick<PanelWords, 'coreRecords'>): string => (p.coreRecords ? " (a slot's Core's own records where they cover an hour)" : '');
+
 /** v1.217.0 — the panel display basis shown, and what made its hours: a fitted response somewhere (`anyModelled`, the
- *  Source column's "model") and a weather forecast (`hasWeather`). */
-export interface PanelShown { anyModelled: boolean; hasWeather: boolean }
+ *  Source column's "model"), a weather forecast (`hasWeather`) and a slot's Core's own records (panelWords). */
+export interface PanelShown extends Pick<PanelWords, 'coreRecords'> { anyModelled: boolean; hasWeather: boolean }
 
 /** v1.217.0 — what the forecast above the Solar tab's learned-model card is built from while it shows the panel
  *  display basis: true with a fitted hour, with weather and no fitted hour, and with no weather. */
 export function panelForecastSentence(p: PanelShown): string {
+  const readings = `the panel's readings${coreRecordsNote(p)}`;
   if (p.hasWeather && p.anyModelled) {
-    return 'The forecast above uses a response fitted on the panel\'s readings for the hours marked "model", and the typical-day production of those readings, scaled by the cloud forecast where it covers the hour, for the others.';
+    return `The forecast above uses a response fitted on ${readings} for the hours marked "model", and the typical-day production of those readings, scaled by the cloud forecast where it covers the hour, for the others.`;
   }
   return p.hasWeather
-    ? "The forecast above uses the typical-day production of the panel's readings, scaled by the cloud forecast where it covers the hour."
-    : "The forecast above uses the typical-day production of the panel's readings.";
+    ? `The forecast above uses the typical-day production of ${readings}, scaled by the cloud forecast where it covers the hour.`
+    : `The forecast above uses the typical-day production of ${readings}.`;
 }
 
 /** v1.216.7 — the badge beside the card title. `fallback` is each card's own label for a forecast built
@@ -351,7 +355,7 @@ export function forecastChartCaption(o: {
     // v1.217.0 — the panel display basis: the solar is rebuilt from the panel's own per-slot readings, and the dashed
     // line is the runway alarm's, which counts no Core (the basis is shown only then) and so no solar. The walk starts
     // from the panel's last reading however old it is, so the pool is not called "current" here.
-    const core = o.panel.coreRecords ? " (a slot's Core's own records where they cover an hour)" : '';
+    const core = coreRecordsNote(o.panel);
     const panelSolar = o.hasWeather && o.anyModelled
       ? `a response model fitted on the panel's own readings of each slot's solar${core}, applied to the Open-Meteo radiation forecast for the hours it covers, and the typical-day production of those readings, scaled by the cloud forecast where it covers the hour, for the others`
       : o.hasWeather

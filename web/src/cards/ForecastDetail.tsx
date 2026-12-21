@@ -251,8 +251,9 @@ function ModelCard({ fc }: { fc: DayForecast }) {
   // v1.217.0 — this card is the Cores' own fit. While the forecast above shows the panel display basis, its
   // not-fitted lines say so and name what that forecast uses instead (forecastText.panelForecastSentence).
   const shownView = forecastView(fc);
-  const panel: PanelShown | null = shownView.panel
-    ? { anyModelled: anyModelledHour(shownView.hours), hasWeather: fc.hasWeather }
+  const words = panelWords(shownView.panel);
+  const panel: PanelShown | null = words
+    ? { anyModelled: anyModelledHour(shownView.hours), hasWeather: fc.hasWeather, coreRecords: words.coreRecords }
     : null;
   const daylight = m.hourly.filter((h) => h.coeff != null || h.observedMaxPvW > 0);
   const fleetPeak = peakResponse(m);

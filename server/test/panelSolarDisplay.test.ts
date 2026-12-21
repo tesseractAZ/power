@@ -899,4 +899,15 @@ test('★★★ the alerts\' cloud cover is averaged over the hours that have on
   assert.ok(covered > 0 && covered < 12, `${covered} hours covered`);
   assert.ok(dipOf(part).detail.endsWith(counts(part, ' Forecast cloud cover averages ~80%.')), dipOf(part).detail);
   assert.equal(factOf(dipOf(part), 'Avg cloud cover'), '80%');
+  // The low-solar alert reads the same average, in its explanation and in its fact.
+  for (const [pct, why] of [
+    [75, 'Cloud cover ~75% (vs typical ~30%) is the dominant driver — this is weather, not equipment.'],
+    [50, 'Cloud cover ~50% explains most of the gap. Some shortfall (~30 pp) is unaccounted-for — check the soiling estimate.'],
+    [20, 'Cloud cover is modest (~20%); the shortfall is unexpected. Check for soiling, shading, or under-performing MPPT strings.'],
+  ] as Array<[number, string]>) {
+    const hours = part.hours.map((h) => ({ ...h, cloudCoverPct: h.cloudCoverPct == null ? null : pct }));
+    const low: Any = forecastDayAlerts({ ...part, hours, forecastPvWhNext24: 0.4 * part.typicalPvWhPerDay * (part.pvBiasFactor ?? 1) }).find((a) => a.id === 'forecast-low-solar');
+    assert.ok(low?.detail.endsWith(`. ${why}`), low?.detail);
+    assert.equal(factOf(low, 'Avg cloud cover'), `${pct}%`);
+  }
 });
