@@ -15,8 +15,8 @@
  * within OWN_TELEMETRY_STALE_MS (alerts.ts STALE_MS, pinned equal by test), has sent no NEW report of its cells (below)
  * within OWN_CELLS_NEW_MS, or carries no cell temperature. A Core listed online on a projection kept from before an outage,
  * answered with one cached body or with several in turn, or sending its inverter's messages alone, is covered. The first
- * report this process reads from a Core keeps an alarm from being raised for as long, and never ends one: after a start, a
- * panel's second report can be read before a Core's second.
+ * report of its cells this process reads from a Core keeps an alarm from being raised for as long, and never ends one: after
+ * a start, a panel's second report can be read before a Core's second.
  *
  * A NEW REPORT. A body is told by its CONTENT, never by its time: the host clock can be set back, and the cloud can serve an
  * older cached body again with no replay latch set. Of a panel the circuit and grid watts and the slot data are compared
@@ -330,7 +330,7 @@ const packsOf = (dev: DeviceSnapshot | undefined): DpuPack[] =>
   (dev?.projection?.kind === 'dpu' ? (dev.projection as DpuProjection).packs : []);
 
 /** When the battery's own cell temperatures are current: the time its cells last sent a new report (or, `orFirst`, the first
- *  one this process has read), else null (WHO IS COVERED, above). */
+ *  one this process has read of them), else null (WHO IS COVERED, above). */
 export function ownCellsNewAtMs(dev: DeviceSnapshot | undefined, nowMs: number, orFirst = false): number | null {
   if (!dev || !isDpuProduct(dev.productName) || dev.online !== true || dev.projection?.kind !== 'dpu') return null;
   const r = reportsOf.get(dev.sn);
