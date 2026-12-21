@@ -5,7 +5,7 @@
  * (analytics/panelBasisInputs.ts, read as of today, with a no-save flag and two added counts). The night plan
  * drives device writes, and the alarm basis drives the runway alarm, the projected-dip and forecast-runtime alerts
  * and Home Assistant's projected-low sensors: neither may move. Property tests cannot show that (a changed start
- * SoC, bias, ceiling or curve still has "some PV > 0"), so this holds the whole output to the byte.
+ * SoC, bias, ceiling or curve still has "some PV > 0"), so this holds the whole output.
  *
  * test/fixtures/planningGoldenCapture.ts builds, with the clock frozen, in a child process with TZ=America/Phoenix
  * and a reduced environment: per world (dark, mixed, identity, and real — every Core dark past the 30-day window),
@@ -14,9 +14,10 @@
  * monitor's forecastDayAlerts (of its projected dip, not the words, the fact labels and the clear-sky fact that v1.218.0
  * changed). planningGolden.v12167.json is that capture on v1.216.7 (3d9bbaa9), kept as the
  * SHA-256 of each report's JSON plus its short fields (planningGoldenDigest.ts), so a failure names the report and
- * the field; the current tree must write the same bytes — and the same again with the panel display basis built
- * first in every world, and in the variants (the panel's reading replayed, offline or old, a Core returned, a
- * second panel) with and without it. Test serials are placeholders.
+ * the field. The current tree must write the same reports, every figure to ten significant digits (the last binary digit
+ * is the machine's own). With the panel display basis built first, in every world and in the variants (the panel's reading
+ * replayed, offline or old, a Core returned, a second panel), it must write what it writes without it, to the byte.
+ * Test serials are placeholders.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -54,16 +55,24 @@ let plain: Promise<Worlds> | null = null;
 /** The four worlds' reports with no display basis built (one capture for the file). */
 const plainCapture = (): Promise<Worlds> => (plain ??= capture().then((t) => JSON.parse(t) as Worlds));
 
-test('★★★ the night plan\'s planning layer and the alarm basis are byte-identical to v1.216.7 in the dark, mixed, identity and real worlds', async () => {
+test('★★★ the night plan\'s planning layer and the alarm basis are those of v1.216.7, every figure to ten digits, in the dark, mixed, identity and real worlds', async () => {
   assert.deepEqual(digestDiff(golden(), digestWorlds(await plainCapture())), [], 'a report differs from v1.216.7 (planningGoldenDigest.ts says how to print the figures)');
 });
 
-test('★★ the digest fails on one changed byte, a field gone, added or reordered, and a report or world gone, naming it', async () => {
+test('★★ the digest fails on a figure moved in its tenth digit, a field gone, added or reordered, and a report or world gone, naming it; not on a last binary digit', async () => {
   const live = await plainCapture();
   const moved = (f: (w: Worlds) => void): string[] => { const w = structuredClone(live); f(w); return digestDiff(golden(), digestWorlds(w)); };
   assert.deepEqual(moved(() => {}), []);
   const pct = live.real.planningForecast.planningHours[7].projectedSocPct;
   assert.match(moved((w) => { w.real.planningForecast.planningHours[7].projectedSocPct = pct + 0.1; }).join(), /^real\.planningForecast\.planningHours: golden "#[0-9a-f]{10}" ≠ live "#[0-9a-f]{10}"$/);
+  // A figure moved by 1 part in 10⁹ is a difference; by its last binary digit, as another machine's sum can be, it is not.
+  const bias = live.real.planningForecast.planningPvBiasFactor;
+  assert.ok(!Number.isInteger(bias) && bias > 1 && bias < 2, `a figure with a fraction (${bias})`);
+  assert.equal(moved((w) => { w.real.planningForecast.planningPvBiasFactor = bias * (1 + 1e-9); }).length, 1);
+  const lastBit = (w: Worlds): void => { w.real.planningForecast.planningPvBiasFactor = bias + Number.EPSILON; };
+  assert.deepEqual(moved(lastBit), []);
+  const w1 = structuredClone(live); lastBit(w1);
+  assert.equal(digestDiff(digestWorlds(live, true), digestWorlds(w1, true)).length, 1, 'an exact comparison sees it');
   assert.deepEqual(moved((w) => { w.dark.forecast.forecastPvWhNext24 = 1; }), ['dark.forecast.forecastPvWhNext24: golden 0 ≠ live 1']);
   assert.equal(moved((w) => { delete w.mixed.runway.hoursToEmpty; }).length, 1, 'a field gone');
   assert.deepEqual(moved((w) => { w.mixed.runway.added = true; }), ['mixed.runway.added: golden undefined ≠ live true']);
@@ -97,9 +106,10 @@ test('★★ the golden holds what it claims: the real world is the not-forecast
   for (const w of ['dark', 'mixed', 'real']) assert.deepEqual(g[w].forecastDayAlerts.map((a: any) => a.id), ['forecast-soc-dip'], `${w}: the projected dip is on`);
 });
 
-test('★★★ with the forecast cards\' panel display basis built first, every alarm and night-plan report is still byte-identical to v1.216.7', async () => {
+test('★★★ with the forecast cards\' panel display basis built first, every alarm and night-plan report is the same to the byte as without it, and that of v1.216.7', async () => {
   const out = JSON.parse(await capture(true)) as { reports: Worlds; display: Record<string, any>; variants: Record<string, any> };
-  assert.deepEqual(digestDiff(golden(), digestWorlds(out.reports)), [], 'a report moved with the display basis built');
+  assert.deepEqual(digestDiff(digestWorlds(await plainCapture(), true), digestWorlds(out.reports, true)), [], 'a report moved with the display basis built');
+  assert.deepEqual(digestDiff(golden(), digestWorlds(out.reports)), [], 'a report differs from v1.216.7');
   // The display was built where it should be (the real state) and nowhere else.
   assert.ok(out.display.real != null, 'the real state: built and served');
   assert.equal(out.display.real.forecastTs, out.reports.real.forecast.generatedAt);
@@ -109,7 +119,7 @@ test('★★★ with the forecast cards\' panel display basis built first, every
   assert.deepEqual(Object.keys(out.variants), ['replayed', 'offline', 'oldReading', 'coreReturned', 'secondPanel']);
   for (const [name, v] of Object.entries(out.variants)) {
     assert.equal(v.builtOn, true, `${name}: the basis was built first`);
-    assert.deepEqual(digestDiff(digestWorlds({ [name]: v.plain }), digestWorlds({ [name]: v.withDisplay })), [], `${name}: the reports are the same with the display built`);
+    assert.deepEqual(digestDiff(digestWorlds({ [name]: v.plain }, true), digestWorlds({ [name]: v.withDisplay }, true)), [], `${name}: the reports are the same with the display built`);
   }
   // Not fresh: the last basis is still served beside the forecast; a Core back or a second panel: none.
   for (const name of ['replayed', 'offline', 'oldReading']) assert.equal(out.variants[name].served, true, name);

@@ -393,7 +393,7 @@ moved out of or back into `samples`), drops it, and until a fresh reading has re
 yields null and one throttled log line naming no serial. `panelSolar` is not a `DayForecast` field: `hours[]`,
 `pvForecastUnavailable`, the runway, every alert, Home Assistant, the calendar and the night plan read what they
 read before (`planningGoldenIdentity.test.ts` holds the `forecast`, `runway` and `forecastAlerts` reports and the
-planning layer byte-identical to v1.216.7 with it built; `panelSolarDisplay.test.ts`). Its two caches (`panelSolarBasisCache`,
+planning layer to those of v1.216.7, every figure to ten digits, with it built; `panelSolarDisplay.test.ts`). Its two caches (`panelSolarBasisCache`,
 `panelSolarCache`) are reset with the worker's report caches and written only under `cacheWritable()`.
 
 #### Structural-incompleteness gate
