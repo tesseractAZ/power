@@ -1,3 +1,13 @@
+## 1.219.1
+
+### Dependency updates, one of them against a crash
+
+- **A malformed reply from an MQTT broker no longer ends the add-on.** With mqtt 5.17.0 a connection reply whose keep-alive value was repeated or cut short ended the process, and Home Assistant's watchdog had to start the add-on again. Both of its MQTT connections (EcoFlow's server and the local broker) could receive one. mqtt 5.18.0 refuses the reply, logs the error and connects again. A test sends both replies to the installed version. No such reply is known to have been received.
+- Server: mqtt 5.18.0, fastify 5.12.10, ws 8.23.3; tooling tsx 4.23.16. The fastify release fixes a leak on HTTP/2 connections, which the add-on does not use. Web tooling: vite 8.4.4. CI: codeql-action 4.39.7.
+- A broadcast test no longer fails when a sound clip lands in its folder while that folder is being removed.
+
+8,176 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+
 ## 1.219.0
 
 ### A battery temperature alarm from the panel's slot reading
