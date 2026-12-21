@@ -623,7 +623,8 @@ test('the reports remembered are bounded, and one served again is the last to be
   pass(2, 25); // served again: 3 is now the older of the two
   for (let i = 0; i < SHP2_LATCH_SEEN_MAX - 1; i++) pass(1000 + i, 25);
   assert.deepEqual(pass(2, 50), [], 'still remembered');
-  assert.equal(pass(3, 50).length, 1, 'forgotten: taken as new');
+  const taken = only(pass(3, 50)); // forgotten: taken as new
+  assert.ok(taken.facts!.find((f) => f.label === 'Counted reading')!.value.includes('that is not the first one after the add-on starts, and whose circuit and pool readings are not those of an earlier one (the last 1440 different reports since that start are remembered)'));
 });
 
 test('★★ a reading is dated by when its report arrived, not by when it was counted', () => {
