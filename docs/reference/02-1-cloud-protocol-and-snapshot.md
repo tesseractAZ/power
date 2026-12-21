@@ -515,15 +515,7 @@ nothing else); the dashboard's header age reads it, and so does the recorder's f
 clocks sit under it: `contentChangedAtMs` (a Core's content witness changed; the grid resolver's
 Core-import gate, `dpuContentFresh` and the recorder's gate for a Core read it) and, for the
 SHP2, `contentNewAtMs` (a body not seen since the content froze, `advanceBodySeen`), which lets
-the recorder write the first new body under a shadow latch that the alarm path still holds. The
-panel-slot battery temperature alarm (`panelSlotTemp.ts`) dates its readings by it. That alarm
-tells a new body by its content witness, not by this clock (the host clock can be set back): it
-counts a slot reading only from a body this process had not seen from that panel before (it
-remembers the last 1,440 different ones: with no latch set, the cloud can serve an older cached
-body again and this clock moves), never while the latch is set, and never from the first body the
-process saw from that panel (`bodySeen` is in memory only, so after a restart that body is "new"
-even when the cloud is replaying it). It reads
-`contentChangedAtMs` for whether a Core's own cell temperatures are current.
+the recorder write the first new body under a shadow latch that the alarm path still holds.
 `setDeviceList` carries all three across its rebuild of each device.
 
 > ★ `setDeviceList` rebuilds every device object from an explicit literal on each

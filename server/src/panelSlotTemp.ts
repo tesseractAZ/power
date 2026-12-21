@@ -339,7 +339,7 @@ function whyClause(dev: DeviceSnapshot | undefined, ep: SlotTempEpisode, hydrate
   const arrived = dev.lastTelemetryAtMs;
   const newAt = reportsOf.get(dev.sn)?.newAtMs;
   if (!near(arrived, OWN_TELEMETRY_STALE_MS, nowMs) || !near(newAt, SHP2_READBACK_STALE_MS, nowMs)) {
-    return `${label} is listed online, but its own telemetry is not current: it last arrived at ${arrived ? whenText(arrived, nowMs) : 'a time not known'}, and ${newAt ? `last carried new readings at ${whenText(newAt, nowMs)}` : 'its readings have not been seen to change since the add-on started'}`;
+    return `${label} is listed online, but the add-on does not take its own telemetry as current: it last arrived at ${arrived ? whenText(arrived, nowMs) : 'a time not known'}, and ${newAt ? `last carried new readings at ${whenText(newAt, nowMs)}` : 'its readings have not been seen to change since the add-on started'}`;
   }
   if (ownCellsNewAtMs(dev, nowMs) == null) return `${label}'s own telemetry carries no cell temperature`;
   return `${label}'s own telemetry last carried new readings at ${whenText(newAt, nowMs)}; this alarm ends for it when ${OWN_REPORTS_TO_END} reports with new readings have been counted (${ownNewReports(ep.coreSn)} so far), since fewer may be earlier reports repeated`;
@@ -626,7 +626,7 @@ function alertFor(ep: SlotTempEpisode, devices: Record<string, DeviceSnapshot>, 
     { label: 'What it is', value: 'The one battery temperature the panel reports for the slot, in whole degrees: not the hottest cell' },
     { label: 'Lines (panel reading)', value: `${lines}, each ${PANEL_SLOT_TEMP_OFFSET_C} °C under the line of the same level for a Core's own hottest cell` },
     { label: 'Raised and lowered', value: `info on one counted reading at or above its line; warning and critical on ${PANEL_SLOT_TEMP_CONFIRM_READINGS} counted readings in a row at or above theirs (more than ${PANEL_SLOT_TEMP_STREAK_GAP_MS / 60_000} min between two starts the count again); one counted reading under a level's line lowers or ends it` },
-    { label: 'Counted reading', value: `a report from a panel the add-on takes as current (listed online, read within ${READBACK_MIN} min, not a replay) that is not the first one after the add-on starts, and whose circuit and grid watts and slot data are not all those of an earlier one (the last ${REPORTS_REMEMBERED} reports that differed from the one before are remembered); not ${PANEL_SLOT_TEMP_GLITCH_FLOOR_C} °C or less or ${PANEL_SLOT_TEMP_GLITCH_CEILING_C} °C or more` },
+    { label: 'Counted reading', value: `a report from a panel the add-on takes as current (listed online, read within ${READBACK_MIN} min, not a replay) that is not the first one after the add-on starts, and whose circuit and grid watts and slot data are not all those of an earlier one (remembered since that start: the last ${REPORTS_REMEMBERED} that differed from the one before); not ${PANEL_SLOT_TEMP_GLITCH_FLOOR_C} °C or less or ${PANEL_SLOT_TEMP_GLITCH_CEILING_C} °C or more` },
     { label: 'Own cell temperatures', value: why },
     { label: 'Peak', value: `${panelSlotTempF(ep.peak.c)}°F (${ep.peak.c} °C) at ${whenText(ep.peak.atMs, nowMs)}` },
     ...(hold ? [{ label: 'Held', value: holdCauseText(hold, ep, nowMs) }] : []),

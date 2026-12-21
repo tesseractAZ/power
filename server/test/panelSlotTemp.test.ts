@@ -497,7 +497,7 @@ test('★★★ a Core listed online on a projection kept from before its outage
   const kept = T0 - 30 * MIN;
   next(38, { core: at(kept, kept) });
   let a = only(next(38, { core: at(kept, kept) }));
-  assert.ok(a.detail.endsWith('Core 2 is listed online, but its own telemetry is not current: it last arrived at 12:30, and its readings have not been seen to change since the add-on started.'), a.detail);
+  assert.ok(a.detail.endsWith('Core 2 is listed online, but the add-on does not take its own telemetry as current: it last arrived at 12:30, and its readings have not been seen to change since the add-on started.'), a.detail);
   // A REST 200 a minute repeating the cached body: it arrives, and changes nothing.
   for (let i = 0; i < 4; i++) a = only(next(38, { core: at(clock + MIN, kept) }));
   assert.equal(a.severity, 'warning');
@@ -506,7 +506,7 @@ test('★★★ a Core listed online on a projection kept from before its outage
   const once = clock + MIN;
   assert.ok(only(next(38, { core: at(once, once) })).detail.endsWith(OWN_AT(1, '13:07')));
   for (let i = 0; i < 5; i++) assert.ok(only(next(38, { core: at(clock + MIN, once) })).detail.endsWith(OWN_AT(1, '13:07')));
-  assert.match(only(next(38, { core: at(clock + MIN, once) })).detail, /not current: it last arrived at 13:13, and last carried new readings at 13:07\.$/, 'six minutes without a new one: not current');
+  assert.match(only(next(38, { core: at(clock + MIN, once) })).detail, /not take its own telemetry as current: it last arrived at 13:13, and last carried new readings at 13:07\.$/, 'six minutes without a new one: not current');
   // It returns: the count starts again.
   assert.ok(only(next(38, { core: at(clock + MIN, clock + MIN) })).detail.endsWith(OWN_AT(1, '13:14')));
   // Listed offline and online again on the same telemetry: nothing new in it, so the count is at none.
@@ -739,7 +739,7 @@ test('the reports remembered are bounded, and one served again is the last to be
   for (let i = 0; i < N - 1; i++) seen(1000 + i, 25);
   assert.deepEqual(back(2, 50), [], 'still remembered');
   const taken = only(back(3, 50)); // forgotten: taken as new
-  assert.ok(taken.facts!.find((f) => f.label === 'Counted reading')!.value.includes('that is not the first one after the add-on starts, and whose circuit and grid watts and slot data are not all those of an earlier one (the last 60 reports that differed from the one before are remembered)'));
+  assert.ok(taken.facts!.find((f) => f.label === 'Counted reading')!.value.includes('that is not the first one after the add-on starts, and whose circuit and grid watts and slot data are not all those of an earlier one (remembered since that start: the last 60 that differed from the one before)'));
 });
 
 test('★★ a reading is dated by when its report arrived, not by when it was counted', () => {

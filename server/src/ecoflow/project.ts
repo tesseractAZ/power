@@ -411,7 +411,7 @@ export interface Shp2EnergySource {
   batteryPercentage: number | null;
   isConnected: boolean;
   /** v1.217.0 — true when the panel REPORTED this slot as not connected (isConnect 0). `isConnected` is also false for a
-   *  body that leaves the key out, which says nothing about the slot (panelSlotTemp.ts slotShowsGone). */
+   *  body that leaves the key out, which says nothing about the slot (panelSlotTemp.ts slotNow). */
   disconnectReported?: boolean;
   isAcOpen: boolean;
   fullCap: number | null;

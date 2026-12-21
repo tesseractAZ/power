@@ -208,12 +208,12 @@ test('★★★ a Core the cloud lists online and answers with a cached body doe
   for (let i = 0; i < 4; i++) {
     const a = poll(1);
     assert.deepEqual(a.map((x) => x.id), [ID], `cached body ${i + 1}: the alarm stands`);
-    assert.match(a[0].detail, /Core 1 is listed online, but its own telemetry is not current: it last arrived at 13:0\d, and its readings have not been seen to change since the add-on started\.$/);
+    assert.match(a[0].detail, /Core 1 is listed online, but the add-on does not take its own telemetry as current: it last arrived at 13:0\d, and its readings have not been seen to change since the add-on started\.$/);
   }
   assert.equal((p.store.get().devices[CORE] as any).lastTelemetryAtMs, clock, 'control: the cached body did arrive');
   for (let i = 0; i < 3; i++) assert.deepEqual(poll(2).map((x) => x.id), [ID], 'one other cached body, repeated: the alarm stands');
   for (let i = 0; i < 12; i++) assert.deepEqual(poll(1 + (i % 2)).map((x) => x.id), [ID], `cached bodies served in turn ${i + 1}: the alarm stands`);
-  assert.match(p.alerts()[0].detail, /not current: it last arrived at 13:22, and last carried new readings at 13:08\.$/);
+  assert.match(p.alerts()[0].detail, /not take its own telemetry as current: it last arrived at 13:22, and last carried new readings at 13:08\.$/);
   assert.ok((p.store.get().devices[CORE] as any).contentChangedAtMs === clock, 'control: to the store its content changed on every poll');
   // Two cached bodies this process had not seen, served in turn, are not enough either.
   for (let i = 0; i < 4; i++) assert.deepEqual(poll(3 + (i % 2)).map((x) => x.id), [ID], `two unseen ones in turn ${i + 1}`);
@@ -314,6 +314,16 @@ test('★★★ a panel whose watts recur every few minutes: a battery that heat
     for (let i = 0; i < 90; i++) assert.equal(minute(60), 'critical', 'stands');
     assert.equal(minute(30), null, 'the first report under the line ends it');
   }
+});
+
+test('★★ a report that is new by its slot temperature alone is dated by when it arrived', () => {
+  clock = T0;
+  const poll = lightPanel('dated.json');
+  poll([50], 10, 30);
+  poll([51], 10, 30);
+  const watts = clock;
+  assert.equal(poll([51], 10, 50), 'info');
+  assert.deepEqual([S.panelSlotTempEpisodes()[0].last.atMs, clock - watts], [clock, MIN]);
 });
 
 test('★★★ one circuit moving between 58 and 62 W; three circuits of three values each and fourteen hours at 30 °C: critical on the second hot report', () => {
