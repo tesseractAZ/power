@@ -355,7 +355,7 @@ test('★★★ a Core read before its outage and answered with bodies this proc
     const at = clock;
     w.ended(60);
     const hm = (ms: number) => new Date(ms - 7 * 3600_000).toISOString().slice(11, 16);
-    assert.ok(w.notice().startsWith(`At ${hm(at + MIN)} Core 1 was reporting its own cell temperatures again (its own telemetry last carried new cell readings at ${hm(at)}), so`), w.notice());
+    assert.ok(w.notice().startsWith(`At ${hm(at + MIN)} Core 1 was reporting its own cell temperatures again (its own telemetry last carried new cell readings at ${hm(at)}, its hottest temperature 142°F (61 °C)), and Smart Home Panel 2's last counted reading for slot 1, 126°F (52 °C) at `), w.notice());
   }
 });
 
@@ -367,7 +367,7 @@ test('★★★ a hot pack gone from the telemetry of a Core that is back (its p
   w.send(1, { outAc5p8Pwr: 300, soc: 60, bpNum: 1 });
   for (let i = 0; i < 45; i++) { if (i % 3 === 0) w.poll(); w.cells(1); w.stands(`hidden, ${i + 1}`); }
   assert.deepEqual(w.packs(), [1], 'control: pack 2 is hidden');
-  assert.match(w.stands('pack 1 has sent more than three'), /, its hottest at 104°F \(40 °C\); .* \(fewest from one pack so far: \d{2}\), unless the last counted panel reading is then above its hottest and no more than 10 min old\.$/);
+  assert.match(w.stands('pack 1 has sent more than three'), /, its hottest temperature 104°F \(40 °C\); this alarm ends on it when .* \(fewest from one pack so far: \d{2}\) and no panel reading counted in the last 10 min is above its hottest temperature \(one is: a pack may be missing from that telemetry\)\.$/);
   // Left out of the polled body.
   w = darkCore('pack-left-out.json', coreBody(1, 61));
   for (let i = 0; i < 30; i++) { w.poll(only1(2 + i)); w.stands(`left out, ${i + 1}`, 60); }
