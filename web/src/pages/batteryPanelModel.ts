@@ -111,8 +111,11 @@ export function emsTileView(panelFresh: boolean, dpuStale: boolean | undefined):
 export const PANEL_SLOT_TEMP_LINES_C = { info: 32, warning: 37, critical: 47 } as const;
 
 /** Does the slot's Core report cell temperatures of its own now: listed online, its telemetry not frozen (the server's
- *  `dpuFrozen`), at least one pack temperature read? As the alarm judges it, but for two states no longer current to the
- *  alarm and not frozen here: telemetry that stopped 3 to 5 minutes ago, and cached reports served in turn. */
+ *  `dpuFrozen`: no change of its power, charge, battery voltage or current seen for 5 minutes), at least one pack
+ *  temperature read? The alarm goes by the cell readings themselves (server panelSlotTemp.ts ownCellsNewAtMs), so the two can
+ *  differ for a Core listed online, either way. Current here and not to the alarm: its cells silent while its power still
+ *  changes, telemetry that stopped 3 to 5 minutes ago, cached reports served in turn. The reverse (the tile takes the panel
+ *  lines and no alarm stands): a Core at rest whose cell voltages alone move, one read for the first time after a start. */
 export function ownCellsCurrent(
   core: { online: boolean; projection?: { packs?: ReadonlyArray<{ maxCellTemp?: number | null; temp?: number | null }> | null } | null } | undefined,
   slot: { dpuFrozen?: boolean },
