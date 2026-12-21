@@ -26,6 +26,7 @@ process.env.HOUSE_PANEL_PATH = join(ROOT, 'house-panel.json');
 
 const { computeAlerts } = await import('../src/alerts.js');
 const { SnapshotStore } = await import('../src/snapshot.js');
+const { translateDpuMqtt } = await import('../src/ecoflow/mqttTranslate.js');
 const S = await import('../src/panelSlotTemp.js');
 const fx = await import('./fixtures/poolOutFixtures.js');
 const { PANEL_SN, CORE_SNS, MIN, synthBody } = fx;
@@ -56,11 +57,19 @@ function newStore() {
   };
 }
 const ID = `temp-slot-${CORE_SNS[0]}-warning`;
-/** A Core's own REST body, its pack at 30 °C; another `k` is another report. */
-const coreBody = (k: number) => ({
-  'hs_yj751_pd_appshow_addr.soc': 60, 'hs_yj751_pd_appshow_addr.wattsOutSum': 900 + k, 'hs_yj751_pd_backend_addr.batVol': 51 + k / 10,
-  'hs_yj751_bms_slave_addr.1.soc': 60, 'hs_yj751_bms_slave_addr.1.maxCellTemp': 30, 'hs_yj751_bms_slave_addr.1.minCellTemp': 28,
+const PACK = 'hs_yj751_bms_slave_addr.';
+/** A Core's own REST body, its two packs at 30 °C; another `k` is another report of its cells, and of its inverter. */
+const coreBody = (k: number): Record<string, unknown> => ({
+  'hs_yj751_pd_appshow_addr.soc': 60, 'hs_yj751_pd_appshow_addr.bpNum': 2, 'hs_yj751_pd_appshow_addr.outAc5p8Pwr': 900 + k, 'hs_yj751_pd_backend_addr.batVol': 51 + k / 10,
+  ...Object.fromEntries([1, 2].flatMap((n) => Object.entries({
+    packSn: `PACKXXX00XXX000${n}`, soc: 60, temp: 29, inputWatts: 0, outputWatts: 450, maxCellTemp: 30, minCellTemp: 28, cellTemp: [28, 29, 30],
+    minCellVol: 3290, maxCellVol: 3300, cellVol: [3290, 3300, 3291 + (k % 9)],
+  }).map(([key, v]) => [`${PACK}${n}.${key}`, v]))),
 });
+/** One MQTT message of a Core, translated and merged as the client does it (ecoflow/mqtt.ts). */
+const message = (store: InstanceType<typeof SnapshotStore>, sn: string, cmdId: number, param: Record<string, unknown>): void =>
+  store.setMqttMessage(sn, cmdId, param, translateDpuMqtt(cmdId, param, store.getRaw(sn)));
+const online = (sn: string): any[] => LISTED.map((d) => (d.sn === sn ? { ...d, online: 1 } : d));
 
 /** Process 1: baseline, then two counted 38 °C bodies: warning. */
 function warmUp(file: string) {
@@ -105,7 +114,7 @@ test('★★★ after a restart, the same 25 °C body served and replayed by the
     assert.deepEqual(a.map((x) => x.id), [ID], `replay ${i + 1}: still held`);
   }
   assert.notEqual(p.panel().contentStaleSinceMs ?? null, null, 'control: the store latched the replay');
-  assert.ok(a[0].detail.includes("the add-on takes Smart Home Panel 2's reports as a replay of an earlier report; their content first stopped moving at or before 13:07"), a[0].detail);
+  assert.ok(a[0].detail.includes("the add-on takes Smart Home Panel 2's reports as a replay of an earlier report; their circuit, grid and pool readings first stopped moving at or before 13:07"), a[0].detail);
   assert.deepEqual(S.panelSlotTempRecords().filter((r) => r.kind !== 'up'), [], 'no end recorded while held');
   p.feed(body(100, 25));
   assert.notEqual(p.panel().contentStaleSinceMs ?? null, null, 'control: the first new body after a latch does not yet release it');
@@ -185,7 +194,7 @@ test('★★★ a replay that latches again on a refreshed body: the hold does n
   const held = (what: string) => {
     const a = p.alerts();
     assert.deepEqual(a.map((x) => x.id), [ID], what);
-    assert.ok(a[0].detail.includes("the add-on takes Smart Home Panel 2's reports as a replay of an earlier report; their content first stopped moving at or before 13:04."), a[0].detail);
+    assert.ok(a[0].detail.includes("the add-on takes Smart Home Panel 2's reports as a replay of an earlier report; their circuit, grid and pool readings first stopped moving at or before 13:04."), a[0].detail);
   };
   held('the latch holds through one refreshed body');
   for (let i = 0; i < 6; i++) p.feed(body(301, 25));
@@ -196,11 +205,10 @@ test('★★★ a Core the cloud lists online and answers with a cached body doe
   clock = T0;
   const p = warmUp(join(ROOT, 'core-replay.json'));
   const CORE = CORE_SNS[0];
-  const online = LISTED.map((d) => (d.sn === CORE ? { ...d, online: 1 } : d));
   let seq = 400;
   const poll = (k: number) => {
     clock += MIN;
-    p.store.setDeviceList(online as any[]);
+    p.store.setDeviceList(online(CORE));
     p.store.setDeviceQuota(PANEL_SN, body(seq++, 38));
     p.store.setDeviceQuota(CORE, coreBody(k));
     return p.alerts();
@@ -208,12 +216,12 @@ test('★★★ a Core the cloud lists online and answers with a cached body doe
   for (let i = 0; i < 4; i++) {
     const a = poll(1);
     assert.deepEqual(a.map((x) => x.id), [ID], `cached body ${i + 1}: the alarm stands`);
-    assert.match(a[0].detail, /Core 1 is listed online, but the add-on does not take its own telemetry as current: it last arrived at 13:0\d, and its readings have not been seen to change since the add-on started\.$/);
+    assert.match(a[0].detail, /Core 1 is listed online, but the add-on does not take its own cell temperatures as current: its telemetry last arrived at 13:0\d, and its cell readings have not been seen to change since the add-on started\.$/);
   }
   assert.equal((p.store.get().devices[CORE] as any).lastTelemetryAtMs, clock, 'control: the cached body did arrive');
   for (let i = 0; i < 3; i++) assert.deepEqual(poll(2).map((x) => x.id), [ID], 'one other cached body, repeated: the alarm stands');
   for (let i = 0; i < 12; i++) assert.deepEqual(poll(1 + (i % 2)).map((x) => x.id), [ID], `cached bodies served in turn ${i + 1}: the alarm stands`);
-  assert.match(p.alerts()[0].detail, /not take its own telemetry as current: it last arrived at 13:22, and last carried new readings at 13:08\.$/);
+  assert.match(p.alerts()[0].detail, /not take its own cell temperatures as current: its telemetry last arrived at 13:22, and last carried new cell readings at 13:08\.$/);
   assert.ok((p.store.get().devices[CORE] as any).contentChangedAtMs === clock, 'control: to the store its content changed on every poll');
   // Two cached bodies this process had not seen, served in turn, are not enough either.
   for (let i = 0; i < 4; i++) assert.deepEqual(poll(3 + (i % 2)).map((x) => x.id), [ID], `two unseen ones in turn ${i + 1}`);
@@ -226,17 +234,104 @@ test('★★★ with no alarm standing, a Core answered with two cached bodies i
   S.restorePanelSlotTemp(join(ROOT, 'core-turns.json'), clock, () => {});
   const p = newStore();
   const CORE = CORE_SNS[0];
-  const online = LISTED.map((d) => (d.sn === CORE ? { ...d, online: 1 } : d));
   let raisedAt: number | null = null;
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 16; i++) {
     clock += MIN;
-    p.store.setDeviceList(online as any[]);
+    p.store.setDeviceList(online(CORE));
     p.store.setDeviceQuota(PANEL_SN, body(700 + i, 60));
     p.store.setDeviceQuota(CORE, coreBody(i % 2));
     const a = p.alerts();
     if (a[0]?.severity === 'critical') raisedAt ??= clock;
   }
-  assert.equal(raisedAt, T0 + 9 * MIN, 'critical two readings after the second body, seen at 13:02, is over 5 minutes old');
+  assert.equal(raisedAt, T0 + 14 * MIN, 'critical two readings after the second body, seen at 13:02, is over 10 minutes old');
+});
+
+test('★★★ a Core listed online whose inverter alone sends (no pack report, its quota not read): the critical stands, however long; it ends once each pack has sent its cells again', () => {
+  clock = T0;
+  S.restorePanelSlotTemp(join(ROOT, 'inverter-only.json'), clock, () => {});
+  const p = newStore();
+  const CORE = CORE_SNS[0];
+  const crit = `temp-slot-${CORE}-critical`;
+  let seq = 900;
+  /** One minute: the panel's poll with slot 1 at 52 °C, then `send`, three times 20 s apart, each judged. */
+  const minute = (send?: (k: number) => void): string[][] => {
+    p.store.setDeviceList(send ? online(CORE) : LISTED);
+    p.store.setDeviceQuota(PANEL_SN, body(seq++, 52));
+    if (send) p.store.setDeviceError(CORE, 'EcoFlow API error 1020');
+    return [0, 1, 2].map((k) => { send?.(seq * 3 + k); const a = p.alerts().map((x) => x.id); clock += 20_000; return a; });
+  };
+  p.store.setDeviceList(LISTED);
+  p.store.setDeviceQuota(CORE, coreBody(1)); // what the cloud last held of it, its cells at 30 °C
+  for (let i = 0; i < 4; i++) minute();
+  assert.deepEqual(p.alerts().map((x) => x.id), [crit]);
+  const inverter = (k: number): void => {
+    message(p.store, CORE, 1, { outAc5p8Pwr: 300 + k, soc: 60 - (k % 7) });
+    message(p.store, CORE, 2, { batVol: 51 + (k % 50) / 100, bmsOutputWatts: 300 + k });
+    message(p.store, CORE, 4, { bpInfo: [1, 2].map((n) => ({ bpNo: n, bpSoc: 60 - (k % 7), bpTemp: 29 + (k % 3), bpPwr: -150 - k })) });
+  };
+  for (let i = 0; i < 40; i++) for (const a of minute(inverter)) assert.deepEqual(a, [crit], `minute ${i + 1}`);
+  const core = p.store.get().devices[CORE] as any;
+  assert.deepEqual([core.projection.acOutWatts > 400, clock - core.lastTelemetryAtMs <= 20_000, core.projection.packs[0].maxCellTemp], [true, true, 30], 'control: its messages arrive, and the store still holds the cells from before');
+  assert.match(p.alerts()[0].detail, /its cell readings have not been seen to change since the add-on started\.$/);
+
+  // Pack 1 reports its cells again, then pack 2.
+  const pack = (n: number, k: number): void => message(p.store, CORE, 28, { packSn: `PACKXXX00XXX000${n}`, maxCellTemp: 61, minCellTemp: 58, cellTemp: [58, 60, 61], cellVol: [3290, 3300, 3280 + k] });
+  for (let i = 0; i < 5; i++) for (const a of minute((k) => { inverter(k); pack(1, k); })) assert.deepEqual(a, [crit], 'pack 1 alone');
+  assert.deepEqual(minute((k) => { inverter(k); pack(2, k); }), [[], [], []], 'the first report of pack 2 ends it');
+  assert.equal(S.panelSlotTempRecords().at(-1)?.kind, 'own-cells');
+  assert.ok(computeAlerts(p.store.get().devices).some((a) => a.id.startsWith(`temp-cell-${CORE}-`)), "the Core's own cell alarm stands");
+});
+
+/** A Core at rest, streaming: no flow, its charge steady. Twelve of its cells sit on an edge between two millivolts. */
+function restingCore(seed: number) {
+  let x = seed;
+  const rnd = (): number => { x = (x * 1103515245 + 12345) % 2147483648; return x / 2147483648; };
+  const cells = [1, 2].map(() => Array.from({ length: 32 }, () => 3335));
+  return () => {
+    for (const pack of cells) for (const i of [3, 7, 11, 15, 19, 23]) pack[i] = 3335 + (rnd() < 0.5 ? 1 : 0);
+    const b = coreBody(0);
+    b['hs_yj751_pd_appshow_addr.outAc5p8Pwr'] = 0;
+    cells.forEach((v, i) => Object.assign(b, { [`${PACK}${i + 1}.outputWatts`]: 0, [`${PACK}${i + 1}.cellVol`]: [...v], [`${PACK}${i + 1}.minCellVol`]: Math.min(...v), [`${PACK}${i + 1}.maxCellVol`]: Math.max(...v) }));
+    return b;
+  };
+}
+
+test('★★★ a Core at rest whose telemetry arrives, the lowest and highest cell voltage of each pack recurring among a few values: no alarm on a hot slot for six hours', () => {
+  clock = T0;
+  S.restorePanelSlotTemp(join(ROOT, 'at-rest.json'), clock, () => {});
+  const p = newStore();
+  const CORE = CORE_SNS[0];
+  const next = restingCore(7);
+  const ends = new Set<string>();
+  let b = next();
+  for (let i = 0; i < 6 * 60; i++) {
+    clock += MIN;
+    if (i % 3 === 0) b = next(); // its BMS, about every three minutes
+    p.store.setDeviceList(online(CORE));
+    p.store.setDeviceQuota(PANEL_SN, body(2000 + i, 38));
+    p.store.setDeviceQuota(CORE, { ...b });
+    ends.add(JSON.stringify([1, 2].flatMap((n) => [b[`${PACK}${n}.minCellVol`], b[`${PACK}${n}.maxCellVol`]])));
+    assert.deepEqual(p.alerts(), [], `minute ${i + 1}`);
+  }
+  assert.ok(ends.size <= 16, `control: ${ends.size} lowest-and-highest readings in 120 reports`);
+});
+
+test('★★★ a Core whose quota is not read but whose cells arrive over MQTT is taken as reporting them, by when they arrived and not by its last poll', () => {
+  clock = T0;
+  S.restorePanelSlotTemp(join(ROOT, 'mqtt-cells.json'), clock, () => {});
+  const p = newStore();
+  const CORE = CORE_SNS[0];
+  p.store.setDeviceList(online(CORE));
+  p.store.setDeviceQuota(CORE, coreBody(1));
+  for (let i = 0; i < 25; i++) {
+    clock += MIN;
+    p.store.setDeviceList(online(CORE));
+    p.store.setDeviceQuota(PANEL_SN, body(3000 + i, 38));
+    p.store.setDeviceError(CORE, 'EcoFlow API error 1020');
+    p.store.mergeDeviceQuota(CORE, { [`${PACK}1.cellVol`]: [3290, 3300, 3200 + i] });
+    assert.deepEqual(p.alerts(), [], `minute ${i + 1}`);
+  }
+  assert.equal((p.store.get().devices[CORE] as any).lastQuotaAtMs, T0, 'control: its last poll was at 13:00');
 });
 
 test('★★★ a slot body with the connect flag but no serial does not end the alarm; one reported disconnected does, on the second report', () => {
@@ -249,12 +344,12 @@ test('★★★ a slot body with the connect flag but no serial does not end the
   }
   const noFlag = (i: number) => synthBody({ seq: 510 + i, slots: [{ temp: 25, isConnect: null }, { temp: 25 }, { temp: 25 }] });
   for (let i = 0; i < 3; i++) { p.feed(noFlag(i)); assert.deepEqual(p.alerts().map((x) => x.id), [ID], 'no connect flag: held'); }
-  const out = (i: number, set: Record<string, unknown> = {}) => synthBody({ seq: 520 + i, slots: [{ temp: 52, isConnect: 0 }, { temp: 25 }, { temp: 25 }], set });
+  const out = (i: number, set: Record<string, unknown> = {}) => synthBody({ seq: 520 + i, slots: [{ temp: 36, isConnect: 0 }, { temp: 25 }, { temp: 25 }], set });
   for (let i = 0; i < 3; i++) {
     p.feed(out(i));
     const a = p.alerts();
-    assert.deepEqual(a.map((x) => x.id), [ID], 'not connected, its serial kept at 52 °C on its hardware link: held');
-    assert.ok(a[0].detail.includes('lists slot 1 as not connected, and still gives a temperature for Core 1 there at or above the 90°F info line: 126°F (52 °C)'), a[0].detail);
+    assert.deepEqual(a.map((x) => x.id), [ID], 'not connected, its serial kept at 36 °C on its hardware link: held');
+    assert.ok(a[0].detail.includes('lists slot 1 as not connected, and still gives a temperature for Core 1 there at or above the 90°F info line: 97°F (36 °C)'), a[0].detail);
   }
   const cleared = { [`${E1}devInfo.modelInfo.sn`]: undefined };
   p.feed(out(3, cleared));
@@ -340,6 +435,39 @@ test('★★★ one circuit moving between 58 and 62 W; three circuits of three 
   for (let i = 0; i < 14 * 60; i++) assert.equal(poll(w(), 10, 30), null);
   assert.equal(poll(w(), 10, 50), 'info');
   assert.equal(poll(w(), 10, 50), 'critical');
+});
+
+test('★★★ a battery steady at 50 °C on a panel where one figure alone moves (the grid watts, or another slot\'s power, charge or state): each report is a new one, critical on the second', () => {
+  const still = { 'loadInfo.hall1Watt': Array.from({ length: 12 }, (_, i) => (i === 0 ? 50 : 0)) };
+  const S2 = (o: Record<string, unknown>) => synthBody({ seq: 0, poolPct: 100, slots: [{ temp: 50, pct: 100, w: 0 }, { temp: 25, pct: 100, w: 0, ...o }, { temp: 25, pct: 100, w: 0 }], set: { ...still, 'wattInfo.gridWatt': 10 } });
+  const moves: Array<[string, (i: number) => Record<string, unknown>]> = [
+    ['the grid watts', (i) => ({ ...S2({}), 'wattInfo.gridWatt': 10 + i })],
+    ["another slot's power", (i) => S2({ w: 5 + i })],
+    ["another slot's state of charge", (i) => S2({ pct: 90 - i })],
+    ["another slot's temperature", (i) => S2({ temp: 20 + i })],
+  ];
+  for (const [what, make] of moves) {
+    clock = T0;
+    S.restorePanelSlotTemp(join(ROOT, 'one-figure.json'), clock, () => {});
+    const p = newStore();
+    const seen = [0, 1, 2, 3].map((i) => { p.feed(make(i)); return p.alerts()[0]?.severity ?? null; });
+    assert.deepEqual(seen, [null, 'info', 'critical', 'critical'], what);
+  }
+});
+
+test('★★★ a panel whose circuit, grid and pool readings do not move at all is latched as a cloud replay: a standing alarm is held at its level whatever its slot reads, and the hold says which readings stopped', () => {
+  clock = T0;
+  const p = warmUp(join(ROOT, 'still-panel.json')); // warning on 38 °C, the last body at 13:03
+  const still = (temp: number) => { p.feed(body(4000, temp)); return p.alerts()[0]; };
+  let a = still(39); // first seen at 13:04
+  for (let t = 40; t < 46; t++) a = still(t);
+  assert.notEqual(p.panel().contentStaleSinceMs ?? null, null, 'control: latched');
+  const last = S.panelSlotTempEpisodes()[0].last;
+  for (let t = 50; t < 60; t++) a = still(t);
+  assert.deepEqual([a.severity, S.panelSlotTempEpisodes()[0].last], ['warning', last]);
+  assert.ok(a.detail.includes("the add-on takes Smart Home Panel 2's reports as a replay of an earlier report; their circuit, grid and pool readings first stopped moving at or before 13:04. The alarm is held, not cleared."), a.detail);
+  for (let i = 0; i < 4; i++) { p.feed(body(4100 + i, 60)); a = p.alerts()[0]; }
+  assert.equal(a.severity, 'critical', 'released: counted again');
 });
 
 test('★★★ one body with no pool reading, served again after the store\'s hold of the last one has run out, is not a second reading', () => {

@@ -1,7 +1,7 @@
 /**
  * v1.217.0 — device maps for the panel-slot battery temperature alarm (panelSlotTemp.ts), as computeAlerts reads them.
  * Serials are placeholders. A panel body is told by its readings: the circuit vector moves with `seq`, and every body has one
- * unless a test removes the circuit readings. A Core's own readings move with `contentAt`.
+ * unless a test removes the circuit readings. A Core's own cell readings (one voltage of each pack) move with `contentAt`.
  */
 import type { DeviceSnapshot } from '../../src/snapshot.js';
 
@@ -69,7 +69,7 @@ export interface CoreSpec {
   /** Give it a DPU projection (packs with these hottest-cell temperatures; null = a pack with none). */
   packTemps?: Array<number | null>;
   telemetryAt?: number;
-  /** contentChangedAtMs (default: telemetryAt), and the readings themselves: another time is other content. null leaves it unset. */
+  /** contentChangedAtMs (default: telemetryAt), and the cell readings themselves: another time is other content. null leaves it unset. */
   contentAt?: number | null;
 }
 
@@ -80,6 +80,7 @@ export function core(o: CoreSpec = {}): DeviceSnapshot {
     num: i + 1, soc: 70, soh: 100, actSoh: 100, inputWatts: 0, outputWatts: 0, temp: t, cycles: 10, remainTimeMin: null,
     packSn: null, designCapMah: null, fullCapMah: null, maxCellTemp: t, minCellTemp: t, maxMosTemp: null, hwBoardTemp: null,
     curResTemp: null, maxVolDiffMv: 5, maxCellVoltageMv: 3300, minCellVoltageMv: 3295,
+    cellTemps: t == null ? [] : [t], cellVoltagesMv: [3295, 3300, (contentAt ?? 0) / 1000],
   }));
   return {
     sn,
@@ -94,7 +95,7 @@ export function core(o: CoreSpec = {}): DeviceSnapshot {
         kind: 'dpu', soc: 70, packs,
         pvHighWatts: 0, pvLowWatts: 0, pvTotalWatts: 0, pvHighVolts: 0, pvHighAmps: 0, pvLowVolts: 0, pvLowAmps: 0,
         pvHighErrCode: 0, pvLowErrCode: 0, acInWatts: 0, acOutWatts: 0, totalInWatts: 0, totalOutWatts: 0,
-        batVol: 53, batAmp: (contentAt ?? 0) / 1000, mpptHvTemp: 35, mpptLvTemp: 35,
+        batVol: 53, batAmp: 0, mpptHvTemp: 35, mpptLvTemp: 35,
         splitPhase: { L11: null, L12: null, L14: null, L21: null, L22: null },
         sysErrCode: 0, emsParaVolMaxMv: 58_000, emsParaVolMinMv: 42_000, chgMaxSoc: 100, dsgMinSoc: 10,
       },
