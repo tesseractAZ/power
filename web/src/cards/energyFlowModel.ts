@@ -1,6 +1,7 @@
 import type { DeviceSnapshot, DpuProjection, GridBackstop, Shp2EnergySource, Shp2Projection } from '../types';
 import { shp2ConnectedDpuSns, isShp2Connected, allPanels, connectedSourceListings } from '../shp2Membership';
 import { fmtW } from '../format';
+import { gridLineView } from './shp2CardModel';
 
 /**
  * v1.175.0 — the Energy flow card's numbers, as a pure function of the snapshot.
@@ -42,7 +43,9 @@ export const FLOW_EDGE_MIN_W = 5;
 export const FRAME_LAG_MIN_W = 150;
 export const FRAME_LAG_FRACTION = 0.2;
 
-export type GridFlowState = 'active' | 'standby' | 'off';
+/** v1.217.0 — unknown: no grid flow to draw, and the server counts no grid with neither a fresh panel reading nor a grid
+ *  entity reporting it absent (the panel card's grid line then reads "Grid: not known": the same rule, gridLineView). */
+export type GridFlowState = 'active' | 'standby' | 'off' | 'unknown';
 /** ok = reporting; silent = no channel watts in the payload; frozen = offline or replaying a
  *  cloud shadow; absent = no SHP2 observed (cold boot). */
 export type PanelState = 'ok' | 'silent' | 'frozen' | 'absent';
@@ -314,7 +317,8 @@ export function energyFlowModel(devices: Record<string, DeviceSnapshot>, grid?: 
   const gridActive = grid
     ? homeGridW > 0 || coresAcIn >= FLOW_EDGE_MIN_W || houseOnGrid
     : acIn >= FLOW_EDGE_MIN_W;
-  const gridState: GridFlowState = gridActive ? 'active' : gridPresent ? 'standby' : 'off';
+  const gridState: GridFlowState = gridActive ? 'active' : gridPresent ? 'standby'
+    : gridLineView(grid, undefined, true)?.state === 'not-known' ? 'unknown' : 'off';
   const gridToCoresW = coresAcIn;
 
   // ── who feeds the house ───────────────────────────────────────────────────

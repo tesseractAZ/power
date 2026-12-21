@@ -80,12 +80,21 @@ test('connectedSlotCount: isConnected AND a serial, the shp2ConnectedDpuSns rule
 /* ══ 2. the backup timers, on the server's verdict ═════════════════════════════════════ */
 
 test('★★★ backupTimerText shows a timer only while the server says it applies', () => {
-  assert.equal(backupTimerText(215, true), '3h 35m');
-  assert.equal(backupTimerText(38, true), '38 min');
-  assert.equal(backupTimerText(38, false), '—', 'the 20:04 drain: no time to full');
-  assert.equal(backupTimerText(38, undefined), '—', 'an older server sends no verdict: nothing is shown');
-  assert.equal(backupTimerText(null, true), '—');
-  assert.equal(backupTimerText(undefined, true), '—');
+  assert.equal(backupTimerText(215, true, true), '3h 35m');
+  assert.equal(backupTimerText(38, true, true), '38 min');
+  assert.equal(backupTimerText(38, false, true), '—', 'the 20:04 drain: no time to full');
+  assert.equal(backupTimerText(38, undefined, true), '—', 'an older server sends no verdict: nothing is shown');
+  assert.equal(backupTimerText(null, true, true), '—');
+  assert.equal(backupTimerText(undefined, true, true), '—');
+});
+
+test('★★★ v1.217.0 — and only while the panel’s own reading is fresh: a frozen estimate is never printed as current', () => {
+  // Every case above that printed a figure reads "—" with the panel's reading not fresh.
+  assert.equal(backupTimerText(215, true, false), '—');
+  assert.equal(backupTimerText(38, true, false), '—');
+  assert.equal(backupTimerText(1206, true, false), '—');
+  assert.equal(backupTimerText(3099, true, false), '—');
+  assert.equal(backupTimerText(38, false, false), '—');
 });
 
 /** A Core reporting on its own meter: content changed `changedAgoMs` ago; packNet > 0 = discharging. */
@@ -124,8 +133,17 @@ test('★★★ panelForClient sends the backupTimerGate verdict: no charge time
   assert.deepEqual(out.backupTimers, { charge: false, discharge: true });
   assert.equal(drain['PANEL-TEST-01'].backupTimers, undefined, 'the store’s device is untouched');
   // What the card then shows: the discharge time, and "—" for the charge time.
-  assert.equal(backupTimerText(out.projection.backupChargeTimeMin, out.backupTimers?.charge), '—');
-  assert.equal(backupTimerText(out.projection.backupDischargeTimeMin, out.backupTimers?.discharge), '20h 6m');
+  assert.equal(out.readbackFresh, true, 'the panel’s quota is 30 s old: fresh');
+  assert.equal(backupTimerText(out.projection.backupChargeTimeMin, out.backupTimers?.charge, out.readbackFresh === true), '—');
+  assert.equal(backupTimerText(out.projection.backupDischargeTimeMin, out.backupTimers?.discharge, out.readbackFresh === true), '20h 6m');
+  // v1.217.0 — the same drain with the panel's quota 6 min old: the gate still reads discharge:true (every dark slot
+  // bounds the pool at +Infinity), but the card's verdict blanks the frozen estimate.
+  const frozen = devs(darkCore('CORE-A'), darkCore('CORE-B'), darkCore('CORE-C'), { ...panel(SNS, [-1190.67, -1195.02, -1173.66]), lastQuotaAtMs: NOW - 6 * 60_000 });
+  const outF = panelForClient(frozen['PANEL-TEST-01'], frozen, NOW);
+  const freshF: boolean = outF.readbackFresh === true;
+  assert.equal(freshF, false);
+  assert.deepEqual(outF.backupTimers, { charge: false, discharge: true });
+  assert.equal(backupTimerText(outF.projection.backupDischargeTimeMin, outF.backupTimers?.discharge, freshF), '—');
   // Every Core charging on its own meter: the charge timer, not the discharge timer.
   const charging = devs(core('CORE-A', { packNet: -2000 }), core('CORE-B', { packNet: -2000 }), core('CORE-C', { packNet: -2000 }), panel(SNS, [0, 0, 0]));
   assert.deepEqual(panelForClient(charging['PANEL-TEST-01'], charging, NOW).backupTimers, { charge: true, discharge: false });
@@ -137,13 +155,19 @@ test('★★★ panelForClient sends the backupTimerGate verdict: no charge time
 /* ══ 3. the wiring: the card reads the helper and the verdict, the server sends it ══════ */
 
 test('★★★ the card shows both timers through backupTimerText on the server’s verdict, never on chargeWattPower', () => {
+  // v1.217.0 — the card renders shp2CardModel's pool view; the model calls the helper with both verdicts.
   const card = src('../web/src/cards/Shp2Card.tsx');
-  assert.ok(card.includes('backupTimerText(p.backupChargeTimeMin, d.backupTimers?.charge)'), 'the charge timer on the charge verdict');
-  assert.ok(card.includes('backupTimerText(p.backupDischargeTimeMin, d.backupTimers?.discharge)'), 'the discharge timer on the discharge verdict');
-  assert.ok(!card.includes('(p.chargeWattPower ?? 0) > 50'), 'the configured limit no longer gates a timer');
-  assert.ok(!/>Charge power</.test(card), 'the field is no longer labelled a power');
-  assert.ok(card.includes('chargeLimitView(p.chargeWattPower, connectedSlotCount(p.sources))'), 'the limit and the connected fleet’s envelope come from the helper');
-  assert.ok(!card.includes('fmtW(p.chargeWattPower)'), 'the bare figure is not rendered beside the helper’s');
+  const model = src('../web/src/cards/shp2CardModel.ts');
+  assert.ok(model.includes('backupTimerText(p.backupChargeTimeMin, d.backupTimers?.charge, fresh)'), 'the charge timer on the charge verdict and the card’s own');
+  assert.ok(model.includes('backupTimerText(p.backupDischargeTimeMin, d.backupTimers?.discharge, fresh)'), 'the discharge timer on the discharge verdict and the card’s own');
+  assert.ok(card.includes('{pool.discharge.value}') && card.includes('{pool.charge.value}'), 'the card prints the model’s timers');
+  for (const f of [card, model]) {
+    assert.ok(!f.includes('(p.chargeWattPower ?? 0) > 50'), 'the configured limit no longer gates a timer');
+    assert.ok(!/>Charge power</.test(f), 'the field is no longer labelled a power');
+    assert.ok(!f.includes('fmtW(p.chargeWattPower)'), 'the bare figure is not rendered beside the helper’s');
+  }
+  assert.ok(model.includes('chargeLimitView(p.chargeWattPower, connectedSlotCount(p.sources))'), 'the limit and the connected fleet’s envelope come from the helper');
+  assert.ok(card.includes('{pool.chargeLimit.value}'));
 });
 
 test('panelForClient sets backupTimers from backupTimerGate, the gate /api/ha-state publishes the sensors through', () => {

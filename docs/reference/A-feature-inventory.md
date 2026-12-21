@@ -192,7 +192,7 @@ Diagnostic endpoints with a documented validation role (e.g. the forecast backte
 
 | Feature | Core math / mechanism | Field-data inputs | Consumers | Evidence status |
 |---|---|---|---|---|
-| `/ws` snapshot spine | Full-snapshot frame on connect and on every store change (body serialized once per change) (§11, "The shared data spine") | SnapshotStore | Web dashboard, wsConsole | measured-and-active |
+| `/ws` snapshot spine | Full-snapshot frame on connect, on every store change (body serialized once per change), and when none has gone to every open socket for 30 s (§11, "The shared data spine") | SnapshotStore | Web dashboard, wsConsole | measured-and-active |
 | Web dashboard (React PWA) | Tabs: Dashboard/Solar/Battery/Strategy/Alerts/Console (§11.1) | `/ws` + 30+ `/api/*` | Operator | measured-and-active |
 | SSH TUI | Plant Operator console over SSH (password login, ed25519 host key in `/data`), DoS-hardened, port 2323, off by default; the same console is always served in the browser at `/console` (§11.2) | dataProvider (`totals`/`forecast`/`degradation`) + snapshot | Operator | measured-and-active |
 | HACS Lovelace cards | REMOVED in v1.47.0 (duplicated the web dashboard; consumer had pinned a stale CDN snapshot) | — | — | removed |

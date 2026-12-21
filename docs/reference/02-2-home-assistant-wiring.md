@@ -523,7 +523,8 @@ first); surfaced at **`GET /api/writes/log`**.
 #### `snapshotForClient()`
 
 Wraps `store.get()` with the live grid backstop (`liveGridBackstop(devices)` → `grid`,
-`off_grid = !grid.present`), and **immutably** enriches the SHP2 device: shallow-copies
+`off_grid = !grid.present`; since v1.217.0 `grid` also carries `entityAbsent`, whether a usable
+grid entity reports the grid absent, for the dashboard's words only), and **immutably** enriches the SHP2 device: shallow-copies
 the devices map + SHP2 device, attaches `grid`/`off_grid`, and maps each source to add
 `dpuStale`. The immutability is load-bearing — `/api/ha-state` and the broadcast path
 read raw `store.get()` and must stay byte-identical. Since v1.188.1 every panel goes through

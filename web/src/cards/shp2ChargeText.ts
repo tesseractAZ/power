@@ -48,13 +48,29 @@ export function chargeLimitView(limitW: number | null | undefined, connectedSlot
  * backup_charge_minutes / backup_discharge_minutes through) says which applies; without it the
  * timer is not shown. `chargeWattPower` is a configured limit and says nothing about direction:
  * the card had gated the charge time on it and showed "38 min" to full during a drain.
+ *
+ * v1.217.0 — and only while the panel's own reading is fresh (`panelFresh`, the card's verdict:
+ * batteryPanelModel.panelReadingFresh). With the Cores dark and the panel not fresh, every slot bounds
+ * the pool's net flow at +Infinity, so backupTimerGate reads discharge:true and the card printed the
+ * frozen panel's last discharge estimate as "Remain" while Home Assistant published both timer sensors
+ * as unknown (publishReadiness.ts). REQUIRED, with no default: a caller that omits it must not print a
+ * frozen estimate as current, and tsc names every call site.
  */
 export function backupTimerText(
   minutes: number | null | undefined,
   applicable: boolean | undefined,
+  panelFresh: boolean,
 ): string {
-  return applicable === true ? fmtMins(minutes) : '—';
+  return panelFresh === true && applicable === true ? fmtMins(minutes) : '—';
 }
+
+/** v1.217.0 — the discharge timer's value title while the panel's reading is not fresh. */
+export const PANEL_DISCHARGE_TIMER_STALE_TITLE =
+  "The panel's own reading is not fresh, so its last discharge-time estimate is not shown as the time left now.";
+
+/** v1.217.0 — the charge timer's value title while the panel's reading is not fresh (a time to full, not time left). */
+export const PANEL_CHARGE_TIMER_STALE_TITLE =
+  "The panel's own reading is not fresh, so its last charge-time estimate is not shown as the time to full now.";
 
 /**
  * v1.216.7 — the discharge timer is the PANEL's own estimate (`backupDischargeTime`), passed through
@@ -70,6 +86,6 @@ export function backupTimerText(
 export const DISCHARGE_TIMER_LABEL = "Remain (disch, panel's estimate)";
 
 export const DISCHARGE_TIMER_TITLE =
-  "The panel's own discharge-time estimate (backupDischargeTime), shown as the panel reports it (— while the pool is charging). " +
+  "The panel's own discharge-time estimate (backupDischargeTime), shown as the panel reports it (— while the pool is charging, or while the panel's own reading is not fresh). " +
   "It is not the add-on's projection: the Off-grid runway card counts the packs' measured capacity where one is known, and also the Cores' standby draw and inverter loss. " +
   'Whether the panel counts to its reserve or to empty is not known here.';

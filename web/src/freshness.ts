@@ -30,13 +30,63 @@ export const POLL_STALE_MISSES = 2.5;
  * cloud lists offline, every Core with no projection yet, and bench spares, so with all three wired
  * Cores dark for weeks the pill read LIVE on the panel's reading alone beside a sentence vouching
  * for the Cores. The text names the set the check covers; it is true whether or not the Cores report.
+ * v1.217.0 — and the server's own verdict on each panel's reading (readbackFresh) is part of the rule: the
+ * pill read LIVE above a panel the server counted not fresh for as long as that panel's last reading stayed under
+ * 3 minutes old. A
+ * change of that verdict younger than one frame interval (PANEL_VERDICT_GRACE_MS) is not yet counted, so a
+ * 6-second /status blip does not flip the pill; both sentences say so.
  */
 export const LINK_PILL_TITLE =
-  'LIVE = linked to the server, and the latest reading from each panel and from each online Core wired to a panel ' +
-  '(every online Core, before a panel has listed its slots) is under 3 minutes old. ' +
+  'LIVE = linked to the server; the latest reading from each panel and from each online Core wired to a panel ' +
+  '(every online Core, before a panel has listed its slots) is under 3 minutes old; and no panel\'s reading has been counted not fresh ' +
+  'by the server for 30 seconds or more. ' +
   'A Core the EcoFlow cloud lists offline, or one the add-on has no reading of at all, is not part of this check. ' +
-  'STALE = linked, but one of those readings is older than that or has not arrived since the add-on started; figures on screen may be out of date. ' +
+  'STALE = linked, but one of those readings is older than that or has not arrived since the add-on started, ' +
+  'or the server has counted a panel\'s reading not fresh for 30 seconds or more (the panel last known offline in the EcoFlow cloud, a replayed cloud copy, ' +
+  'or no new reading within the server\'s 5-minute window); figures on screen may be out of date. ' +
   'LINKING = (re)connecting. OFFLINE = no link to the server.';
+
+/** v1.217.0 — the server's window for a panel reading to count as fresh (shp2Membership.ts SHP2_READBACK_STALE_MS;
+ *  server/test/shp2CardStaleCue.test.ts holds the two equal). */
+export const PANEL_READBACK_WINDOW_MS = 5 * 60_000;
+
+/** v1.217.0 — one frame interval: the server rebuilds the dashboard frame when none has gone out for this long
+ *  (server/src/wsFrameCache.ts WS_FRAME_MAX_AGE_MS; the test holds the two equal). A not-fresh verdict younger than this
+ *  does not turn the pill STALE. */
+export const PANEL_VERDICT_GRACE_MS = 30_000;
+
+const validMs = (t: unknown): number | null => (typeof t === 'number' && Number.isFinite(t) && t > 0 ? t : null);
+
+/**
+ * v1.217.0 — since when the server has NOT counted this panel's reading as fresh, as far as the frame tells; null while it
+ * does (or from a server that sends no verdict). The earliest onset among the causes in force: listed offline
+ * (onlineChangedAtMs), a replayed cloud copy (contentStaleSinceMs, the payload's freeze; the latch sets minutes later, so
+ * this only ages it), no quota inside the window (the last quota + PANEL_READBACK_WINDOW_MS, once that is past). A cause
+ * with no known onset — offline since the add-on started, no quota at all — counts as long ago (0), and so does a
+ * not-fresh verdict none of the fields explains.
+ */
+export function panelNotFreshSinceMs(
+  d: Pick<DeviceSnapshot, 'readbackFresh' | 'online' | 'onlineChangedAtMs' | 'contentStaleSinceMs' | 'lastQuotaAtMs' | 'lastTelemetryAtMs'>,
+  serverNowMs: number,
+): number | null {
+  if (d.readbackFresh !== false) return null;
+  const onsets: number[] = [];
+  if (d.online !== true) onsets.push(validMs(d.onlineChangedAtMs) ?? 0);
+  if (d.contentStaleSinceMs != null) onsets.push(validMs(d.contentStaleSinceMs) ?? 0);
+  const q = validMs(d.lastQuotaAtMs) ?? validMs(d.lastTelemetryAtMs);
+  if (q == null) onsets.push(0);
+  else if (q + PANEL_READBACK_WINDOW_MS <= serverNowMs) onsets.push(q + PANEL_READBACK_WINDOW_MS);
+  return onsets.length > 0 ? Math.min(...onsets) : 0;
+}
+
+/** v1.217.0 — does this panel's not-fresh verdict turn the pill STALE? Only once it is PANEL_VERDICT_GRACE_MS old. */
+export function panelVerdictStale(
+  d: Pick<DeviceSnapshot, 'readbackFresh' | 'online' | 'onlineChangedAtMs' | 'contentStaleSinceMs' | 'lastQuotaAtMs' | 'lastTelemetryAtMs'>,
+  serverNowMs: number,
+): boolean {
+  const since = panelNotFreshSinceMs(d, serverNowMs);
+  return since != null && serverNowMs - since >= PANEL_VERDICT_GRACE_MS;
+}
 
 /** The WebSocket's state. Defined here (and re-exported by useSnapshot) so this module stays
  *  free of browser-only imports — the server's non-DOM test build type-checks it. */
@@ -104,7 +154,8 @@ export function oldestHomeTelemetryAt(devices: Record<string, DeviceSnapshot>): 
 }
 
 /** What the header pill says. An open socket is necessary for LIVE, not sufficient: the
- *  oldest home reading must also be inside TELEMETRY_STALE_MS. `serverNowMs` is "now" on the
+ *  oldest home reading must also be inside TELEMETRY_STALE_MS, and (v1.217.0) no panel's not-fresh
+ *  verdict may be PANEL_VERDICT_GRACE_MS old (panelVerdictStale). `serverNowMs` is "now" on the
  *  SERVER's clock (browser now − the offset useSnapshot measures), because every reading
  *  time it is compared against is server-stamped. */
 export function linkState(conn: ConnState, devices: Record<string, DeviceSnapshot> | null, serverNowMs: number): LinkState {
@@ -113,6 +164,8 @@ export function linkState(conn: ConnState, devices: Record<string, DeviceSnapsho
   if (!devices) return 'linking';
   const oldest = oldestHomeTelemetryAt(devices);
   if (oldest == null || serverNowMs - oldest > TELEMETRY_STALE_MS) return 'stale';
+  // v1.217.0 — and the server's own verdict on each panel's reading, once it is a frame interval old.
+  if (homeDevices(devices).some((d) => isPanel(d) && panelVerdictStale(d, serverNowMs))) return 'stale';
   return 'live';
 }
 
