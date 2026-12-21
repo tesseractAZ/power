@@ -191,6 +191,7 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
         {/* v1.195.0 — on the restored basis, the runway alarm's own figures beside it. v1.218.0 — and on the panel
             display basis. */}
         {view.alarmBeside && <div className="text-xs text-muted mt-1">{alarmBasisLine(view.alarm, fc.alarmSolar)}.</div>}
+        {view.notCountedText && <div className="text-xs text-muted mt-1">{view.notCountedText}.</div>}
       </div>
       {/* Purely-predictive per-hour projection — collapsed so the summary tiles +
           runtime note lead. Safe to collapse per readability rules (day-ahead

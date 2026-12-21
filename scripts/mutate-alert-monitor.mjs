@@ -191,8 +191,9 @@ const MUTANTS = [
   {
     id: 'xxii. ★★ the alarm counts publish from a set with a cold feed',
     file: AM,
-    find: 'if (!alertsCompleteMarked && ((storeHydrated() && alertFeedsWarm()) || Date.now() - monitorStartMs >= ALERT_COUNTS_READY_MAX_MS)) {',
-    to: 'if (!alertsCompleteMarked && (true /* MUTANT */ || Date.now() - monitorStartMs >= ALERT_COUNTS_READY_MAX_MS)) {',
+    // v1.220.0 — re-pointed: the bound waits out the panel basis wait while a feed is held by it.
+    find: 'if (!alertsCompleteMarked && ((storeHydrated() && alertFeedsWarm()) || Date.now() - monitorStartMs >= countsBoundMs)) {',
+    to: 'if (!alertsCompleteMarked && (true /* MUTANT */ || Date.now() - monitorStartMs >= countsBoundMs)) {',
     why: 'The learned and priority counts go X → 0 → X across every restart (the v1.178.0 dip).',
   },
   {

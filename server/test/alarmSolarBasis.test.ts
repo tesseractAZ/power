@@ -189,26 +189,32 @@ test('★★★ every Core read and recording: the series is the Cores\' own, to
   assert.ok(f.forecastPvWhNext24 > 10_000);
 });
 
-test('★★★ every Core read: one basis a site day settles that no slot is thin, then none is asked for', async () => {
-  let reads = 0;
-  const { ctx } = setup({
-    darkFromDays: [null, null, null], devices: { projected: [true, true, true] },
-    recorder: (r) => new Proxy(r as Any, { get: (t, k) => k === 'bridgeLedger' ? (...a: Any[]) => { reads++; return t.bridgeLedger(...a); } : t[k] }) as Recorder,
-  });
+/** A recorder that counts the panel basis's reads (a build reads the bridge ledger; nothing else on these paths does). */
+const counting = (box: { reads: number }) => (r: Recorder): Recorder =>
+  new Proxy(r as Any, { get: (t, k) => k === 'bridgeLedger' ? (...a: Any[]) => { box.reads++; return t.bridgeLedger(...a); } : t[k] }) as Recorder;
+
+test('★★★ every Core read, each with most of the window\'s daylight of its own: no basis is built, at the start or after', async () => {
+  const box = { reads: 0 };
+  const { ctx } = setup({ darkFromDays: [null, null, null], devices: { projected: [true, true, true] }, recorder: counting(box) });
+  const first = await buildReport('alarmForecast', ctx) as DayForecast;
+  assert.deepEqual([why(first), first.homeBasisPending === true], [null, false], 'not pending at a start');
   await settled(ctx);
-  assert.ok(reads > 0, 'one build');
-  reads = 0;
+  assert.equal(box.reads, 0, 'no build');
   await at(PANEL_SOLAR_BASIS_TTL_MS + 60_000, async () => {
     ctx.snapshot.devices[WORLD_PANEL].lastQuotaAtMs = Date.now();
     const raw = await getDayForecast(ctx.snapshot.devices, ctx.recorder, () => {});
     assert.equal(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, {}).alarmSolar!.why, null);
     await panelSolarRefreshForTesting();
   });
-  assert.equal(reads, 0, 'no rebuild past its age with nothing to count');
+  assert.equal(box.reads, 0, 'none past a basis age either');
 });
 
 test('★★★ a Core just back (read, with no solar of its own in the window): its slot is thin, and the panel still counts', async () => {
   const { ctx } = setup({ devices: { projected: [true, true, true] } });
+  // A start with every Core read again: nothing is missing, but their own solar cannot stand alone, so the figures wait for the
+  // basis (not served as final on the Cores' few hours).
+  const first = await buildReport('alarmForecast', ctx) as DayForecast;
+  assert.deepEqual([why(first), first.homeBasisPending, first.forecastPvWhNext24], ['pending', true, 0]);
   const f = await settled(ctx);
   const raw = await buildReport('forecast', ctx) as DayForecast;
   assert.equal(raw.solarModelSns!.length, 3, 'all three read');
@@ -218,10 +224,18 @@ test('★★★ a Core just back (read, with no solar of its own in the window):
 });
 
 test('★★ thin ends on like daylight hours: a slot whose window is mostly its Core\'s own needs no panel', async () => {
-  // Dark for the last 10 days of 30: the Cores' own daylight hours are twice the panel's; read again now.
-  const { ctx } = setup({ darkFromDays: [10, 10, 10], devices: { projected: [true, true, true] } });
+  // Dark for the last 10 days of 30: the Cores' own daylight hours are twice the panel's; read again now. Under the share a Core
+  // must have to pass without a basis (THIN_HISTORY_SHARE), so one is built, and it finds no slot thin.
+  const box = { reads: 0 };
+  const { ctx } = setup({ darkFromDays: [10, 10, 10], devices: { projected: [true, true, true] }, recorder: counting(box) });
   const f = await settled(ctx);
   assert.deepEqual([f.alarmSolar!.basis, f.alarmSolar!.why], ['cores', null]);
+  assert.ok(box.reads > 0, 'a build');
+  // Dark for the last 5: over that share, so none is built.
+  resetForecastCachesForTesting();
+  const five = { reads: 0 };
+  const g5 = await settled(setup({ darkFromDays: [5, 5, 5], devices: { projected: [true, true, true] }, recorder: counting(five) }).ctx);
+  assert.deepEqual([g5.alarmSolar!.basis, g5.alarmSolar!.why, five.reads], ['cores', null, 0]);
   // The same window with the Cores NOT read: missing, so the panel counts, with the Cores' own hours beside it.
   resetForecastCachesForTesting();
   const g = await settled(setup({ darkFromDays: [10, 10, 10] }).ctx);
@@ -285,6 +299,44 @@ test('★★★ a refusal drops the panel at once: the runway and the runtime al
   assert.deepEqual([r.forecastPvUsedKwh, r.alarmSolar!.why], [0, 'refused']);
 });
 
+test('★★★ a refusal ends the last accepted basis: a softer reason after it does not bring it back, as after a restart', async () => {
+  const s = setup();
+  assert.equal((await settled(s.ctx)).alarmSolar!.basis, 'panel');
+  const vendor = new Map(s.world.vendor);
+  for (let k = 1; k <= 3; k++) vendor.set(addDaysYmd(s.world.E, -k), (vendor.get(addDaysYmd(s.world.E, -k)) ?? 0) * 0.5);
+  setPanelBasisVendorForTesting(vendor);
+  resetPanelBasisMemos();
+  resetWorkerReportCaches();
+  const refused = await settled(s.ctx);
+  assert.deepEqual([refused.alarmSolar!.basis, why(refused)], ['cores', 'refused']);
+  // Then the vendor's totals stop arriving: the check tests the count of whole days before the balance, so it now reads "too few".
+  setPanelBasisVendorForTesting(new Map());
+  resetPanelBasisMemos();
+  resetWorkerReportCaches();
+  const after = await settled(s.ctx);
+  assert.deepEqual([after.alarmSolar!.basis, why(after), after.forecastPvWhNext24], ['cores', 'few-days', 0]);
+  // A worker started now gives the same answer on the same rows.
+  resetForecastCachesForTesting();
+  const fresh = await settled(s.ctx);
+  assert.deepEqual([fresh.alarmSolar!.basis, why(fresh)], ['cores', 'few-days']);
+});
+
+test('★★★ the energy bridge no longer trusting the slots\' fields is a refusal, not too few days: the accepted basis does not stand in', async () => {
+  let trusted = true;
+  const s = setup({ recorder: (r) => new Proxy(r as Any, { get: (t, k) => k === 'listLifetimeKeys' ? (...a: Any[]) => (trusted ? t.listLifetimeKeys(...a) : []) : t[k] }) as Recorder });
+  assert.equal((await settled(s.ctx)).alarmSolar!.basis, 'panel');
+  trusted = false;
+  resetPanelBasisMemos();
+  resetWorkerReportCaches();
+  const f = await settled(s.ctx);
+  assert.deepEqual([f.alarmSolar!.basis, why(f), f.alarmSolar!.code], ['cores', 'refused', 'too-few-field-days']);
+  assert.equal(f.alarmSolar!.whyText, "the add-on's energy bridge does not trust the panel's solar reading of a slot");
+  trusted = true;
+  resetPanelBasisMemos();
+  resetWorkerReportCaches();
+  assert.equal((await settled(s.ctx)).alarmSolar!.basis, 'panel', 'a new pass brings it back');
+});
+
 test('★★★ too few whole days: not counted, with the count; the last basis that passed stands in only while it is recent', async () => {
   const few = await settled(setup({ darkFromDays: [3, 3, 3] }).ctx);
   assert.deepEqual([why(few), few.alarmSolar!.code], ['few-days', 'too-few-field-days']);
@@ -325,6 +377,7 @@ test('★★★ a Core out of the backup pool: the panel still lists it, its slo
   const { ctx, world } = setup({ poolWh: 2 * WORLD_CAP }); // 61.44 of 92.16 kWh, as on 2026-11-14
   const f = await settled(ctx);
   assert.deepEqual([f.alarmSolar!.basis, f.alarmSolar!.slotsConnected, f.alarmSolar!.slotsCounted], ['panel', 3, 2]);
+  assert.equal(f.alarmSolar!.leftOutText, alarmSolarWhyText('pool-short', null), 'and why it is left out');
   // Slot 3 makes the most sun in this world: the series is that of slots 1 and 2.
   const inputs = panelBasisInputs(ctx.snapshot.devices, ctx.recorder, world.E, { keepConstants: false })!;
   const kept = panelBasisForSlots(inputs, [1, 2]);
@@ -345,6 +398,45 @@ test('★★★ a Core out of the backup pool: the panel still lists it, its slo
   assert.deepEqual([none.alarmSolar!.basis, why(none)], ['cores', 'pool-short']);
 });
 
+test('★★★ the pool figure reads null: the pool the forecast was built on still leaves the Core out; with neither, no slot counts', async () => {
+  const s = setup({ poolWh: 2 * WORLD_CAP });
+  const f = await settled(s.ctx);
+  assert.deepEqual([f.alarmSolar!.slotsCounted, f.alarmSolar!.slots], [2, [1, 2]]);
+  const raw = await getDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, () => {});
+  s.panel.projection.backupFullCapWh = null;
+  const g = alarmDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, raw, {});
+  assert.deepEqual([g.alarmSolar!.basis, g.alarmSolar!.slots, g.forecastPvWhNext24], ['panel', [1, 2], f.forecastPvWhNext24]);
+  // A forecast built with no pool figure either: nothing tells whether a Core is out.
+  resetForecastCachesForTesting();
+  const h = await settled(setup({ poolWh: null }).ctx);
+  assert.deepEqual([h.alarmSolar!.basis, why(h), h.alarmSolar!.slotsCounted], ['cores', 'pool-unknown', 0]);
+  assert.equal(h.alarmSolar!.whyText, alarmSolarWhyText('pool-unknown', null));
+});
+
+test('★★★ a Core out of the pool and another slot\'s Core swapped: the swapped slot still takes its place in the pool', async () => {
+  const s = setup({ poolWh: 2 * WORLD_CAP });
+  const f = await settled(s.ctx);
+  assert.deepEqual(f.alarmSolar!.slots, [1, 2], 'slot 3, the most sun, left out');
+  const raw = await getDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, () => {});
+  const src = s.panel.projection.sources;
+  s.panel.projection.sources = src.map((x: Any) => (x.slot === 1 ? { ...x, sn: 'COREXXX00XXX0019' } : x));
+  const g = alarmDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, raw, {});
+  // The pool is still a slot short: of the two the basis still has, the one with the most sun goes.
+  assert.deepEqual([g.alarmSolar!.basis, g.alarmSolar!.slotsConnected, g.alarmSolar!.slots], ['panel', 3, [2]]);
+  assert.equal(g.alarmSolar!.leftOutText, alarmSolarWhyText('pool-short', null));
+  assert.ok(g.forecastPvWhNext24 < f.forecastPvWhNext24 * 0.75);
+  // The runway's cache is keyed on WHICH slots are counted: two sets of two, one basis, one minute.
+  s.panel.projection.backupFullCapWh = 3 * WORLD_CAP;
+  const a = alarmDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, raw, {});
+  s.panel.projection.sources = src.map((x: Any) => (x.slot === 3 ? { ...x, sn: 'COREXXX00XXX0019' } : x));
+  const b = alarmDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, raw, {});
+  assert.deepEqual([a.alarmSolar!.slots, b.alarmSolar!.slots, a.alarmSolar!.basisBuiltAt === b.alarmSolar!.basisBuiltAt], [[2, 3], [1, 2], true]);
+  resetRunwayCache();
+  const ra = computeRunway(s.ctx.snapshot.devices, s.ctx.recorder, a);
+  const rb = computeRunway(s.ctx.snapshot.devices, s.ctx.recorder, b);
+  assert.notEqual(rb.forecastPvUsedKwh, ra.forecastPvUsedKwh);
+});
+
 test('★★★ a Core out of the pool whose slot capacity reads 0 with the pool\'s is not counted either', async () => {
   const { ctx } = setup({ poolWh: 2 * WORLD_CAP, sources: (s) => s.map((x) => (x.slot === 1 ? { ...x, fullCap: 0 } : x)) });
   const f = await settled(ctx);
@@ -362,10 +454,12 @@ test('★★★ a slot the panel lists with another Core, or no longer lists, is
   s.panel.projection.sources = src.map((x: Any) => (x.slot === 1 ? { ...x, sn: 'COREXXX00XXX0019' } : x));
   const swapped = alarmDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, raw, {});
   assert.deepEqual([swapped.alarmSolar!.basis, swapped.alarmSolar!.slotsCounted], ['panel', 2]);
+  assert.match(swapped.alarmSolar!.leftOutText!, /^a slot, or the Core on it, changed/);
   s.panel.projection.sources = src.map((x: Any) => (x.slot === 3 ? { ...x, isConnected: false } : x));
   s.panel.projection.backupFullCapWh = 2 * WORLD_CAP;
   const gone = alarmDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, raw, {});
   assert.deepEqual([gone.alarmSolar!.slotsConnected, gone.alarmSolar!.slotsCounted], [2, 2]);
+  assert.equal(gone.alarmSolar!.leftOutText, null, 'every connected slot is counted');
   assert.ok(gone.forecastPvWhNext24 < swapped.forecastPvWhNext24 * 1.2);
   // Every slot another Core: nothing of the basis stands.
   s.panel.projection.sources = src.map((x: Any, i: number) => ({ ...x, sn: `COREXXX00XXX002${i}` }));
@@ -585,16 +679,16 @@ test('★★★ the dip alert names the panel\'s readings, or the reason they ar
 });
 
 test('★★ whose solar, in words: the Cores\' own records, some slots, another day', () => {
-  const a: AlarmSolar = { basis: 'panel', why: null, code: null, days: null, whyText: null, slotsConnected: 3, slotsRead: 0, slotsCounted: 3, coresPvUnavailable: true, coresPending: false, asOfDay: '2026-12-21', basisDaysOld: 0, basisBuiltAt: 1, panelDays: 30, coreHours: 0, partialFit: false };
+  const a: AlarmSolar = { basis: 'panel', why: null, code: null, days: null, whyText: null, slotsConnected: 3, slotsRead: 0, slotsCounted: 3, leftOutText: null, coresPvUnavailable: true, coresPending: false, asOfDay: '2026-12-21', basisDaysOld: 0, basisBuiltAt: 1, panelDays: 30, coreHours: 0, partialFit: false };
   assert.equal(alarmSolarSourceText(a), "the panel's own solar readings");
-  assert.equal(alarmSolarSourceText({ ...a, coreHours: 5, slotsCounted: 2, asOfDay: '2026-12-19', basisDaysOld: 2 }), "the panel's own solar readings and the Cores' own records on 2 of its 3 connected slots, as of 2026-12-19");
+  assert.equal(alarmSolarSourceText({ ...a, coreHours: 5, slotsCounted: 2, leftOutText: 'x', asOfDay: '2026-12-19', basisDaysOld: 2 }), "the panel's own solar readings and the Cores' own records on 2 of its 3 connected slots (x), as of 2026-12-19");
 });
 
 test('★★ every reason has its own sentence, and none promises when it ends', () => {
-  const whys: AlarmSolarWhy[] = ['pending', 'no-fresh-reading', 'not-built', 'old', 'other-panel', 'few-days', 'slots-changed', 'refused', 'not-judged', 'pool-short', 'no-readings'];
+  const whys: AlarmSolarWhy[] = ['pending', 'no-fresh-reading', 'not-built', 'old', 'other-panel', 'few-days', 'slots-changed', 'refused', 'not-judged', 'pool-short', 'pool-unknown', 'no-readings'];
   const all = [
     ...whys.map((w) => alarmSolarWhyText(w, null)),
-    ...(['balance', 'overlap-hold', 'night-reading', 'vendor-mismatch'] as const).map((code) => alarmSolarWhyText('refused', { code } as Any)),
+    ...(['balance', 'overlap-hold', 'night-reading', 'vendor-mismatch', 'too-few-field-days'] as const).map((code) => alarmSolarWhyText('refused', { code } as Any)),
     alarmSolarWhyText('few-days', { code: 'too-few-field-days', n: 3, need: 5 } as Any),
   ];
   assert.equal(new Set(all).size, all.length);
@@ -614,6 +708,14 @@ test('★★★ GET /api/forecast: the alarm\'s figures, and panelSolar only whi
   assert.equal(g.alarmSolar.why, 'pool-short');
   assert.ok(g.panelSolar.pvWhNext24 > 10_000);
   assert.equal(g.forecastPvWhNext24, 0);
+});
+
+test('★★ the TUI keeps no pending forecast over a judged one and asks again soon; its typical solar is a dash with none (source pins)', () => {
+  const dp = readFileSync(new URL('../src/console/dataProvider.ts', import.meta.url), 'utf8');
+  assert.match(dp, /if \(alarmSolarPending\(f\)\) \{ if \(forecast == null\) forecast = f; return false; \}\n\s+if \(f\.historyDays > 0/);
+  assert.match(dp, /scheduleForecast\(good \? 5 \* 60_000 : 30_000\)/);
+  const pv = readFileSync(new URL('../src/console/plant/pv.ts', import.meta.url), 'utf8');
+  assert.match(pv, /'   TYPICAL '\) \+ c\.white\(fc\.pvForecastUnavailable \? '—'/);
 });
 
 test('★★ the load-shed advisor is not given a pending runway (source pin: the tick is inline in index.ts)', () => {

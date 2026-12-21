@@ -381,7 +381,7 @@ It is the point forecast, with no further deduction: the check passes a panel th
 most about an hour of runway on the reference plant. A solar input that trips today leaves the series only through the
 7-day bias correction. `alarmSolar` (`AlarmSolar`, on the forecast and on the runway) says which series is counted
 (`basis`), why not (`why`, `code`, `days`, and `whyText`, the clause every text prints), the slots connected, read and
-counted, and what is in the basis; it carries counts and days, no serial.
+counted, why a connected one is left out (`leftOutText`), and what is in the basis; it carries counts and days, no serial.
 
 *The first basis.* The basis is built in the background and held in memory, so after a start there is none for a
 while. From the first ask on a fresh panel reading until that build has settled, whatever it found, and at most

@@ -1947,6 +1947,10 @@ interface ForecastBuildInputs {
   socWhStart: number | null;
   fullWh: number | null;
   overheadW: number;
+  /** v1.220.0 — the hours of the PV history window with sunlight data in daylight, and the panel's pool capacity (nameplate, Wh)
+   *  the build read (the alarm basis's pool rule while the live figure is null). */
+  windowDaylightHours: number;
+  poolNameplateWh: number | null;
 }
 const forecastBuildInputs = new WeakMap<DayForecast, ForecastBuildInputs>();
 // v0.60.0 — throttle the "structurally incomplete" rebuild log. A cold post-boot
@@ -2820,7 +2824,11 @@ async function computeDayForecastUncached(
   value.pvForecastUnavailable = restoredPvSpan === 0;
   // v1.204.0 — what the planning layer (getPlanningForecast) walks the same hours with: the weather
   // maps, the loads and the SoC basis of this build. Kept beside the value in the worker, never on it.
-  forecastBuildInputs.set(value, { ghiByEpoch, wxByHour, clearnessHist, loadWs, socWhStart, fullWh, overheadW: poolBasis.overheadW });
+  let windowDaylightHours = 0;
+  for (const [he, g] of ghiByEpoch) if (he * 3_600_000 >= since && he * 3_600_000 < now && g > DAYLIGHT_GHI) windowDaylightHours++;
+  forecastBuildInputs.set(value, {
+    ghiByEpoch, wxByHour, clearnessHist, loadWs, socWhStart, fullWh, overheadW: poolBasis.overheadW, windowDaylightHours, poolNameplateWh: nameplateFullWh,
+  });
   // Cache whenever ≥1 DPU is present (so a totally-empty fleet still doesn't latch),
   // tagging the entry incomplete so the TTL fast-path uses the short negative-cache
   // window. A complete forecast overwrites it with incomplete:false + full TTL.
@@ -3383,6 +3391,7 @@ export type AlarmSolarWhy =
   | 'refused'           // the checks refuse the readings, or cannot be made (no capacity, no fitted constants)
   | 'not-judged'        // the slot's Core covered yesterday itself, so its panel readings have not been judged
   | 'pool-short'        // the panel's pool capacity leaves no room for the slot
+  | 'pool-unknown'      // neither the panel's reading nor the forecast's build gives the pool's capacity
   | 'no-readings';      // no daylight hour of the panel's, or no hour paired with sunlight data
 
 /** v1.220.0 — whose solar the alarm-facing series counts (DayForecast.alarmSolar, RunwayProjection.alarmSolar). Counts and
@@ -3403,6 +3412,10 @@ export interface AlarmSolar {
   slotsConnected: number;
   slotsRead: number;
   slotsCounted: number;
+  /** The slot numbers counted ([] on 'cores'). */
+  slots: number[];
+  /** On 'panel' with fewer slots counted than connected: why, as a clause (leftOutText); else null. */
+  leftOutText: string | null;
   /** The day forecast's own pvForecastUnavailable and homeBasisPending (the overlay clears the one on a panel basis and sets
    *  the other while `why` is 'pending'). */
   coresPvUnavailable: boolean;
@@ -3435,7 +3448,7 @@ export function alarmSolarPending(x: { alarmSolar?: AlarmSolar } | null | undefi
 /** v1.220.0 — one name for the series a forecast's alarm fields count, for the caches built on it. */
 function alarmBasisId(fc: DayForecast | null | undefined): string {
   const a = fc?.alarmSolar;
-  return a?.basis === 'panel' ? `panel ${a.asOfDay} ${a.basisBuiltAt} ${a.slotsCounted}` : 'cores';
+  return a?.basis === 'panel' ? `panel ${a.asOfDay} ${a.basisBuiltAt} ${(a.slots ?? []).join(',')}` : 'cores';
 }
 
 type PanelSource = Shp2Projection['sources'][number];
@@ -3443,39 +3456,48 @@ type PanelSource = Shp2Projection['sources'][number];
 /** The site days from `day` to `today`. */
 const siteDaysBetween = (day: string, today: string): number => Math.round((siteDayStartMs(today) - siteDayStartMs(day)) / 86_400_000);
 
+/** A whole day left uncounted because the energy bridge does not trust a slot's solar field: a verdict on the readings (it holds
+ *  for every day of the slot), not a want of them. */
+const bridgeDistrusts = (r: UcReason): boolean =>
+  r.code === 'too-few-field-days' && r.uncounted.some((u) => u.cause === 'slot-incomplete' && u.what === 'bridge');
+
 const whyOfReason = (r: UcReason | null): AlarmSolarWhy =>
   r == null ? 'not-judged'
-    : r.code === 'too-few-field-days' || r.code === 'stale' ? 'few-days'
+    : (r.code === 'too-few-field-days' && !bridgeDistrusts(r)) || r.code === 'stale' ? 'few-days'
       : r.code === 'restart' ? 'slots-changed'
         : 'refused';
+
+const POOL_SHORT_TEXT = "the panel's battery pool is too small for every connected Core's battery, so one may be out of it";
 
 /** v1.220.0 — AlarmSolar.whyText. States what is, never when it ends. PURE. */
 export function alarmSolarWhyText(why: AlarmSolarWhy, reason: UcReason | null): string {
   switch (why) {
     case 'pending': return 'the add-on has not finished checking them since it started';
     case 'no-fresh-reading': return 'the panel has no fresh reading to check them on';
-    case 'not-built': return 'the add-on could not work them out from its records';
+    case 'not-built': return 'the add-on has not worked them out from its records';
     case 'old': return `the newest check of them is more than ${ALARM_BASIS_MAX_AGE_DAYS} days old`;
     case 'other-panel': return "Cores are connected to a second panel, and only the main panel's readings are checked";
     case 'few-days': return reason?.code === 'too-few-field-days'
       ? `they cover ${reason.n} of the ${reason.need} whole days the check needs`
       : 'the newest whole day of them is too old for the check';
     case 'slots-changed': return "the panel's slots, or the Cores on them, changed, and the check counts whole days from then on";
-    case 'not-judged': return 'a Core reported its own solar on that slot until recently, so no check has covered them there';
-    case 'pool-short': return "the panel's battery pool has no room for that Core's battery, so the Core may be out of the pool";
+    case 'not-judged': return "a Core reported its own solar until recently, so no check covers the panel's readings of its slot";
+    case 'pool-short': return POOL_SHORT_TEXT;
+    case 'pool-unknown': return "the panel gives no capacity for its battery pool, so a Core out of the pool cannot be left out";
     case 'no-readings': return 'none of them falls in daylight hours with sunlight data';
     case 'refused': switch (reason?.code) {
       case 'balance': return "they read more solar than the plant's own energy flows account for";
       case 'overlap-hold': return "on a recent day they read above a Core's own figure";
       case 'night-reading': return 'on a recent night they read solar in the dark';
       case 'vendor-mismatch': return "on a recent day they do not add up to the panel's own daily total";
+      case 'too-few-field-days': return "the add-on's energy bridge does not trust the panel's solar reading of a slot";
       default: return 'the check cannot be made on the records so far';
     }
   }
 }
 
 type AlarmPick =
-  | { basis: PanelSolarBasis; walk: PanelSolarDisplay; slots: number[] }
+  | { basis: PanelSolarBasis; walk: PanelSolarDisplay; slots: number[]; leftOutText: string | null }
   | { basis: null; why: AlarmSolarWhy | null; reason?: UcReason | null };
 
 /** The slots of basis `b` that the panel lists connected now with the Core the basis has there, and their capacity. */
@@ -3488,15 +3510,31 @@ function thinSlots(b: PanelBasisInputs, slots: readonly number[]): number[] {
   return slots.filter((s) => (b.fieldDaylightHoursBySlot.get(s) ?? 0) > (b.coreDaylightHoursBySlot.get(s) ?? 0));
 }
 
-/** The slots that fit the panel's pool capacity (null: the panel reports none, so there is no pool to project either): the one
- *  with the most solar in the window is dropped first. A slot with no capacity of its own is no part of any pool. */
-function slotsInPool(b: PanelBasisInputs, slots: readonly PanelSource[], poolWh: number | null): number[] {
+/** Of the `standing` slots, those the panel's pool capacity leaves room for. The pool is short of what every CONNECTED slot holds
+ *  (a slot that is not the basis's still takes its place in the pool); standing slots are dropped, the one with the most solar in
+ *  the window first, until what they hold covers that shortfall. A slot with no capacity of its own is no part of any pool. */
+function slotsInPool(b: PanelBasisInputs, standing: readonly PanelSource[], connected: readonly PanelSource[], poolWh: number): number[] {
   const solar = (s: PanelSource): number => { let w = 0; for (const v of b.slotMaps.get(`${b.panelSn}#${s.slot}`)?.values() ?? []) w += v; return w; };
-  const kept = slots.filter((s) => (s.fullCap ?? 0) > 0).sort((x, y) => solar(x) - solar(y) || x.slot - y.slot);
-  if (poolWh != null) {
-    while (kept.length > 0 && kept.reduce((n, s) => n + (s.fullCap as number), 0) > poolWh + POOL_OUT_CAP_TOLERANCE_WH) kept.pop();
-  }
+  const kept = standing.filter((s) => (s.fullCap ?? 0) > 0).sort((x, y) => solar(x) - solar(y) || x.slot - y.slot);
+  let short = connected.reduce((n, s) => n + Math.max(0, s.fullCap ?? 0), 0) - poolWh - POOL_OUT_CAP_TOLERANCE_WH;
+  while (kept.length > 0 && short > 0) short -= kept.pop()!.fullCap as number;
   return kept.map((s) => s.slot).sort((x, y) => x - y);
+}
+
+/** v1.220.0 — the share of the window's daylight hours a read Core's own PV must pair with for its slot to be taken as not thin
+ *  without a basis (its slot's daylight hours then cannot come mostly from the panel). Above the basis's own line, a half, so a slot
+ *  the basis would find thin is never passed over; one it would not costs a build, and the figures wait for it. */
+export const THIN_HISTORY_SHARE = 0.75;
+
+/** v1.220.0 — may a read Core's slot be thin? Read off the forecast's own build: each Core's daylight hours paired with sunlight
+ *  data against the window's. No sunlight data: no. */
+function coresLookThin(fc: DayForecast, connected: readonly PanelSource[]): boolean {
+  const hours = forecastBuildInputs.get(fc)?.windowDaylightHours ?? 0;
+  if (hours <= 0) return false;
+  return connected.some((s) => {
+    const m = fc.deviceModels.find((d) => d.sn === s.sn)?.model;
+    return (m?.hourly.reduce((n, h) => n + h.samples, 0) ?? 0) < THIN_HISTORY_SHARE * hours;
+  });
 }
 
 /** Which series the alarm fields count on this map: a panel basis with its slots and walk, or none with the reason. */
@@ -3509,6 +3547,8 @@ function pickAlarmBasis(
   if (allShp2Projections(devices).some((p) => p.sn !== house.sn && (p.projection.sources ?? []).some((s) => s.isConnected && !!s.sn))) {
     return { basis: null, why: missing.length > 0 ? 'other-panel' : null };
   }
+  // Every Core read, each with most of the window's daylight of its own: a plant whose own series stands alone, as before.
+  if (missing.length === 0 && !coresLookThin(fc, connected)) return { basis: null, why: null };
   const now = Date.now();
   const today = siteYmd(now);
   const keysNow = connectedSlotKeys(house);
@@ -3519,7 +3559,6 @@ function pickAlarmBasis(
     && (b.inputs == null || thinSlots(b.inputs, b.inputs.slots).length === 0);
   if (fresh && !idle && panelBasisDue(b, keysNow, now)) refreshPanelSolarBasis(devices, recorder, opts);
   if (b == null) {
-    if (missing.length === 0) return { basis: null, why: null };
     // The wait starts at the first ask that could be answered, whoever started the build, so it is always under its bound.
     if (panelBasisWait == null && fresh && cacheWritable()) panelBasisWait = { since: now, done: false };
     const w = panelBasisWait;
@@ -3537,16 +3576,24 @@ function pickAlarmBasis(
     if (need.missing.length === 0 && need.thin.length === 0) return { basis: null, why: 'slots-changed' };
     const ok = panelSlotsAccepted(c.inputs.table, c.inputs.verdict, need);
     if (!ok.ok) return { basis: null, why: whyOfReason(ok.reason), reason: ok.reason };
-    const slots = slotsInPool(c.inputs, standing, house.projection.backupFullCapWh ?? null);
+    const pool = house.projection.backupFullCapWh ?? forecastBuildInputs.get(fc)?.poolNameplateWh ?? null;
+    if (pool == null) return { basis: null, why: 'pool-unknown' };
+    const slots = slotsInPool(c.inputs, standing, connected, pool);
     if (![...need.missing, ...need.thin].some((s) => slots.includes(s))) return { basis: null, why: 'pool-short' };
     const walk = panelSolarWalkFor(fc, c, slots);
-    return walk ? { basis: c, walk, slots } : { basis: null, why: 'no-readings' };
+    // A connected slot the figures leave out: it did not fit the pool, or it (or its Core) is not the one the basis was built on.
+    const leftOutText = slots.length < standing.length ? POOL_SHORT_TEXT
+      : standing.length < connected.length ? 'a slot, or the Core on it, changed since the readings were last checked' : null;
+    return walk ? { basis: c, walk, slots, leftOutText } : { basis: null, why: 'no-readings' };
   };
   const first = judge(b);
   if (first.basis) {
     if (cacheWritable()) panelSolarAccepted = b;
     return first;
   }
+  // A verdict on the readings (refused, or the count restarted) ends the last accepted basis: only a new pass brings the panel
+  // back. A softer reason later (too few days, the newest too old) may hide that refusal, as the check tests those first.
+  if ((first.why === 'refused' || first.reason?.code === 'restart') && cacheWritable()) panelSolarAccepted = null;
   // Refused for want of evidence alone: the newest basis whose readings were accepted, judged again on this map.
   if (first.why === 'few-days' && panelSolarAccepted != null && panelSolarAccepted !== b) {
     const last = judge(panelSolarAccepted);
@@ -3586,7 +3633,7 @@ export function alarmForecastParts(
       basis: 'cores', why: pick.why, code: reason?.code ?? null,
       days: reason?.code === 'too-few-field-days' ? { n: reason.n, need: reason.need } : null,
       whyText: pick.why == null ? null : alarmSolarWhyText(pick.why, reason),
-      ...common, slotsCounted: 0, asOfDay: null, basisDaysOld: null, basisBuiltAt: null, panelDays: null, coreHours: null, partialFit: null,
+      ...common, slotsCounted: 0, slots: [], leftOutText: null, asOfDay: null, basisDaysOld: null, basisBuiltAt: null, panelDays: null, coreHours: null, partialFit: null,
     };
     // Pending: the publishers' own mark (publishReadiness.ts) and the runway's (computeRunway neither caches it nor lets it
     // touch the to-empty hysteresis).
@@ -3613,7 +3660,7 @@ export function alarmForecastParts(
     restoredCoreCount: 0,
     pvForecastUnavailable: false,
     alarmSolar: {
-      basis: 'panel', why: null, code: null, days: null, whyText: null, ...common, slotsCounted: pick.slots.length,
+      basis: 'panel', why: null, code: null, days: null, whyText: null, ...common, slotsCounted: pick.slots.length, slots: pick.slots, leftOutText: pick.leftOutText,
       asOfDay: p.asOfDay, basisDaysOld: p.basisDaysOld, basisBuiltAt: p.basisBuiltAt, panelDays: p.panelDays, coreHours: p.coreHours,
       partialFit: p.fit.fullHours < p.fit.unionHours && !p.fit.usedFullCoverageOnly,
     },
@@ -3627,9 +3674,9 @@ export function alarmDayForecast(...a: Parameters<typeof alarmForecastParts>): D
 }
 
 /** v1.220.0 — whose solar a panel basis counts, in words (the dip alert). PURE. */
-export function alarmSolarSourceText(a: Pick<AlarmSolar, 'coreHours' | 'slotsCounted' | 'slotsConnected' | 'asOfDay' | 'basisDaysOld'>): string {
+export function alarmSolarSourceText(a: Pick<AlarmSolar, 'coreHours' | 'slotsCounted' | 'slotsConnected' | 'leftOutText' | 'asOfDay' | 'basisDaysOld'>): string {
   const own = (a.coreHours ?? 0) > 0 ? " and the Cores' own records" : '';
-  const some = a.slotsCounted < a.slotsConnected ? ` on ${a.slotsCounted} of its ${a.slotsConnected} connected slots` : '';
+  const some = a.slotsCounted < a.slotsConnected ? ` on ${a.slotsCounted} of its ${a.slotsConnected} connected slots${a.leftOutText ? ` (${a.leftOutText})` : ''}` : '';
   const day = (a.basisDaysOld ?? 0) > 0 ? `, as of ${a.asOfDay}` : '';
   return `the panel's own solar readings${own}${some}${day}`;
 }

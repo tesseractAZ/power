@@ -3,7 +3,7 @@ import { outlookOf, forecastView, restoredSolarBadge, alarmBasisLine } from './c
 import { kwTick, wholeHourTicks } from '../charts/axisFormat';
 import {
   socShiftMs, projectedLowAtMs, lowAtLabel, fmtProjectedSoc, displaySolarReason, solarBadge, forecastChartCaption,
-  projectedLowTiming, projectedLowSub, typicalSolarSub,
+  projectedLowTiming, projectedLowSub, typicalSolarSub, panelSolarCounted,
 } from './forecastText';
 import { forecastChartRows, anyModelledHour } from './forecastChart';
 import {
@@ -38,10 +38,16 @@ export const ForecastCard = memo(function ForecastCard() {
 
   useEffect(() => {
     let cancelled = false;
+    let soon = 0;
     const load = async () => {
       try {
         const r = await fetch(apiUrl('api/forecast'));
-        if (r.ok && !cancelled) setFc(await r.json());
+        if (!r.ok || cancelled) return;
+        const next: DayForecast = await r.json();
+        setFc(next);
+        // v1.220.0 — after a start the server marks a forecast that still waits for a basis: asked again in a minute.
+        window.clearTimeout(soon);
+        if (!cancelled && next.homeBasisPending) soon = window.setTimeout(load, 60_000);
       } catch {
         /* ignore */
       }
@@ -51,6 +57,7 @@ export const ForecastCard = memo(function ForecastCard() {
     return () => {
       cancelled = true;
       window.clearInterval(t);
+      window.clearTimeout(soon);
     };
   }, []);
 
@@ -83,8 +90,9 @@ export const ForecastCard = memo(function ForecastCard() {
         <span className="flex items-center gap-2 normal-case tracking-normal text-xs text-muted">
           {badge && <span className={`badge ${badge.tone === 'ok' ? 'badge-ok' : 'badge-muted'}`}>{badge.label}</span>}
           {/* v0.75.0 — calm caveat when a wired home Core is cloud-offline: the
-              day-ahead PV / projected-low-SoC is computed from a degraded basis. */}
-          {fc && fc.homeDpusCoveragePartial && fc.homeDpusConnected != null && (
+              day-ahead PV / projected-low-SoC is computed from a degraded basis. v1.220.0 — not while the figures are the
+              panel's readings: their own badge (below) names them, and a slot left out of them. */}
+          {fc && !panelSolarCounted(fc) && fc.homeDpusCoveragePartial && fc.homeDpusConnected != null && (
             <span className="badge badge-warn normal-case tracking-normal">
               Forecast basis: {fc.homeDpusReporting ?? 0} of {fc.homeDpusConnected} home Cores reporting
             </span>
@@ -135,6 +143,7 @@ export const ForecastCard = memo(function ForecastCard() {
           {view!.alarmBeside && (
             <div className="text-[11px] text-muted -mt-1 mb-3">{alarmBasisLine(view!.alarm, fc!.alarmSolar)}</div>
           )}
+          {view!.notCountedText && <div className="text-[11px] text-muted -mt-1 mb-3">{view!.notCountedText}</div>}
 
           <div style={{ width: '100%', height: 280 }}>
             {/* v0.12.0 — minWidth={0}/minHeight silence recharts' 0-size warning

@@ -466,6 +466,10 @@ export interface AlarmSolar {
   /** Connected slots whose Core the add-on has read since it started; slots the panel basis counts. */
   slotsRead: number;
   slotsCounted: number;
+  /** v1.220.0 — the slot numbers counted ([] on 'cores'); absent from an older server. */
+  slots?: number[];
+  /** On 'panel' with fewer slots counted than connected: why (a clause); else null. */
+  leftOutText: string | null;
   /** The Cores' own series: no PV history at all; a home Core listed online with no reading yet. */
   coresPvUnavailable: boolean;
   coresPending: boolean;

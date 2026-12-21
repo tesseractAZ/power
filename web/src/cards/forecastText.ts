@@ -254,9 +254,10 @@ export interface PanelWords {
   asOf: string | null;
   /** The response was fitted on hours that can miss a slot (too few hours every slot covers). */
   partialFit: boolean;
-  /** v1.220.0 — set when the runway alarm counts this solar: on how many of the connected slots, and whether any of the
-   *  Cores' own PV is in the forecast's window (the model card's). Null while it counts none of it. */
-  counted: { slots: number; of: number; coresPv: boolean } | null;
+  /** v1.220.0 — set when the runway alarm counts this solar: on how many of the connected slots, why one is left out, and what
+   *  the model card's fit (the Cores' own PV) has to read: 'read' records of Cores read since the start, 'unread' records in the
+   *  window of Cores none of which has been read since, 'none' no such record. Null while it counts none of it. */
+  counted: { slots: number; of: number; leftOutText: string | null; coresPv: 'read' | 'unread' | 'none' } | null;
 }
 
 export function panelWords(p: PanelSolarInput | null): PanelWords | null {
@@ -274,31 +275,36 @@ export function countedPanelWords(a: AlarmSolar | null | undefined): PanelWords 
     coreRecords: (a.coreHours ?? 0) > 0,
     asOf: panelBasisAsOf({ asOfDay: a.asOfDay, basisDaysOld: a.basisDaysOld ?? 0 }),
     partialFit: a.partialFit === true,
-    counted: { slots: a.slotsCounted, of: a.slotsConnected, coresPv: a.slotsRead > 0 && !a.coresPvUnavailable },
+    counted: {
+      slots: a.slotsCounted, of: a.slotsConnected, leftOutText: a.leftOutText ?? null,
+      coresPv: a.coresPvUnavailable ? 'none' : a.slotsRead > 0 ? 'read' : 'unread',
+    },
   };
 }
 
-/** v1.220.0 — panelSolarBadge for a panel basis the figures count: the slots counted stand where the slots with readings did. */
+/** v1.220.0 — panelSolarBadge for a panel basis the figures count: a slot left out has readings, and is not counted. */
 export function countedPanelBadge(a: AlarmSolar): string {
   return panelSolarBadge({
     panelDays: a.panelDays ?? 0, coreHours: a.coreHours ?? 0, slotsConnected: a.slotsConnected, slotsWithReadings: a.slotsCounted,
     asOfDay: a.asOfDay ?? '', basisDaysOld: a.basisDaysOld ?? 0,
-  });
+  }, true);
 }
 
-/** v1.220.0 — "The runway alarm counts this solar" and, with a slot left out, on how many. */
+/** v1.220.0 — "The runway alarm counts this solar"; with a slot left out, that the figures shown leave it out too, and why. */
 export function countedByAlarmText(c: NonNullable<PanelWords['counted']>): string {
-  return `The runway alarm counts this solar${c.slots < c.of ? `: ${c.slots} of the panel's ${c.of} connected slots` : ''}.`;
+  return c.slots < c.of
+    ? `This is the solar of ${c.slots} of the panel's ${c.of} connected slots${c.leftOutText ? ` (${c.leftOutText})` : ''}, and the runway alarm counts the same.`
+    : 'The runway alarm counts this solar.';
 }
 
 /** v1.218.0 — the badge beside the card title on the panel display basis: how many days of the panel's readings it
  *  is built from (days with a daylight hour that resolved to the panel's reading), whether a slot's Core's own records
  *  also stand in it, when a connected slot gave it no hour, how many slots did, and the day it was built once that is
  *  not the forecast's own (panelBasisAsOf). */
-export function panelSolarBadge(p: Pick<PanelSolarInput, 'panelDays' | 'coreHours' | 'slotsConnected' | 'slotsWithReadings' | 'asOfDay' | 'basisDaysOld'>): string {
+export function panelSolarBadge(p: Pick<PanelSolarInput, 'panelDays' | 'coreHours' | 'slotsConnected' | 'slotsWithReadings' | 'asOfDay' | 'basisDaysOld'>, counted = false): string {
   const days = p.panelDays === 1 ? '1 day' : `${p.panelDays} days`;
   const core = p.coreHours > 0 ? " and the Cores' own records" : '';
-  const slots = p.slotsWithReadings < p.slotsConnected ? ` · readings from ${p.slotsWithReadings} of ${p.slotsConnected} slots` : '';
+  const slots = p.slotsWithReadings < p.slotsConnected ? counted ? ` · ${p.slotsWithReadings} of ${p.slotsConnected} slots counted` : ` · readings from ${p.slotsWithReadings} of ${p.slotsConnected} slots` : '';
   const asOf = panelBasisAsOf(p);
   return `Solar from ${days} of the panel's readings${core}${slots}${asOf == null ? '' : ` · as of ${asOf}`}`;
 }
@@ -420,6 +426,8 @@ export function forecastChartCaption(o: {
  *  that this card's model, the Cores' own, has none of their PV in the window, and what the forecast above uses. */
 export function modelFallbackText(reason: SolarNotForecastReason | null, panel: PanelShown | null = null): string {
   if (reason && panel) return `No response model from the connected Cores' own PV: none of it is in the forecast's window. ${panelForecastSentence(panel)}`;
+  // v1.220.0 — records in the window, of Cores not read since the start or too few to fit: the forecast above is not this fallback.
+  if (panel) return `No response model from the Cores the add-on has read since it started: too little of their own PV is paired with sunlight data. ${panelForecastSentence(panel)}`;
   return reason
     ? `${solarNotForecastText(reason)}: there is no response model and no typical-day curve to fall back to.`
     : 'Not enough recorded PV paired with sunlight data yet — the model falls back to a typical-day curve with a cloud derate.';
@@ -441,7 +449,9 @@ const notEvaluatedLead = (reason: SolarNotForecastReason): string => {
  * so each line names the Cores' own PV (the panel's readings are recorded PV too, and are not what it reads), and the
  * takeaway says what the forecast above uses instead (panelForecastSentence). */
 export function learnedModelNotFittedText(reason: SolarNotForecastReason | null, pairCount: number, panel: PanelShown | null = null): string | null {
-  if (!reason || pairCount > 0) return null;
+  if (pairCount > 0 || (!reason && !panel)) return null;
+  // v1.220.0 — records in the window, and none of a Core read since the start: not "still calibrating" beside a fitted forecast.
+  if (!reason) return `Not fitted — no hour of PV recorded by the Cores the add-on has read since it started is paired with sunlight data. ${panelForecastSentence(panel!)}`;
   if (panel) return `${notEvaluatedLead(reason)} — no hour of the Cores' own PV is paired with sunlight data, so this model is not fitted. ${panelForecastSentence(panel)}`;
   return `${notEvaluatedLead(reason)} — no hour of PV is paired with sunlight data, so no response is fitted.`;
 }

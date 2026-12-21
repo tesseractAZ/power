@@ -1206,8 +1206,8 @@ app.get<{ Querystring: { sn?: string } }>('/api/metrics', async (req, reply) => 
 // in it, never in the browser's zone (as /api/night-charge/status does, T16).
 // v1.218.0 — the 'forecastCards' report: the 'forecast' report's day forecast plus `panelSolar`, the cards' solar on
 // the panel's own per-slot readings while no Core PV is in the window (null otherwise). The ONLY reader of that
-// report; every other reader of the day forecast (alerts, runway, Home Assistant, calendar, night plan) reads
-// 'forecast'. Its builder never waits for the panel basis (built in the background), so no fallback is needed.
+// report. v1.220.0: the alerts, the runway, Home Assistant, the calendar and the TUI read 'alarmForecast' (the solar the
+// runway counts); the night plan and the other planners stay on 'forecast'. Its builder never waits for the panel basis (built in the background), so no fallback is needed.
 app.get('/api/forecast', async (req, reply) => {
   const fc = await analytics.report<Record<string, unknown> | null>('forecastCards');
   return cached(req, reply, fc && typeof fc === 'object' ? { ...fc, siteTimeZone: siteTimeZone() } : fc, 60);

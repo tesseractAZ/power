@@ -30,7 +30,7 @@ import {
   forecastDayAlerts,
   stormPrepAlerts,
   type DayForecast,
-  alarmSolarPending, PANEL_BASIS_PENDING_MESSAGE,
+  alarmSolarPending, PANEL_BASIS_PENDING_MESSAGE, PANEL_BASIS_WAIT_MAX_MS,
 } from './analytics.js';
 import { loadNotifyConfig, sendNotification, isConfigured, type NotifyConfig } from './notify.js';
 import { applyMaintenanceMute, windowsOnCores, type MaintenanceController } from './maintenanceWindow.js';
@@ -3882,7 +3882,12 @@ export function startAlertMonitor(
     }
     // v1.186.0 — the counts publish once this set is COMPLETE: a hydrated store with every feed
     // delivered, or the bound (publishReadiness 'alerts'). A latch: a later cold read carries.
-    if (!alertsCompleteMarked && ((storeHydrated() && alertFeedsWarm()) || Date.now() - monitorStartMs >= ALERT_COUNTS_READY_MAX_MS)) {
+    // v1.220.0 — while a cold feed's last read was refused as waiting for the panel solar basis (a wait bounded at
+    // PANEL_BASIS_WAIT_MAX_MS), the bound waits out that wait as well: counts published sooner would drop those alerts, then
+    // raise them again.
+    const basisHeld = alertFeeds.some((f) => !f.warm() && (f.status().lastError ?? '').includes(PANEL_BASIS_PENDING_MESSAGE));
+    const countsBoundMs = basisHeld ? Math.max(ALERT_COUNTS_READY_MAX_MS, PANEL_BASIS_WAIT_MAX_MS + 60_000) : ALERT_COUNTS_READY_MAX_MS;
+    if (!alertsCompleteMarked && ((storeHydrated() && alertFeedsWarm()) || Date.now() - monitorStartMs >= countsBoundMs)) {
       alertsCompleteMarked = true;
       store.markAlertsComplete();
     }

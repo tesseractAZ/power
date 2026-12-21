@@ -525,6 +525,40 @@ test('★★★ v1.220.0: a forecast still waiting for the panel\'s solar is a f
   }
 });
 
+test('★★★ v1.220.0: the alert counts wait out the panel basis wait: a feed refused as pending holds them past 90 s, any other failure does not', { timeout: MONITOR_TEST_TIMEOUT_MS }, async () => {
+  const { PANEL_BASIS_PENDING_MESSAGE, PANEL_BASIS_WAIT_MAX_MS } = await import('../src/analytics.js');
+  const { ALERT_COUNTS_READY_MAX_MS } = await import('../src/alertMonitor.js');
+  const real = Date.now;
+  let offset = 0;
+  const run = async (name: string, message: string): Promise<boolean[]> => {
+    offset = 0;
+    const store = new SnapshotStore();
+    const { mon } = startMonitor(name, {
+      store, report: async (n) => { if (n === 'forecastAlerts') throw new Error(message); return n === 'alarmForecast' ? null : []; },
+    });
+    const complete = () => (store.get() as any).alertsComplete === true;
+    const twoPasses = async () => {
+      const p = mon.stats().evalPasses; const deadline = real() + 10_000;
+      while (mon.stats().evalPasses < p + 2) { if (real() > deadline) throw new Error('no evaluation pass'); await sleep(20); }
+    };
+    try {
+      await twoPasses(); const atStart = complete();
+      offset = ALERT_COUNTS_READY_MAX_MS + 5_000; await twoPasses(); const past90 = complete();
+      offset = PANEL_BASIS_WAIT_MAX_MS + 65_000; await twoPasses(); const pastWait = complete();
+      return [atStart, past90, pastWait];
+    } finally {
+      await stopAndSettle(mon);
+    }
+  };
+  Date.now = () => real() + offset;
+  try {
+    assert.deepEqual(await run('counts-pending', PANEL_BASIS_PENDING_MESSAGE), [false, false, true]);
+    assert.deepEqual(await run('counts-failed', 'the worker is busy'), [false, true, true]);
+  } finally {
+    Date.now = real;
+  }
+});
+
 test('★★ the feature snapshot runs off the dispatch path: a hung capture blocks nothing', { timeout: MONITOR_TEST_TIMEOUT_MS }, async () => {
   const ids = ['cap-a-SYSTEST0003', 'cap-b-SYSTEST0003'];
   let calls = 0;

@@ -10,8 +10,9 @@
  */
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
-  countedByAlarmText, countedPanelBadge, countedPanelWords, displaySolarReason, panelSolarCounted, solarNotForecastReason, solarBadge, forecastChartCaption, modelFallbackText,
+  countedByAlarmText, countedPanelBadge, countedPanelWords, displaySolarReason, panelSolarCounted, solarNotForecastReason, solarBadge, forecastChartCaption, modelFallbackText, learnedModelNotFittedText,
 } from '../../web/src/cards/forecastText.js';
 import { alarmBasisLine, forecastInfoText, forecastView } from '../../web/src/cards/cardText.js';
 import {
@@ -31,7 +32,7 @@ const H = 3_600_000;
 const BUILT = Date.UTC(2026, 11, 21, 19, 30);
 const H0 = Date.UTC(2026, 11, 21, 20, 0);
 const COUNTED: AlarmSolar = {
-  basis: 'panel', why: null, whyText: null, slotsConnected: 3, slotsRead: 0, slotsCounted: 3, coresPvUnavailable: true, coresPending: false,
+  basis: 'panel', why: null, whyText: null, slotsConnected: 3, slotsRead: 0, slotsCounted: 3, leftOutText: null, coresPvUnavailable: true, coresPending: false,
   asOfDay: '2026-12-21', basisDaysOld: 0, panelDays: 30, coreHours: 0, partialFit: false,
 };
 const REFUSED: AlarmSolar = {
@@ -61,7 +62,7 @@ test('★★★ the panel\'s readings counted: one series on the forecast cards,
   assert.deepEqual([v.panel, v.restored, v.alarmBeside, v.pvWh, v.typicalWh, v.minSoc], [null, false, false, 42_000, 45_000, 61.2]);
   assert.ok(v.hours.every((h: Any) => h.alarmSocPct === null), 'no dashed line');
   assert.equal(v.solarBadgeText, "Solar from 30 days of the panel's readings");
-  assert.deepEqual(v.solarWords, { coreRecords: false, asOf: null, partialFit: false, counted: { slots: 3, of: 3, coresPv: false } });
+  assert.deepEqual(v.solarWords, { coreRecords: false, asOf: null, partialFit: false, counted: { slots: 3, of: 3, leftOutText: null, coresPv: 'none' } });
   assert.equal(caption, "Solar = a response model fitted on the panel's own readings of each slot's solar, applied to the Open-Meteo radiation forecast for the hours it covers, and the typical-day production of those readings, scaled by the cloud forecast where it covers the hour, for the others; load = typical-day curve from history; SoC = the backup pool at the panel's last reading when this forecast was built, integrated forward (red dashed line marks the 16% reserve). The runway alarm counts this solar. Sharpens as more history accumulates.");
   assert.match(caption, /panel's own readings of each slot's solar/);
   assert.ok(info.endsWith(' The runway alarm counts this solar.'), info);
@@ -72,21 +73,60 @@ test('★★★ the panel\'s readings counted: one series on the forecast cards,
 });
 
 test('★★ slots left out, Core records, an earlier day, hours that miss a slot, a Core read again: each is said', () => {
-  const a: AlarmSolar = { ...COUNTED, slotsCounted: 2, slotsRead: 1, coresPvUnavailable: false, coreHours: 40, panelDays: 12, asOfDay: '2026-12-19', basisDaysOld: 2, partialFit: true };
+  const POOL = "the panel's battery pool is too small for every connected Core's battery, so one may be out of it";
+  const a: AlarmSolar = { ...COUNTED, slotsCounted: 2, leftOutText: POOL, slotsRead: 1, coresPvUnavailable: false, coreHours: 40, panelDays: 12, asOfDay: '2026-12-19', basisDaysOld: 2, partialFit: true };
   const { v, caption, info } = texts({ ...FC, alarmSolar: a });
   assert.equal(v.solarBadgeText, countedPanelBadge(a));
   assert.match(v.solarBadgeText!, /12 days of the panel's readings/);
-  assert.match(v.solarBadgeText!, /2 of 3/);
+  assert.match(v.solarBadgeText!, / · 2 of 3 slots counted/);
   assert.match(v.solarBadgeText!, /Dec 19/);
-  assert.equal(countedByAlarmText({ slots: 2, of: 3, coresPv: true }), "The runway alarm counts this solar: 2 of the panel's 3 connected slots.");
-  assert.ok(caption.includes("The runway alarm counts this solar: 2 of the panel's 3 connected slots."), caption);
-  assert.ok(info.endsWith("The runway alarm counts this solar: 2 of the panel's 3 connected slots."), info);
+  const said = `This is the solar of 2 of the panel's 3 connected slots (${POOL}), and the runway alarm counts the same.`;
+  assert.equal(countedByAlarmText({ slots: 2, of: 3, leftOutText: POOL, coresPv: 'read' }), said);
+  assert.ok(caption.includes(said), caption);
+  assert.ok(info.endsWith(said), info);
+  // The day is the last accepted basis's: a later one may have been built on a fresh reading and refused.
+  assert.match(info, /over the 30 days before Dec 19, the day of the newest readings that passed those checks, on days/);
+  assert.doesNotMatch(info, /when this basis was last built/);
   assert.match(info, /can read low/);
-  assert.match(info, /The response model below is fitted only on the own PV of the Cores the add-on has read since it started\./);
+  assert.match(info, /The response model below is fitted only on PV recorded by the Cores the add-on has read since it started\./);
   assert.equal(solarNotForecastReason({ ...FC, alarmSolar: a }), null, 'the Cores\' own PV is in the window');
   assert.equal(countedPanelWords(REFUSED), null);
   assert.equal(countedPanelWords(undefined), null);
-  assert.equal(modelFallbackText(solarNotForecastReason(FC), { anyModelled: true, hasWeather: true, coreRecords: false }) != null, true);
+});
+
+test('★★★ a restart with the Cores dark for some days: their records are in the window, none has been read, and the model card says that', () => {
+  const a: AlarmSolar = { ...COUNTED, coresPvUnavailable: false, coreHours: 1296, panelDays: 12 };
+  const fc = { ...FC, alarmSolar: a };
+  const { info } = texts(fc);
+  assert.match(info, /from a slot's Core's own records where they cover an hour\. The response model below uses only the Cores the add-on has read since it started, and it has read none\./);
+  assert.doesNotMatch(info, /none of it is in the forecast's window/);
+  assert.equal(solarNotForecastReason(fc), null);
+  const shown = { anyModelled: true, hasWeather: true, coreRecords: true };
+  const fitted = learnedModelNotFittedText(null, 0, shown)!;
+  assert.match(fitted, /^Not fitted — no hour of PV recorded by the Cores the add-on has read since it started is paired with sunlight data\. The forecast above uses a response fitted on the panel's readings/);
+  assert.match(modelFallbackText(null, shown), /^No response model from the Cores the add-on has read since it started: .* The forecast above uses a response fitted on the panel's readings/);
+  assert.equal(learnedModelNotFittedText(null, 12, shown), null, 'a fitted model keeps its own line');
+  assert.equal(learnedModelNotFittedText(null, 0), null);
+  assert.match(modelFallbackText(null), /^Not enough recorded PV paired/);
+  assert.ok(runwayBasisHeader({ ...RUNWAY, alarmSolar: a }, null).endsWith(" from the panel's readings and the Cores' records"));
+});
+
+test('★★ no series beside the figures: the cards still say why the panel\'s readings are not counted', () => {
+  const pending = { ...REFUSED, why: 'pending', whyText: 'the add-on has not finished checking them since it started' };
+  const fc = { ...FC, pvForecastUnavailable: true, alarmSolar: pending };
+  const { v } = texts(fc);
+  assert.equal(v.alarmBeside, false);
+  assert.equal(v.notCountedText, "The panel's own solar readings are not counted: the add-on has not finished checking them since it started");
+  assert.equal(texts(FC).v.notCountedText, null);
+  assert.equal(texts({ ...FC, alarmSolar: undefined }).v.notCountedText, null, 'an older server');
+  // Beside a restored basis the alarm line says it.
+  assert.equal(texts({ ...FC, restoredCoreCount: 2, hoursDisplay: FC.hours, alarmSolar: pending }).v.notCountedText, null);
+  // Source pins: both cards print it, the coverage badge stands down for a counted panel, and a pending forecast is asked again.
+  const card = readFileSync(new URL('../../web/src/cards/ForecastCard.tsx', import.meta.url), 'utf8');
+  assert.match(card, /\{view!\.notCountedText && <div/);
+  assert.match(card, /\{fc && !panelSolarCounted\(fc\) && fc\.homeDpusCoveragePartial/);
+  assert.match(card, /next\.homeBasisPending\) soon = window\.setTimeout\(load, 60_000\)/);
+  assert.match(readFileSync(new URL('../../web/src/cards/ForecastDetail.tsx', import.meta.url), 'utf8'), /\{view\.notCountedText && <div/);
 });
 
 test('★★★ the runway counted on the panel\'s readings: a figure, never "not counted", whatever the forecast poll says', () => {
@@ -97,9 +137,9 @@ test('★★★ the runway counted on the panel\'s readings: a figure, never "no
   assert.equal(runwayPvStat(RUNWAY, null).value, runwayPvStat({ ...RUNWAY, alarmSolar: undefined }, null).value);
   assert.ok(runwayBasisHeader(RUNWAY, null).endsWith(" + next-24h forecast PV from the panel's readings"), runwayBasisHeader(RUNWAY, null));
   assert.ok(runwayBasisTitle(null, COUNTED).includes("PV: the next-24 h forecast, from the panel's own solar readings."), runwayBasisTitle(null, COUNTED));
-  const some: AlarmSolar = { ...COUNTED, slotsCounted: 2, coreHours: 12, asOfDay: '2026-12-19', basisDaysOld: 2 };
+  const some: AlarmSolar = { ...COUNTED, slotsCounted: 2, leftOutText: 'a slot changed', coreHours: 12, asOfDay: '2026-12-19', basisDaysOld: 2 };
   assert.ok(runwayDrainCaption({ ...RUNWAY, alarmSolar: some }, null).includes(
-    " The solar counted comes from the panel's own solar readings and the Cores' own records on 2 of its 3 connected slots, as of "), runwayDrainCaption({ ...RUNWAY, alarmSolar: some }, null));
+    " The solar counted comes from the panel's own solar readings and the Cores' own records on 2 of its 3 connected slots (a slot changed), as of "), runwayDrainCaption({ ...RUNWAY, alarmSolar: some }, null));
 });
 
 test('★★★ not counted: the reason, on the runway card and beside the forecast; the state is the runway\'s own, not the forecast poll\'s', () => {

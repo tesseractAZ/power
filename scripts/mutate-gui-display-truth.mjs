@@ -453,8 +453,9 @@ const MUTANTS = [
     to: ", (sn) => snap.devices[sn]?.deviceName), /* MUTANT */",
     why: "The wired-Core gap text would be correct in outageAlerts and never reach a live alert." },
   { id: "I3 the learned-model line says not fitted while pairs exist", file: F_CARDS_FORECASTTEXT, tests: ["test/forecastSolarBasisText.test.ts"],
-    find: "  if (!reason || pairCount > 0) return null;",
-    to: "  if (!reason) return null; /* MUTANT */",
+    // v1.220.0 — re-pointed: with no reason the line still stands for a counted panel and no Core read.
+    find: "  if (pairCount > 0 || (!reason && !panel)) return null;",
+    to: "  if (!reason && !panel) return null; /* MUTANT */",
     why: "A model with paired hours would read \"no hour of PV is paired\"." },
   { id: "I4 ForecastDetail keeps \"Fit from 0 pairs … still calibrating\"", file: F_CARDS_FORECASTDETAIL, tests: ["test/forecastSolarBasisText.test.ts"],
     // v1.218.0 — re-pointed: the line also takes the panel display basis's sentence (panel).

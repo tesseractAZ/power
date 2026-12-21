@@ -178,7 +178,7 @@ export function runwayBasisHeader(
   const load = r.loadModelDegraded ? 'last-hour load' : 'typical load';
   if (reason === 'not-counted') return `${load}, no solar counted (no panel-wired Core read since the add-on started)`;
   if (reason) return `${load}, no solar (not forecast)`;
-  return `${load} + next-${r.horizonHours}h forecast PV${r.alarmSolar?.basis === 'panel' ? " from the panel's readings" : ''}`;
+  return `${load} + next-${r.horizonHours}h forecast PV${r.alarmSolar?.basis !== 'panel' ? '' : ` from the panel's readings${countedPanelWords(r.alarmSolar)?.coreRecords ? " and the Cores' records" : ''}`}`;
 }
 
 /** v1.220.0 — why no solar is counted, with no panel-wired Core read since the add-on started (a clause). */
@@ -191,7 +191,7 @@ function notCountedText(a: AlarmSolar): string {
  *  where they differ from all of it, today. */
 function countedFromText(a: AlarmSolar): string {
   const w = countedPanelWords(a);
-  const slots = a.slotsCounted < a.slotsConnected ? ` on ${a.slotsCounted} of its ${a.slotsConnected} connected slots` : '';
+  const slots = a.slotsCounted < a.slotsConnected ? ` on ${a.slotsCounted} of its ${a.slotsConnected} connected slots${a.leftOutText ? ` (${a.leftOutText})` : ''}` : '';
   return `the panel's own solar readings${w?.coreRecords ? " and the Cores' own records" : ''}${slots}${w?.asOf ? `, as of ${w.asOf}` : ''}`;
 }
 

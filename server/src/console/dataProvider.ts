@@ -17,7 +17,7 @@ import type { Recorder } from '../recorder.js';
 import { getAnalytics } from '../analyticsClient.js';
 import { startOfLocalDayMs } from '../aggregator.js';
 import type { FleetEnergyTotals } from '../aggregator.js';
-import type { DayForecast, FleetDegradation } from '../analytics.js';
+import { alarmSolarPending, type DayForecast, type FleetDegradation } from '../analytics.js';
 import type { TuiDataProvider } from './session.js';
 // v1.38.0 (night-charge advisory, WS4) — the TUI's TONIGHT'S PLAN block reads
 // the advisor's in-process holder synchronously (design §4.3). Unlike the
@@ -106,6 +106,8 @@ export function createTuiDataProvider(opts: CreateTuiDataProviderOptions): {
     if (!storeReady()) return false;
     try {
       const f = await getAnalytics().report('alarmForecast'); // v1.220.0 — as the runway counts it
+      // v1.220.0 — figures waiting for the panel solar basis (minutes at most) are kept only with nothing better, and asked again soon.
+      if (alarmSolarPending(f)) { if (forecast == null) forecast = f; return false; }
       if (f.historyDays > 0 || forecast == null) forecast = f;
       return f.historyDays > 0;
     } catch (e: any) {

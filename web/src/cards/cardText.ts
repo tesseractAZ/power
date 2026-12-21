@@ -170,6 +170,8 @@ export interface ForecastView<H extends ForecastHourLike> {
    *  (`panel`); null on neither. And the badge that names them. */
   solarWords: PanelWords | null;
   solarBadgeText: string | null;
+  /** v1.220.0 — why the figures leave the panel's readings out, where no alarm line beside them says it (alarmBasisLine). */
+  notCountedText: string | null;
 }
 
 /**
@@ -206,6 +208,7 @@ export function forecastView<H extends ForecastHourLike>(fc: ForecastViewInput<H
     minSocTs: panel ? panel.minProjectedSocTs : restored ? (fc.minProjectedSocTsDisplay ?? null) : fc.minProjectedSocTs,
     panel,
     alarmBeside: restored || panel != null,
+    notCountedText: !restored && !panel && fc.alarmSolar?.whyText ? panelNotCounted(fc.alarmSolar.whyText) : null,
     solarWords: counted ?? panelWords(panel),
     solarBadgeText: counted ? countedPanelBadge(fc.alarmSolar!) : panel ? panelSolarBadge(panel) : null,
     hours: fc.hours.map((h) => {
@@ -233,6 +236,8 @@ export function restoredSolarBadge(n: number, pending: boolean): string {
     : n === 1 ? "Solar restored from 1 offline Core's records" : `Solar restored from ${n} offline Cores' records`;
 }
 
+const panelNotCounted = (whyText: string): string => `The panel's own solar readings are not counted: ${whyText}`;
+
 /** v1.195.0 — the line under the tiles while the forecast is on the restored basis: the figures the
  *  runway alarm (and the projected-dip alert, the calendar's dip event and Home Assistant's
  *  projected-low sensors) uses. v1.216.7 (final review) — the low on the projected-SoC rule both cards use
@@ -244,7 +249,7 @@ export function alarmBasisLine(alarm: ForecastView<ForecastHourLike>['alarm'], a
   // add-on has read since it started (DayForecast.solarModelSns), reporting now or not.
   return `Runway alarm basis (panel-wired Cores the add-on has read since it started): ${(alarm.pvWh / 1000).toFixed(1)} kWh solar, low ${low}${
     // v1.220.0 — and why the panel's readings are not in it, where a Core it misses would need them.
-    a?.whyText ? `. The panel's own solar readings are not counted: ${a.whyText}` : ''}`;
+    a?.whyText ? `. ${panelNotCounted(a.whyText)}` : ''}`;
 }
 
 /**
@@ -284,10 +289,12 @@ export function forecastInfoText(o: {
     // last 30 days, on the days the night plan's checks admitted; the response model below is the Cores' own. A basis
     // last built on an earlier day (no fresh panel reading since) names that day: its 30 days end there.
     const over = o.panel.asOf == null ? 'over the last 30 days'
-      : `over the 30 days before ${o.panel.asOf}, when this basis was last built (it is built only on a fresh panel reading)`;
+      : o.panel.counted ? `over the 30 days before ${o.panel.asOf}, the day of the newest readings that passed those checks`
+        : `over the 30 days before ${o.panel.asOf}, when this basis was last built (it is built only on a fresh panel reading)`;
     const core = o.panel.coreRecords ? ", and from a slot's Core's own records where they cover an hour" : '';
-    const source = `The solar here is rebuilt from the panel's own readings of each slot's solar ${over}, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total${core}. ${o.panel.counted?.coresPv
-      ? "The response model below is fitted only on the own PV of the Cores the add-on has read since it started."
+    const source = `The solar here is rebuilt from the panel's own readings of each slot's solar ${over}, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total${core}. ${o.panel.counted?.coresPv === 'read'
+      ? 'The response model below is fitted only on PV recorded by the Cores the add-on has read since it started.'
+      : o.panel.counted?.coresPv === 'unread' ? 'The response model below uses only the Cores the add-on has read since it started, and it has read none.'
       : "The response model below is fitted on the connected Cores' own PV alone, and none of it is in the forecast's window."}`;
     const pv = o.hasWeather && o.anyModelled
       ? `Each hour the Source column marks "model" has its GHI run through a response fitted on those readings, not the model below; every other hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour.${o.panel.partialFit

@@ -880,7 +880,7 @@ function forecast(): DayForecast {
 
 /** v1.220.0 — the runway counts the Cores' own solar, every slot's Core read. */
 const CORES_COUNTED: AlarmSolar = {
-  basis: 'cores', why: null, whyText: null, slotsConnected: 3, slotsRead: 3, slotsCounted: 0,
+  basis: 'cores', why: null, whyText: null, slotsConnected: 3, slotsRead: 3, slotsCounted: 0, leftOutText: null,
   coresPvUnavailable: false, coresPending: false, asOfDay: null, basisDaysOld: null, partialFit: null,
   panelDays: null, coreHours: null,
 };
