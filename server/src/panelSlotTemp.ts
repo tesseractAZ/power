@@ -49,8 +49,8 @@
  *
  * STATE. Per battery, in a main-thread holder like the host-pressure episode; written beside the DB (panel-slot-temp.json,
  * atomic) after each evaluation that changed it, at most once a minute for a new reading alone, and read back before the
- * first evaluation: a restart neither drops a standing alarm nor pushes it again, and the restored episode holds until a
- * counted reading confirms or clears it. The per-panel baseline and the reports counted are this process's only and are
+ * first evaluation: a restart neither drops a standing alarm nor pushes again one that was pushed, and the restored
+ * episode holds until a counted reading confirms or clears it. The per-panel baseline and the reports counted are this process's only and are
  * never written.
  */
 import { existsSync, readFileSync } from 'node:fs';
