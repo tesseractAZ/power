@@ -9,7 +9,7 @@
  *  - W: the walk (the night plan's steps on the forecast's own hours) and the counts the cards print.
  *  - P: panelBasisInputs (the keep flag, the daylight field counts, the prewarm).
  *  - R: reports.ts (the alarm-path wait, the warm list, the builder) and the route.
- *  - A: the forecast-soc-dip wording with no Core, or no solar, counted.
+ *  - A: the forecast-soc-dip wording: the solar counted and whose it is, no cause; the average cloud cover.
  *  - C: the cache inventory (reset and gated writes).
  *  - T: the web texts (panelSolarShown, the badge, the caption, the info popover, the model card, the runway tile).
  *  - X: the .tsx wiring (source pins).
@@ -36,6 +36,7 @@ const F_CARDS_CARDTEXT = resolve(REPO, 'web/src/cards/cardText.ts');
 const F_CARDS_RUNWAYTEXT = resolve(REPO, 'web/src/cards/runwayText.ts');
 const F_CARDS_FORECASTCARD = resolve(REPO, 'web/src/cards/ForecastCard.tsx');
 const F_CARDS_FORECASTDETAIL = resolve(REPO, 'web/src/cards/ForecastDetail.tsx');
+const F_GLOSSARY = resolve(REPO, 'web/src/glossary.ts');
 
 const T_DISPLAY = 'test/panelSolarDisplay.test.ts';
 const T_TEXT = 'test/panelSolarText.test.ts';
@@ -278,6 +279,11 @@ const MUTANTS = [
     to: 'fitMemo.get(mk) ?? unkeptFitMemo.get(mk); /* MUTANT */',
     why: 'The night plan takes the display\'s fit and never keeps one in panel-pv-constants.json.' },
 
+  { id: 'P14-prewarm-pulled-slot', file: F_PANELBASISINPUTS, tests: [T_DISPLAY],
+    find: '    if (m) for (const k of Object.keys(m)) slots.add(Number(k));\n  }\n  for (const day of days) {\n    bridgeRowsOf(recorder, day);',
+    to: '    /* MUTANT */\n  }\n  for (const day of days) {\n    bridgeRowsOf(recorder, day);',
+    why: 'The table\'s days of a slot no longer listed connected are read inside the synchronous build.' },
+
   /* ── R: reports.ts and the route ─────────────────────────────────────────────────────────── */
   { id: 'R1-wait-runway', file: F_REPORTS, tests: [T_DISPLAY],
     find: "['forecast', 'runway', 'curtailmentAlerts', 'baselineAlerts', 'forecastAlerts']",
@@ -295,6 +301,10 @@ const MUTANTS = [
     find: 'await Promise.allSettled(reportFlights.inFlight((k) => ALARM_PATH_REPORTS.includes(flightReportName(k))));',
     to: 'await Promise.allSettled([]); /* MUTANT */',
     why: 'afterAlarmReports resolves with alarm reports still in flight.' },
+  { id: 'R11-wait-failure', file: F_REPORTS, tests: [T_DISPLAY],
+    find: 'await Promise.allSettled(reportFlights.inFlight(',
+    to: 'await Promise.all(/* MUTANT */ reportFlights.inFlight(',
+    why: 'An alarm-path report that fails while a build waits ends the wait early and cancels the build.' },
   { id: 'R10-wait-turn', file: F_REPORTS, tests: [T_DISPLAY],
     find: 'flightReportName(k))));\n  await yieldTurn();\n',
     to: 'flightReportName(k))));\n  /* MUTANT */\n',
@@ -320,40 +330,55 @@ const MUTANTS = [
     to: "analytics.report<Record<string, unknown> | null>('forecast') /* MUTANT */",
     why: 'GET /api/forecast reads the alarm series\' report: the cards never get the panel basis.' },
 
-  /* ── A: forecast-soc-dip with no Core, or no solar, counted ────────────────────────────────────────────── */
+  /* ── A: the forecast-soc-dip wording and the average cloud cover ─────────────────────────── */
   { id: 'A1-no-core-counted', file: F_ANALYTICS, tests: [T_DISPLAY],
     find: 'const noCoreCounted = Array.isArray(df.solarModelSns) && df.solarModelSns.length === 0;',
     to: 'const noCoreCounted = Array.isArray(df.solarModelSns) && df.solarModelSns.length === 0 && false; /* MUTANT */',
-    why: 'The dip is put down to cloud cover while the projection counts no solar.' },
+    why: 'With no Core read since the start the alert speaks of "the Cores it counts".' },
   { id: 'A2-no-core-list', file: F_ANALYTICS, tests: [T_DISPLAY],
     find: 'const noCoreCounted = Array.isArray(df.solarModelSns) && df.solarModelSns.length === 0;',
     to: 'const noCoreCounted = (df.solarModelSns ?? []).length === 0; /* MUTANT */',
     why: 'A forecast with no Core list (an older build) reads as no Core counted.' },
   { id: 'A3-fact-label', file: F_ANALYTICS, tests: [T_DISPLAY],
-    find: "label: noSolarCounted ? 'Solar counted (runway alarm basis)' : 'Solar next 24h'",
-    to: "label: 'Solar next 24h' /* MUTANT */",
-    why: 'The counted solar (0) is labelled as the next 24 h\'s solar.' },
+    find: "{ label: 'Solar counted (runway alarm basis)', value: solarCounted }",
+    to: "{ label: 'Solar next 24h', value: solarCounted } /* MUTANT */",
+    why: 'The counted Cores\' solar is labelled as the next 24 h\'s solar, beside a card that shows another figure.' },
   { id: 'A4-clear-sky', file: F_ANALYTICS, tests: [T_DISPLAY],
-    find: "...(noSolarCounted ? [] : [{ label: 'Clear-sky ceiling'",
-    to: "...(false ? [] : [{ label: 'Clear-sky ceiling' /* MUTANT */",
-    why: 'A clear-sky ceiling is shown beside a projection that counts no solar.' },
-
+    find: "        { label: 'Solar counted (runway alarm basis)', value: solarCounted },\n",
+    to: "        { label: 'Solar counted (runway alarm basis)', value: solarCounted },\n        { label: 'Clear-sky ceiling', value: `${(df.solarModel.hourly.reduce((t, h) => t + h.observedMaxPvW, 0) / 1000).toFixed(1)} kWh` }, /* MUTANT */\n",
+    why: 'The sum of the highest recorded hours is called a clear-sky ceiling: a few overcast hours for a Core just back.' },
   { id: 'A5-core-back', file: F_ANALYTICS, tests: [T_DISPLAY],
-    find: 'const noSolarCounted = noCoreCounted || (df.typicalPvWhPerDay === 0 && df.forecastPvWhNext24 === 0);',
-    to: 'const noSolarCounted = noCoreCounted; /* MUTANT */',
-    why: 'A Core just back, with no solar on record: the dip is put down to cloud cover beside "0.0 kWh" of solar.' },
+    find: 'const noSolarCounted = df.typicalPvWhPerDay === 0 && df.forecastPvWhNext24 === 0;',
+    to: 'const noSolarCounted = false; /* MUTANT */',
+    why: 'A Core just back, with no solar on record: the alert gives a cloud cover beside "0.0 kWh" of solar.' },
   { id: 'A6-core-back-alarm-series', file: F_ANALYTICS, tests: [T_DISPLAY],
-    find: 'const noSolarCounted = noCoreCounted || (df.typicalPvWhPerDay === 0 && df.forecastPvWhNext24 === 0);',
-    to: 'const noSolarCounted = noCoreCounted || df.pvForecastUnavailable === true; /* MUTANT */',
-    why: 'With another Core\'s records in the window, the Core back with none is again explained by cloud cover.' },
+    find: 'const noSolarCounted = df.typicalPvWhPerDay === 0 && df.forecastPvWhNext24 === 0;',
+    to: 'const noSolarCounted = df.pvForecastUnavailable === true; /* MUTANT */',
+    why: 'With another Core\'s records in the window, the Core back with none reads as counted solar.' },
   { id: 'A7-core-back-words', file: F_ANALYTICS, tests: [T_DISPLAY],
     find: "    const why = noCoreCounted\n      ? 'The projection counts no solar from Cores",
-    to: "    const why = noSolarCounted /* MUTANT */\n      ? 'The projection counts no solar from Cores",
+    to: "    const why = noCoreCounted || noSolarCounted /* MUTANT */\n      ? 'The projection counts no solar from Cores",
     why: 'With a Core counted the alert says the add-on has read no panel-wired Core.' },
-  { id: 'A8-clear-sky-claim', file: F_ANALYTICS, tests: [T_DISPLAY],
-    find: '? `Cloud cover is high (~${Math.round(driverCloud)}% avg): the projection',
-    to: '? `Under typical clear sky the projection would stay above reserve. Cloud cover is high (~${Math.round(driverCloud)}% avg): the projection /* MUTANT */',
-    why: 'The alert claims a clear sky would keep the projection above reserve; nothing checks it.' },
+  { id: 'A8-cloud-cause', file: F_ANALYTICS, tests: [T_DISPLAY],
+    find: ': `The projection counts ~${solarCounted} of solar over',
+    to: ': `${driverCloud != null && driverCloud > 30 && driverCloud <= 50 ? \'Driven by elevated cloud cover. \' : \'\'}The projection counts ~${solarCounted} of solar over /* MUTANT */',
+    why: 'At 30-50% cloud the dip is put down to the clouds, with Cores or hours missing from the solar.' },
+  { id: 'A9-whose-solar', file: F_ANALYTICS, tests: [T_DISPLAY],
+    find: ', from the panel-wired Cores the add-on has read since it started.${driverCloud',
+    to: '.${/* MUTANT */ driverCloud',
+    why: 'The counted Cores\' solar reads as the whole plant\'s.' },
+  { id: 'A10-missing-cloud', file: F_ANALYTICS, tests: [T_DISPLAY],
+    find: 'const clouds = df.hours.flatMap((h) => h.cloudCoverPct ?? []);',
+    to: 'const clouds = df.hours.map((h) => h.cloudCoverPct ?? 0); /* MUTANT */',
+    why: 'An hour with no cloud value counts as a clear sky; with no weather on hand the alert prints 0%.' },
+  { id: 'A11-cloud-not-known', file: F_ANALYTICS, tests: [T_DISPLAY],
+    find: "value: driverCloud == null ? 'not known' : `${Math.round(driverCloud)}%` }",
+    to: 'value: `${Math.round(driverCloud ?? 0)}%` } /* MUTANT */',
+    why: 'With no cloud value the fact reads 0%.' },
+  { id: 'A12-cloud-words', file: F_ANALYTICS, tests: [T_DISPLAY],
+    find: "${driverCloud == null ? '' : ` Forecast cloud cover averages ~${Math.round(driverCloud)}%.`}",
+    to: "${/* MUTANT */ ` Forecast cloud cover averages ~${Math.round(driverCloud ?? 0)}%.`}",
+    why: 'With no weather on hand the alert gives a cloud cover.' },
 
   /* ── C: the cache inventory ──────────────────────────────────────────────────────────────── */
   { id: 'C1-reset-basis', file: F_ANALYTICS, tests: [T_INVENTORY],
@@ -538,6 +563,14 @@ const MUTANTS = [
     find: 'const notForecast = displaySolarReason(fc);',
     to: 'const notForecast = displaySolarReason({ ...fc, panelSolar: null }); /* MUTANT */',
     why: 'The runway tile reads "not forecast" beside a forecast card showing solar.' },
+  { id: 'T42-hover-next', file: F_GLOSSARY, tests: [T_TEXT],
+    find: "'Projected solar production over the next 24 hours.'",
+    to: "'Projected solar production, from the cloud forecast run through your learned array model.' /* MUTANT */",
+    why: 'The solar tile\'s hover text names the Cores\' learned model over the panel\'s readings.' },
+  { id: 'T43-hover-typical', file: F_GLOSSARY, tests: [T_TEXT],
+    find: "def('forecast load|forecast load 24 h', ",
+    to: "def('forecast load|forecast load 24 h|typical solar / day', /* MUTANT */ ",
+    why: 'The typical-solar tile\'s hover text says household load.' },
 
   /* ── X: the .tsx wiring ──────────────────────────────────────────────────────────────────── */
   { id: 'X1-card-reason', file: F_CARDS_FORECASTCARD, tests: [T_TEXT],
