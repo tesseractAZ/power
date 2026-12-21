@@ -440,7 +440,9 @@ export interface PanelSolarDisplay {
   /** The forecast (generatedAt) it was walked on: shown only beside that forecast. */
   forecastTs: number;
   basisBuiltAt: number;
+  /** The site day the basis was built as of, and how many site days before the forecast's own day that is. */
   asOfDay: string;
+  basisDaysOld: number;
   pvWhNext24: number;
   typicalPvWhPerDay: number;
   typicalPvCurveWhPerHour: number[];

@@ -3065,6 +3065,9 @@ export interface PanelSolarDisplay {
   basisBuiltAt: number;
   /** The site day the basis was built as of: its window is the 30 site days before it. */
   asOfDay: string;
+  /** Site days from `asOfDay` to the forecast's own day: above 0 once the last basis is an earlier day's (no build since,
+   *  for want of a fresh panel reading, or none yet since midnight). The cards then name the day. */
+  basisDaysOld: number;
   pvWhNext24: number;
   typicalPvWhPerDay: number;
   typicalPvCurveWhPerHour: number[];
@@ -3083,6 +3086,8 @@ export interface PanelSolarDisplay {
   /** The house panel's connected slots the basis was built on, and how many of them had any resolved hour. */
   slotsConnected: number;
   slotsWithReadings: number;
+  /** The hours the response is fitted on: only those every slot with readings covers (`fullHours`), or, with too few
+   *  of them, every hour any slot covers (`unionHours`: a sum that can miss a slot, which the info popover says). */
   fit: { usedFullCoverageOnly: boolean; fullHours: number; unionHours: number };
 }
 
@@ -3267,6 +3272,7 @@ function panelSolarWalk(fc: DayForecast, built: ForecastBuildInputs, inputs: Pan
     forecastTs: fc.generatedAt,
     basisBuiltAt: basis.builtAt,
     asOfDay: basis.asOfDay,
+    basisDaysOld: Math.max(0, Math.round((siteDayStartMs(siteYmd(fc.generatedAt)) - startE) / 86_400_000)),
     pvWhNext24: Math.round(pvSum),
     typicalPvWhPerDay: Math.round(curve.reduce((a, b) => a + b, 0)),
     typicalPvCurveWhPerHour: curve.map((w) => Math.round(w)),

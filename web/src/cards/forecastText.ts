@@ -164,6 +164,11 @@ export interface PanelSolarInput {
   coreHours: number;
   slotsConnected: number;
   slotsWithReadings: number;
+  /** The site day ("2026-12-14") the basis was built as of, and how many site days before the forecast's own that is. */
+  asOfDay: string;
+  basisDaysOld: number;
+  /** The hours the response was fitted on (types.ts PanelSolarDisplay). */
+  fit: { usedFullCoverageOnly: boolean; fullHours: number; unionHours: number };
 }
 
 /** The GET /api/forecast fields the solar-basis wording reads (all optional: an older server). */
@@ -220,14 +225,42 @@ export function displaySolarReason(fc: SolarBasisInput): SolarNotForecastReason 
   return panelSolarShown(fc) ? null : solarNotForecastReason(fc);
 }
 
+/** v1.217.0 — "Dec 14", the day the panel display basis was last built, once that is not the forecast's own day (the
+ *  panel gave no fresh reading to rebuild it on, or none yet since midnight); null on the day itself. */
+export function panelBasisAsOf(p: Pick<PanelSolarInput, 'asOfDay' | 'basisDaysOld'>): string | null {
+  if (!(p.basisDaysOld > 0)) return null;
+  // The day is a site day already: read and written in one zone, so no viewer's zone moves it.
+  return new Date(`${p.asOfDay}T12:00:00Z`).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
+}
+
+/** v1.217.0 — what the caption and the info popover say of the panel display basis beyond "the panel's readings". */
+export interface PanelWords {
+  /** A slot's Core's own records stand in it. */
+  coreRecords: boolean;
+  /** panelBasisAsOf. */
+  asOf: string | null;
+  /** The response was fitted on hours that can miss a slot (too few hours every slot covers). */
+  partialFit: boolean;
+}
+
+export function panelWords(p: PanelSolarInput | null): PanelWords | null {
+  return p == null ? null : {
+    coreRecords: p.coreHours > 0,
+    asOf: panelBasisAsOf(p),
+    partialFit: !p.fit.usedFullCoverageOnly && p.fit.fullHours < p.fit.unionHours,
+  };
+}
+
 /** v1.217.0 — the badge beside the card title on the panel display basis: how many days of the panel's readings it
  *  is built from (days with a daylight hour that resolved to the panel's reading), whether a slot's Core's own records
- *  also stand in it, and, when a connected slot gave it no hour, how many slots did. */
-export function panelSolarBadge(p: Pick<PanelSolarInput, 'panelDays' | 'coreHours' | 'slotsConnected' | 'slotsWithReadings'>): string {
+ *  also stand in it, when a connected slot gave it no hour, how many slots did, and the day it was built once that is
+ *  not the forecast's own (panelBasisAsOf). */
+export function panelSolarBadge(p: Pick<PanelSolarInput, 'panelDays' | 'coreHours' | 'slotsConnected' | 'slotsWithReadings' | 'asOfDay' | 'basisDaysOld'>): string {
   const days = p.panelDays === 1 ? '1 day' : `${p.panelDays} days`;
   const core = p.coreHours > 0 ? " and the Cores' own records" : '';
   const slots = p.slotsWithReadings < p.slotsConnected ? ` · readings from ${p.slotsWithReadings} of ${p.slotsConnected} slots` : '';
-  return `Solar from ${days} of the panel's readings${core}${slots}`;
+  const asOf = panelBasisAsOf(p);
+  return `Solar from ${days} of the panel's readings${core}${slots}${asOf == null ? '' : ` · as of ${asOf}`}`;
 }
 
 /** v1.217.0 — the panel display basis shown, and what made its hours: a fitted response somewhere (`anyModelled`, the
@@ -307,8 +340,8 @@ export function forecastChartCaption(o: {
   anyModelled: boolean;
   reserveSoc: number;
   restored: boolean;
-  /** v1.217.0 — the panel display basis is shown (panelSolarShown), and whether a slot's Core's own records stand in it. */
-  panel?: { coreRecords: boolean } | null;
+  /** v1.217.0 — set while the panel display basis is shown (panelWords of ForecastView.panel). */
+  panel?: Pick<PanelWords, 'coreRecords'> | null;
 }): string {
   const reserve = `${o.reserveSoc.toFixed(0)}%`;
   if (o.reason) {
@@ -319,9 +352,9 @@ export function forecastChartCaption(o: {
     // line is the runway alarm's, which counts no Core (the basis is shown only then) and so no solar.
     const core = o.panel.coreRecords ? " (a slot's Core's own records where they cover an hour)" : '';
     const panelSolar = o.hasWeather && o.anyModelled
-      ? `a response model fitted on the panel's own readings of each slot's solar${core}, applied to the Open-Meteo radiation forecast for the hours it covers, and the typical-day production of those readings scaled by the cloud forecast for the others`
+      ? `a response model fitted on the panel's own readings of each slot's solar${core}, applied to the Open-Meteo radiation forecast for the hours it covers, and the typical-day production of those readings, scaled by the cloud forecast where it covers the hour, for the others`
       : o.hasWeather
-        ? `the typical-day production of the panel's own readings of each slot's solar${core}, scaled by the Open-Meteo cloud forecast`
+        ? `the typical-day production of the panel's own readings of each slot's solar${core}, scaled by the Open-Meteo cloud forecast where it covers the hour`
         : `the typical-day production of the panel's own readings of each slot's solar${core}`;
     return `Solar = ${panelSolar}; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the ${reserve} reserve). The dashed SoC line is the runway alarm's: it counts solar only from the Cores the add-on has read since it started, and it has read none of the panel's Cores. Sharpens as more history accumulates.`;
   }
@@ -339,7 +372,7 @@ export function forecastChartCaption(o: {
  *  v1.217.0 — while the forecast above shows the panel display basis (`panel`), solar IS forecast there: the line says
  *  that this card's model, the Cores' own, has none of their PV in the window, and what the forecast above uses. */
 export function modelFallbackText(reason: SolarNotForecastReason | null, panel: PanelShown | null = null): string {
-  if (reason && panel) return `No response model from the Cores' own PV: there is no Core PV history in the forecast's window. ${panelForecastSentence(panel)}`;
+  if (reason && panel) return `No response model from the connected Cores' own PV: none of it is in the forecast's window. ${panelForecastSentence(panel)}`;
   return reason
     ? `${solarNotForecastText(reason)}: there is no response model and no typical-day curve to fall back to.`
     : 'Not enough recorded PV paired with sunlight data yet — the model falls back to a typical-day curve with a cloud derate.';

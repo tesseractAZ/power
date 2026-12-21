@@ -384,7 +384,7 @@ test('SOURCE PIN: both cards render the basis, the low and the rows through the 
   assert.ok(detail.includes('<Th>{projectedSocHeader(socShift)}</Th>') && !detail.includes('after hour'), 'the SoC column header');
   assert.ok(detail.includes('takeaway={forecastTakeaway(view.pvWh, loadWh, solarReason)}'), 'the takeaway');
   // v1.216.7 (final review) — the info popover through cardText.forecastInfoText, on the hours SHOWN (the view's).
-  assert.match(detail, /const infoText = forecastInfoText\(\{\s*reason: solarReason, hasWeather: fc\.hasWeather, anyModelled: anyModelledHour\(view\.hours\), restored: view\.restored,\s*panel: view\.panel \? \{ coreRecords: view\.panel\.coreHours > 0 \} : null,\s*\}\);/);
+  assert.match(detail, /const infoText = forecastInfoText\(\{\s*reason: solarReason, hasWeather: fc\.hasWeather, anyModelled: anyModelledHour\(view\.hours\), restored: view\.restored,\s*panel: panelWords\(view\.panel\),\s*\}\);/);
   assert.ok(detail.includes('info={infoText}'), 'the info popover');
   assert.ok(!detail.includes("Each hour's GHI is run through"), 'no unconditional model claim left in the card');
   assert.ok(detail.includes('const source = hourSourceBadge(solarShown, h.modelled);')

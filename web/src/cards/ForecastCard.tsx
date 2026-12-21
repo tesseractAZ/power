@@ -3,7 +3,7 @@ import { outlookOf, forecastView, restoredSolarBadge, alarmBasisLine } from './c
 import { kwTick, wholeHourTicks } from '../charts/axisFormat';
 import {
   socShiftMs, projectedLowAtMs, lowAtLabel, fmtProjectedSoc, displaySolarReason, solarBadge, forecastChartCaption,
-  projectedLowTiming, projectedLowSub, typicalSolarSub, panelSolarBadge,
+  projectedLowTiming, projectedLowSub, typicalSolarSub, panelSolarBadge, panelWords,
 } from './forecastText';
 import { forecastChartRows, anyModelledHour } from './forecastChart';
 import {
@@ -195,7 +195,7 @@ export const ForecastCard = memo(function ForecastCard() {
               anyModelled: anyModelledHour(view!.hours),
               reserveSoc: fc!.reserveSoc,
               restored: view!.restored,
-              panel: view!.panel ? { coreRecords: view!.panel.coreHours > 0 } : null,
+              panel: panelWords(view!.panel),
             })}
           </div>
         </>

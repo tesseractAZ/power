@@ -1,13 +1,14 @@
 /**
  * v1.217.0 — the forecast cards' words on the PANEL DISPLAY BASIS (GET /api/forecast `panelSolar`): web/src/cards
- * forecastText.ts (panelSolarShown, displaySolarReason, panelSolarBadge, panelForecastSentence, the caption and the
- * Solar tab's model-card lines), cardText.ts (forecastView, forecastInfoText, alarmBasisLine) and runwayText.ts
+ * forecastText.ts (panelSolarShown, displaySolarReason, panelSolarBadge, panelWords, panelForecastSentence, the caption
+ * and the Solar tab's model-card lines), cardText.ts (forecastView, forecastInfoText, alarmBasisLine) and runwayText.ts
  * (runwayPvNotEvaluated).
  *
  * Every state the decisions name, each pinned to the literal text:
  *  - panelSolar absent (an older server), null, from another build or over other hours: every string is today's;
  *  - present, with weather and a modelled hour, with weather and no modelled hour, with no weather;
- *  - a slot's Core's own records in it, a slot with no reading;
+ *  - a slot's Core's own records in it, a slot with no reading, a basis last built on an earlier day (no fresh panel
+ *    reading since), a response fitted on hours that miss a slot;
  *  - a Core returned (solarModelSns not empty), PV history back (pvForecastUnavailable false), the restored basis:
  *    not shown.
  * The texts are read the way the cards read them (ForecastCard.tsx, ForecastDetail.tsx; pinned by source below).
@@ -17,7 +18,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  solarNotForecastReason, displaySolarReason, panelSolarShown, panelSolarBadge, panelForecastSentence, solarBadge,
+  solarNotForecastReason, displaySolarReason, panelSolarShown, panelSolarBadge, panelBasisAsOf, panelWords, panelForecastSentence, solarBadge,
   typicalSolarSub, forecastChartCaption, forecastTakeaway, forecastRuntimeNote, modelFallbackText,
   learnedModelNotFittedText, orientationNotInferredText, soilingNotAssessedText, hourSourceBadge,
 } from '../../web/src/cards/forecastText.js';
@@ -40,7 +41,7 @@ const FC: Any = {
   pvForecastUnavailable: true, solarModelSns: [], homeDpusConnected: 3, homeDpusReporting: 0, restoredCoreCount: 0,
 };
 const PANEL: Any = {
-  forecastTs: BUILT, basisBuiltAt: BUILT - 600_000, asOfDay: '2026-12-16', pvWhNext24: 44_308, typicalPvWhPerDay: 48_139,
+  forecastTs: BUILT, basisBuiltAt: BUILT - 600_000, asOfDay: '2026-12-16', basisDaysOld: 0, pvWhNext24: 44_308, typicalPvWhPerDay: 48_139,
   typicalPvCurveWhPerHour: new Array(24).fill(2000),
   hours: HOURS.map((h, k) => ({ ts: h.ts, forecastPvW: k >= 10 && k <= 20 ? 4000 : 0, projectedSocPct: 40 - k / 2, modelled: k >= 11 && k <= 20 })),
   minProjectedSoc: 22.1, minProjectedSocTs: H0 + 11 * H, pairCount: 700, panelDays: 30, panelHours: 1080, coreHours: 0,
@@ -55,7 +56,7 @@ function texts(fc: Any, hasWeather: boolean) {
   const v = fv(fc);
   const reason = displaySolarReason(fc);
   const anyModelled = anyModelledHour(v.hours);
-  const panelCaption = v.panel ? { coreRecords: v.panel.coreHours > 0 } : null;
+  const panel = v.panel ? panelWords(v.panel as Any) : null;
   const panelShown = v.panel ? { anyModelled, hasWeather } : null;
   const modelReason = solarNotForecastReason(fc);
   const pvReason = runwayPvNotEvaluated(fc, { forecastPvUsedKwh: 0 }, { lastOkAt: 1_000, nowMs: 1_000, pollMs: 60_000 });
@@ -67,8 +68,8 @@ function texts(fc: Any, hasWeather: boolean) {
     typical: typicalSolarSub(v.typicalWh, reason),
     low: v.minSoc,
     alarmLine: v.alarmBeside ? alarmBasisLine(v.alarm) : null,
-    caption: forecastChartCaption({ reason, hasWeather, anyModelled, reserveSoc: 16, restored: v.restored, panel: panelCaption }),
-    info: forecastInfoText({ reason, hasWeather, anyModelled, restored: v.restored, panel: panelCaption }),
+    caption: forecastChartCaption({ reason, hasWeather, anyModelled, reserveSoc: 16, restored: v.restored, panel }),
+    info: forecastInfoText({ reason, hasWeather, anyModelled, restored: v.restored, panel }),
     takeaway: forecastTakeaway(v.pvWh, 43_200, reason),
     runtime: forecastRuntimeNote({ minSoc: v.minSoc, reserveSoc: 16, solarReason: reason, lowAt: null, timing: 'at', windowHours: 24 }),
     sources: v.hours.map((h: Any) => hourSourceBadge(reason == null, h.modelled).label).join(''),
@@ -132,7 +133,7 @@ test('★★★ no panel basis (an older server, null, another build, other hour
 /* ── shown ───────────────────────────────────────────────────────────────────────────────────── */
 
 const PANEL_LINE = 'Runway alarm basis (Cores the add-on has read since it started): 0.0 kWh solar, low 0.0%';
-const INFO_SOURCE = "The solar here is rebuilt from the panel's own readings of each slot's solar over the last 30 days, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total: the response model below is fitted on the Cores' own PV alone, and there is no Core PV history in the forecast's window.";
+const INFO_SOURCE = "The solar here is rebuilt from the panel's own readings of each slot's solar over the last 30 days, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total. The response model below is fitted on the connected Cores' own PV alone, and none of it is in the forecast's window.";
 const DASHED = "The dashed SoC line is the runway alarm's: it counts solar only from the Cores the add-on has read since it started, and it has read none of the panel's Cores. Sharpens as more history accumulates.";
 const SHOWN_COMMON = {
   basisBadge: "Solar from 30 days of the panel's readings",
@@ -158,10 +159,10 @@ test('★★★ shown, with weather and a modelled hour', () => {
     ...SHOWN_COMMON,
     badge: 'cloud-aware',
     detailBadge: 'cloud-aware',
-    caption: "Solar = a response model fitted on the panel's own readings of each slot's solar, applied to the Open-Meteo radiation forecast for the hours it covers, and the typical-day production of those readings scaled by the cloud forecast for the others; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the 16% reserve). " + DASHED,
+    caption: "Solar = a response model fitted on the panel's own readings of each slot's solar, applied to the Open-Meteo radiation forecast for the hours it covers, and the typical-day production of those readings, scaled by the cloud forecast where it covers the hour, for the others; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the 16% reserve). " + DASHED,
     info: `Open-Meteo supplies an hourly cloud-cover and solar-radiation (GHI) forecast for your location. ${INFO_SOURCE} Each hour the Source column marks "model" has its GHI run through a response fitted on those readings, not the model below; every other hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour. That PV is integrated against the typical-day load curve into a battery SoC track. The runway alarm counts none of it: its own SoC track is the Alarm-basis SoC column.`,
     sources: PANEL.hours.map((h: Any) => (h.modelled ? 'model' : 'typical')).join(''),
-    fallback: `No response model from the Cores' own PV: there is no Core PV history in the forecast's window. ${model}`,
+    fallback: `No response model from the connected Cores' own PV: none of it is in the forecast's window. ${model}`,
     notFitted: `Not evaluated · Cores not reporting — no hour of the Cores' own PV is paired with sunlight data, so this model is not fitted. ${model}`,
   });
   assert.equal(panelForecastSentence({ anyModelled: true, hasWeather: true }), model);
@@ -175,10 +176,10 @@ test('★★★ shown, with weather and NO modelled hour: no fitted response is 
     ...SHOWN_COMMON,
     badge: 'cloud-aware',
     detailBadge: 'cloud-aware',
-    caption: "Solar = the typical-day production of the panel's own readings of each slot's solar, scaled by the Open-Meteo cloud forecast; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the 16% reserve). " + DASHED,
+    caption: "Solar = the typical-day production of the panel's own readings of each slot's solar, scaled by the Open-Meteo cloud forecast where it covers the hour; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the 16% reserve). " + DASHED,
     info: `Open-Meteo supplies an hourly cloud-cover and solar-radiation (GHI) forecast for your location. ${INFO_SOURCE} No hour here was projected by a fitted response: each hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour. That PV is integrated against the typical-day load curve into a battery SoC track. The runway alarm counts none of it: its own SoC track is the Alarm-basis SoC column.`,
     sources: 'typical'.repeat(24),
-    fallback: `No response model from the Cores' own PV: there is no Core PV history in the forecast's window. ${model}`,
+    fallback: `No response model from the connected Cores' own PV: none of it is in the forecast's window. ${model}`,
     notFitted: `Not evaluated · Cores not reporting — no hour of the Cores' own PV is paired with sunlight data, so this model is not fitted. ${model}`,
   });
   for (const s of [t.caption, t.info, t.fallback, t.notFitted]) assert.doesNotMatch(s!, /response (model )?fitted on the panel|"model"/, s!);
@@ -196,7 +197,7 @@ test('★★★ shown, with NO weather: no cloud forecast or fitted response is 
       caption: "Solar = the typical-day production of the panel's own readings of each slot's solar; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the 16% reserve). " + DASHED,
       info: `No Open-Meteo cloud-cover or solar-radiation (GHI) forecast was on hand when this forecast was built. ${INFO_SOURCE} Each hour's PV is based on the typical-day production of those readings. That PV is integrated against the typical-day load curve into a battery SoC track. The runway alarm counts none of it: its own SoC track is the Alarm-basis SoC column.`,
       sources: undefined,
-      fallback: `No response model from the Cores' own PV: there is no Core PV history in the forecast's window. ${model}`,
+      fallback: `No response model from the connected Cores' own PV: none of it is in the forecast's window. ${model}`,
       notFitted: `Not evaluated · Cores not reporting — no hour of the Cores' own PV is paired with sunlight data, so this model is not fitted. ${model}`,
     });
     for (const s of [t.caption, t.fallback, t.notFitted]) assert.doesNotMatch(s!, /cloud|fitted on the panel/, s!);
@@ -204,14 +205,47 @@ test('★★★ shown, with NO weather: no cloud forecast or fitted response is 
 });
 
 test('★★ a slot\'s Core\'s own records in the basis, one day, and a slot with no reading: the badge and caption say so', () => {
-  assert.equal(panelSolarBadge({ panelDays: 30, coreHours: 0, slotsConnected: 3, slotsWithReadings: 3 }), "Solar from 30 days of the panel's readings");
-  assert.equal(panelSolarBadge({ panelDays: 1, coreHours: 0, slotsConnected: 3, slotsWithReadings: 3 }), "Solar from 1 day of the panel's readings");
-  assert.equal(panelSolarBadge({ panelDays: 12, coreHours: 40, slotsConnected: 3, slotsWithReadings: 3 }), "Solar from 12 days of the panel's readings and the Cores' own records");
-  assert.equal(panelSolarBadge({ panelDays: 30, coreHours: 0, slotsConnected: 3, slotsWithReadings: 2 }), "Solar from 30 days of the panel's readings · readings from 2 of 3 slots");
+  const today = { asOfDay: '2026-12-16', basisDaysOld: 0 };
+  assert.equal(panelSolarBadge({ ...today, panelDays: 30, coreHours: 0, slotsConnected: 3, slotsWithReadings: 3 }), "Solar from 30 days of the panel's readings");
+  assert.equal(panelSolarBadge({ ...today, panelDays: 1, coreHours: 0, slotsConnected: 3, slotsWithReadings: 3 }), "Solar from 1 day of the panel's readings");
+  assert.equal(panelSolarBadge({ ...today, panelDays: 12, coreHours: 40, slotsConnected: 3, slotsWithReadings: 3 }), "Solar from 12 days of the panel's readings and the Cores' own records");
+  assert.equal(panelSolarBadge({ ...today, panelDays: 30, coreHours: 0, slotsConnected: 3, slotsWithReadings: 2 }), "Solar from 30 days of the panel's readings · readings from 2 of 3 slots");
   const t = texts({ ...FC, panelSolar: { ...PANEL, coreHours: 40 } }, true);
   assert.match(t.caption, /each slot's solar \(a slot's Core's own records where they cover an hour\), applied/);
-  assert.match(t.info, /over the last 30 days \(and a slot's Core's own records where they cover an hour\), on days/);
+  assert.match(t.info, /over the last 30 days, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total, and from a slot's Core's own records where they cover an hour\. The response model below/);
   assert.equal(t.basisBadge, "Solar from 30 days of the panel's readings and the Cores' own records");
+});
+
+test('★★★ a basis last built on an earlier day (no fresh panel reading since): the badge and the popover name the day', () => {
+  const old = { ...PANEL, asOfDay: '2026-12-14', basisDaysOld: 2, basisBuiltAt: BUILT - 2 * 24 * H };
+  const t = texts({ ...FC, panelSolar: old }, true);
+  const now = texts({ ...FC, panelSolar: PANEL }, true);
+  assert.equal(t.basisBadge, "Solar from 30 days of the panel's readings · as of Dec 14");
+  assert.ok(t.info.includes("readings of each slot's solar over the 30 days before Dec 14, when this basis was last built (it is built only on a fresh panel reading), on days that passed"), t.info);
+  assert.doesNotMatch(t.info, /last 30 days/, 'its 30 days did not end today');
+  // Nothing else moves, and on the forecast's own day neither says it.
+  assert.deepEqual({ ...t, basisBadge: null, info: null }, { ...now, basisBadge: null, info: null });
+  assert.equal(panelBasisAsOf({ asOfDay: '2026-12-16', basisDaysOld: 0 }), null);
+  assert.equal(panelBasisAsOf({ asOfDay: '2026-12-15', basisDaysOld: 1 }), 'Dec 15');
+  assert.equal(panelBasisAsOf({ asOfDay: '2027-01-01', basisDaysOld: 40 }), 'Jan 1', 'a site day, whatever the viewer\'s zone');
+  assert.equal(panelSolarBadge({ ...old, coreHours: 40, slotsWithReadings: 2 }), "Solar from 30 days of the panel's readings and the Cores' own records · readings from 2 of 3 slots · as of Dec 14");
+});
+
+test('★★ a response fitted on hours that miss a slot: the popover says its hours can read low, only where it claims one', () => {
+  const says = ' The response is fitted in part on hours when not every slot had a reading, so its hours can read low.';
+  const partial = { usedFullCoverageOnly: false, fullHours: 40, unionHours: 300 };
+  const t = texts({ ...FC, panelSolar: { ...PANEL, fit: partial } }, true);
+  assert.ok(t.info.includes(`scaled by the cloud forecast where it covers the hour.${says} That PV is integrated`), t.info);
+  assert.equal(t.info.replace(says, ''), texts({ ...FC, panelSolar: PANEL }, true).info);
+  // Every slot in each fitted hour (one slot alone, or enough full hours), no fitted hour, or no weather: not said.
+  for (const [p, wx] of [
+    [{ ...PANEL, fit: { usedFullCoverageOnly: false, fullHours: 300, unionHours: 300 } }, true],
+    [{ ...PANEL, fit: { usedFullCoverageOnly: true, fullHours: 200, unionHours: 300 } }, true],
+    [{ ...unmodelled, fit: partial }, true],
+    [{ ...PANEL, fit: partial }, false],
+  ] as Array<[Any, boolean]>) assert.ok(!texts({ ...FC, panelSolar: p }, wx).info.includes('read low'));
+  assert.deepEqual(panelWords({ ...PANEL, coreHours: 1, fit: partial }), { coreRecords: true, asOf: null, partialFit: true });
+  assert.equal(panelWords(null), null);
 });
 
 test('★★★ the panel view: its figures shown, the alarm basis beside them', () => {
@@ -300,14 +334,14 @@ test('★★ the cards read the shown reason, the panel badge and the alarm basi
   assert.match(card, /panelSolarBadge\(view\.panel\)/);
   assert.equal((card.match(/view!\.alarmBeside && \(/g) ?? []).length, 2, 'the alarm line and the dashed SoC line');
   assert.doesNotMatch(card, /view!\.restored && \(/);
-  assert.match(card, /panel: view!\.panel \? \{ coreRecords: view!\.panel\.coreHours > 0 \} : null,/);
+  assert.match(card, /panel: panelWords\(view!\.panel\),/);
   const detail = web('ForecastDetail.tsx');
   assert.match(detail, /const solarReason = displaySolarReason\(fc\);/);
   assert.match(detail, /\{view\.alarmBeside && <div className="text-xs text-muted mt-1">\{alarmBasisLine\(view\.alarm\)\}\.<\/div>\}/);
   assert.match(detail, /\{view\.alarmBeside && <Th>Alarm-basis SoC<\/Th>\}/);
   assert.match(detail, /alarmSocPct=\{view\.alarmBeside \? h\.alarmSocPct : undefined\}/);
   assert.match(detail, /\{view\.panel && <span className="badge badge-muted">\{panelSolarBadge\(view\.panel\)\}<\/span>\}/);
-  assert.match(detail, /panel: view\.panel \? \{ coreRecords: view\.panel\.coreHours > 0 \} : null,/);
+  assert.match(detail, /panel: panelWords\(view\.panel\),/);
   // The model card stays the Cores' own fit: its reason is solarNotForecastReason, with the panel sentence added.
   for (const f of ['learnedModelNotFittedText(solarNotForecastReason(fc), m.pairCount, panel)', 'modelFallbackText(solarNotForecastReason(fc), panel)',
     'orientationNotInferredText(solarNotForecastReason(fc), panel)', 'soilingNotAssessedText(solarNotForecastReason(fc), panel)']) {

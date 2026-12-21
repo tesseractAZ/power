@@ -41,6 +41,8 @@ import {
   reportFlightsForTesting,
 } from '../src/reports.js';
 import { DEVICE_MAP_ALERT_FEEDS } from '../src/alertMonitor.js';
+import { publishReadiness } from '../src/publishReadiness.js';
+import { forecastArchivable } from '../src/forecastArchiveGate.js';
 import { addDaysYmd, siteDayStartMs, siteYmd } from '../src/siteTime.js';
 import type { Recorder } from '../src/recorder.js';
 
@@ -111,6 +113,7 @@ test('★★★ the real state: the cards get the panel basis, built in the back
   assert.ok(ps, 'served once built');
   assert.equal(ps.forecastTs, fc.generatedAt, 'walked on this forecast');
   assert.equal(ps.asOfDay, world.E);
+  assert.equal(ps.basisDaysOld, 0, 'built on the forecast\'s own day');
   assert.deepEqual(ps.hours.map((h) => h.ts), fc.hours.map((h) => h.ts), 'the forecast own hours');
   // The same derivation as the night plan's planning layer as of today, hour for hour.
   const pf = await buildReport('planningForecast', ctx, { asOfDay: world.E }) as Any;
@@ -141,6 +144,11 @@ test('★★★ the real state: the cards get the panel basis, built in the back
   assert.deepEqual(rest, fc, "forecastCards is the 'forecast' report plus panelSolar");
   assert.equal(rest.pvForecastUnavailable, true);
   assert.ok(!('panelSolar' in fc), "the 'forecast' report carries no panelSolar");
+  // Home Assistant's forecast pair and the forecast archive stay withheld while the cards show the basis.
+  for (const f of [fc, second]) {
+    assert.equal(publishReadiness({ devices: ctx.snapshot.devices, alerts: [], speakerLastProbeAt: null, forecast: f, runway: null, clipping: null, curtailment: null, carbon: null, tariff: null, degradation: null }).forecastPv, false);
+    assert.equal(forecastArchivable(f), false);
+  }
 });
 
 test('★★ panelDays counts days with a daylight hour that RESOLVED to the panel, not admitted slot-days', async () => {
@@ -242,6 +250,8 @@ test('★★★ the walk: null with no daylight hour on the panel\'s reading; th
   assert.equal(counted.slotsWithReadings, 2);
   assert.equal(counted.panelHours, [...inputs.fieldDaylightHoursBySlot.values()].reduce((a, b) => a + b, 0));
   assert.equal(counted.panelDays, inputs.fieldDaylightDays.length);
+  assert.equal(panelSolarWalkForTesting(fc, inputs, { asOfDay: addDaysYmd(world.E, -3), builtAt: 1 })!.basisDaysOld, 3);
+  assert.equal(panelSolarWalkForTesting(fc, inputs, { asOfDay: addDaysYmd(world.E, 1), builtAt: 1 })!.basisDaysOld, 0, 'a basis built just after midnight on a forecast from before it');
   // An empty pool under the load: the SoC sits at 0 for the first hours; the low is the FIRST of them.
   const empty = panelSolarWalkForTesting(fc, inputs, basis, { socWhStart: 0 })!;
   assert.equal(empty.hours[0].projectedSocPct, 0);
@@ -292,6 +302,23 @@ test('★★ a slot with no reading at all: the checks refuse the basis, and the
   const { second } = await cardsAfterBuild(ctx);
   assert.equal(second.panelSolar, null);
   assert.equal(second.pvForecastUnavailable, true, 'solar not forecast, as before');
+});
+
+test('★★★ tonight\'s verdict is not asked: refused, with days its earlier windows admitted, the basis is still shown', async () => {
+  // The vendor's daily solar is missing for the last days: the night plan refuses the panel basis tonight, while the
+  // windows that closed before them were judged and passed.
+  const now = Date.now();
+  const world = buildPanelWorld({ now, startDays: 60, darkFromDays: [31, 31, 31] });
+  const vendor = new Map(world.vendor);
+  for (const n of [1, 2, 3, 4, 5, 6]) vendor.delete(addDaysYmd(world.E, -n));
+  const { ctx } = setup({ vendor });
+  const { second } = await cardsAfterBuild(ctx);
+  const pf = await buildReport('planningForecast', ctx, { asOfDay: world.E }) as Any;
+  assert.equal(pf.planningVerdict.state, 'refused', JSON.stringify(pf.planningVerdict.reason));
+  const ps = second.panelSolar as PanelSolarDisplay;
+  assert.ok(ps, 'shown on the admitted days');
+  assert.equal(ps.panelDays, 24, 'the days its checks admitted, not the 30 of the window');
+  assert.deepEqual(ps.hours.map((h) => h.forecastPvW), pf.planningHours.map((h: Any) => h.forecastPvW));
 });
 
 /* ── off ─────────────────────────────────────────────────────────────────────────────────────── */
@@ -414,6 +441,16 @@ test('★★★ a built basis is served while the panel is not fresh, with its o
     await panelSolarRefreshForTesting();
     const f2 = await buildReport('forecastCards', fresh) as Any;
     assert.equal(f2.panelSolar.basisBuiltAt, later, 'the new basis');
+    assert.equal(f2.panelSolar.basisDaysOld, 0);
+    // Two days on with the panel offline since: the last basis, and the cards are told how old its day is.
+    const days2 = later + 2 * 86_400_000;
+    Date.now = () => days2;
+    const gone = { ...ctx, snapshot: { generatedAt: days2, devices: worldDevices({ now: days2, panel: { online: false } }) } };
+    const g = await buildReport('forecastCards', gone) as Any;
+    assert.equal(g.panelSolar.forecastTs, days2, 'a new forecast');
+    assert.equal(g.panelSolar.basisBuiltAt, later);
+    assert.equal(g.panelSolar.asOfDay, f2.panelSolar.asOfDay);
+    assert.equal(g.panelSolar.basisDaysOld, 2);
   } finally {
     Date.now = realNow;
   }

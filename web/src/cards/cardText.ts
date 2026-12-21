@@ -4,7 +4,7 @@
  * server/test/dpuCardPanelFallback.test.ts).
  */
 import { fmtW } from '../format';
-import { fmtProjectedSoc, noSolarInfoText, panelSolarShown, type PanelSolarInput, type SolarNotForecastReason } from './forecastText';
+import { fmtProjectedSoc, noSolarInfoText, panelSolarShown, type PanelSolarInput, type PanelWords, type SolarNotForecastReason } from './forecastText';
 import type { DeviceSnapshot, Shp2EnergySource, Shp2Projection } from '../types';
 import { allPanels, connectedSourceListings } from '../shp2Membership';
 import { panelReadingFresh } from '../pages/batteryPanelModel';
@@ -253,8 +253,8 @@ export function forecastInfoText(o: {
   hasWeather: boolean;
   anyModelled: boolean;
   restored: boolean;
-  /** v1.217.0 — the panel display basis is shown (ForecastView.panel), and whether a slot's Core's own records stand in it. */
-  panel?: { coreRecords: boolean } | null;
+  /** v1.217.0 — set while the panel display basis is shown (forecastText.panelWords of ForecastView.panel). */
+  panel?: PanelWords | null;
 }): string {
   const weather = o.hasWeather
     ? 'Open-Meteo supplies an hourly cloud-cover and solar-radiation (GHI) forecast for your location.'
@@ -264,11 +264,15 @@ export function forecastInfoText(o: {
   }
   if (o.panel) {
     // v1.217.0 — the panel display basis (analytics.ts panelSolarForCards): the panel's per-slot readings over the
-    // last 30 days, on the days the night plan's checks admitted; the response model below is the Cores' own.
-    const core = o.panel.coreRecords ? " (and a slot's Core's own records where they cover an hour)" : '';
-    const source = `The solar here is rebuilt from the panel's own readings of each slot's solar over the last 30 days${core}, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total: the response model below is fitted on the Cores' own PV alone, and there is no Core PV history in the forecast's window.`;
+    // last 30 days, on the days the night plan's checks admitted; the response model below is the Cores' own. A basis
+    // last built on an earlier day (no fresh panel reading since) names that day: its 30 days end there.
+    const over = o.panel.asOf == null ? 'over the last 30 days'
+      : `over the 30 days before ${o.panel.asOf}, when this basis was last built (it is built only on a fresh panel reading)`;
+    const core = o.panel.coreRecords ? ", and from a slot's Core's own records where they cover an hour" : '';
+    const source = `The solar here is rebuilt from the panel's own readings of each slot's solar ${over}, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total${core}. The response model below is fitted on the connected Cores' own PV alone, and none of it is in the forecast's window.`;
     const pv = o.hasWeather && o.anyModelled
-      ? `Each hour the Source column marks "model" has its GHI run through a response fitted on those readings, not the model below; every other hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour.`
+      ? `Each hour the Source column marks "model" has its GHI run through a response fitted on those readings, not the model below; every other hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour.${o.panel.partialFit
+        ? ' The response is fitted in part on hours when not every slot had a reading, so its hours can read low.' : ''}`
       : o.hasWeather
         ? "No hour here was projected by a fitted response: each hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour."
         : "Each hour's PV is based on the typical-day production of those readings.";

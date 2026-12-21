@@ -11,7 +11,7 @@ import {
   projectedLowTiming, projectedLowSub, forecastRuntimeNote, projectedSocHeader,
   solarNotForecastReason, solarBadge, modelFallbackText, forecastTakeaway, hourSourceBadge,
   learnedModelNotFittedText, orientationNotInferredText, soilingNotAssessedText,
-  displaySolarReason, panelSolarBadge, type PanelShown,
+  displaySolarReason, panelSolarBadge, panelWords, type PanelShown,
 } from './forecastText';
 import { forecastView, restoredSolarBadge, alarmBasisLine, forecastInfoText } from './cardText';
 import { anyModelledHour } from './forecastChart';
@@ -144,7 +144,7 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
   // no PV forecast (cardText.forecastInfoText).
   const infoText = forecastInfoText({
     reason: solarReason, hasWeather: fc.hasWeather, anyModelled: anyModelledHour(view.hours), restored: view.restored,
-    panel: view.panel ? { coreRecords: view.panel.coreHours > 0 } : null,
+    panel: panelWords(view.panel),
   });
   const pvText = view.pvWh != null ? kwh(view.pvWh) : '—';
   return (
