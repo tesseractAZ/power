@@ -478,7 +478,7 @@ const MUTANTS = [
     why: 'The popover claims a fitted response with no modelled hour.' },
   { id: 'T38-info-as-of', file: F_CARDS_CARDTEXT, tests: [T_TEXT],
     find: "const over = o.panel.asOf == null ? 'over the last 30 days'",
-    to: "const over = true /* MUTANT */ ? 'over the last 30 days'",
+    to: "const over = Math.random() >= 0 /* MUTANT */ ? 'over the last 30 days'",
     why: 'The popover says "over the last 30 days" of a basis whose 30 days ended earlier.' },
   { id: 'T39-info-partial-fit', file: F_CARDS_CARDTEXT, tests: [T_TEXT],
     find: 'where it covers the hour.${o.panel.partialFit\n',
