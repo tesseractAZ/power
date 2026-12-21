@@ -40,6 +40,7 @@ export function resetVdiffWarnHoldForTesting(): void {
 import { VOL_DIFF_CRIT_MV, VOL_DIFF_PLATEAU_SOC_PCT, VOL_DIFF_PLATEAU_QUIET_SOC_PCT, vdiffCritMvFor, plateauQuietWarnSpread } from './cellSpread.js';
 import { shp2ConnectedDpuSns, isExpectedOfflineSpare as isExpectedOfflineSpareShared, housePoolFallbackSoc, lastKnownHomeRoster, shp2Panels, findShp2, secondaryPanels, panelMeanSoc, poolOutHouseSn, connectedSourceListings, shp2ReadbackFresh } from './shp2Membership.js';
 import { poolOutAlertId, poolOutDelivery, type PoolOutAlertParts } from './poolOut.js';
+import { panelSlotTempPass } from './panelSlotTemp.js';
 import { coreNumber, isDpuProduct, isShp2Product } from './topology.js';
 import { MAINS_V, SOH_WARN_PCT, SOH_CRIT_PCT } from './hwSpec.js';
 import { liveHostPower } from './hostPower.js';
@@ -349,8 +350,9 @@ export interface Alert {
   /**
    * v1.208.0 — what the broadcast reads after the title, in place of the first 200 characters of `detail`
    * (ttsService.buildAlertMessage / buildAlertMessageEs). `detail` is written for the push and the card, and its lead
-   * can be longer than one spoken pass has time for: a critical says the title twice around it. Set by one producer,
-   * `shp2-pool-out` (poolOut.ts poolOutSpoken); every other alert is spoken from its detail as before.
+   * can be longer than one spoken pass has time for: a critical says the title twice around it. Set by two producers,
+   * `shp2-pool-out` (poolOut.ts poolOutSpoken) and, v1.219.0, `temp-slot-…` (panelSlotTemp.ts: the reading, and that it is
+   * the panel's one temperature for that battery, not the hottest cell); every other alert is spoken from its detail.
    */
   spokenDetail?: string;
 }
@@ -2927,6 +2929,10 @@ export function computeAlerts(
   }
 
   for (const panel of secondaryPanels(devices)) secondaryPanelAlerts(out, panel, devices, connectivity, poolGrid ? poolGrid(panel.sn) : grid, now);
+  // v1.219.0 — the battery temperature read from a panel's slot reading, for every battery in a connected slot with no
+  // current cell temperatures of its own (panelSlotTemp.ts). Its holder advances here, once per evaluation. Its errors are
+  // contained there: a standing alarm is in the returned set even on a pass whose advance failed.
+  out.push(...panelSlotTempPass(devices, now, connectivity == null || connectivity.lastDeviceListSuccessAt > 0));
   // v1.208.0 — LAST, after every panel's reserve pair and every other panel alert. Which ONE alert the spoken message
   // names is ttsService.pickPrimaryAlert's choice, and there this alarm yields to every other candidate of its level
   // (its own clause: the order here would only break a tie inside one category). "Backup at or below reserve" is not

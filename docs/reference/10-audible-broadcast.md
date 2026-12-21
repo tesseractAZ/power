@@ -802,8 +802,8 @@ when that tone is deleted.
   fallback derives the prefix from the level's severity.
 
   **An alert's own spoken sentence (v1.208.0).** An alert that carries
-  `spokenDetail` is read with it in place of that cut, in both languages. One
-  producer sets it: `shp2-pool-out` (`poolOut.ts` `poolOutSpoken`), "Backup
+  `spokenDetail` is read with it in place of that cut, in both languages. Two
+  producers set it. `shp2-pool-out` (`poolOut.ts` `poolOutSpoken`) reads "Backup
   capacity reads 61.4 of 92.2 kWh." and, when the grid made the alarm critical,
   "No grid reported at 23:13." Its detail is written for the push and the card,
   and a critical says the title twice around the detail: with the detail's lead
@@ -814,7 +814,13 @@ when that tone is deleted.
   to 341 characters, and `poolOutAlert.test.ts` holds every one at or under
   `POOL_OUT_SPOKEN_MESSAGE_MAX_CHARS` (345). At the default 12 s limit a
   critical of this alarm can still lose its English pass on a slow engine:
-  the frame alone, with the title twice, is 182 to 234 characters.
+  the frame alone, with the title twice, is 182 to 234 characters. The
+  panel-slot battery temperature alarm (`temp-slot-`, `panelSlotTemp.ts`,
+  v1.219.0) reads "The panel read 118°F for Core 2, not the hottest cell." (a
+  battery with no name of its own: "Smart Home Panel 2 read 118°F for slot 2,
+  ..."), and "Held: no reading counted since." after it while no reading is
+  counted. The critical shapes its tests build are 276 to 341 characters, and
+  `panelSlotTemp.test.ts` holds each at or under the same 345.
 
 #### 8.2 `verbalizeForTts(s)` — the normalizer
 

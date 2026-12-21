@@ -105,6 +105,33 @@ export function emsTileView(panelFresh: boolean, dpuStale: boolean | undefined):
   };
 }
 
+/* ── The slot tile's plate (v1.219.0) ───────────────────────────────────────────────────── */
+
+/** The lines of the server's alarm on a panel's slot reading, whole °C (server panelSlotTemp.ts, pinned equal by test). */
+export const PANEL_SLOT_TEMP_LINES_C = { info: 32, warning: 37, critical: 47 } as const;
+
+/** Does the slot's Core report cell temperatures of its own now: listed online, its telemetry not frozen (the server's
+ *  `dpuFrozen`: no change of its power, charge, battery voltage or current seen for 5 minutes), at least one pack
+ *  temperature read? The alarm goes by the cell readings themselves (server panelSlotTemp.ts ownCellsNewAtMs), so the two can
+ *  differ for a Core listed online, either way. Current here and not to the alarm: its cells silent while its power still
+ *  changes, telemetry that stopped 3 to 5 minutes ago, cached reports served in turn. The reverse (the tile takes the panel
+ *  lines and no alarm stands): a Core at rest whose cell voltages alone move, one read for the first time after a start. */
+export function ownCellsCurrent(
+  core: { online: boolean; projection?: { packs?: ReadonlyArray<{ maxCellTemp?: number | null; temp?: number | null }> | null } | null } | undefined,
+  slot: { dpuFrozen?: boolean },
+): boolean {
+  return core?.online === true && slot.dpuFrozen !== true
+    && (core.projection?.packs ?? []).some((pk) => (pk.maxCellTemp ?? pk.temp) != null);
+}
+
+/** The plate of a slot reading on the panel lines, classified on the whole °C as the alarm does. Null under the info line,
+ *  and while the Core's own cells are current: the tile then keeps the cell band. */
+export function slotTempPlate(c: number | null | undefined, ownCells: boolean): 'warm' | 'hot' | 'crit' | null {
+  if (c == null || ownCells) return null;
+  const r = Math.round(c);
+  return r >= PANEL_SLOT_TEMP_LINES_C.critical ? 'crit' : r >= PANEL_SLOT_TEMP_LINES_C.warning ? 'hot' : r >= PANEL_SLOT_TEMP_LINES_C.info ? 'warm' : null;
+}
+
 /* ── Fleet pack matrix column header (F5) ───────────────────────────────────────────────── */
 
 /** Where a panel lists a Core in a connected slot (connectedSourceListings), as the header needs it. */

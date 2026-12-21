@@ -62,6 +62,7 @@ import { priorityOf, priorityMeta, notifyBracketPriority } from './alertPriority
 import * as haStateCache from './haStateCache.js';
 import { liveGridBackstop, livePoolGridBackstop, gridPresenceEntityId } from './gridState.js';
 import { POOL_OUT_ALERT_ID, type PoolObservation } from './poolOut.js';
+import { restorePanelSlotTemp, persistPanelSlotTemp, isPanelSlotTempId, panelSlotTempLeftOnRecord, panelSlotTempNotice, panelSlotTempOrphanHeld, panelSlotTempEndedEpisodeAt } from './panelSlotTemp.js';
 // v1.x — restart-persistent per-alert onset (first-seen) timestamps for the
 // ALM screen; see alertOnset.ts.
 import { syncAlertOnsets, getAlertOnset, restampAlertOnset } from './alertOnset.js';
@@ -632,6 +633,10 @@ interface TrackedAlert {
    *  row, and the earliest instant of the next try (pushRetryDelayMs). Cleared by a send that does not fail. */
   failedSends?: number;
   retryAtMs?: number;
+  /** v1.219.0 — a panel-slot battery temperature id (panelSlotTemp.ts) that left the set on its producer's record, and
+   *  whose resolve has not gone out (held for the quiet hours, or its send failed): when. The same id standing again is a
+   *  NEW alarm. Told by the order of the evaluations, never by comparing times: the host clock can be set back. */
+  endedOnRecordMs?: number;
 }
 
 /** v1.208.0 — a push that failed, for an alert that is pushed at any hour: the wait before the next try. 20 s after the
@@ -1819,6 +1824,9 @@ export function bootSeedNotified(p: {
   // whole episode. Seeded only on a delivery record, like a critical: one that was pushed stays deduped, one that
   // was not is pushed by this process.
   if (p.alert.id === POOL_OUT_ALERT_ID || p.alert.id.startsWith(`${POOL_OUT_ALERT_ID}-`)) return p.alreadyNotified;
+  // v1.219.0 — NOR A PANEL-SLOT BATTERY TEMPERATURE, for the same reason: its episode is saved at the raise and restored
+  // (panelSlotTemp.ts), and a warning's push waits out the debounce, so a restart in between left it standing and unpushed.
+  if (isPanelSlotTempId(p.alert.id)) return p.alreadyNotified;
   return p.firstRun || p.alreadyNotified;
 }
 
@@ -2686,6 +2694,12 @@ export function startAlertMonitor(
   const hostPressureStatePath =
     process.env.HOST_PRESSURE_STATE_PATH ?? resolve(process.cwd(), config.dbPath, '..', 'host-pressure-state.json');
   let hostPressureOnDisk = restoreHostPressureEpisode(hostPressureStatePath, Date.now(), log);
+  // v1.219.0 — the panel-slot battery temperature episodes and their transition records survive a restart: read here,
+  // before the first computeAlerts (panelSlotTemp.ts restorePanelSlotTemp), written after each evaluation that changed
+  // them. A restored episode holds until a counted reading confirms or clears it. Main thread, like the holder. The
+  // path follows the DB with no override of its own (no new environment read: test/processEnvRatchet.test.ts).
+  const panelSlotTempStatePath = resolve(process.cwd(), config.dbPath, '..', 'panel-slot-temp.json');
+  restorePanelSlotTemp(panelSlotTempStatePath, Date.now(), log);
   // v1.86.0 — the digest's MATERIAL survives restarts. On 2026-08-17 the
   // 04:30/04:52 deploys destroyed the in-memory quietQueue + overnightResolved,
   // three overnight fires left zero trace, and the empty-queue digest returned
@@ -3014,7 +3028,11 @@ export function startAlertMonitor(
     // alerts, so their titles are unchanged.
     const loc = notifyLocator(alert);
     // v1.208.0 — the return notice of "Core out of the backup pool" (poolOutResolveText): its own title and body.
-    const returned = kind === 'resolved' ? poolOutResolveText(alert, (sn) => store.poolOutEndNotice(sn, Date.now())) : null;
+    // v1.219.0 — and a panel-slot battery temperature id's transition notice (panelSlotTempNotice): the word in place of
+    // "Resolved" (a change of level is "Replaced", an end that says nothing of the temperature "Ended"), title and body.
+    const returned: { title: string; body: string; prefix?: string } | null = kind !== 'resolved' ? null
+      : isPanelSlotTempId(alert.id) ? panelSlotTempNotice(alert.id, Date.now())
+        : poolOutResolveText(alert, (sn) => store.poolOutEndNotice(sn, Date.now()));
     const shownTitle = returned ? returned.title : alert.title;
     const titleBody = loc ? `${shownTitle} — ${loc}` : shownTitle;
     // v0.94.0 (re-audit #1) — the HA notify title bracket must honour the alert's
@@ -3024,7 +3042,7 @@ export function startAlertMonitor(
     // as "[High]". It preserves the warning→info auto-tune demotion "[Low]" display.
     const title =
       kind === 'resolved'
-        ? `Resolved: ${titleBody}`
+        ? `${returned?.prefix ?? 'Resolved'}: ${titleBody}`
         : `[${priorityMeta(notifyBracketPriority(alert, effectiveSeverity)).label}] ${titleBody}`;
     try {
       await send(cfg, {
@@ -3167,14 +3185,25 @@ export function startAlertMonitor(
       const m = Math.round(ms / 60_000);
       return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m` : `${m}m`;
     };
+    // v1.219.0 — a panel-slot battery temperature id left the set on a transition its producer recorded: a change of
+    // level (the id carries the level) or an end that says nothing of a cooling is not "self-resolved". Those are listed
+    // apart, each with the transition's own word and title (panelSlotTempNotice).
+    const slotNotice = (a: Alert) => (isPanelSlotTempId(a.id) ? panelSlotTempNotice(a.id, Date.now()) : null);
+    const digestLine = (a: Alert, how: string) => {
+      const r = overnightResolved.get(a.id)!;
+      const loc = notifyLocator(a);
+      const label = priorityMeta(notifyBracketPriority(a, a.severity)).label;
+      return `• [${label}] ${a.title}${loc ? ` (${loc})` : ''} — fired ${fmtClock(r.raisedAt)}, ${how} (${fmtDur(r.clearedAt - r.raisedAt)})`;
+    };
     const resolvedLines = [...resolvedList]
+      .filter((a) => slotNotice(a) == null)
       .sort((a, b) => sevRank[a.severity] - sevRank[b.severity])
-      .map((a) => {
-        const r = overnightResolved.get(a.id)!;
-        const loc = notifyLocator(a);
-        const label = priorityMeta(notifyBracketPriority(a, a.severity)).label;
-        return `• [${label}] ${a.title}${loc ? ` (${loc})` : ''} — fired ${fmtClock(r.raisedAt)}, self-resolved ${fmtClock(r.clearedAt)} (${fmtDur(r.clearedAt - r.raisedAt)})`;
-      });
+      .map((a) => digestLine(a, `self-resolved ${fmtClock(overnightResolved.get(a.id)!.clearedAt)}`));
+    const slotLines = [...resolvedList]
+      .filter((a) => slotNotice(a) != null)
+      .sort((a, b) => sevRank[a.severity] - sevRank[b.severity])
+      .map((a) => { const n = slotNotice(a)!; return digestLine(a, `then at ${fmtClock(overnightResolved.get(a.id)!.clearedAt)} ${n.prefix}: ${n.title}`); });
+    const slotCount = slotLines.length ? ` + ${slotLines.length} changed or ended overnight` : '';
     try {
       // v1.90.0 (B7) — yesterday's vendor-ledger line, when a record exists.
       // v1.191.0 (T14) — the site day, the same key the vendor ledger job stores its days under.
@@ -3191,12 +3220,16 @@ export function startAlertMonitor(
         catch { return null; }
       })();
       await send(cfg, {
-        title: `Power · Morning digest (${pending.length} alert${pending.length === 1 ? '' : 's'}${resolvedLines.length ? ` + ${resolvedLines.length} resolved overnight` : ''})`,
+        title: `Power · Morning digest (${pending.length} alert${pending.length === 1 ? '' : 's'}${resolvedLines.length ? ` + ${resolvedLines.length} resolved overnight` : ''}${slotCount})`,
         body: `Held during overnight quiet hours:\n\n${lines.length ? lines.join('\n') : '(none still active)'}\n${
           digestLedgerLine ? `\n${digestLedgerLine}\n` : ''
         }${
           resolvedLines.length
             ? `\nFired overnight and self-resolved (informational):\n\n${resolvedLines.join('\n')}\n`
+            : ''
+        }${
+          slotLines.length
+            ? `\nFired overnight and then replaced or ended (informational):\n\n${slotLines.join('\n')}\n`
             : ''
         }\n${
           CRITICAL_BREAKS_QUIET
@@ -3214,7 +3247,7 @@ export function startAlertMonitor(
       // v1.78.0 — the line now mirrors the delivered title: a digest that was
       // wholly resolved-overnight items logged "(0 alerts)" and read like a
       // lost queue in three separate audits.
-      log(`notify: morning digest sent (${pending.length} alerts${resolvedLines.length ? ` + ${resolvedLines.length} resolved overnight` : ''}) via ${cfg.channel}`);
+      log(`notify: morning digest sent (${pending.length} alerts${resolvedLines.length ? ` + ${resolvedLines.length} resolved overnight` : ''}${slotCount}) via ${cfg.channel}`);
       // v0.76.0 — the held alerts have now ACTUALLY been delivered, so mark them
       // notified + persisted (deferred from queue-time so a pre-digest restart
       // couldn't silently drop them). Keyed by id; the tracked entry may already
@@ -3607,6 +3640,8 @@ export function startAlertMonitor(
     vdiffKneeOnDisk = persistVdiffKneeSessions(vdiffKneeStatePath, vdiffKneeOnDisk);
     // v1.187.20 (review) — and the host-pressure episode computeAlerts just advanced.
     hostPressureOnDisk = persistHostPressureEpisode(hostPressureStatePath, hostPressureOnDisk);
+    // v1.219.0 — and the panel-slot battery temperature episodes it just advanced.
+    persistPanelSlotTemp(panelSlotTempStatePath, Date.now());
     // v1.216.7 — the Cores a panel lists in a connected slot: a per-device gap's text names what under-counts for them.
     const gapPanelSns = shp2ConnectedDpuSns(snap.devices);
     const liveTail: Alert[] = [
@@ -3970,12 +4005,16 @@ export function startAlertMonitor(
     // the one standing is NEW. The old episode is closed at that end, through the path a clear uses, and the
     // rising-edge loop below opens a fresh entry, pushed at the next evaluation under the same card. The card the old
     // episode put on the screen is still owed its dismissal, so the delivered-push flag carries over.
+    // v1.219.0 — the same for a panel-slot battery temperature id. Its tracked entry was marked when the id left the set
+    // (endedOnRecordMs, the falling edge below), so the one standing now is a new alarm, whatever the times say. With no
+    // entry (the first evaluation after a restart) only the times are left: panelSlotTempEndedEpisodeAt.
     for (const a of alerts) {
       const rec = persistedNotified.get(a.id);
-      const endedAt = poolOutEndedEpisodeAt(a, rec, (sn, pushedAtMs) => store.poolOutEndedSince(sn, pushedAtMs));
-      if (rec == null || endedAt == null) continue;
       const t = tracked.get(a.id);
-      packReplaced.set(a.id, { pushSent: rec.sent === true || t?.pushSent === true });
+      const endedAt = poolOutEndedEpisodeAt(a, rec, (sn, pushedAtMs) => store.poolOutEndedSince(sn, pushedAtMs))
+        ?? (t ? t.endedOnRecordMs : panelSlotTempEndedEpisodeAt(a, rec));
+      if (endedAt == null) continue;
+      packReplaced.set(a.id, { pushSent: rec?.sent === true || t?.pushSent === true });
       if (t) retireTrackedAlert(a.id, t, endedAt); // reads the OLD onset — must precede the restamp
       persistedNotified.delete(a.id);
       persistNotified();
@@ -4272,7 +4311,17 @@ export function startAlertMonitor(
       // fallingEdgeFrozenByEvidence + helpers above for the 08-08 flap-storm
       // rationale. Freezing also resets any resolve-dwell already accrued —
       // blindness must not count toward a clear.
-      if (fallingEdgeFrozenByEvidence({ id, deviceSns: deviceSnRoster, devices: snap.devices, nowMs: now, sourceSn: t.alert.sourceSn })) {
+      // v1.219.0 — a panel-slot battery temperature id is judged by its producer alone (panelSlotTemp.ts): it leaves the
+      // set only on a transition the producer recorded (a counted reading, the battery's own telemetry, or its unlisting),
+      // and one that vanished with no record (its producer failed, its state was lost) is frozen, never resolved. Its
+      // source device is the dark battery itself, so the evidence gate below would freeze every end it records.
+      if (isPanelSlotTempId(id)) {
+        if (!panelSlotTempLeftOnRecord(id)) {
+          t.clearedSince = undefined;
+          continue;
+        }
+        t.endedOnRecordMs ??= now;
+      } else if (fallingEdgeFrozenByEvidence({ id, deviceSns: deviceSnRoster, devices: snap.devices, nowMs: now, sourceSn: t.alert.sourceSn })) {
         t.clearedSince = undefined;
         continue;
       }
@@ -4478,9 +4527,12 @@ export function startAlertMonitor(
         // v1.140.0 — S2: the same evidence gate the steady-state falling edge
         // uses. An id whose source device is absent or stale did not "clear" —
         // it became unobservable.
-        unevaluable: (id, rec) => coldFeedOwns(id) || fallingEdgeFrozenByEvidence({
+        // v1.219.0 — a panel-slot battery temperature id: held unless its producer holds a transition of it at or after
+        // the push (panelSlotTempOrphanHeld); its source device is the dark battery, so the evidence leg would hold it
+        // even then.
+        unevaluable: (id, rec) => coldFeedOwns(id) || (isPanelSlotTempId(id) ? panelSlotTempOrphanHeld(id, rec.ts) : (fallingEdgeFrozenByEvidence({
           id, deviceSns: deviceSnRoster, devices: snap.devices, nowMs: now, sourceSn: rec.sourceSn,
-        }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn, rec.ts)),
+        }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn, rec.ts)))),
       });
       // Re-run while anything is held; latching here would strand those records
       // and the fix would be invisible after the first tick.
@@ -4491,7 +4543,7 @@ export function startAlertMonitor(
         if (heldOrphanLogged.has(id)) continue;
         heldOrphanLogged.add(id);
         const r = persistedNotified.get(id);
-        log(`notify: orphan resolve HELD — "${r?.title ?? id}" (${coldFeedOwns(id) ? 'alert feeds not yet delivered' : heldForHydration(id) ? 'no complete poll yet — the device list is empty' : poolOutOrphanHeld(id, r?.sourceSn, (sn) => store.poolOutOrphanReleased(sn, r?.ts)) ? 'the pool-out tracker has neither raised nor seen a full dwell of healthy capacity across every slot since the restart, and holds no end of this alarm on file' : `${r?.sourceSn ?? 'source'} offline/stale`}; not a recovery)`);
+        log(`notify: orphan resolve HELD — "${r?.title ?? id}" (${coldFeedOwns(id) ? 'alert feeds not yet delivered' : isPanelSlotTempId(id) ? 'the panel-slot temperature alarm holds no end or change of level of this alarm on file since its push' : heldForHydration(id) ? 'no complete poll yet — the device list is empty' : poolOutOrphanHeld(id, r?.sourceSn, (sn) => store.poolOutOrphanReleased(sn, r?.ts)) ? 'the pool-out tracker has neither raised nor seen a full dwell of healthy capacity across every slot since the restart, and holds no end of this alarm on file' : `${r?.sourceSn ?? 'source'} offline/stale`}; not a recovery)`);
       }
       for (const id of resolve) heldOrphanLogged.delete(id);
       for (const id of drop) {
@@ -4510,15 +4562,22 @@ export function startAlertMonitor(
         // v1.208.0 — "Core out of the backup pool" that ENDED on the tracker's evidence before the restart (its
         // resolve was waiting for the quiet hours to end): the end record is on file, and the return notice is sent
         // in place of "cleared while the add-on was restarting". Only an end at or after the push this resolves.
-        const returned = poolOutResolveText({ id, sourceSn: rec.sourceSn }, (sn) => store.poolOutEndNotice(sn, Date.now(), rec.ts));
+        // v1.219.0 — a panel-slot battery temperature id resolves only on its producer's record (its orphan hold above),
+        // with that record's notice.
+        const returned: { title: string; body: string; prefix?: string } | null = isPanelSlotTempId(id)
+          ? panelSlotTempNotice(id, Date.now())
+          : poolOutResolveText({ id, sourceSn: rec.sourceSn }, (sn) => store.poolOutEndNotice(sn, Date.now(), rec.ts));
         try {
           await send(cfg, {
-            title: `Power · Resolved: ${returned ? returned.title : title}`,
+            title: `Power · ${returned?.prefix ?? 'Resolved'}: ${returned ? returned.title : title}`,
             body: returned ? returned.body : `${title}\n\n(condition cleared while the add-on was restarting)`,
             severity: 'resolved',
             dedupId: id, // === notifyDedupId(alert), so this dismisses the exact card it fired on
           });
-          log(`notify: retired orphaned "${title}" (cleared across a restart)`);
+          // v1.219.0 — a panel-slot temperature id's record may be a change of level or an end that is not a cooling.
+          log(isPanelSlotTempId(id) && returned
+            ? `notify: retired orphaned "${title}" — ${returned.prefix ?? 'Resolved'}: ${returned.title} (recorded across a restart)`
+            : `notify: retired orphaned "${title}" (cleared across a restart)`);
         } catch (e: any) {
           warn(`notify: WARNING — orphan resolve failed for "${title}" — ${e?.message ?? e}`);
         }

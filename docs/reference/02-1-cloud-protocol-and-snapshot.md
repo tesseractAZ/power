@@ -639,7 +639,9 @@ primary = smaller channel (carries name + breaker rating), watts = sum of both l
 **Energy sources / slots (1..3):** each `Shp2EnergySource` reads
 `pd303_mc.backupIncreInfo.Energy{i}Info.*`: `devInfo.modelInfo.sn`,
 `batteryPercentage`, `isConnect`, `isAcOpen`, `devInfo.fullCap`, `devInfo.ratePower`,
-`emsBatTemp`, `hwConnect`, `errorCodeNum`, plus each slot's `ch{i}ForceCharge` (the flat key,
+`emsBatTemp`, `hwConnect`, `errorCodeNum` (`disconnectReported` is set only when `isConnect` is
+reported as 0, so a body that leaves the key out can be told from a disconnected slot, v1.219.0),
+plus each slot's `ch{i}ForceCharge` (the flat key,
 else the `pd303_mc.`-prefixed one; v1.80.0) as `forceCharge`. That is the EcoFlow app's "Charge
 Now" switch, which the Charge Now responder and the house-panel pin guard read. The same
 subtree's power fields project as `pvWatts` (`pvChargeWatts`), `pvHighWatts`

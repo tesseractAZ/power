@@ -7,7 +7,7 @@ import { shp2ConnectedDpuSns, isShp2Connected, findHousePanel, connectedSourceLi
 // v1.216.7 — the tab's display decisions (both states: Cores reporting, and Cores dark with the panel reading their slots).
 import {
   balancingTile, capacityTile, coreColumnView, diagnosticsTakeaway, emsTileView, homeCoresReporting, listedPackCount, packTileCaption,
-  packCellsShown, packTileReason, panelReadingFresh, type CoreSlotListing,
+  ownCellsCurrent, packCellsShown, packTileReason, panelReadingFresh, slotTempPlate, PANEL_SLOT_TEMP_LINES_C, type CoreSlotListing,
 } from './batteryPanelModel';
 // v0.85.0 — the dissolved Predictive tab's battery sections relocate here:
 // degradation / EOL projection + round-trip efficiency (DegradationCard), plus
@@ -63,24 +63,30 @@ function tempCellClass(c: number | null | undefined): string {
 /* Per-sensor thermal bands (°F) — MIRROR server/src/alerts.ts so the UI plate
  * color equals the alarm engine's verdict on the same reading. Supporting
  * electronics run hotter than cells by design, so a normal ~50 °C (122 °F) MPPT
- * must read OK, not HOT (its alarm info threshold is 131 °F). Cells (and the
- * battery-adjacent SHP2 EMS sensor) keep the dedicated cell band, which carries a
- * cold tint cells care about and electronics don't. */
+ * must read OK, not HOT (its alarm info threshold is 131 °F). Cells keep the
+ * dedicated cell band, which carries a cold tint cells care about and electronics
+ * don't. The panel's one reading per slot is on neither: slotTempClass below. */
 const SENSOR_BANDS_F: Record<'mos' | 'board' | 'shunt' | 'mppt', { info: number; warn: number; crit?: number }> = {
   mos: { info: 104, warn: 131, crit: 149 },
   board: { info: 113, warn: 140, crit: 158 },
   shunt: { info: 113, warn: 140 }, // alerts.ts SHUNT_TEMP has NO critical — its top severity is "warning" at ≥140°F
   mppt: { info: 131, warn: 149, crit: 167 },
 };
-function tempClassFor(kind: 'cell' | 'ems' | 'mos' | 'board' | 'shunt' | 'mppt', c: number | null | undefined): string {
+function tempClassFor(kind: 'cell' | 'mos' | 'board' | 'shunt' | 'mppt', c: number | null | undefined): string {
   if (c == null) return BAND.none;
-  if (kind === 'cell' || kind === 'ems') return tempCellClass(c);
+  if (kind === 'cell') return tempCellClass(c);
   const f = cToF(c);
   const b = SENSOR_BANDS_F[kind];
   if (b.crit != null && f >= b.crit) return BAND.crit; // a sensor with no crit band (shunt) never renders red
   if (f >= b.warn) return BAND.hot;
   if (f >= b.info) return BAND.warm;
   return BAND.ok;
+}
+/** v1.219.0 — a slot tile: the lines of the alarm on the panel's slot reading while the battery reports no cell
+ *  temperatures of its own (slotTempPlate), else the cell band; the cold tint in both. */
+function slotTempClass(c: number | null | undefined, ownCells: boolean): string {
+  const plate = slotTempPlate(c, ownCells);
+  return plate ? BAND[plate] : tempCellClass(c);
 }
 function socCellClass(v: number | null | undefined): string {
   if (v == null) return BAND.none;
@@ -404,7 +410,7 @@ export function ThermalPanel({ devices }: { devices: Record<string, DeviceSnapsh
               // v1.216.7 (F4) — stale on the PANEL's reading, never on the Core's cloud flag (dpuStale), which is said apart.
               const ems = emsTileView(shp2Fresh, s.dpuStale);
               return (
-                <div key={s.slot} className={`relative border rounded-md p-3 ${tempClassFor('ems', s.emsBatTemp)} ${ems.dim ? 'opacity-60' : ''}`}>
+                <div key={s.slot} className={`relative border rounded-md p-3 ${slotTempClass(s.emsBatTemp, ownCellsCurrent(dpu, s))} ${ems.dim ? 'opacity-60' : ''}`}>
                   <div className="text-xs uppercase tracking-widest opacity-70">Slot {s.slot}</div>
                   <div className="text-sm font-medium truncate">{dpu?.deviceName ?? s.sn ?? '—'}</div>
                   <div className="text-2xl font-semibold tabular-nums mt-1">{fmtF(s.emsBatTemp)}</div>
@@ -420,6 +426,10 @@ export function ThermalPanel({ devices }: { devices: Record<string, DeviceSnapsh
                 </div>
               );
             })}
+          </div>
+          <div className="text-xs text-muted mt-2">
+            Colored at {fmtF(PANEL_SLOT_TEMP_LINES_C.info)}, {fmtF(PANEL_SLOT_TEMP_LINES_C.warning)} and {fmtF(PANEL_SLOT_TEMP_LINES_C.critical)}, the
+            lines of the alarm on this reading, while a Core&apos;s own cell temperatures are not being read; else at the cell lines above.
           </div>
         </div>
       )}
