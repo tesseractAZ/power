@@ -316,8 +316,9 @@ const BUILDERS: Record<string, Builder> = {
           ? diurnalBaselinePredictor(a.typicalPvCurveWhPerHour)
           : () => a.typicalWhPerHour ?? 0,
     });
-    // v1.11.0 (review F24) — ALSO score the real alarm-facing model, so the
-    // reported skill reflects what computeRunway actually consumes.
+    // v1.11.0 (review F24) — ALSO score the Cores' own fitted model, the one computeRunway consumes while the alarm basis
+    // is 'cores'. v1.220.0 — under the panel basis the runway counts the panel's walk instead (analytics.ts THE ALARM
+    // BASIS), which this score does not cover.
     let alarmModel: unknown = null;
     try {
       const fc: any = await getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log);

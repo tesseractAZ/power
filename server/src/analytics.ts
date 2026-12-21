@@ -3057,12 +3057,15 @@ export function planningDayForecast(fc: DayForecast, p: PlanningForecast): DayFo
  *  - HOW: the slot readings basis (panelBasisInputs, `keepConstants: false`: it never writes panel-pv-constants.json)
  *    is built in the BACKGROUND, only on a fresh house-panel reading, after the alarm-path reports in flight have
  *    settled, with a macrotask yield after each slot-day read; the last basis is served (its own build time,
- *    `basisBuiltAt`) until a new one lands. It is held in memory only: a restart, or a reset of the report caches
- *    (resetWorkerReportCaches), drops it. The walk on a forecast is cheap and memoised per forecast. Any error:
- *    null, and a log line naming no slot key.
- *  - WHERE: only on GET /api/forecast, through the 'forecastCards' report, as `panelSolar`. It is NOT a DayForecast
- *    field: the 'forecast' report, the runway alarm, the alerts, Home Assistant / MQTT, the calendar, the archive and
- *    the night plan never read it, and pvForecastUnavailable keeps its meaning.
+ *    `basisBuiltAt`) until a new one lands. It is held in memory only: a restart, or rows that moved
+ *    (resetWorkerSampleCaches), drops it; since v1.220.0 a device arrival (resetWorkerReportCaches) keeps it and asks for
+ *    a new one. The walk on a forecast is cheap and memoised per forecast. Any error: null, and a log line naming no
+ *    slot key.
+ *  - WHERE (v1.218.0): GET /api/forecast, through the 'forecastCards' report, as `panelSolar`, while the alarm series
+ *    does not count these readings itself. Since v1.220.0 the same walk IS the alarm series when the alarm basis is
+ *    'panel' (THE ALARM BASIS, below): the 'alarmForecast' report (the runway alarm, the alerts, Home Assistant / MQTT,
+ *    the calendar, the console) then counts it, and its pvForecastUnavailable reads false. The 'forecast' report (the
+ *    night plan, the archive, the backtest) never counts it.
  * =================================================================== */
 
 /** v1.218.0 — one hour of the panel display basis, aligned to the forecast's own hours. */

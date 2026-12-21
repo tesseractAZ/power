@@ -776,7 +776,7 @@ test("★★★ only GET /api/forecast reads 'forecastCards'; the alarms and the
     assert.equal([...code(rel).matchAll(/'alarmForecast'/g)].length, n, rel);
   }
   assert.doesNotMatch(code('alertMonitor.ts'), /report\('forecast'\)/);
-  assert.doesNotMatch(code('mqttDiscovery.ts'), /'forecast',/);
+  assert.doesNotMatch(code('mqttDiscovery.ts'), /'forecast'/);
   assert.doesNotMatch(code('console/dataProvider.ts'), /report\('forecast'\)/);
   for (const route of ["app.get('/api/calendar.ics'", "app.get('/api/ha-state'"]) {
     const i = idx.indexOf(route);

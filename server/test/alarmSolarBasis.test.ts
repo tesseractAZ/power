@@ -28,14 +28,14 @@ import {
   setPanelBasisConstantsPathForTesting, setPanelBasisMembershipForTesting, setPanelBasisSunForTesting,
   setPanelBasisVendorForTesting, resetPanelBasisMemos, panelBasisInputs, panelBasisForSlots,
 } from '../src/analytics/panelBasisInputs.js';
-import { panelSlotsAccepted, upperCheck, type UcReason } from '../src/panelPvBasis.js';
+import { panelSlotsAccepted, upperCheck, UC_NEWEST_MAX_AGE_DAYS, type UcReason } from '../src/panelPvBasis.js';
 import { setWeatherCacheForTesting } from '../src/weather.js';
 import { buildReport, resetReportBasisForTesting, ALARM_PATH_REPORTS, WARM_REPORTS } from '../src/reports.js';
 import { REPORT_CACHE_TTL_OVERRIDES_MS } from '../src/analyticsClient.js';
 import { publishReadiness, withholdUnready } from '../src/publishReadiness.js';
 import { buildCalendarIcs } from '../src/calendar.js';
 import { createRunwayAlarm } from '../src/runwayAlarm.js';
-import { addDaysYmd } from '../src/siteTime.js';
+import { addDaysYmd, siteYmd } from '../src/siteTime.js';
 import type { Recorder } from '../src/recorder.js';
 
 type Any = any;
@@ -101,7 +101,9 @@ beforeEach(() => {
   setPanelBasisConstantsPathForTesting(null);
 });
 afterEach(async () => {
-  await panelSolarRefreshForTesting();
+  // Bounded: a test that failed while a build was held behind a promise it never released must fail, not hang the file
+  // (the runner here has no per-test timeout).
+  await Promise.race([panelSolarRefreshForTesting(), new Promise<void>((r) => { setTimeout(r, 10_000).unref(); })]);
   setPanelBasisMembershipForTesting(undefined);
   setPanelBasisVendorForTesting(undefined);
   setPanelBasisSunForTesting(undefined);
@@ -231,6 +233,17 @@ test('★★ thin ends on like daylight hours: a slot whose window is mostly its
   const f = await settled(ctx);
   assert.deepEqual([f.alarmSolar!.basis, f.alarmSolar!.why], ['cores', null]);
   assert.ok(box.reads > 0, 'a build');
+  // That basis settles that no slot is thin: past its age, on a fresh reading the same site day, none is built again.
+  box.reads = 0;
+  const today = siteYmd(Date.now());
+  const sameDay = await at(PANEL_SOLAR_BASIS_TTL_MS + 60_000, async () => {
+    ctx.snapshot.devices[WORLD_PANEL].lastQuotaAtMs = Date.now();
+    const raw = await getDayForecast(ctx.snapshot.devices, ctx.recorder, () => {});
+    assert.equal(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, {}).alarmSolar!.why, null);
+    await panelSolarRefreshForTesting();
+    return siteYmd(Date.now()) === today;
+  });
+  if (sameDay) assert.equal(box.reads, 0, 'no rebuild');
   // Dark for the last 5: over that share, so none is built.
   resetForecastCachesForTesting();
   const five = { reads: 0 };
@@ -363,6 +376,7 @@ test('★★★ too few whole days: not counted, with the count; the last basis 
 });
 
 test('★★★ a basis is counted while it is at most two site days old, whatever the panel\'s freshness, and not after', async () => {
+  assert.equal(ALARM_BASIS_MAX_AGE_DAYS, UC_NEWEST_MAX_AGE_DAYS, "the check's own allowance for its newest day");
   const { ctx, world } = setup();
   await settled(ctx);
   const raw = await getDayForecast(ctx.snapshot.devices, ctx.recorder, () => {});
@@ -479,8 +493,10 @@ test('★★★ another panel listing a connected source: not counted; a second 
 });
 
 test('★★★ no fresh panel reading and no basis: nothing is built, nothing counted, and it is not "pending"', async () => {
-  const f = await settled(setup({ devices: { panel: { contentStaleSinceMs: Date.now() - H } } }).ctx);
+  const box = { reads: 0 };
+  const f = await settled(setup({ devices: { panel: { contentStaleSinceMs: Date.now() - H } }, recorder: counting(box) }).ctx);
   assert.deepEqual([f.alarmSolar!.basis, why(f), f.homeBasisPending], ['cores', 'no-fresh-reading', false]);
+  assert.equal(box.reads, 0, 'no build started (its first step would read the bridge days)');
 });
 
 test('★★ a forecast this worker did not build, or no house panel: the object given comes back', async () => {
@@ -585,6 +601,7 @@ test('★★★ pending ends without a basis too: a build that finds none, and o
   // The alarm path asks every few seconds: the failed build is not started again at once, and is later.
   const boom = err.logs.filter((l) => /panel solar display/.test(l)).length;
   const errRaw = await getDayForecast(err.ctx.snapshot.devices, err.ctx.recorder, () => {});
+  await panelSolarRefreshForTesting(); // no build in flight, so 'one at a time' decides nothing below
   let builds = 0;
   const count = { afterAlarmReports: async () => { builds++; } };
   alarmDayForecast(err.ctx.snapshot.devices, err.ctx.recorder, errRaw, count);
@@ -598,10 +615,11 @@ test('★★★ pending ends without a basis too: a build that finds none, and o
   const raw = await getDayForecast(ctx.snapshot.devices, ctx.recorder, () => {});
   let release = (): void => {};
   const held = { afterAlarmReports: () => new Promise<void>((r) => { release = r; }) };
-  assert.equal(why(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, held)), 'pending');
-  assert.equal(why(await at(PANEL_BASIS_WAIT_MAX_MS - 5_000, () => alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, held))), 'pending');
-  assert.equal(why(await at(PANEL_BASIS_WAIT_MAX_MS + 5_000, () => alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, held))), 'not-built');
-  release();
+  try {
+    assert.equal(why(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, held)), 'pending');
+    assert.equal(why(await at(PANEL_BASIS_WAIT_MAX_MS - 5_000, () => alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, held))), 'pending');
+    assert.equal(why(await at(PANEL_BASIS_WAIT_MAX_MS + 5_000, () => alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, held))), 'not-built');
+  } finally { release(); }
 });
 
 test('★★★ a device arrival keeps the basis (the runway does not drop to no solar and back); rows that moved drop it', async () => {
