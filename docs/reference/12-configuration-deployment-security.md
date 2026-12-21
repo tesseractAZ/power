@@ -734,6 +734,7 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
 - `writes.log` — JSONL audit log.
 - `maintenance-windows.json` — the Cores' maintenance windows, open and ended within 24 h, longer while a telemetry gap one absorbs stands (v1.197.0; atomic; an unreadable file shelves nothing, and an end that cannot be saved removes the file).
 - `energy-settings-check.json` — the Energy settings check's record of announced problems and their notifications (atomic; an unreadable file is kept as `.bad` and the check starts afresh; closed rows pruned after 30 days).
+- `panel-slot-temp.json` — the panel-slot battery temperature alarm's standing levels and the transitions of the last 24 h (v1.217.0; beside the database; atomic; with a missing or unreadable file no alarm is carried across the restart).
 - `audio/` — startup-generated klaxon WAVs (served at `/audio/*`).
 - `audio-render/` — on-demand rendered klaxon+TTS announcements (served at `/audio-render/*`, `wildcard:true`).
 - Operator-uploaded chimes dir (served at `/chimes/*`).
