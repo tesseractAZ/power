@@ -2,8 +2,8 @@
 /**
  * mutate-panel-card-stale.mjs — committed mutation harness for v1.217.0, the Smart Home Panel card's stale cue.
  *
- * WHY COMMITTED. The card read no freshness signal: a panel the EcoFlow cloud listed offline, one whose cloud copy was
- * replayed, and one whose reading had stopped arriving were drawn like a fresh one (circuit watts in green, a frozen
+ * WHY COMMITTED. The card read no freshness signal: apart from the online/offline badge, a panel the EcoFlow cloud listed
+ * offline, one whose cloud copy was replayed, and one whose reading had stopped arriving were drawn like a fresh one (circuit watts in green, a frozen
  * "Remain" while Home Assistant published both timer sensors as unknown, the last recorded stretch of each sparkline under
  * "(1h)", "battery still counted", and "Off-grid (islanded)" on a merely unknown grid). The verdict itself froze in an
  * outage, because the dashboard frame was built only on a store change. Each regression below renders a confident,
@@ -12,6 +12,7 @@
  *  - V: the verdict, its cause and its age (shp2CardModel.panelFreshView).
  *  - B: what the card blanks and keeps (tiles, slots, pool, timers, sparklines, badge, pop-up).
  *  - G: the grid line (gridLineView) and the display-only entity flag (gridState.ts).
+ *  - E: the Energy flow card's grid words on the same rule (energyFlowModel.ts, EnergyFlow.tsx).
  *  - W: the frame refresh (server/src/wsFrameCache.ts) and its wiring in index.ts.
  *  - P: the header pill's verdict clause (web/src/freshness.ts).
  *  - K: the card, the pop-up and App wiring (source checks).
@@ -20,6 +21,11 @@
  * and the "Stored now" label (B34-B38), the banner's visible second line (V12, K9), the age read no earlier than the
  * window's end (V11), and the outputs no test had read: the online badge, the grid line's dots and tones, fresh slots'
  * titles, slot status and the bars (B26-B33, G13-G16, G22-G23, K10-K12, W11).
+ *
+ * Round 2 (review): the status words are the last status received, and a replay's age is a lower bound (V7, V13-V17); a
+ * veto the resolver does not mark as a last reading (G24-G26); the pop-up looked up in the current view (B39-B42, K13,
+ * K14); a refresh no other client's connect can take (W12-W16); the Energy flow card (E1-E5); and the outputs no test had
+ * read: slot detail (B43, B44) and the tooltips and details on their way to the screen (K15-K20).
  *
  *   node scripts/mutate-panel-card-stale.mjs              all mutants
  *   node scripts/mutate-panel-card-stale.mjs --only G     one group (an id prefix)
@@ -43,6 +49,8 @@ const F_GRIDSTATE = resolve(REPO, 'server/src/gridState.ts');
 const F_CARD = resolve(REPO, 'web/src/cards/Shp2Card.tsx');
 const F_MODAL = resolve(REPO, 'web/src/components/CircuitModal.tsx');
 const F_APP = resolve(REPO, 'web/src/App.tsx');
+const F_FLOW = resolve(REPO, 'web/src/cards/energyFlowModel.ts');
+const F_FLOWCARD = resolve(REPO, 'web/src/cards/EnergyFlow.tsx');
 
 const CUE = 'test/shp2CardStaleCue.test.ts';
 const PILL = 'test/linkPillTitle.test.ts';
@@ -64,21 +72,21 @@ const MUTANTS = [
     to: '  const fresh = d.online === true; /* MUTANT */',
     why: 'The banner says not fresh while the figures are drawn on the online flag: the card contradicts itself.' },
   { id: 'V4-offline-replay-age-from-copy', file: F_MODEL, tests: [CUE],
-    find: '      if (clock) parts.push(`cloud replay detected, repeated reading received ${rel(onset)}`);',
-    to: '      if (clock) parts.push(`cloud replay detected, repeated reading received ${rel(last ?? onset)}`); /* MUTANT */',
+    find: '      if (clock) parts.push(`cloud replay detected, first repeated reading received ${rel(onset)} or earlier`);',
+    to: '      if (clock) parts.push(`cloud replay detected, first repeated reading received ${rel(last ?? onset)} or earlier`); /* MUTANT */',
     why: 'A replayed copy that arrived 20 s ago is shown as a 20-second-old reading; the reading it repeats is minutes old.' },
   { id: 'V5-replay-age-from-copy', file: F_MODEL, tests: [CUE],
-    find: '    if (onset != null && clock) parts.push(`repeated reading received ${rel(onset)}`);',
-    to: '    if (onset != null && clock) parts.push(`repeated reading received ${rel(last ?? onset)}`); /* MUTANT */',
+    find: '    if (onset != null && clock) parts.push(`first repeated reading received ${rel(onset)} or earlier`);',
+    to: '    if (onset != null && clock) parts.push(`first repeated reading received ${rel(last ?? onset)} or earlier`); /* MUTANT */',
     why: 'The replay banner ages the reading from the copy’s arrival, so a frozen panel looks seconds old.' },
   { id: 'V6-offline-no-reading-wording', file: F_MODEL, tests: [CUE],
-    find: "      parts.push('no reading received since the add-on started');\n      why = 'The EcoFlow cloud lists this panel offline,",
-    to: "      parts.push('last reading received never'); /* MUTANT */\n      why = 'The EcoFlow cloud lists this panel offline,",
+    find: "      parts.push('no reading received since the add-on started');\n      why = 'The panel was offline in the last",
+    to: "      parts.push('last reading received never'); /* MUTANT */\n      why = 'The panel was offline in the last",
     why: 'A panel offline since the add-on started gets an age clause with no reading behind it.' },
   { id: 'V7-online-cause-word', file: F_MODEL, tests: [CUE],
-    find: "    parts.push('listed online');",
-    to: "    parts.push('reading stopped'); /* MUTANT */",
-    why: 'The no-new-reading banner no longer says the cloud lists the panel online, so it reads as an outage of the panel.' },
+    find: "    parts.push('last known online in the EcoFlow cloud');",
+    to: "    parts.push('listed online'); /* MUTANT */",
+    why: 'In an internet outage the banner says the cloud lists the panel online, which the add-on cannot know then.' },
   { id: 'V8-tail-false-claim', file: F_MODEL, tests: [CUE],
     find: "  \"This panel's measured power readings (circuits and slots) and its time estimates read —, and its last-hour charts are not drawn; \" +",
     to: "  \"Power figures read —, and its last-hour charts are not drawn; \" + /* MUTANT */",
@@ -99,6 +107,26 @@ const MUTANTS = [
     find: "banner: { text: parts.join(' · '), detail: PANEL_STALE_TAIL, title } };",
     to: "banner: { text: parts.join(' · '), detail: '', title } }; /* MUTANT */",
     why: 'On a touch display the banner no longer says what is blanked and what is kept: that list is in the tooltip only.' },
+  { id: 'V13-offline-cause-word', file: F_MODEL, tests: [CUE],
+    find: "    parts.push('last known offline in the EcoFlow cloud');",
+    to: "    parts.push('listed offline in the EcoFlow cloud'); /* MUTANT */",
+    why: 'With the device list unreachable the banner states what the cloud lists from a flag that stopped refreshing.' },
+  { id: 'V14-online-title-present', file: F_MODEL, tests: [CUE],
+    find: "      why = 'The panel was online in the last EcoFlow cloud status the add-on received, but no new reading",
+    to: "      why = /* MUTANT */ 'The EcoFlow cloud lists this panel online, but no new reading",
+    why: 'The tooltip says the cloud lists the panel online, also for a panel absent from the device list.' },
+  { id: 'V15-offline-title-present', file: F_MODEL, tests: [CUE],
+    find: "      why = 'The panel was offline in the last EcoFlow cloud status the add-on received, so the add-on does not count its reading as fresh' +",
+    to: "      why = /* MUTANT */ 'The EcoFlow cloud lists this panel offline, so the add-on does not count its reading as fresh' +",
+    why: 'The offline tooltip states what the cloud lists from a flag that may have stopped refreshing.' },
+  { id: 'V16-replay-age-exact', file: F_MODEL, tests: [CUE],
+    find: '    if (onset != null && clock) parts.push(`first repeated reading received ${rel(onset)} or earlier`);',
+    to: '    if (onset != null && clock) parts.push(`first repeated reading received ${rel(onset)}`); /* MUTANT */',
+    why: 'After a restart during a replay the banner gives the re-stamped sighting as the reading’s age, minutes too young.' },
+  { id: 'V17-replay-first', file: F_MODEL, tests: [CUE],
+    find: '    if (onset != null && clock) parts.push(`first repeated reading received ${rel(onset)} or earlier`);',
+    to: '    if (onset != null && clock) parts.push(`repeated reading received ${rel(onset)} or earlier`); /* MUTANT */',
+    why: 'A second body that froze in turn keeps the first one’s onset: "or earlier" is then false of the reading repeated now.' },
 
   /* ── B: what the card blanks and keeps ── */
   { id: 'B1-no-dim', file: F_MODEL, tests: [CUE],
@@ -253,6 +281,30 @@ const MUTANTS = [
     find: '          energyRows: slotEnergyRows(s.fullCap, s.batteryPercentage).map((r) => (fresh ? r : keptRow(r))),',
     to: '          energyRows: slotEnergyRows(s.fullCap, s.batteryPercentage).map((r) => r), /* MUTANT */',
     why: 'A slot’s kept nameplate rows carry no word that the reading is not fresh.' },
+  { id: 'B39-selection-view', file: F_MODEL, tests: [CUE],
+    find: '  const t = (sel.paired ? body.paired : body.legs).find((x) => x.key === sel.ch);',
+    to: '  const t = body.paired.find((x) => x.key === sel.ch); /* MUTANT */',
+    why: 'A leg’s tile opens the pair, or nothing.' },
+  { id: 'B40-selection-pair', file: F_MODEL, tests: [CUE],
+    find: '  return t?.circuit ? { circuit: t.circuit, pair: t.pair } : null;',
+    to: '  return t?.circuit ? { circuit: t.circuit } : null; /* MUTANT */',
+    why: 'A 1500 W 240 V circuit opens a pop-up for one leg: Now 750 W and the single-leg history.' },
+  { id: 'B41-tile-pair', file: F_MODEL, tests: [CUE],
+    find: '    circuit: circuits.find((c) => c.ch === pc.primaryCh),\n    pair: pc,',
+    to: '    circuit: circuits.find((c) => c.ch === pc.primaryCh), /* MUTANT */',
+    why: 'A paired tile carries no pair: its pop-up shows one leg.' },
+  { id: 'B42-leg-circuit', file: F_MODEL, tests: [CUE],
+    find: '    lastHour: null,\n    circuit: c,',
+    to: '    lastHour: null,\n    circuit: undefined, /* MUTANT */',
+    why: 'A leg’s tile opens nothing.' },
+  { id: 'B43-slot-hw-link', file: F_MODEL, tests: [CUE],
+    find: "          hwLink: s.hwConnect ? 'connected' : 'no link',",
+    to: "          hwLink: 'connected', /* MUTANT */",
+    why: 'A slot whose wired link is down reads "connected".' },
+  { id: 'B44-slot-errors', file: F_MODEL, tests: [CUE],
+    find: '          errors: s.errorCodeNum ?? 0,',
+    to: '          errors: 0, /* MUTANT */',
+    why: 'A slot reporting errors reads 0.' },
 
   /* ── G: the grid line ── */
   { id: 'G1-unknown-reads-islanded', file: F_MODEL, tests: [CUE],
@@ -320,23 +372,23 @@ const MUTANTS = [
     to: "    const notKnown: GridLinePart[] = [{ text: 'Grid: ', tone: 'muted' }, { text: 'not known', tone: 'bad', weight: 'semibold' }]; /* MUTANT */",
     why: '"not known" is drawn as an alarm.' },
   { id: 'G17-veto-title-fallback', file: F_MODEL, tests: [CUE],
-    find: '        reasonNamesPanelReading(reason) ? reason : GRID_LAST_READING_TITLE);',
+    find: '        namesLastReading(reason) ? reason : GRID_LAST_READING_TITLE);',
     to: '        reason); /* MUTANT */',
     why: 'Hovering "Grid: not known" reads "off-grid (no grid declared, no import)": a present-tense off-grid claim from a last reading.' },
   { id: 'G18-veto-title-declared', file: F_MODEL, tests: [CUE],
-    find: '        reasonNamesPanelReading(reason) ? reason : GRID_LAST_READING_TITLE);',
+    find: '        namesLastReading(reason) ? reason : GRID_LAST_READING_TITLE);',
     to: '        GRID_LAST_READING_TITLE); /* MUTANT */',
     why: 'The declared variant loses the server’s words naming the panel reading and the declaration it vetoed.' },
   { id: 'G19-veto-title-prefix', file: F_MODEL, tests: [CUE],
     find: "  reason != null && reason.startsWith('grid declared present but the SHP2 reports ');",
     to: "  reason != null; /* MUTANT */",
-    why: 'Every veto line repeats the resolver’s reason, its undeclared "off-grid (…)" fallback included.' },
+    why: 'An older server’s own words for a grid entity count as a veto, and are replaced.' },
   { id: 'G20-counted-absent-title', file: F_MODEL, tests: [CUE],
-    find: '      reason === RESOLVER_UNDECLARED_REASON ? GRID_COUNTED_ABSENT_TITLE : reason);',
+    find: '      reason === RESOLVER_UNDECLARED_REASON || (isDeclaredVeto(reason) && !namesLastReading(reason)) ? GRID_COUNTED_ABSENT_TITLE : reason);',
     to: '      reason); /* MUTANT */',
     why: 'An older server’s "No grid counted" is hovered as "off-grid (no grid declared, no import)".' },
   { id: 'G21-counted-absent-other-reason', file: F_MODEL, tests: [CUE],
-    find: '      reason === RESOLVER_UNDECLARED_REASON ? GRID_COUNTED_ABSENT_TITLE : reason);',
+    find: '      reason === RESOLVER_UNDECLARED_REASON || (isDeclaredVeto(reason) && !namesLastReading(reason)) ? GRID_COUNTED_ABSENT_TITLE : reason);',
     to: '      GRID_COUNTED_ABSENT_TITLE); /* MUTANT */',
     why: 'An older server’s own words for an entity or a panel reading are replaced.' },
   { id: 'G22-standby-dot', file: F_MODEL, tests: [CUE],
@@ -347,15 +399,49 @@ const MUTANTS = [
     find: "    return line('counted-absent', 'bad', [{ text: 'No grid counted', tone: 'bad', weight: 'semibold' }], notFresh,",
     to: "    return line('counted-absent', 'muted', [{ text: 'No grid counted', tone: 'muted' }], notFresh, /* MUTANT */",
     why: 'The server’s no-grid verdict is drawn muted.' },
+  { id: 'G24-veto-title-unmarked', file: F_MODEL, tests: [CUE],
+    find: "  isDeclaredVeto(reason) && reason!.includes(' (last reading');",
+    to: '  isDeclaredVeto(reason); /* MUTANT */',
+    why: 'A panel last known online whose quota keeps failing: hovering "Grid: not known" reads "the SHP2 reports grid out of spec (gridSta=2, islanded)".' },
+  { id: 'G25-counted-absent-unmarked', file: F_MODEL, tests: [CUE],
+    find: '      reason === RESOLVER_UNDECLARED_REASON || (isDeclaredVeto(reason) && !namesLastReading(reason)) ? GRID_COUNTED_ABSENT_TITLE : reason);',
+    to: '      reason === RESOLVER_UNDECLARED_REASON ? GRID_COUNTED_ABSENT_TITLE : reason); /* MUTANT */',
+    why: 'An older server’s unmarked veto states what the panel "reports" from a reading that is not fresh.' },
+  { id: 'G26-veto-title-denies-declaration', file: F_MODEL, tests: [CUE],
+    find: "  'does not override that reading. No fresh panel grid status and no grid flow at or above the import threshold shows the grid present.';",
+    to: "  'does not override that reading. No fresh panel grid status, no grid flow at or above the import threshold and no usable grid entity shows the grid present.'; /* MUTANT */",
+    why: 'With a grid entity reading on and vetoed, the title says no grid entity shows the grid present.' },
+
+  /* ── E: the Energy flow card ── */
+  { id: 'E1-unknown-reads-off', file: F_FLOW, tests: [CUE],
+    find: "    : gridLineView(grid, undefined, true)?.state === 'not-known' ? 'unknown' : 'off';",
+    to: "    : 'off'; /* MUTANT */",
+    why: 'The Energy flow card says "off-grid" and "islanded" beside the panel card’s "Grid: not known".' },
+  { id: 'E2-unknown-on-presence-only', file: F_FLOW, tests: [CUE],
+    find: "    : gridLineView(grid, undefined, true)?.state === 'not-known' ? 'unknown' : 'off';",
+    to: "    : grid?.presenceUnknown === true ? 'unknown' : 'off'; /* MUTANT */",
+    why: 'On a panel’s last reading not Grid OK the two cards disagree again.' },
+  { id: 'E3-badge', file: F_FLOWCARD, tests: [CUE],
+    find: '            <span className="badge badge-muted">grid not known</span>',
+    to: '            <span className="badge badge-warn">off-grid</span> /* MUTANT */',
+    why: 'The badge still says off-grid.' },
+  { id: 'E4-node-subtitle', file: F_FLOWCARD, tests: [CUE],
+    find: "gridState === 'standby' ? 'available as backup' : gridState === 'unknown' ? 'not known' : 'islanded'}",
+    to: "gridState === 'standby' ? 'available as backup' : 'islanded' /* MUTANT */}",
+    why: 'The Grid node still says islanded.' },
+  { id: 'E5-node-value', file: F_FLOWCARD, tests: [CUE],
+    find: "gridState === 'standby' ? 'available' : gridState === 'unknown' ? '—' : 'off'}",
+    to: "gridState === 'standby' ? 'available' : 'off' /* MUTANT */}",
+    why: 'The Grid node still reads off.' },
 
   /* ── W: the frame refresh ── */
   { id: 'W1-never-due-by-age', file: F_FRAMECACHE, tests: [CUE],
-    find: '  return !(builtAtMs > 0) || nowMs - builtAtMs >= maxAgeMs;',
-    to: '  return !(builtAtMs > 0); /* MUTANT */',
+    find: '  return !(atMs > 0) || nowMs - atMs >= maxAgeMs;',
+    to: '  return !(atMs > 0); /* MUTANT */',
     why: 'The frame is never rebuilt by age: the verdict freezes through an outage (critique 1).' },
   { id: 'W2-due-boundary', file: F_FRAMECACHE, tests: [CUE],
-    find: '  return !(builtAtMs > 0) || nowMs - builtAtMs >= maxAgeMs;',
-    to: '  return !(builtAtMs > 0) || nowMs - builtAtMs > maxAgeMs; /* MUTANT */',
+    find: '  return !(atMs > 0) || nowMs - atMs >= maxAgeMs;',
+    to: '  return !(atMs > 0) || nowMs - atMs > maxAgeMs; /* MUTANT */',
     why: 'A frame exactly one interval old is not due; the pill’s grace and the refresh drift apart.' },
   { id: 'W3-body-ignores-age', file: F_FRAMECACHE, tests: [CUE],
     find: '      if (s !== builtSeq || frameDue(builtAtMs, t, maxAgeMs)) {',
@@ -366,8 +452,8 @@ const MUTANTS = [
     to: '        /* MUTANT */',
     why: 'Every send rebuilds the body: one serialization per client per change, not one per change.' },
   { id: 'W5-refresh-ungated', file: F_FRAMECACHE, tests: [CUE],
-    find: '    if (cache.due()) sendAll();',
-    to: '    sendAll(); /* MUTANT */',
+    find: '  if (!cache.due()) return;',
+    to: '  /* MUTANT */',
     why: 'A frame goes out to every socket every 5 s whether or not one is due.' },
   { id: 'W6-max-age', file: F_FRAMECACHE, tests: [CUE],
     find: 'export const WS_FRAME_MAX_AGE_MS = 30_000;',
@@ -393,6 +479,26 @@ const MUTANTS = [
     find: '    if (socket.readyState === socket.OPEN) socket.send(snapshotFrame());',
     to: '    socket.send(snapshotFrame()); /* MUTANT */',
     why: 'The refresh sends to a socket that is closing or closed (ws throws on a send after close).' },
+  { id: 'W12-due-by-build', file: F_FRAMECACHE, tests: [CUE],
+    find: '      return frameDue(sentToAllAtMs, now(), maxAgeMs);',
+    to: '      return frameDue(builtAtMs, now(), maxAgeMs); /* MUTANT */',
+    why: 'Another client’s connect rebuilds the due body and takes the refresh: a connected display keeps the frozen verdict.' },
+  { id: 'W13-connect-counts-as-all', file: F_FRAMECACHE, tests: [CUE],
+    find: '        if (s !== builtSeq) sentToAllAtMs = t;',
+    to: '        sentToAllAtMs = t; /* MUTANT */',
+    why: 'A body rebuilt for one connecting client counts as sent to every client.' },
+  { id: 'W14-refresh-sends-cached', file: F_FRAMECACHE, tests: [CUE],
+    find: '      builtAtMs = 0;\n      sentToAllAtMs = now();',
+    to: '      sentToAllAtMs = now(); /* MUTANT */',
+    why: 'The refresh can send a body a connect built up to 30 s earlier: the verdict reaches the others a whole interval late.' },
+  { id: 'W15-refresh-not-kept', file: F_FRAMECACHE, tests: [CUE],
+    find: '      builtAtMs = 0;\n      sentToAllAtMs = now();',
+    to: '      builtAtMs = 0; /* MUTANT */',
+    why: 'Once due, a frame goes out to every socket on every 5 s tick.' },
+  { id: 'W16-change-not-counted', file: F_FRAMECACHE, tests: [CUE],
+    find: '        if (s !== builtSeq) sentToAllAtMs = t;',
+    to: '        /* MUTANT */',
+    why: 'A store change’s fan-out does not restart the interval: a second frame follows it within 30 s.' },
 
   /* ── P: the header pill ── */
   { id: 'P1-pill-ignores-verdict', file: F_FRESHNESS, tests: [PILL, CUE],
@@ -485,6 +591,38 @@ const MUTANTS = [
     find: "  const dot = view.dot === 'grid' ? HUES.grid : view.dot === 'bad' ? UI.bad : UI.muted;",
     to: "  const dot = view.dot === 'grid' ? HUES.grid : UI.muted; /* MUTANT */",
     why: 'The islanded and last-reading dots lose their red on screen.' },
+  { id: 'K13-selection-captured', file: F_CARD, tests: [CUE],
+    find: '  const opened = selectedCircuit(v.body, selected);',
+    to: '  const [opened] = useState(() => selectedCircuit(v.body, selected)); /* MUTANT */',
+    why: 'The pop-up’s circuit is captured instead of looked up: a pre-outage draw reads "Now" once the panel is back.' },
+  { id: 'K14-selection-view', file: F_CARD, tests: [CUE],
+    find: '                  onSelect={() => t.circuit && setSelected({ ch: t.key, paired: !showLegs })}',
+    to: '                  onSelect={() => t.circuit && setSelected({ ch: t.key, paired: false })} /* MUTANT */',
+    why: 'A paired tile opens its primary leg alone.' },
+  { id: 'K15-grid-title', file: F_CARD, tests: [CUE],
+    find: '      title={view.title}\n    >',
+    to: '    >{/* MUTANT */}',
+    why: 'The grid line’s tooltip (why the grid is not known) is built and not drawn.' },
+  { id: 'K16-grid-detail', file: F_CARD, tests: [CUE],
+    find: '      {view.detail ? <span className="text-[10px] ml-auto text-right" style={{ color: UI.muted }}>{view.detail}</span> : null}',
+    to: '      {/* MUTANT */}',
+    why: 'The line reads only "Grid: available (standby backup)" on a card whose reading is not fresh.' },
+  { id: 'K17-pool-pct-title', file: F_CARD, tests: [CUE],
+    find: '<span className="text-4xl font-bold tabular-nums" title={pool.pctTitle}>{pool.pct}</span>',
+    to: '<span className="text-4xl font-bold tabular-nums">{pool.pct}</span>{/* MUTANT */}',
+    why: 'The kept backup % loses its tooltip.' },
+  { id: 'K18-slot-soc-title', file: F_CARD, tests: [CUE],
+    find: '<span className="text-2xl font-bold tabular-nums" title={s.socTitle}>{s.soc}</span>',
+    to: '<span className="text-2xl font-bold tabular-nums">{s.soc}</span>{/* MUTANT */}',
+    why: 'A kept slot state of charge loses its tooltip.' },
+  { id: 'K19-slot-row-title', file: F_CARD, tests: [CUE],
+    find: '        {detail.energyRows.map((r) => (\n          <div key={r.label} className="kv" title={r.title}>',
+    to: '        {detail.energyRows.map((r) => ( /* MUTANT */\n          <div key={r.label} className="kv">',
+    why: 'The slots’ nameplate rows lose their tooltip while the pool’s keep theirs.' },
+  { id: 'K20-pool-row-title', file: F_CARD, tests: [CUE],
+    find: '              {pool.energyRows.map((r) => (\n                <div key={r.label} className="kv" title={r.title}>',
+    to: '              {pool.energyRows.map((r) => ( /* MUTANT */\n                <div key={r.label} className="kv">',
+    why: 'The pool’s nameplate rows lose their tooltip while the slots’ keep theirs.' },
 ];
 
 await runMutantsParallel({
