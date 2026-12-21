@@ -333,6 +333,17 @@ test('★★★ a Core never read since the start whose messages arrive before i
   }
 });
 
+test('★★ a pack whose charge and pack temperature alone have been read is waited for: the critical stands however many reports the other pack sends', () => {
+  const w = darkCore('pack-without-cells.json');
+  w.up();
+  w.poll(Object.fromEntries(Object.entries(coreBody(1)).filter(([k]) => !k.startsWith(`${PACK}2.`))));
+  w.stands('the first poll, with nothing of pack 2');
+  for (let i = 0; i < 6; i++) { w.send(4, bpInfo(30 + i)); w.cells(1); assert.match(w.stands(`pack 1, ${i + 1}`), /\(fewest from one pack so far: 0\)/); }
+  w.poll(coreBody(2)); // the first reading of pack 2's cells
+  for (let i = 0; i < 3; i++) { assert.match(w.stands(`pack 2, ${i}`), new RegExp(`\\(fewest from one pack so far: ${i}\\)`)); w.cells(2); }
+  w.ended();
+});
+
 test('★★★ a Core read before its outage and answered with bodies this process had not read: two of them, and one pack alone after them, do not end the critical', () => {
   for (const bodies of [1, 2]) {
     const w = darkCore('unseen-body.json', coreBody(1));

@@ -649,6 +649,14 @@ test('★★★ the alarm ends on the battery\'s own cells only when each pack w
   assert.equal(S.panelSlotTempRecords().at(-1)!.kind, 'own-cells');
 });
 
+test('★★★ a Core that reports, listed offline for one evaluation while its slot is hot: an alarm is raised, and the reports it sent before that do not end it', () => {
+  const at = (online: boolean): CoreSpec => ({ online, packTemps: [30, 31], telemetryAt: clock + MIN, contentAt: clock + MIN });
+  for (let i = 0; i < 6; i++) assert.deepEqual(next(50, { core: at(true) }), [], 'reporting: not covered');
+  assert.equal(only(next(50, { core: at(false) })).severity, 'info');
+  for (const n of [1, 2]) assert.ok(only(next(50, { core: at(true) })).detail.includes(`(fewest from one pack so far: ${n})`));
+  assert.deepEqual(next(50, { core: at(true) }), [], 'the third report since');
+});
+
 test('★★★ after a start, a Core listed online whose telemetry arrives is given ten minutes from its first report before the panel reading can raise an alarm for it; one already standing is not ended by it', () => {
   const at = (contentAt: number): CoreSpec => ({ online: true, packTemps: [30], telemetryAt: clock + MIN, contentAt });
   for (let i = 0; i <= 10; i++) assert.deepEqual(next(50, { core: at(1) }), [], `minute ${i}: its first report repeated`);
