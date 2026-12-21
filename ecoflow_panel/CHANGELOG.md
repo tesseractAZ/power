@@ -1,3 +1,21 @@
+## 1.217.0
+
+### The panel card says when its reading is not fresh
+
+- **The Smart Home Panel card now says when its reading is not fresh.** While the add-on does not count a panel's reading as fresh (the panel last known offline in the EcoFlow cloud, a replayed cloud copy, or no new reading inside the 5-minute window), its card carries a "stale" chip and a banner with the cause and the age of the last reading. The banner's second line says what is blanked and what is kept, on screen as well as in its tooltip. The backup %, reserve, stored energy and each slot's charge and temperature stay, dimmed, as the panel's latest reading on hand, and each says so in its tooltip; the pool's "Stored now (nameplate)" reads "Stored (nameplate)". Circuit and slot power and both backup timers read "—", circuit tiles lose their green and their load bar, and the last-hour charts give way to a "panel reading not fresh" note. Before, apart from the online/offline badge, the card drew such a panel like a fresh one, including a frozen "Remain" estimate while Home Assistant published both timer sensors as unknown. The verdict is the one the Core cards, the Battery tab and the Energy flow card already used.
+- **The verdict ages during an outage.** The dashboard's frame is rebuilt and sent to every open dashboard when none has gone to them all for 30 seconds, so a panel that stops reporting is flagged within about half a minute of the server counting its reading not fresh, even when nothing else changes. Before, a frame was built only when the snapshot changed, so the verdict could stay "fresh" through an outage.
+- **The header pill reads STALE once the server has counted a panel's reading not fresh for 30 seconds.** A shorter offline blip does not flip it. Its tooltip names the three causes.
+- **The grid line no longer says "Off-grid (islanded)" when the grid's presence is only unknown.** It reads "Grid: not known" when nothing reports the grid either way (no grid declaration or grid entity reporting it present or absent, no fresh panel grid status, no grid flow at or above the import threshold), and when the only evidence of absence is a panel's last grid reading that was not Grid OK; that line's tooltip says so, in place of "off-grid (no grid declared, no import)". In the same states the Energy flow card, when it has no grid flow to draw, reads "grid not known" in place of "off-grid" and "islanded". "Off-grid (islanded)" is shown on a fresh panel reading that is not Grid OK, or on the grid entity reporting the grid off. The strip with the "Grid is back — clear" button no longer reads "Off-grid from the panel's last reading": it says that the declared grid is not counted, because a panel's last grid reading was not Grid OK and no fresh reading has replaced it. Home Assistant's off-grid sensor and the alarm basis are unchanged.
+- **Slot badge and circuit pop-up.** A slot whose Core is offline in the cloud reads "counted in the panel's last reading" in place of "battery still counted" while the panel's own reading is not fresh. The circuit pop-up shows "Now" as "—" and notes that its peak, average, today and charts are recorded history that holds no reading newer than the panel's last one received. An open pop-up's "Now" follows each new panel reading; before, it kept the figure from when it was opened.
+
+### Tests
+
+8,011 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+- The card's layout is drawn in tests from its own source for a fresh panel and for each cause of a stale one, and the grid
+  sentences are checked against the real grid resolver.
+- `scripts/mutate-panel-card-stale.mjs` (158 mutants) breaks each rule in turn; each is killed by a named test.
+- A dashboard refresh that fails is logged and tried again 30 seconds later; it does not stop the add-on.
+
 ## 1.216.7
 
 ### The GUI's figures say what they are
