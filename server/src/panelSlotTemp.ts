@@ -53,8 +53,8 @@
  * ENDS. A counted reading under the info line; the battery's own cell temperatures current again and, since they were last
  * not, OWN_REPORTS_TO_END new reports from each pack that gives a temperature (the cloud can answer with two cached
  * bodies this process had not seen, and the packs can report one by one; until then this alarm stands beside the Core's own;
- * the notice does not say the battery cooled), judged after this pass's panel reading is counted, and only while no reading
- * counted in the last PANEL_SLOT_TEMP_STREAK_GAP_MS is above the hottest of them (panelReadsHotter). In 45 255 five-minute
+ * the notice does not say the battery cooled), judged after this pass's panel reading is counted, and only while no counted
+ * reading of the last PANEL_SLOT_TEMP_STREAK_GAP_MS is above the hottest of them (panelReadsHotter). In 45 255 five-minute
  * means of three slots, August to October 2026, the Core's hottest cell was never under its slot's reading plus 1 °C, so a
  * slot that reads hotter than every cell shown may hold a pack that is missing from the Core's telemetry;
  * PANEL_SLOT_TEMP_CONFIRM_READINGS new reports in a row from the episode's
@@ -69,8 +69,8 @@
  * STATE. Per battery, in a main-thread holder like the host-pressure episode; written beside the DB (panel-slot-temp.json,
  * atomic) after each evaluation that changed it, at most once a minute for a new reading alone, and read back before the
  * first evaluation: a restart neither drops a standing alarm nor pushes again one with a notification on record, and the
- * restored episode holds until a counted reading confirms or clears it. The reports seen from each device and the ones
- * counted are this process's only and are never written: after a restart only the first body is known to be a possible repeat.
+ * restored episode holds until a counted reading confirms or clears it. The reports seen from each device, and which of
+ * them was last counted, are this process's only and are never written: after a restart only the first body is known to be a possible repeat.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import type { DeviceSnapshot } from './snapshot.js';
@@ -355,14 +355,15 @@ const ownReports = (dev: DeviceSnapshot): number =>
 /** The hottest cell the battery's own telemetry shows, over the packs in it. */
 const ownHottest = (dev: DeviceSnapshot): number => Math.max(...packsOf(dev).map((k) => hottestCell(k) ?? -Infinity));
 
-/** Whether a panel reading counted in the last PANEL_SLOT_TEMP_STREAK_GAP_MS is above every cell the battery's own telemetry
- *  shows (ENDS, above). One dated ahead of the clock, which has then been set back, counts until the next reading. */
+/** Whether a counted panel reading of the last PANEL_SLOT_TEMP_STREAK_GAP_MS is above every cell the battery's own telemetry
+ *  shows (ENDS, above). */
 const panelReadsHotter = (ep: SlotTempEpisode, dev: DeviceSnapshot, nowMs: number): boolean =>
   ep.counted.some((r) => nowMs - r.atMs <= PANEL_SLOT_TEMP_STREAK_GAP_MS && r.c > ownHottest(dev));
 
-/** Every pack's count starts again: the battery's own cell temperatures are not current. */
-function restartOwnReports(coreSn: string): void {
-  for (const [key, r] of reportsOf) if (key.startsWith(packKey(coreSn, ''))) r.news = 0;
+/** The counts that start again: every pack's while the battery's own cell temperatures are not current, else that of a pack
+ *  whose own cells have sent nothing new for as long. */
+function restartOwnReports(coreSn: string, own: number | null, nowMs: number): void {
+  for (const [key, r] of reportsOf) if (key.startsWith(packKey(coreSn, '')) && (own == null || !near(r.newAtMs, OWN_CELLS_NEW_MS, nowMs))) r.news = 0;
 }
 
 /** Why the panel's reading is the basis, as one clause about the battery's own cell temperatures. */
@@ -385,7 +386,7 @@ function whyClause(dev: DeviceSnapshot | undefined, ep: SlotTempEpisode, hydrate
   }
   const hot = ownHottest(dev);
   const missing = panelReadsHotter(ep, dev, nowMs) ? ' (one is: a pack may be missing from that telemetry)' : '';
-  return `${label}'s own telemetry last carried new cell readings at ${whenText(newAt, nowMs)}, its hottest temperature ${panelSlotTempF(hot)}°F (${hot} °C); this alarm ends on it when ${OWN_REPORTS_TO_END} new reports of its cells have been counted from each pack that gives a temperature (fewest from one pack so far: ${ownReports(dev)}) and no panel reading counted in the last ${PANEL_SLOT_TEMP_STREAK_GAP_MS / 60_000} min is above its hottest temperature${missing}`;
+  return `${label}'s own telemetry last carried new cell readings at ${whenText(newAt, nowMs)}, its hottest temperature ${panelSlotTempF(hot)}°F (${hot} °C); this alarm ends on it when ${OWN_REPORTS_TO_END} new reports of its cells have been counted from each pack that gives a temperature (fewest from one pack so far: ${ownReports(dev)}) and no counted panel reading of the last ${PANEL_SLOT_TEMP_STREAK_GAP_MS / 60_000} min is above its hottest temperature${missing}`;
 }
 
 /* ───────────────────────────── one listing, one pass ───────────────────────────── */
@@ -497,8 +498,7 @@ function applyReading(ep: SlotTempEpisode | undefined, coreSn: string, c: number
   ep.streakWarn = c >= PANEL_SLOT_TEMP_LINES_C.warning ? ep.streakWarn + 1 : 0;
   ep.streakCrit = c >= PANEL_SLOT_TEMP_LINES_C.critical ? ep.streakCrit + 1 : 0;
   ep.last = reading;
-  const age = (r: Counted): number => bodyAtMs - r.atMs; // under 0: from before the host clock was set back
-  ep.counted = [...ep.counted.filter((r) => age(r) >= 0 && age(r) <= PANEL_SLOT_TEMP_STREAK_GAP_MS), { c, atMs: bodyAtMs }];
+  ep.counted = [...ep.counted.filter((r) => bodyAtMs - r.atMs <= PANEL_SLOT_TEMP_STREAK_GAP_MS), { c, atMs: bodyAtMs }];
   if (isAbsentLabel(ep.label)) ep.label = absentLabel(reading.panelName, reading.slot); // it is named by where it is read
   if (c > ep.peak.c) ep.peak = { c, atMs: bodyAtMs };
   clearHold(ep, `a reading is counted again (${reading.panelName} slot ${reading.slot}, ${c} °C)`);
@@ -566,6 +566,8 @@ function advanceUnlisted(ep: SlotTempEpisode, devices: Record<string, DeviceSnap
 function advanceAll(devices: Record<string, DeviceSnapshot>, nowMs: number, hydrated: boolean): void {
   noteReports(devices, nowMs);
   records = records.filter((r) => nowMs - r.atMs <= PANEL_SLOT_TEMP_RECORD_KEEP_MS);
+  // A reading dated ahead of the clock is from before it was set back: its ten minutes run from now.
+  for (const ep of episodes.values()) for (const r of ep.counted) r.atMs = Math.min(r.atMs, nowMs);
   const houseSn = poolOutHouseSn(devices);
   const listings = new Map<string, Listing>();
   for (const l of connectedSourceListings(devices, nowMs)) listings.set(l.src.sn as string, l);
@@ -574,7 +576,7 @@ function advanceAll(devices: Record<string, DeviceSnapshot>, nowMs: number, hydr
     try {
       const ep = episodes.get(coreSn);
       const own = ownCellsNewAtMs(devices[coreSn], nowMs);
-      if (own == null) restartOwnReports(coreSn);
+      restartOwnReports(coreSn, own, nowMs);
       const id = ep && idOf(ep);
       if (!ep && ownCellsNewAtMs(devices[coreSn], nowMs, true) != null) continue;
       const listed = listings.get(coreSn);
@@ -797,8 +799,8 @@ export function panelSlotTempNotice(id: string, nowMs: number): { prefix: string
       const last = `${P}'s last counted reading for slot ${r.slot}, ${F}°F (${r.c} °C) at ${whenText(r.atMs, nowMs)}, was`;
       return r.c > own.hotC ? {
         prefix: 'Ended',
-        title: 'Battery temperature alarm, no panel reading counted (panel slot reading)',
-        body: `At ${at} no reading of ${P}'s slot ${r.slot} had been counted in the last ${PANEL_SLOT_TEMP_STREAK_GAP_MS / 60_000} min, and ${C} was reporting its own cell temperatures ${reports}, so this alarm on the panel's slot reading ended. ${last} above that: a pack may be missing from ${possessive(C)} own telemetry, and whether the battery has cooled is not known here.${standsAgainText(rec, nowMs)}`,
+        title: 'Battery temperature, last panel reading over 10 min old (panel slot reading)',
+        body: `At ${at} the last counted reading of ${P}'s slot ${r.slot} was over ${PANEL_SLOT_TEMP_STREAK_GAP_MS / 60_000} min old, and ${C} was reporting its own cell temperatures ${reports}, so this alarm on the panel's slot reading ended. ${last} above that: a pack may be missing from ${possessive(C)} own telemetry, and whether the battery has cooled is not known here.${standsAgainText(rec, nowMs)}`,
       } : {
         prefix: 'Ended',
         title: `Battery temperature read from ${possessive(C)} own cells again`,

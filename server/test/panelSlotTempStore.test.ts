@@ -367,7 +367,7 @@ test('★★★ a hot pack gone from the telemetry of a Core that is back (its p
   w.send(1, { outAc5p8Pwr: 300, soc: 60, bpNum: 1 });
   for (let i = 0; i < 45; i++) { if (i % 3 === 0) w.poll(); w.cells(1); w.stands(`hidden, ${i + 1}`); }
   assert.deepEqual(w.packs(), [1], 'control: pack 2 is hidden');
-  assert.match(w.stands('pack 1 has sent more than three'), /, its hottest temperature 104°F \(40 °C\); this alarm ends on it when .* \(fewest from one pack so far: \d{2}\) and no panel reading counted in the last 10 min is above its hottest temperature \(one is: a pack may be missing from that telemetry\)\.$/);
+  assert.match(w.stands('pack 1 has sent more than three'), /, its hottest temperature 104°F \(40 °C\); this alarm ends on it when .* \(fewest from one pack so far: \d{2}\) and no counted panel reading of the last 10 min is above its hottest temperature \(one is: a pack may be missing from that telemetry\)\.$/);
   // Left out of the polled body.
   w = darkCore('pack-left-out.json', coreBody(1, 61));
   for (let i = 0; i < 30; i++) { w.poll(only1(2 + i)); w.stands(`left out, ${i + 1}`, 60); }

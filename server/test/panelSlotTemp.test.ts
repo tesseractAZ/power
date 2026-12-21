@@ -543,7 +543,7 @@ test('a battery moved to another slot of the same panel: the report that lists i
 /* ══ the battery's own telemetry ═══════════════════════════════════════════════════════════════════ */
 
 /** The clause while the battery's own cells are current: `f` °F and `c` °C, the hottest of them. */
-const OWN_ENDS = (n: number, f: number, c: number, cooler = false) => `, its hottest temperature ${f}°F (${c} °C); this alarm ends on it when 3 new reports of its cells have been counted from each pack that gives a temperature (fewest from one pack so far: ${n}) and no panel reading counted in the last 10 min is above its hottest temperature${cooler ? ' (one is: a pack may be missing from that telemetry)' : ''}.`;
+const OWN_ENDS = (n: number, f: number, c: number, cooler = false) => `, its hottest temperature ${f}°F (${c} °C); this alarm ends on it when 3 new reports of its cells have been counted from each pack that gives a temperature (fewest from one pack so far: ${n}) and no counted panel reading of the last 10 min is above its hottest temperature${cooler ? ' (one is: a pack may be missing from that telemetry)' : ''}.`;
 const OWN_AT = (n: number, at: string) => `Core 2's own telemetry last carried new cell readings at ${at}${OWN_ENDS(n, 108, 42)}`;
 
 test('★★★ a Core listed online on a projection kept from before its outage, or on a replayed body, is covered; three new reports of its own end the alarm', () => {
@@ -730,7 +730,47 @@ test('★★★ the panel\'s readings above the own cells keep the alarm through
   clock -= 30 * MIN;
   assert.equal(only(next(50, { panel: off, core: own() })).severity, 'critical');
   for (let i = 0; i < 5; i++) assert.equal(next(50, { core: own() }).length, 1);
-  assert.deepEqual(S.panelSlotTempEpisodes()[0].counted.map((r) => r.atMs <= clock), Array(5).fill(true), 'those from before the step are let go at the next reading');
+  // The same with one reading not above the own cells after the step: those from before it are not let go.
+  standing();
+  clock -= 30 * MIN;
+  const stepped = clock + MIN;
+  for (let i = 0; i <= 10; i++) assert.equal(next(34, { core: own() }).length, 1, `minute ${i}`);
+  assert.equal(clock - stepped, 10 * MIN, 'control: exactly ten minutes since the first evaluation after the step');
+  assert.deepEqual(next(34, { core: own() }), []);
+  assert.deepEqual(S.panelSlotTempRecords().at(-1)!.kind, 'own-cells');
+  // Nor are they kept until the clock has passed them, with the panel not read.
+  standing();
+  clock -= 24 * 60 * MIN;
+  for (let i = 0; i <= 10; i++) assert.equal(next(50, { panel: off, core: own() }).length, 1, `minute ${i}`);
+  assert.deepEqual(next(50, { panel: off, core: own() }), []);
+});
+
+test('★★★ a pack that has sent nothing new for over ten minutes is not one that reports, however many reports it sent before: its count starts again while the others send', () => {
+  let k = 0;
+  const moved = [0, 0];
+  const pass = (temp: number, ...move: number[]): Alert[] => {
+    clock += MIN;
+    seq += 1;
+    k += 1;
+    for (const n of move) moved[n - 1] = k;
+    const d = world(temp, { core: { online: true, packTemps: [30, 49], telemetryAt: clock, contentAt: 1 } });
+    (d[C2].projection as any).packs.forEach((p: any, i: number) => { p.cellVoltagesMv = [3300, moved[i]]; });
+    return slotAlerts(d);
+  };
+  raised(50);
+  for (let i = 0; i < 6; i++) assert.equal(pass(50, 1, 2).length, 1);
+  for (let i = 0; i < 10; i++) pass(50, 1);
+  assert.ok(only(pass(50, 1)).detail.includes('(fewest from one pack so far: 0)'), 'its last one is over ten minutes old');
+  for (let i = 0; i < 30; i++) assert.equal(only(pass(49, 1)).severity, 'critical', 'no reading above the 49 °C it last sent');
+  for (const n of [1, 2]) assert.ok(only(pass(49, 1, 2)).detail.includes(`(fewest from one pack so far: ${n})`));
+  assert.deepEqual(pass(49, 1, 2), []);
+  // All its telemetry silent for four minutes, its cells' last report not yet ten minutes old: every count starts again.
+  S._resetPanelSlotTempForTest();
+  raised(50);
+  for (let i = 0; i < 6; i++) pass(50, 1, 2);
+  for (let i = 0; i < 4; i++) next(50, { core: { online: true, packTemps: [30, 49], telemetryAt: clock - i * MIN, contentAt: 1 } });
+  assert.match(only(next(50, { core: { online: true, packTemps: [30, 49], telemetryAt: clock - 4 * MIN, contentAt: 1 } })).detail, /does not take its own cell temperatures as current/);
+  assert.ok(only(pass(50, 1, 2)).detail.includes('(fewest from one pack so far: 1)'));
 });
 
 test('★★ a pack that gives no highest cell temperature is judged by its pack temperature, in the end and in the text', () => {
@@ -756,8 +796,8 @@ test('★★★ with the panel not read, its last counted reading above the own 
   assert.equal(clock - counted, 10 * MIN, 'control: exactly ten minutes');
   assert.deepEqual(next(50, { ...off, core: own() }), [], 'over ten minutes old: it says nothing of the battery now');
   const n = S.panelSlotTempNotice(S.panelSlotTempRecords().at(-1)!.id, clock)!;
-  assert.deepEqual([n.prefix, n.title], ['Ended', 'Battery temperature alarm, no panel reading counted (panel slot reading)']);
-  assert.equal(n.body, "At 13:13 no reading of Smart Home Panel 2's slot 2 had been counted in the last 10 min, and Core 2 was reporting its own cell temperatures (its own telemetry last carried new cell readings at 13:13, its hottest temperature 86°F (30 °C)), so this alarm on the panel's slot reading ended. Smart Home Panel 2's last counted reading for slot 2, 122°F (50 °C) at 13:02, was above that: a pack may be missing from Core 2's own telemetry, and whether the battery has cooled is not known here.");
+  assert.deepEqual([n.prefix, n.title], ['Ended', 'Battery temperature, last panel reading over 10 min old (panel slot reading)']);
+  assert.equal(n.body, "At 13:13 the last counted reading of Smart Home Panel 2's slot 2 was over 10 min old, and Core 2 was reporting its own cell temperatures (its own telemetry last carried new cell readings at 13:13, its hottest temperature 86°F (30 °C)), so this alarm on the panel's slot reading ended. Smart Home Panel 2's last counted reading for slot 2, 122°F (50 °C) at 13:02, was above that: a pack may be missing from Core 2's own telemetry, and whether the battery has cooled is not known here.");
 
   // A hottest cell at the last counted reading, not under it: shown.
   S._resetPanelSlotTempForTest();
