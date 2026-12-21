@@ -683,7 +683,7 @@ test('★★★ the dip alert names the panel\'s readings, or the reason they ar
 });
 
 test('★★ whose solar, in words: the Cores\' own records, some slots, another day', () => {
-  const a: AlarmSolar = { basis: 'panel', why: null, code: null, days: null, whyText: null, slotsConnected: 3, slotsRead: 0, slotsCounted: 3, leftOutText: null, coresPvUnavailable: true, coresPending: false, asOfDay: '2026-12-21', basisDaysOld: 0, basisBuiltAt: 1, panelDays: 30, coreHours: 0, partialFit: false };
+  const a: AlarmSolar = { basis: 'panel', why: null, code: null, days: null, whyText: null, slotsConnected: 3, slotsRead: 0, slotsCounted: 3, slots: [1, 2, 3], leftOutText: null, coresPvUnavailable: true, coresPending: false, asOfDay: '2026-12-21', basisDaysOld: 0, basisBuiltAt: 1, panelDays: 30, coreHours: 0, partialFit: false };
   assert.equal(alarmSolarSourceText(a), "the panel's own solar readings");
   assert.equal(alarmSolarSourceText({ ...a, coreHours: 5, slotsCounted: 2, leftOutText: 'x', asOfDay: '2026-12-19', basisDaysOld: 2 }), "the panel's own solar readings and the Cores' own records on 2 of its 3 connected slots (x), as of 2026-12-19");
 });

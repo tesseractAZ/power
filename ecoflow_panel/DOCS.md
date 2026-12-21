@@ -225,7 +225,8 @@ the panel's readings were not used.
 The runway, its alarm, the projected low and Home Assistant's forecast sensors count the same readings,
 for a Core the add-on has not read since it started, while the same checks accept them (from v1.220.0; the
 newest check at most two days old). A slot is left out when the panel's battery pool has no room for its
-Core, which is how a Core that has dropped out of the pool shows. When the readings are not counted, the
+Core, which is how a Core that has dropped out of the pool shows, and none is counted while the panel gives
+no capacity for its pool. After a refusal only a later check that passes counts them again. When the readings are not counted, the
 runway assumes no solar from that Core, and the runway card, the forecast card and the projected-dip alert
 say why. The checks pass readings up to about 2 kWh a day too high, about an hour of runway.
 
@@ -449,8 +450,9 @@ from N days of the panel's readings", and the runway card names its source. It i
 panel reading; without one, the badge adds "as of" its day once that is an earlier one, and after two days
 it is no longer counted. While the checks refuse the readings and none of the Cores' own solar is on record,
 the forecast cards can still show the days that passed, with the runway alarm's own figures beside them.
-A restart drops the readings' solar for up to about four minutes: Home Assistant's forecast and runway
-sensors are unknown and the cards count no solar until it is rebuilt.
+A restart drops the readings' solar for up to about four minutes while a Core is offline, or was offline for
+more than about a quarter of the last 30 days: Home Assistant's forecast and runway sensors and its alert
+counts are unknown and the cards count no solar until it is rebuilt.
 
 A panel card whose reading the add-on does not count as fresh (the panel last known offline in
 the EcoFlow cloud, a replayed cloud copy, or no new reading for 5 minutes) carries a **stale**
