@@ -3615,7 +3615,7 @@ export function alarmForecastParts(
     alarmSolar: {
       basis: 'panel', why: null, code: null, days: null, whyText: null, ...common, slotsCounted: pick.slots.length,
       asOfDay: p.asOfDay, basisDaysOld: p.basisDaysOld, basisBuiltAt: p.basisBuiltAt, panelDays: p.panelDays, coreHours: p.coreHours,
-      partialFit: !p.fit.usedFullCoverageOnly && p.fit.fullHours < p.fit.unionHours,
+      partialFit: p.fit.fullHours < p.fit.unionHours && !p.fit.usedFullCoverageOnly,
     },
   };
   return { forecast, panel: p };

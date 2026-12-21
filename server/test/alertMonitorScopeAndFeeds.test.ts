@@ -496,6 +496,35 @@ test('★★★ a worker that answers once and then hangs: its alert is CARRIED,
     await stopAndSettle(mon);
   }
 });
+test('★★★ v1.220.0: a forecast still waiting for the panel\'s solar is a failed read: the last good one stands, and its alert with it', { timeout: MONITOR_TEST_TIMEOUT_MS }, async () => {
+  const day = (soc: number, why: string | null) => ({
+    generatedAt: Date.now(), hasWeather: true, historyDays: 30, reserveSoc: 16, minProjectedSoc: soc, minProjectedSocTs: Date.now() + 9 * 3_600_000,
+    hours: Array.from({ length: 24 }, (_, h) => ({ ts: Date.now() + h * 3_600_000, forecastPvW: 0, forecastLoadW: 2000, cloudCoverPct: 20, ghiWm2: 0, projectedSocPct: soc, modelled: true })),
+    forecastPvWhNext24: 0, typicalPvWhPerDay: 0, solarModelSns: [], alarmSolar: { basis: 'cores', why, whyText: null },
+  });
+  let asks = 0;
+  const { mon, logs } = startMonitor('pending', {
+    store: new SnapshotStore(),
+    report: async (n) => {
+      if (n !== 'alarmForecast') return [];
+      asks++;
+      // One judged forecast with a dip, then the figures that only stand in (their low is above the reserve here, so taking
+      // them would clear the alert).
+      return asks === 1 ? day(3, 'refused') : day(80, 'pending');
+    },
+  });
+  try {
+    await until(() => mon.activeAlertIds().includes('forecast-soc-dip'), 5000, 'the dip of the judged forecast');
+    await until(() => asks >= 3 && mon.stats().evalPasses >= 3, 10_000, 'two passes on a pending forecast');
+    assert.ok(mon.activeAlertIds().includes('forecast-soc-dip'), 'the pending figures did not replace the judged ones');
+    assert.ok(mon.history().every((c) => c.alert.id !== 'forecast-soc-dip'), 'no cleared record');
+    assert.equal(mon.stats().alertFeeds.find((f) => f.name === 'forecast')!.carrying, true);
+    assert.ok(logs.some((l) => l.includes('the panel solar basis is not built yet')));
+  } finally {
+    await stopAndSettle(mon);
+  }
+});
+
 test('★★ the feature snapshot runs off the dispatch path: a hung capture blocks nothing', { timeout: MONITOR_TEST_TIMEOUT_MS }, async () => {
   const ids = ['cap-a-SYSTEST0003', 'cap-b-SYSTEST0003'];
   let calls = 0;

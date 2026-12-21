@@ -171,8 +171,8 @@ const MUTANTS = [
   {
     id: 'C-iii. ★★★ the runway cache write is not gated on the flight\'s generation',
     file: AN,
-    find: '  if (!basisPending && cacheWritable()) runwayCache = { ts: now, value };',
-    to: '  if (!basisPending) runwayCache = { ts: now, value }; /* MUTANT */',
+    find: '  if (!basisPending && cacheWritable()) runwayCache = { ts: now, basisId, value };',
+    to: '  if (!basisPending) runwayCache = { ts: now, basisId, value }; /* MUTANT */',
     why: 'A dip-map runway written after the reset answers the full-map request (one alarm pass on another basis).',
   },
   {

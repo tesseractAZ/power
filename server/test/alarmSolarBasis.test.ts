@@ -14,7 +14,7 @@
  */
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildPanelWorld, worldDevices, WORLD_CAP, WORLD_CORES, WORLD_PANEL } from './helpers/panelBasisWorld.js';
@@ -614,6 +614,15 @@ test('★★★ GET /api/forecast: the alarm\'s figures, and panelSolar only whi
   assert.equal(g.alarmSolar.why, 'pool-short');
   assert.ok(g.panelSolar.pvWhNext24 > 10_000);
   assert.equal(g.forecastPvWhNext24, 0);
+});
+
+test('★★ the load-shed advisor is not given a pending runway (source pin: the tick is inline in index.ts)', () => {
+  const src = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  const tick = src.slice(src.indexOf('const loadShedTick = setInterval('), src.indexOf('loadShedTick.unref()'));
+  const ask = tick.indexOf("await analytics.report('runway')");
+  const guard = tick.indexOf('if (alarmSolarPending(r)) return;');
+  const use = tick.indexOf('loadShedAdvisor.update(r,');
+  assert.ok(ask > 0 && guard > ask && use > guard, `${ask} ${guard} ${use}`);
 });
 
 test('★★★ the report is on the alarm path: its cache time, the background build behind it, the warm list', () => {

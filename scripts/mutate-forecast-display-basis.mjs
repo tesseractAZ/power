@@ -200,7 +200,7 @@ const MUTANTS = [
   {
     id: 'W-xii. ★★ the view ignores a first reading pending',
     file: TXT,
-    find: '    pending: restored && fc.homeBasisPending === true,',
+    find: '    pending: restored && (fc.alarmSolar?.coresPending ?? fc.homeBasisPending) === true,',
     to: '    pending: false, /* MUTANT */',
     why: 'At every restart the badge reads "Solar restored from 3 offline Cores\' records" for Cores listed online whose first reading has not landed.',
   },

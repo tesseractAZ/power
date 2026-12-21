@@ -684,11 +684,12 @@ const MUTANTS = [
     why: 'A refused night does not say why the panel\'s readings were not used.',
   },
   {
-    id: 'PB-T-ii. ★★★ the runway sentence claims no sun in the mixed state',
+    // v1.220.0 — the runway counts these readings while the checks accept them, so the plan says nothing about it.
+    id: 'PB-T-ii. ★★★ a runway sentence claims no sun',
     file: SEL, tests: [T_SEL],
-    find: "The runway alarm does not read these readings: it counts only the solar of Cores that report their own.`;",
-    to: "The runway alarm counts no sun.`; /* MUTANT */",
-    why: 'With slot 2\'s Core back the runway counts its solar: the sentence is false.',
+    find: "SOLAR FROM THE PANEL'S READINGS: ${slotsText}; the band is calibrated on ${o.calScoredDays} scored days${mix}${bal}.`;",
+    to: "SOLAR FROM THE PANEL'S READINGS: ${slotsText}; the band is calibrated on ${o.calScoredDays} scored days${mix}${bal}. The runway alarm counts no sun.`; /* MUTANT */",
+    why: 'The runway counts the same readings (v1.220.0), and a Core back counts its own: the sentence is false.',
   },
   {
     id: 'PB-T-iii. ★★★ (M3) the balance refusal asserts a cause',

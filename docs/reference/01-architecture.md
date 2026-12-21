@@ -915,7 +915,8 @@ HTTP GET /api/forecast
                        reports.ts BUILDERS.forecastCards(ctx)
                          fc = getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log)
                               reads samples via read-only recorder (readRecorder.ts)
-                         = { ...fc, panelSolar: panelSolarForCards(…) }   [display only]
+                         alarm = alarmForecastParts(devices, recorder, fc)   [whose solar the alarms count]
+                         = { ...alarm.forecast, panelSolar: alarm.panel ? null : panelSolarForCards(…) }
                                  │
                     postMessage({kind:'result', id, ok:true, result})
                               │
@@ -924,9 +925,9 @@ HTTP GET /api/forecast
                   returns 304 if If-None-Match matches, else the body
 ```
 
-The route's name and its report's differ here (v1.218.0): the alarm path reads the `forecast`
-report, and `forecastCards` is that forecast plus `panelSolar` ([chapter 3](03-solar-forecast.md)),
-for this route alone.
+The route's name and its report's differ here (v1.218.0): the alarms and the publishers read the
+`alarmForecast` report (v1.220.0; the planning readers `forecast`, which it is built on), and `forecastCards`
+is `alarmForecast` plus `panelSolar` ([chapter 3](03-solar-forecast.md)), for this route alone.
 
 Two caching layers stack: the **HTTP** `cached()` helper (ETag + `max-age`, per
 browser tab) and the **analyticsClient** TTL/coalesce layer (per process). Under
@@ -992,7 +993,7 @@ macOS resolves `.local` to IPv6). Notable endpoints:
 | `/api/circuit/history?sn&(ch\|pair)&days` | `analytics.report('circuitHistory')` | none (worker-cached) |
 | `/api/metrics?sn` | `analytics.listMetrics(sn)` | none |
 | `/api/runway`, `/api/degradation`, … | `analytics.report(name)` | 60 s (runway 30 s) |
-| `/api/forecast` | `analytics.report('forecastCards')`: the `forecast` report plus `panelSolar`, as traced above; the route adds `siteTimeZone`, the zone its hours were computed in | 60 s |
+| `/api/forecast` | `analytics.report('forecastCards')`: the `alarmForecast` report plus `panelSolar`, as traced above; the route adds `siteTimeZone`, the zone its hours were computed in | 60 s |
 | `/api/ha-state` | composed multi-report | short |
 | `/api/lifetime-energy`, `/api/telemetry-gaps`, `/api/debug/*` | recorder/store | varies |
 

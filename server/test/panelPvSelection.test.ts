@@ -1065,7 +1065,8 @@ test('★★ the option texts: while the Cores are dark a write-mode plan takes 
   assert.ok(guide.includes("a `supervised` or `auto` plan takes its solar from the panel's own per-slot readings of their chargers once 7 whole days of those readings (the newest no more than two days old) have passed the add-on's checks"));
   assert.ok(guide.includes("On a night planned on the panel's readings, Thursday, before a long gap, fills toward the lower of it and full less the pessimistic (P10) solar surplus expected before the next on-peak (toward it when no P10 is known)."));
   const docs = readFileSync(resolve(root, 'ecoflow_panel/DOCS.md'), 'utf8');
-  assert.ok(docs.includes('The runway alarm still counts no sun from a Core that does not\nreport its own.'));
+  // v1.220.0 — the runway counts them too, under the same checks.
+  assert.ok(docs.includes('for a Core the add-on has not read since it started, while the same checks accept them'));
 });
 
 /* ══ the wiring (index.ts source pins) ═══════════════════════════════════════════════════════════════════════════════════ */
