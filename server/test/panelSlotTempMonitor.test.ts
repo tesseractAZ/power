@@ -203,6 +203,111 @@ test('★★★ boot orphan: a pushed warning whose end was recorded while its r
   assert.deepEqual(r4.slotPushes(), [], 'no "Resolved:" on no evidence');
 });
 
+test('★★★ boot orphan: a pushed warning raised to critical in the quiet hours, then a restart: in the morning its notice says "Replaced:", not "Resolved:"', async () => {
+  const s = storeWith('orphan-up');
+  s.at(NIGHT - 75 * MIN); // 21:45
+  const r = alertRig(s.store, { name: 'orphan-up' });
+  for (const t of [38, 38, 38]) { s.feed(t); await r.morePasses(3); }
+  await until(() => r.slotPushes().length === 1, 'the warning push, before the quiet hours', r.logs);
+  s.at(NIGHT);
+  for (const t of [48, 48]) { s.feed(t); await r.morePasses(3); }
+  assert.deepEqual(slotAlerts(s.store).map((a) => a.id), [idOf('critical')], 'control: raised');
+  assert.equal(r.slotPushes().length, 1, 'control: the notice waits for the end of the quiet hours');
+  for (const stop of stops.splice(0)) stop();
+
+  const s2 = storeWith('orphan-up-2');
+  s2.at(s.now() + 2 * MIN);
+  const r2 = alertRig(s2.store, { name: 'orphan-up' });
+  s2.feed(48);
+  await r2.morePasses(3);
+  s2.at(Date.UTC(2026, 6, 16, 13, 19, 0));
+  s2.feed(48); // 06:20: the quiet hours are over, and the morning digest is not due
+  await until(() => r2.slotPushes().length === 1, 'the notice', r2.logs);
+  await r2.morePasses(5);
+  assert.deepEqual(r2.slotPushes().filter((p) => p.severity === 'resolved').map((p) => p.title), ['Power · Replaced: Battery temperature alarm raised to critical (panel slot reading)']);
+  assert.match(r2.slotPushes().find((p) => p.severity === 'resolved')!.body, /so this warning alarm was replaced by the critical one\./);
+});
+
+test('★★★ the host clock set back in the quiet hours, while the notice of an ended critical waits: the next critical is pushed, once', async () => {
+  const s = storeWith('clock-quiet');
+  s.at(NIGHT);
+  const r = alertRig(s.store, { name: 'clock-quiet', criticalBreaks: true });
+  for (const t of [48, 48, 48]) { s.feed(t); await r.morePasses(3); }
+  await until(() => r.slotPushes().length === 1, 'the critical push', r.logs);
+  s.feed(25);
+  await r.morePasses(3);
+  assert.deepEqual(slotAlerts(s.store), [], 'control: ended');
+  assert.equal(r.slotPushes().length, 1, 'control: the notice waits');
+  s.at(s.now() - 15 * MIN); // the next alarm is raised, by the clock, before the push of the one that ended
+  for (const t of [60, 60]) { s.feed(t); await r.morePasses(3); }
+  await until(() => r.slotPushes().length === 2, 'the second critical push', r.logs);
+  for (let i = 0; i < 3; i++) { s.feed(60); await r.morePasses(3); }
+  assert.deepEqual(r.slotPushes().map((p) => p.title), [CRIT_TITLE, CRIT_TITLE], 'and not again');
+  assert.equal(r.logs.filter((l) => l.includes('is a new alarm')).length, 1);
+});
+
+test('★★ the host clock set back between a raise and its push: pushed once, though an earlier end is dated after the push', async () => {
+  const s = storeWith('clock-raise');
+  s.at(DAY);
+  const r = alertRig(s.store, { name: 'clock-raise' });
+  for (const t of [48, 48, 48]) { s.feed(t); await r.morePasses(3); }
+  await until(() => r.slotPushes().length === 1, 'the critical push', r.logs);
+  s.feed(25);
+  await until(() => r.slotPushes().length === 2, 'its end', r.logs);
+  s.feed(48);
+  await r.morePasses(3);
+  // The clock steps back inside the evaluation that raises it: its push, at the next one, is dated before the end above.
+  let stepped = false;
+  const add = r.logs.push.bind(r.logs);
+  r.logs.push = (...m: string[]) => { if (!stepped && /info → critical/.test(m[0])) { stepped = true; s.at(s.now() - 15 * MIN); } return add(...m); };
+  s.feed(48);
+  await until(() => r.slotPushes().length === 3, 'the second critical push', r.logs);
+  assert.equal(stepped, true, 'control: the clock was set back at the raise');
+  await r.morePasses(6);
+  assert.deepEqual(r.slotPushes().slice(2).map((p) => p.title), [CRIT_TITLE], 'once');
+});
+
+test('★★ an end whose notice could not be sent: the same alarm raised again is pushed as new', async () => {
+  const s = storeWith('notice-fails');
+  s.at(DAY);
+  let down = false;
+  const r = alertRig(s.store, { name: 'notice-fails', fails: (m) => down && m.severity === 'resolved' });
+  for (const t of [48, 48, 48]) { s.feed(t); await r.morePasses(3); }
+  await until(() => r.slotPushes().length === 1, 'the critical push', r.logs);
+  down = true;
+  s.feed(25);
+  await r.morePasses(3);
+  assert.deepEqual([slotAlerts(s.store).length, r.slotPushes().length], [0, 1], 'control: ended, and its notice did not go out');
+  for (const t of [48, 48]) { s.feed(t); await r.morePasses(3); }
+  await until(() => r.slotPushes().length === 2, 'the second critical push', r.logs);
+  assert.equal(r.slotPushes()[1].title, CRIT_TITLE);
+});
+
+test('★★★ a restart with the notice of an ended critical still waiting and the critical raised again, not yet pushed: it is pushed as new', async () => {
+  const s = storeWith('again');
+  s.at(NIGHT);
+  const r = alertRig(s.store, { name: 'again', criticalBreaks: true });
+  for (const t of [48, 48, 48]) { s.feed(t); await r.morePasses(3); }
+  await until(() => r.slotPushes().length === 1, 'the critical push', r.logs);
+  s.feed(25);
+  await r.morePasses(3);
+  for (const stop of stops.splice(0)) stop();
+  // Raised again and saved, and the process stops before the monitor pushes it.
+  const { computeAlerts } = await import('../src/alerts.js');
+  for (const t of [48, 48]) { s.feed(t); computeAlerts(s.store.get().devices); }
+  S.persistPanelSlotTemp(SLOT_FILE, Date.now());
+  assert.deepEqual(S.panelSlotTempEpisodes().map((e) => e.level), ['critical'], 'control');
+
+  const s2 = storeWith('again-2');
+  s2.at(s.now() + MIN);
+  const r2 = alertRig(s2.store, { name: 'again', criticalBreaks: true });
+  s2.feed(48);
+  await until(() => r2.slotPushes().length === 1, 'the second critical push', r2.logs);
+  await r2.morePasses(5);
+  assert.deepEqual(r2.slotPushes().map((p) => p.title), [CRIT_TITLE], 'once');
+  assert.equal(r2.logs.filter((l) => l.includes('is a new alarm')).length, 1);
+});
+
 test('★★★ the host clock set back after an end: the alarm raised next is pushed once, not as a new alarm at every second evaluation', async () => {
   const s = storeWith('clock-end');
   s.at(DAY);

@@ -8,16 +8,17 @@
  *  - N: the level rule (kept, lowered, raised on its streak) and the streaks (a reading under a line, a gap).
  *  - W: who is covered (the battery's own telemetry: product, listed online, when it arrived and when it changed, a cell
  *    temperature) and what proves that telemetry new.
- *  - C: what is counted (panel offline, stale, replayed, unmeasured, each panel's baseline, no hardware link, the same
- *    body), told by content and never by the clock.
- *  - E: ends and changes (cleared, own cells, unlisted, a body that does not show the battery gone, up and down) and what
- *    an episode keeps (its id, its panel, a refreshed name).
+ *  - C: what is counted (panel offline, stale, replayed, unmeasured, each panel's baseline, a body seen before, no hardware
+ *    link, the same body), told by content and never by the clock, and dated by when it arrived.
+ *  - E: ends and changes (cleared, own cells, unlisted, a body that does not show the battery gone, a listing another panel
+ *    left behind, up and down) and what an episode keeps (its id, its panel, a refreshed name).
  *  - X: containment (an error in the pass, in one battery, in one alert's detail).
- *  - T: served text (the reading, the line, "not the hottest cell", the hold clause, the notices).
+ *  - T: served text (the reading, the line, "not the hottest cell", the hold clause, the notices, the spoken sentence).
  *  - P: the state file (written at once on a change, throttled on a reading, never empty, restored whole, a start resets,
  *    a failed write made again, atomic).
  *  - M: the monitor (the falling-edge gate, the notice and its word, the ended-episode check, the boot seed, the boot
  *    orphan hold and notice, the morning digest's listing, restore and persist) and the producer's hooks it calls.
+ *  - V: the Battery tab's slot tile (the same lines, while the battery's own cells are not current).
  *
  *   node scripts/mutate-panel-slot-temp.mjs              all mutants
  *   node scripts/mutate-panel-slot-temp.mjs --only M     one group (an id prefix)
@@ -35,6 +36,8 @@ const F_ALERTS = resolve(REPO, 'server/src/alerts.ts');
 const F_MONITOR = resolve(REPO, 'server/src/alertMonitor.ts');
 const F_FEATURES = resolve(REPO, 'server/src/featureSnapshot.ts');
 const F_PROJECT = resolve(REPO, 'server/src/ecoflow/project.ts');
+const F_TILE = resolve(REPO, 'web/src/pages/batteryPanelModel.ts');
+const F_TAB = resolve(REPO, 'web/src/pages/ThermalPanel.tsx');
 
 const UNIT = 'test/panelSlotTemp.test.ts';
 const STORE = 'test/panelSlotTempStore.test.ts';
@@ -152,6 +155,12 @@ const MUTANTS = [
   { id: 'W-why-not-dpu', file: F_SLOT, tests: [UNIT],
     find: 'if (!isDpuProduct(dev.productName)) return `${label} is not a DELTA Pro Ultra, so the add-on reads no cell temperature from it`;', to: '',
     why: 'A non-DPU battery is given a false reason (no cell temperature in its telemetry).' },
+  { id: 'W-why-unknown', file: F_SLOT, tests: [UNIT],
+    find: "if ((dev.productName || 'Unknown') === 'Unknown') return", to: "if (dev.productName === 'none') return",
+    why: 'A battery whose product is not known is said to be no DELTA Pro Ultra.' },
+  { id: 'W-why-unnamed', file: F_SLOT, tests: [UNIT],
+    find: "if ((dev.productName || 'Unknown') === 'Unknown') return", to: "if (dev.productName === 'Unknown') return",
+    why: 'A battery the cloud gives an empty product name is said to be no DELTA Pro Ultra.' },
   { id: 'W-hydrated-flag', file: F_ALERTS, tests: [UNIT],
     find: 'panelSlotTempPass(devices, now, connectivity == null || connectivity.lastDeviceListSuccessAt > 0)', to: 'panelSlotTempPass(devices, now, true)',
     why: 'Before the first device list the texts say the panel and the battery are not on the account.' },
@@ -173,20 +182,38 @@ const MUTANTS = [
     find: "if (panel.contentStaleSinceMs != null) return h('replay', { atMs: panel.contentStaleSinceMs });", to: '',
     why: 'A replayed shadow is held with an untrue cause.' },
   { id: 'C-unmeasured', file: F_SLOT, tests: [UNIT],
-    find: "if (body == null) return h('unmeasured');", to: '',
+    find: "if (shp2ContentWitness(panel.projection) == null) return h('unmeasured');", to: '',
     why: 'A body whose newness cannot be told is held with an untrue cause.' },
   { id: 'C-baseline-op', file: F_SLOT, tests: [UNIT, STORE],
-    find: "if (panel.contentNewAtMs == null || base == null || body === base) return h('baseline');", to: "if (panel.contentNewAtMs == null || base == null) return h('baseline');",
+    find: "if (panel.contentNewAtMs == null || is !== 'new') return h('baseline');", to: "if (panel.contentNewAtMs == null) return h('baseline');",
     why: 'The first body after a start (perhaps a replay of one before it) is counted.' },
   { id: 'C-baseline-by-time', file: F_SLOT, tests: [UNIT],
-    find: "if (panel.contentNewAtMs == null || base == null || body === base) return h('baseline');", to: "if (panel.contentNewAtMs == null || base == null || body === base || panel.contentNewAtMs < (startedAtMs ?? 0)) return h('baseline');",
+    find: "if (panel.contentNewAtMs == null || is !== 'new') return h('baseline');", to: "if (panel.contentNewAtMs == null || is !== 'new' || panel.contentNewAtMs < (startedAtMs ?? 0)) return h('baseline');",
     why: 'After the host clock is set back, no report is counted until it has caught up.' },
   { id: 'C-baseline-one-for-all', file: F_SLOT, tests: [UNIT],
-    find: 'const base = baselineByPanel.get(sn);', to: 'const base = [...baselineByPanel.values()][0];',
+    find: 'const is = bodiesByPanel.get(sn)?.is;', to: 'const is = [...bodiesByPanel.values()][0]?.is;',
     why: "A second panel's first body is judged by the first panel's baseline, and counted." },
-  { id: 'C-baseline-follows', file: F_SLOT, tests: [UNIT],
-    find: 'if (body != null && !baselineByPanel.has(panel.sn)) baselineByPanel.set(', to: 'if (body != null) baselineByPanel.set(',
-    why: 'The baseline follows every body: nothing is ever counted.' },
+  { id: 'C-repeat-counted', file: F_SLOT, tests: [UNIT, STORE],
+    find: "b.is = b.seen.delete(body) ? 'repeat' : 'new';", to: "b.seen.delete(body);\n  b.is = 'new';",
+    why: 'Only the newest body and the one last counted are told: an older cached body served again is counted, and ends a critical.' },
+  { id: 'C-repeat-in-front', file: F_SLOT, tests: [UNIT],
+    find: 'if (body === b.newest) return;', to: '',
+    why: 'The body in front, seen again on the next evaluation, is taken as a repeat of itself.' },
+  { id: 'C-repeat-order', file: F_SLOT, tests: [UNIT],
+    find: "b.is = b.seen.delete(body) ? 'repeat' : 'new';", to: "b.is = b.seen.has(body) ? 'repeat' : 'new';",
+    why: 'A body served again keeps its old place and is forgotten before newer ones that were not.' },
+  { id: 'C-repeat-bound-low', file: F_SLOT, tests: [UNIT],
+    find: 'if (b.seen.size > SHP2_LATCH_SEEN_MAX) b.seen', to: 'if (b.seen.size > SHP2_LATCH_SEEN_MAX - 1) b.seen',
+    why: 'Fewer reports are remembered than the detail states.' },
+  { id: 'C-repeat-unbounded', file: F_SLOT, tests: [UNIT],
+    find: 'if (b.seen.size > SHP2_LATCH_SEEN_MAX) b.seen', to: 'if (b.seen.size < 0) b.seen',
+    why: 'The memory of reports grows for as long as the process runs.' },
+  { id: 'C-repeat-cause', file: F_SLOT, tests: [UNIT, STORE],
+    find: "if (is === 'repeat') return h('repeat');", to: '',
+    why: 'After a report has been counted, the hold says that none has been since the start.' },
+  { id: 'C-dated-when-counted', file: F_SLOT, tests: [UNIT],
+    find: 'const reading: SlotTempReading = { c, atMs: bodyAtMs,', to: 'const reading: SlotTempReading = { c, atMs: nowMs,',
+    why: 'A report that waited for its panel to be listed online is dated by when it was counted.' },
   { id: 'C-no-hw', file: F_SLOT, tests: [UNIT],
     find: "if (!src.hwConnect) return h('no-hw');", to: '',
     why: 'A slot with no hardware link is counted.' },
@@ -252,6 +279,12 @@ const MUTANTS = [
   { id: 'E-unlisted-run', file: F_SLOT, tests: [UNIT],
     find: 'if (ep) ep.unlisted = 0; // a report that lists the battery breaks a run of reports that do not', to: '',
     why: 'A report that lists the battery again does not break the run.' },
+  { id: 'E-left-behind', file: F_SLOT, tests: [UNIT],
+    find: '&& !shp2ReadbackFresh(listed.panel, nowMs) ? undefined : listed;', to: '&& listed == null ? undefined : listed;',
+    why: 'A listing an offline panel left behind keeps the alarm of a battery its own panel shows gone.' },
+  { id: 'E-other-panel', file: F_SLOT, tests: [UNIT],
+    find: '&& !shp2ReadbackFresh(listed.panel, nowMs) ? undefined : listed;', to: '? undefined : listed;',
+    why: 'A battery moved to another panel whose reading is current is not read there.' },
   { id: 'E-suffix', file: F_SLOT, tests: [UNIT],
     find: "idSuffix: l.panel.sn === houseSn ? '' : `-${l.panel.sn}`", to: "idSuffix: ''",
     why: 'A battery on the second panel loses its panel serial in the id.' },
@@ -264,6 +297,12 @@ const MUTANTS = [
   { id: 'E-label-refreshed', file: F_SLOT, tests: [UNIT],
     find: '        ep.label = devices[coreSn].deviceName;', to: '',
     why: 'A renamed battery keeps its old name while its alarm stands.' },
+  { id: 'E-label-slot', file: F_SLOT, tests: [UNIT],
+    find: 'if (isAbsentLabel(ep.label)) ep.label = absentLabel(', to: 'if (ep.label === \'\') ep.label = absentLabel(',
+    why: 'A battery off the account that was moved keeps the name of a slot another battery may be in.' },
+  { id: 'E-label-kept', file: F_SLOT, tests: [UNIT],
+    find: 'if (isAbsentLabel(ep.label)) ep.label = absentLabel(', to: 'if (!devices[coreSn]) ep.label = absentLabel(',
+    why: 'A Core that leaves the account loses the name its alarm was raised with.' },
   { id: 'E-own-panel', file: F_SLOT, tests: [UNIT],
     find: 'const panel = devices[ep.last.panelSn];', to: 'const panel = allShp2s(devices)[0];',
     why: "A battery whose panel left the account is judged by another panel's report." },
@@ -287,6 +326,18 @@ const MUTANTS = [
   { id: 'T-replay-since', file: F_SLOT, tests: [STORE],
     find: 'their content first stopped moving at or before ${', to: 'they have carried the same content since ${',
     why: 'A replay latched again on a refreshed body is said to have carried one content all along.' },
+  { id: 'T-moved-lead', file: F_SLOT, tests: [UNIT],
+    find: "`${P}'s latest report lists ${ep.label} in slot ${s}, and `", to: '`${P} now lists ${ep.label} in slot ${s}, and `',
+    why: 'The latest report of a panel that is offline is said to be where the battery is now.' },
+  { id: 'T-spoken-held', file: F_SLOT, tests: [UNIT],
+    find: "${hold ? ' Held: no reading counted since.' : ''}`;", to: '`;',
+    why: 'A held alarm is spoken as if its reading were current.' },
+  { id: 'T-spoken-name', file: F_SLOT, tests: [UNIT],
+    find: 'ep.coreNum != null ? `Core ${ep.coreNum}` : C}', to: 'C}',
+    why: "A Core's long name takes a critical's message past one spoken pass." },
+  { id: 'T-spoken-cell', file: F_SLOT, tests: [UNIT],
+    find: ', not the hottest cell.${hold', to: '.${hold',
+    why: 'The voice no longer says the reading is not the hottest cell.' },
   { id: 'T-up-word', file: F_SLOT, tests: [UNIT],
     find: "prefix: 'Replaced',\n        title: `Battery temperature alarm raised", to: "prefix: 'Resolved',\n        title: `Battery temperature alarm raised",
     why: 'A raise is announced as "Resolved".' },
@@ -339,6 +390,12 @@ const MUTANTS = [
   { id: 'P-restore-streaks', file: F_SLOT, tests: [UNIT],
     find: 'streakWarn: o.streakWarn, streakCrit: o.streakCrit, unlisted: o.unlisted,', to: 'streakWarn: 0, streakCrit: 0, unlisted: 0,',
     why: 'A restart starts the counts again.' },
+  ...['up', 'down', 'cleared', 'own-cells', 'unlisted'].map((k) => ({ id: `P-record-${k}`, file: F_SLOT, tests: [UNIT],
+    find: "const kinds: readonly string[] = ['up', 'down', 'cleared', 'own-cells', 'unlisted'];", to: `const kinds: readonly string[] = ['up', 'down', 'cleared', 'own-cells', 'unlisted'].filter((k) => k !== '${k}');`,
+    why: `A restart loses a "${k}" transition: the notice a pushed alarm is owed is never sent.` })),
+  { id: 'P-record-own-at', file: F_SLOT, tests: [UNIT],
+    find: 'if (!(o.ownAtMs === null || isNum(o.ownAtMs))) return null;', to: 'if (o.ownAtMs !== null) return null;',
+    why: "A restart loses the end on the battery's own cells." },
   { id: 'P-write-retried', file: F_SLOT, tests: [UNIT],
     find: '    atomicWriteFileSync(path, st.json);\n    onDiskJson = st.json;', to: '    onDiskJson = st.json;\n    atomicWriteFileSync(path, st.json);',
     why: 'A write that failed is not made again until something changes.' },
@@ -368,9 +425,9 @@ const MUTANTS = [
   { id: 'M-ended-episode', file: F_SLOT, tests: [UNIT],
     find: 'return ep != null && ep.levelSinceMs <= rec.ts ? null : panelSlotTempFellAt(alert.id, rec.ts);', to: 'return null;',
     why: 'An id standing again after a transition is taken as already notified.' },
-  { id: 'M-ended-episode-own-push', file: F_SLOT, tests: [UNIT, MON],
+  { id: 'M-ended-episode-own-push', file: F_SLOT, tests: [UNIT],
     find: 'return ep != null && ep.levelSinceMs <= rec.ts ? null : panelSlotTempFellAt(alert.id, rec.ts);', to: 'return panelSlotTempFellAt(alert.id, rec.ts);',
-    why: 'After the host clock is set back, the alarm standing is pushed as new at every second evaluation.' },
+    why: 'After the host clock is set back, a restart pushes the alarm standing again.' },
   { id: 'M-falling-edge-gate', file: F_MONITOR, tests: [MON],
     find: 'if (!panelSlotTempLeftOnRecord(id)) {', to: 'if (false) {',
     why: 'An id that vanished with no transition on record is resolved.' },
@@ -386,15 +443,30 @@ const MUTANTS = [
   { id: 'M-dispatch-word', file: F_MONITOR, tests: [MON],
     find: "? `${returned?.prefix ?? 'Resolved'}: ${titleBody}`", to: '? `Resolved: ${titleBody}`',
     why: 'A change of level is pushed as "Resolved".' },
-  { id: 'M-ended-episode-wired', file: F_MONITOR, tests: [MON],
-    find: '        ?? panelSlotTempEndedEpisodeAt(a, rec);', to: '        ?? null;',
+  { id: 'M-ended-on-record', file: F_MONITOR, tests: [MON],
+    find: '        t.endedOnRecordMs ??= now;\n', to: '',
     why: 'A critical raised again while its notice waits for the quiet hours to end is never pushed.' },
+  { id: 'M-ended-by-time', file: F_MONITOR, tests: [MON],
+    find: '        ?? (t ? t.endedOnRecordMs : panelSlotTempEndedEpisodeAt(a, rec));', to: '        ?? panelSlotTempEndedEpisodeAt(a, rec);',
+    why: 'After the host clock is set back, a critical raised in the quiet hours is taken as the one already pushed.' },
+  { id: 'M-ended-by-order-first', file: F_MONITOR, tests: [MON],
+    find: '        ?? (t ? t.endedOnRecordMs : panelSlotTempEndedEpisodeAt(a, rec));', to: '        ?? t?.endedOnRecordMs ?? panelSlotTempEndedEpisodeAt(a, rec);',
+    why: 'A clock set back between a raise and its push: the alarm is pushed as new at every second evaluation.' },
+  { id: 'M-ended-after-restart', file: F_MONITOR, tests: [MON],
+    find: '        ?? (t ? t.endedOnRecordMs : panelSlotTempEndedEpisodeAt(a, rec));', to: '        ?? t?.endedOnRecordMs ?? null;',
+    why: 'A critical raised again just before a restart, and not yet pushed, is taken as the one already pushed.' },
+  { id: 'M-ended-no-record', file: F_MONITOR, tests: [MON],
+    find: '      if (endedAt == null) continue;\n      packReplaced', to: '      if (rec == null || endedAt == null) continue;\n      packReplaced',
+    why: 'An alarm raised again after a notice that could not be sent is never pushed.' },
   { id: 'M-orphan-hold-wired', file: F_MONITOR, tests: [MON],
     find: '(isPanelSlotTempId(id) ? panelSlotTempOrphanHeld(id, rec.ts) : (', to: '(false ? panelSlotTempOrphanHeld(id, rec.ts) : (',
     why: 'The boot orphan sweep judges a temp-slot id by the dark battery: an end on file is never sent.' },
   { id: 'M-orphan-notice', file: F_MONITOR, tests: [MON],
     find: 'const returned: { title: string; body: string; prefix?: string } | null = isPanelSlotTempId(id)', to: 'const returned: { title: string; body: string; prefix?: string } | null = false',
     why: 'The orphan resolve is a bare "cleared while the add-on was restarting".' },
+  { id: 'M-orphan-word', file: F_MONITOR, tests: [MON],
+    find: "title: `Power · ${returned?.prefix ?? 'Resolved'}: ${returned ? returned.title : title}`,", to: 'title: `Power · Resolved: ${returned ? returned.title : title}`,',
+    why: 'After a restart, a warning raised to critical is announced as "Resolved".' },
   { id: 'M-digest', file: F_MONITOR, tests: [MON],
     find: '(isPanelSlotTempId(a.id) ? panelSlotTempNotice(a.id, Date.now()) : null);', to: '(isPanelSlotTempId(a.device) ? panelSlotTempNotice(a.id, Date.now()) : null);',
     why: 'The morning digest lists a warning replaced by a critical as "self-resolved".' },
@@ -407,6 +479,29 @@ const MUTANTS = [
   { id: 'M-feature', file: F_FEATURES, tests: [UNIT],
     find: 'if (isPanelSlotTempId(alert.id)) {', to: 'if (isPanelSlotTempId(alert.device)) {',
     why: 'The feature capture reads the dark battery\'s kept projection.' },
+
+  /* ── V: the Battery tab's slot tile ── */
+  { id: 'V-lines', file: F_TILE, tests: [UNIT],
+    find: '{ info: 32, warning: 37, critical: 47 } as const', to: '{ info: 32, warning: 38, critical: 47 } as const',
+    why: 'The tile is painted on other lines than the alarm judges by.' },
+  { id: 'V-rounding', file: F_TILE, tests: [UNIT],
+    find: '  const r = Math.round(c);', to: '  const r = c;',
+    why: 'The tile classifies 31.5 °C under the line the alarm rounds it to.' },
+  { id: 'V-own-cells', file: F_TILE, tests: [UNIT],
+    find: 'if (c == null || ownCells) return null;', to: 'if (c == null) return null;',
+    why: "The panel lines paint a slot whose Core's own cells are alarmed on." },
+  { id: 'V-online', file: F_TILE, tests: [UNIT],
+    find: 'return core?.online === true && slot', to: 'return core != null && slot',
+    why: 'A Core listed offline is taken as reporting its own cells.' },
+  { id: 'V-frozen', file: F_TILE, tests: [UNIT],
+    find: ' && slot.dpuFrozen !== true', to: '',
+    why: 'A Core on a cached body is taken as reporting its own cells.' },
+  { id: 'V-no-cell-temp', file: F_TILE, tests: [UNIT],
+    find: '.some((pk) => (pk.maxCellTemp ?? pk.temp) != null);', to: '.length > 0;',
+    why: 'Packs with no cell temperature are taken as reporting one.' },
+  { id: 'V-wired', file: F_TAB, tests: [UNIT],
+    find: '${slotTempClass(s.emsBatTemp, ownCellsCurrent(dpu, s))}', to: '${tempCellClass(s.emsBatTemp)}',
+    why: 'The tile keeps the cell band: 100 °F is green under a standing High alarm.' },
 ];
 
 await runMutantsParallel({

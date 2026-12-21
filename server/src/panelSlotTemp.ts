@@ -411,7 +411,7 @@ function applyReading(ep: SlotTempEpisode | undefined, coreSn: string, c: number
   ep.streakWarn = c >= PANEL_SLOT_TEMP_LINES_C.warning ? ep.streakWarn + 1 : 0;
   ep.streakCrit = c >= PANEL_SLOT_TEMP_LINES_C.critical ? ep.streakCrit + 1 : 0;
   ep.last = reading;
-  if (isAbsentLabel(ep.label) && !devices[coreSn]) ep.label = absentLabel(reading.panelName, reading.slot); // it is named by where it is read
+  if (isAbsentLabel(ep.label)) ep.label = absentLabel(reading.panelName, reading.slot); // it is named by where it is read
   if (c > ep.peak.c) ep.peak = { c, atMs: bodyAtMs };
   clearHold(ep, `a reading is counted again (${reading.panelName} slot ${reading.slot}, ${c} °C)`);
   const next = nextPanelSlotTempLevel(ep.level, c, ep.streakWarn, ep.streakCrit);

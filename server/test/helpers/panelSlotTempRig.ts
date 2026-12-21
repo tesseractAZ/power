@@ -112,7 +112,7 @@ export async function slotTempMonitorRig(debounceMs: string) {
   }
   const SLOT_FILE = join(ROOT, 'panel-slot-temp.json');
   const rigNames = new Set<string>();
-  function alertRig(store: Store, opts: { name: string; quietHours?: string; criticalBreaks?: boolean }) {
+  function alertRig(store: Store, opts: { name: string; quietHours?: string; criticalBreaks?: boolean; fails?: (m: Push) => boolean }) {
     process.env.NOTIFY_STATE_PATH = join(ROOT, `${opts.name}-notify-state.json`);
     process.env.DIGEST_STATE_PATH = join(ROOT, `${opts.name}-digest.json`);
     process.env.CLEARED_LOG_PATH = join(ROOT, `${opts.name}-cleared.json`);
@@ -128,7 +128,7 @@ export async function slotTempMonitorRig(debounceMs: string) {
       analytics: { report: async (n: string) => (n === 'forecast' ? null : []) } as any,
       stormPrep: async () => [],
       captureLrFeatures: (async () => null) as any,
-      send: async (_cfg: unknown, msg: Push) => { pushes.push({ title: msg.title, body: msg.body, severity: msg.severity }); },
+      send: async (_cfg: unknown, msg: Push) => { if (opts.fails?.(msg)) throw new Error('the channel is down'); pushes.push({ title: msg.title, body: msg.body, severity: msg.severity }); },
     });
     stops.push(() => mon.stop());
     const passes = () => mon.stats().evalPasses;
