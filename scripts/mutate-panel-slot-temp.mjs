@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * mutate-panel-slot-temp.mjs — committed mutation harness for v1.217.0, the battery temperature alarm read from a panel's
+ * mutate-panel-slot-temp.mjs — committed mutation harness for v1.219.0, the battery temperature alarm read from a panel's
  * slot reading for a battery with no current cell temperatures of its own (server/src/panelSlotTemp.ts), its wiring into
  * computeAlerts, the alert monitor and the feature capture.
  *

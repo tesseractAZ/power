@@ -82,7 +82,7 @@ function tempClassFor(kind: 'cell' | 'mos' | 'board' | 'shunt' | 'mppt', c: numb
   if (f >= b.info) return BAND.warm;
   return BAND.ok;
 }
-/** v1.217.0 — a slot tile: the lines of the alarm on the panel's slot reading while the battery reports no cell
+/** v1.219.0 — a slot tile: the lines of the alarm on the panel's slot reading while the battery reports no cell
  *  temperatures of its own (slotTempPlate), else the cell band; the cold tint in both. */
 function slotTempClass(c: number | null | undefined, ownCells: boolean): string {
   const plate = slotTempPlate(c, ownCells);

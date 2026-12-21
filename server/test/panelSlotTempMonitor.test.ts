@@ -1,5 +1,5 @@
 /**
- * v1.217.0 — the panel-slot battery temperature alarm (panelSlotTemp.ts) through the REAL store and the REAL alert monitor,
+ * v1.219.0 — the panel-slot battery temperature alarm (panelSlotTemp.ts) through the REAL store and the REAL alert monitor,
  * with Home Assistant mocked at the HTTP layer and the push channel replaced by a recorder of what was sent.
  *
  * What is pinned here: the pushes of a raise, of each change of level (the id carries the level, so a change is a new

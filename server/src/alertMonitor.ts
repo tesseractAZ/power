@@ -633,7 +633,7 @@ interface TrackedAlert {
    *  row, and the earliest instant of the next try (pushRetryDelayMs). Cleared by a send that does not fail. */
   failedSends?: number;
   retryAtMs?: number;
-  /** v1.217.0 — a panel-slot battery temperature id (panelSlotTemp.ts) that left the set on its producer's record, and
+  /** v1.219.0 — a panel-slot battery temperature id (panelSlotTemp.ts) that left the set on its producer's record, and
    *  whose resolve has not gone out (held for the quiet hours, or its send failed): when. The same id standing again is a
    *  NEW alarm. Told by the order of the evaluations, never by comparing times: the host clock can be set back. */
   endedOnRecordMs?: number;
@@ -1824,7 +1824,7 @@ export function bootSeedNotified(p: {
   // whole episode. Seeded only on a delivery record, like a critical: one that was pushed stays deduped, one that
   // was not is pushed by this process.
   if (p.alert.id === POOL_OUT_ALERT_ID || p.alert.id.startsWith(`${POOL_OUT_ALERT_ID}-`)) return p.alreadyNotified;
-  // v1.217.0 — NOR A PANEL-SLOT BATTERY TEMPERATURE, for the same reason: its episode is saved at the raise and restored
+  // v1.219.0 — NOR A PANEL-SLOT BATTERY TEMPERATURE, for the same reason: its episode is saved at the raise and restored
   // (panelSlotTemp.ts), and a warning's push waits out the debounce, so a restart in between left it standing and unpushed.
   if (isPanelSlotTempId(p.alert.id)) return p.alreadyNotified;
   return p.firstRun || p.alreadyNotified;
@@ -2694,7 +2694,7 @@ export function startAlertMonitor(
   const hostPressureStatePath =
     process.env.HOST_PRESSURE_STATE_PATH ?? resolve(process.cwd(), config.dbPath, '..', 'host-pressure-state.json');
   let hostPressureOnDisk = restoreHostPressureEpisode(hostPressureStatePath, Date.now(), log);
-  // v1.217.0 — the panel-slot battery temperature episodes and their transition records survive a restart: read here,
+  // v1.219.0 — the panel-slot battery temperature episodes and their transition records survive a restart: read here,
   // before the first computeAlerts (panelSlotTemp.ts restorePanelSlotTemp), written after each evaluation that changed
   // them. A restored episode holds until a counted reading confirms or clears it. Main thread, like the holder. The
   // path follows the DB with no override of its own (no new environment read: test/processEnvRatchet.test.ts).
@@ -3028,7 +3028,7 @@ export function startAlertMonitor(
     // alerts, so their titles are unchanged.
     const loc = notifyLocator(alert);
     // v1.208.0 — the return notice of "Core out of the backup pool" (poolOutResolveText): its own title and body.
-    // v1.217.0 — and a panel-slot battery temperature id's transition notice (panelSlotTempNotice): the word in place of
+    // v1.219.0 — and a panel-slot battery temperature id's transition notice (panelSlotTempNotice): the word in place of
     // "Resolved" (a change of level is "Replaced", an end that says nothing of the temperature "Ended"), title and body.
     const returned: { title: string; body: string; prefix?: string } | null = kind !== 'resolved' ? null
       : isPanelSlotTempId(alert.id) ? panelSlotTempNotice(alert.id, Date.now())
@@ -3185,7 +3185,7 @@ export function startAlertMonitor(
       const m = Math.round(ms / 60_000);
       return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m` : `${m}m`;
     };
-    // v1.217.0 — a panel-slot battery temperature id left the set on a transition its producer recorded: a change of
+    // v1.219.0 — a panel-slot battery temperature id left the set on a transition its producer recorded: a change of
     // level (the id carries the level) or an end that says nothing of a cooling is not "self-resolved". Those are listed
     // apart, each with the transition's own word and title (panelSlotTempNotice).
     const slotNotice = (a: Alert) => (isPanelSlotTempId(a.id) ? panelSlotTempNotice(a.id, Date.now()) : null);
@@ -3640,7 +3640,7 @@ export function startAlertMonitor(
     vdiffKneeOnDisk = persistVdiffKneeSessions(vdiffKneeStatePath, vdiffKneeOnDisk);
     // v1.187.20 (review) — and the host-pressure episode computeAlerts just advanced.
     hostPressureOnDisk = persistHostPressureEpisode(hostPressureStatePath, hostPressureOnDisk);
-    // v1.217.0 — and the panel-slot battery temperature episodes it just advanced.
+    // v1.219.0 — and the panel-slot battery temperature episodes it just advanced.
     persistPanelSlotTemp(panelSlotTempStatePath, Date.now());
     // v1.216.7 — the Cores a panel lists in a connected slot: a per-device gap's text names what under-counts for them.
     const gapPanelSns = shp2ConnectedDpuSns(snap.devices);
@@ -4005,7 +4005,7 @@ export function startAlertMonitor(
     // the one standing is NEW. The old episode is closed at that end, through the path a clear uses, and the
     // rising-edge loop below opens a fresh entry, pushed at the next evaluation under the same card. The card the old
     // episode put on the screen is still owed its dismissal, so the delivered-push flag carries over.
-    // v1.217.0 — the same for a panel-slot battery temperature id. Its tracked entry was marked when the id left the set
+    // v1.219.0 — the same for a panel-slot battery temperature id. Its tracked entry was marked when the id left the set
     // (endedOnRecordMs, the falling edge below), so the one standing now is a new alarm, whatever the times say. With no
     // entry (the first evaluation after a restart) only the times are left: panelSlotTempEndedEpisodeAt.
     for (const a of alerts) {
@@ -4311,7 +4311,7 @@ export function startAlertMonitor(
       // fallingEdgeFrozenByEvidence + helpers above for the 08-08 flap-storm
       // rationale. Freezing also resets any resolve-dwell already accrued —
       // blindness must not count toward a clear.
-      // v1.217.0 — a panel-slot battery temperature id is judged by its producer alone (panelSlotTemp.ts): it leaves the
+      // v1.219.0 — a panel-slot battery temperature id is judged by its producer alone (panelSlotTemp.ts): it leaves the
       // set only on a transition the producer recorded (a counted reading, the battery's own telemetry, or its unlisting),
       // and one that vanished with no record (its producer failed, its state was lost) is frozen, never resolved. Its
       // source device is the dark battery itself, so the evidence gate below would freeze every end it records.
@@ -4527,7 +4527,7 @@ export function startAlertMonitor(
         // v1.140.0 — S2: the same evidence gate the steady-state falling edge
         // uses. An id whose source device is absent or stale did not "clear" —
         // it became unobservable.
-        // v1.217.0 — a panel-slot battery temperature id: held unless its producer holds a transition of it at or after
+        // v1.219.0 — a panel-slot battery temperature id: held unless its producer holds a transition of it at or after
         // the push (panelSlotTempOrphanHeld); its source device is the dark battery, so the evidence leg would hold it
         // even then.
         unevaluable: (id, rec) => coldFeedOwns(id) || (isPanelSlotTempId(id) ? panelSlotTempOrphanHeld(id, rec.ts) : (fallingEdgeFrozenByEvidence({
@@ -4562,7 +4562,7 @@ export function startAlertMonitor(
         // v1.208.0 — "Core out of the backup pool" that ENDED on the tracker's evidence before the restart (its
         // resolve was waiting for the quiet hours to end): the end record is on file, and the return notice is sent
         // in place of "cleared while the add-on was restarting". Only an end at or after the push this resolves.
-        // v1.217.0 — a panel-slot battery temperature id resolves only on its producer's record (its orphan hold above),
+        // v1.219.0 — a panel-slot battery temperature id resolves only on its producer's record (its orphan hold above),
         // with that record's notice.
         const returned: { title: string; body: string; prefix?: string } | null = isPanelSlotTempId(id)
           ? panelSlotTempNotice(id, Date.now())
@@ -4574,7 +4574,7 @@ export function startAlertMonitor(
             severity: 'resolved',
             dedupId: id, // === notifyDedupId(alert), so this dismisses the exact card it fired on
           });
-          // v1.217.0 — a panel-slot temperature id's record may be a change of level or an end that is not a cooling.
+          // v1.219.0 — a panel-slot temperature id's record may be a change of level or an end that is not a cooling.
           log(isPanelSlotTempId(id) && returned
             ? `notify: retired orphaned "${title}" — ${returned.prefix ?? 'Resolved'}: ${returned.title} (recorded across a restart)`
             : `notify: retired orphaned "${title}" (cleared across a restart)`);

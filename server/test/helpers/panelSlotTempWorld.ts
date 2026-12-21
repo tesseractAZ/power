@@ -1,5 +1,5 @@
 /**
- * v1.217.0 — device maps for the panel-slot battery temperature alarm (panelSlotTemp.ts), as computeAlerts reads them.
+ * v1.219.0 — device maps for the panel-slot battery temperature alarm (panelSlotTemp.ts), as computeAlerts reads them.
  * Serials are placeholders. A panel body is told by its readings: the circuit vector moves with `seq`, and every body has one
  * unless a test removes the circuit readings. A Core's own cell readings (one voltage of each pack) move with `contentAt`.
  */

@@ -351,7 +351,7 @@ export interface Alert {
    * v1.208.0 — what the broadcast reads after the title, in place of the first 200 characters of `detail`
    * (ttsService.buildAlertMessage / buildAlertMessageEs). `detail` is written for the push and the card, and its lead
    * can be longer than one spoken pass has time for: a critical says the title twice around it. Set by two producers,
-   * `shp2-pool-out` (poolOut.ts poolOutSpoken) and, v1.217.0, `temp-slot-…` (panelSlotTemp.ts: the reading, and that it is
+   * `shp2-pool-out` (poolOut.ts poolOutSpoken) and, v1.219.0, `temp-slot-…` (panelSlotTemp.ts: the reading, and that it is
    * the panel's one temperature for that battery, not the hottest cell); every other alert is spoken from its detail.
    */
   spokenDetail?: string;
@@ -2929,7 +2929,7 @@ export function computeAlerts(
   }
 
   for (const panel of secondaryPanels(devices)) secondaryPanelAlerts(out, panel, devices, connectivity, poolGrid ? poolGrid(panel.sn) : grid, now);
-  // v1.217.0 — the battery temperature read from a panel's slot reading, for every battery in a connected slot with no
+  // v1.219.0 — the battery temperature read from a panel's slot reading, for every battery in a connected slot with no
   // current cell temperatures of its own (panelSlotTemp.ts). Its holder advances here, once per evaluation. Its errors are
   // contained there: a standing alarm is in the returned set even on a pass whose advance failed.
   out.push(...panelSlotTempPass(devices, now, connectivity == null || connectivity.lastDeviceListSuccessAt > 0));

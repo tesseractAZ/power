@@ -1,5 +1,5 @@
 /**
- * v1.217.0 — the battery temperature alarm read from a panel's slot reading (panelSlotTemp.ts), as computeAlerts emits it.
+ * v1.219.0 — the battery temperature alarm read from a panel's slot reading (panelSlotTemp.ts), as computeAlerts emits it.
  *
  * Each test starts a fresh holder (a fresh process) and walks a clock a minute a body. A body is NEW when its content (the
  * circuit vector, `seq`, and the slots) is; the first body this process sees from a panel is the baseline and is never

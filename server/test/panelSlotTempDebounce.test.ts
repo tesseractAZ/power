@@ -1,5 +1,5 @@
 /**
- * v1.217.0 — the panel-slot temperature alarm across a restart with the push debounce as it ships (60 s): the episode is
+ * v1.219.0 — the panel-slot temperature alarm across a restart with the push debounce as it ships (60 s): the episode is
  * saved at the raise, and a warning's push waits out the debounce, so a restart can fall between the two. The alarm then
  * stands at the first pass of the new process without ever having been pushed (alertMonitor.ts bootSeedNotified).
  */

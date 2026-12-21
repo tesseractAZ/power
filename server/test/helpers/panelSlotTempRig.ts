@@ -1,5 +1,5 @@
 /**
- * v1.217.0 — the rig of the panel-slot temperature alarm's monitor tests: a REAL SnapshotStore and the REAL alert monitor,
+ * v1.219.0 — the rig of the panel-slot temperature alarm's monitor tests: a REAL SnapshotStore and the REAL alert monitor,
  * Home Assistant mocked at the HTTP layer, the push channel replaced by a recorder of what was sent, a clock that a test
  * sets. The push debounce is read once, when the monitor's module loads, so each test file names its own.
  */

@@ -1,5 +1,5 @@
 /**
- * v1.217.0 — the panel-slot battery temperature alarm (panelSlotTemp.ts) on device maps from a REAL SnapshotStore fed
+ * v1.219.0 — the panel-slot battery temperature alarm (panelSlotTemp.ts) on device maps from a REAL SnapshotStore fed
  * REST bodies, across a restart: the cloud-replay latch (contentStaleSinceMs), the baseline rule and what tells a new report
  * (its circuit and grid watts and its slot data) decide what is counted.
  *

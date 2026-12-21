@@ -410,7 +410,7 @@ export interface Shp2EnergySource {
   sn: string | null;
   batteryPercentage: number | null;
   isConnected: boolean;
-  /** v1.217.0 — true when the panel REPORTED this slot as not connected (isConnect 0). `isConnected` is also false for a
+  /** v1.219.0 — true when the panel REPORTED this slot as not connected (isConnect 0). `isConnected` is also false for a
    *  body that leaves the key out, which says nothing about the slot (panelSlotTemp.ts slotNow). */
   disconnectReported?: boolean;
   isAcOpen: boolean;
@@ -686,7 +686,7 @@ export function projectShp2(q: Quota): Shp2Projection {
       sn: str(q, `${base}devInfo.modelInfo.sn`),
       batteryPercentage: num(q, `${base}batteryPercentage`),
       isConnected: connect === 1,
-      ...(connect === 0 ? { disconnectReported: true } : {}), // v1.217.0
+      ...(connect === 0 ? { disconnectReported: true } : {}), // v1.219.0
       isAcOpen: num(q, `${base}isAcOpen`) === 1,
       fullCap: num(q, `${base}devInfo.fullCap`),
       ratePower: num(q, `${base}devInfo.ratePower`),

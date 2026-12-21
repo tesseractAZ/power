@@ -217,7 +217,7 @@ export function extractFeatures(alert: Alert, snap: FleetSnapshot): Record<strin
   // Common features available for any alert.
   const common: Record<string, number> = {};
 
-  // v1.217.0 — the battery temperature read from a panel's slot (panelSlotTemp.ts): the panel's reading, never the dark
+  // v1.219.0 — the battery temperature read from a panel's slot (panelSlotTemp.ts): the panel's reading, never the dark
   // battery's own projection, which may be a frozen one kept from before its outage.
   if (isPanelSlotTempId(alert.id)) {
     const f = panelSlotTempFeatureOf(alert.id);

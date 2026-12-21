@@ -105,7 +105,7 @@ export function emsTileView(panelFresh: boolean, dpuStale: boolean | undefined):
   };
 }
 
-/* ── The slot tile's plate (v1.217.0) ───────────────────────────────────────────────────── */
+/* ── The slot tile's plate (v1.219.0) ───────────────────────────────────────────────────── */
 
 /** The lines of the server's alarm on a panel's slot reading, whole °C (server panelSlotTemp.ts, pinned equal by test). */
 export const PANEL_SLOT_TEMP_LINES_C = { info: 32, warning: 37, critical: 47 } as const;

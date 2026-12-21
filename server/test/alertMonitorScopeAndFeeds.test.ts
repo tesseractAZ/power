@@ -345,7 +345,7 @@ test('★ BRIDGE: the boot orphan sweep waits for the cold feed that OWNS an id 
   assert.ok(cold < block.indexOf('orphanedNotifiedIds({'), 'before the sweep runs');
   // Through the UNEVALUABLE leg, so the held orphans keep the sweep open (hold.length > 0)
   // and are resolved once the feeds deliver — or dropped at the deadline, never resolved blind.
-  // v1.217.0 — a panel-slot battery temperature id is held by its producer's record instead of the evidence gate; the
+  // v1.219.0 — a panel-slot battery temperature id is held by its producer's record instead of the evidence gate; the
   // cold feed is still asked first, for every id.
   assert.match(block, /unevaluable: \(id, rec\) => coldFeedOwns\(id\) \|\| \(isPanelSlotTempId\(id\) \? panelSlotTempOrphanHeld\(id, rec\.ts\) : \(fallingEdgeFrozenByEvidence\(\{/);
 });

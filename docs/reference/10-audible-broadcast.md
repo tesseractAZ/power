@@ -816,7 +816,7 @@ when that tone is deleted.
   critical of this alarm can still lose its English pass on a slow engine:
   the frame alone, with the title twice, is 182 to 234 characters. The
   panel-slot battery temperature alarm (`temp-slot-`, `panelSlotTemp.ts`,
-  v1.217.0) reads "The panel read 118°F for Core 2, not the hottest cell." (a
+  v1.219.0) reads "The panel read 118°F for Core 2, not the hottest cell." (a
   battery with no name of its own: "Smart Home Panel 2 read 118°F for slot 2,
   ..."), and "Held: no reading counted since." after it while no reading is
   counted. The critical shapes its tests build are 276 to 341 characters, and
