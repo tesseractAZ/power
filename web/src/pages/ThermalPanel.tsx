@@ -7,7 +7,7 @@ import { shp2ConnectedDpuSns, isShp2Connected, findHousePanel, connectedSourceLi
 // v1.216.7 — the tab's display decisions (both states: Cores reporting, and Cores dark with the panel reading their slots).
 import {
   balancingTile, capacityTile, coreColumnView, diagnosticsTakeaway, emsTileView, homeCoresReporting, listedPackCount, packTileCaption,
-  ownCellsCurrent, packCellsShown, packTileReason, panelReadingFresh, slotTempPlate, type CoreSlotListing,
+  ownCellsCurrent, packCellsShown, packTileReason, panelReadingFresh, slotTempPlate, PANEL_SLOT_TEMP_LINES_C, type CoreSlotListing,
 } from './batteryPanelModel';
 // v0.85.0 — the dissolved Predictive tab's battery sections relocate here:
 // degradation / EOL projection + round-trip efficiency (DegradationCard), plus
@@ -426,6 +426,10 @@ export function ThermalPanel({ devices }: { devices: Record<string, DeviceSnapsh
                 </div>
               );
             })}
+          </div>
+          <div className="text-xs text-muted mt-2">
+            Colored at {fmtF(PANEL_SLOT_TEMP_LINES_C.info)}, {fmtF(PANEL_SLOT_TEMP_LINES_C.warning)} and {fmtF(PANEL_SLOT_TEMP_LINES_C.critical)}, the
+            lines of the alarm on this reading, while a Core&apos;s own cell temperatures are not being read; else at the cell lines above.
           </div>
         </div>
       )}
