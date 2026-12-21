@@ -58,11 +58,11 @@ function newStore() {
 }
 const ID = `temp-slot-${CORE_SNS[0]}-warning`;
 const PACK = 'hs_yj751_bms_slave_addr.';
-/** A Core's own REST body, its two packs at 30 °C; another `k` is another report of its cells, and of its inverter. */
-const coreBody = (k: number): Record<string, unknown> => ({
+/** A Core's own REST body, its two packs at `hot` °C; another `k` is another report of its cells, and of its inverter. */
+const coreBody = (k: number, hot = 30): Record<string, unknown> => ({
   'hs_yj751_pd_appshow_addr.soc': 60, 'hs_yj751_pd_appshow_addr.bpNum': 2, 'hs_yj751_pd_appshow_addr.outAc5p8Pwr': 900 + k, 'hs_yj751_pd_backend_addr.batVol': 51 + k / 10,
   ...Object.fromEntries([1, 2].flatMap((n) => Object.entries({
-    packSn: `PACKXXX00XXX000${n}`, soc: 60, temp: 29, inputWatts: 0, outputWatts: 450, maxCellTemp: 30, minCellTemp: 28, cellTemp: [28, 29, 30],
+    packSn: `PACKXXX00XXX000${n}`, soc: 60, temp: 29, inputWatts: 0, outputWatts: 450, maxCellTemp: hot, minCellTemp: 28, cellTemp: [28, 29, 30],
     minCellVol: 3290, maxCellVol: 3300, cellVol: [3290, 3300, 3291 + (k % 9)],
   }).map(([key, v]) => [`${PACK}${n}.${key}`, v]))),
 });
@@ -210,7 +210,7 @@ test('★★★ a Core the cloud lists online and answers with a cached body doe
     clock += MIN;
     p.store.setDeviceList(online(CORE));
     p.store.setDeviceQuota(PANEL_SN, body(seq++, 38));
-    p.store.setDeviceQuota(CORE, coreBody(k));
+    p.store.setDeviceQuota(CORE, coreBody(k, 42));
     return p.alerts();
   };
   for (let i = 0; i < 4; i++) {
@@ -302,7 +302,7 @@ function darkCore(file: string, first?: Record<string, unknown>) {
   let sent = 0;
   return {
     up: () => p.store.setDeviceOnline(CORE, true),
-    poll: (own: Record<string, unknown>) => poll(online(CORE), own),
+    poll: (own?: Record<string, unknown>) => poll(online(CORE), own),
     send: (cmdId: number, param: Record<string, unknown>) => message(p.store, CORE, cmdId, param),
     /** Pack `n` sends its cells, read otherwise than before. */
     cells: (n: number) => message(p.store, CORE, 28, { packSn: `PACKXXX00XXX000${n}`, maxCellTemp: n === 2 ? 61 : 40, minCellTemp: 38, cellTemp: [38, 39, 40], cellVol: [3290, 3300, 3100 + sent++] }),
@@ -310,6 +310,7 @@ function darkCore(file: string, first?: Record<string, unknown>) {
     stands: (what: string, s = 20): string => { clock += s * 1000; const a = p.alerts(); assert.deepEqual(a.map((x) => x.id), [crit], what); return a[0].detail; },
     ended: (s = 20): void => { clock += s * 1000; assert.deepEqual(p.alerts(), []); assert.equal(S.panelSlotTempRecords().at(-1)?.kind, 'own-cells'); },
     notice: () => S.panelSlotTempNotice(crit, clock)!.body,
+    packs: (): number[] => (p.store.get().devices[CORE] as any).projection.packs.map((k: any) => k.num),
   };
 }
 const bpInfo = (temp: number) => ({ bpInfo: [1, 2].map((n) => ({ bpNo: n, bpSoc: 60, bpTemp: temp, bpPwr: -150 })) });
@@ -356,6 +357,42 @@ test('★★★ a Core read before its outage and answered with bodies this proc
     const hm = (ms: number) => new Date(ms - 7 * 3600_000).toISOString().slice(11, 16);
     assert.ok(w.notice().startsWith(`At ${hm(at + MIN)} Core 1 was reporting its own cell temperatures again (its own telemetry last carried new cell readings at ${hm(at)}), so`), w.notice());
   }
+});
+
+test('★★★ a hot pack gone from the telemetry of a Core that is back (its pack count lower and the pack hidden, or a polled body without it): the critical stands while the panel reads the slot hotter than the packs that report', () => {
+  const only1 = (k: number): Record<string, unknown> => ({ ...Object.fromEntries(Object.entries(coreBody(k, 40)).filter(([key]) => !key.startsWith(`${PACK}2.`))), 'hs_yj751_pd_appshow_addr.bpNum': 1 });
+  // Hidden by the store: the Core counts one pack, and pack 1 alone sends.
+  let w = darkCore('pack-hidden.json', coreBody(1, 61));
+  w.up();
+  w.send(1, { outAc5p8Pwr: 300, soc: 60, bpNum: 1 });
+  for (let i = 0; i < 45; i++) { if (i % 3 === 0) w.poll(); w.cells(1); w.stands(`hidden, ${i + 1}`); }
+  assert.deepEqual(w.packs(), [1], 'control: pack 2 is hidden');
+  assert.match(w.stands('pack 1 has sent more than three'), /, its hottest at 104°F \(40 °C\); .* \(fewest from one pack so far: \d{2}\), unless the last counted panel reading is then above its hottest and no more than 10 min old\.$/);
+  // Left out of the polled body.
+  w = darkCore('pack-left-out.json', coreBody(1, 61));
+  for (let i = 0; i < 30; i++) { w.poll(only1(2 + i)); w.stands(`left out, ${i + 1}`, 60); }
+  assert.deepEqual(w.packs(), [1], 'control: pack 2 is not in it');
+});
+
+test('★★★ after an outage shorter than ten minutes, bodies read before it and served again in turn are not new: the critical stands', () => {
+  clock = T0;
+  S.restorePanelSlotTemp(join(ROOT, 'short-outage.json'), clock, () => {});
+  const p = newStore();
+  const CORE = CORE_SNS[0];
+  let seq = 6000;
+  const poll = (k: number | null): any[] => {
+    clock += MIN;
+    p.store.setDeviceList(k == null ? LISTED : online(CORE));
+    p.store.setDeviceQuota(PANEL_SN, body(seq++, 52));
+    if (k != null) p.store.setDeviceQuota(CORE, coreBody(k, 55));
+    return p.alerts();
+  };
+  for (let k = 0; k < 6; k++) assert.deepEqual(poll(k), [], 'reporting: not covered');
+  for (let i = 0; i < 4; i++) poll(null);
+  assert.equal(p.alerts()[0]?.severity, 'critical');
+  for (let i = 0; i < 5; i++) assert.match(poll(3 + (i % 3))[0].detail, /\(fewest from one pack so far: 0\)/, `body ${i + 1} read again`);
+  for (let i = 0; i < 12; i++) assert.equal(poll(3 + ((i + 5) % 3))[0]?.severity, 'critical');
+  assert.match(p.alerts()[0].detail, /does not take its own cell temperatures as current/);
 });
 
 /** A Core at rest, streaming: no flow, its charge steady. Twelve of its cells sit on an edge between two millivolts. */

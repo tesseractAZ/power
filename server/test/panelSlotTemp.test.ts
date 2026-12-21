@@ -239,7 +239,7 @@ test('★★ the notice of a change of level says what became of the alarm after
   next(null, { slots: slots(25, { ...on, temp: 33 }) });
   assert.match(body('warning'), /has cooled is not known here\. An alarm for this battery stands again, at info since 13:20\.$/);
   assert.match(body('info'), /does not say the battery cooled\. An alarm for this battery stands again, at info since 13:20\.$/);
-  const own = (): CoreSpec => ({ online: true, packTemps: [30], telemetryAt: clock + MIN, contentAt: clock + MIN });
+  const own = (): CoreSpec => ({ online: true, packTemps: [37], telemetryAt: clock + MIN, contentAt: clock + MIN });
   for (let i = 0; i < 4; i++) next(33, { core: own() });
   assert.match(body('info'), /This notice does not say the battery cooled: .* was 91°F \(33 °C\)\.$/);
   next(33);
@@ -542,10 +542,12 @@ test('a battery moved to another slot of the same panel: the report that lists i
 
 /* ══ the battery's own telemetry ═══════════════════════════════════════════════════════════════════ */
 
-const OWN_AT = (n: number, at: string) => `Core 2's own telemetry last carried new cell readings at ${at}; this alarm ends for it when 3 new reports of its cells have been counted from each pack with a cell temperature (fewest from one pack so far: ${n}), since fewer may be earlier reports repeated.`;
+/** The clause while the battery's own cells are current: `f` °F and `c` °C, the hottest of them. */
+const OWN_ENDS = (n: number, f: number, c: number) => `, its hottest at ${f}°F (${c} °C); this alarm ends for it when 3 new reports of its cells have been counted from each pack that gives a temperature (fewest from one pack so far: ${n}), unless the last counted panel reading is then above its hottest and no more than 10 min old.`;
+const OWN_AT = (n: number, at: string) => `Core 2's own telemetry last carried new cell readings at ${at}${OWN_ENDS(n, 108, 42)}`;
 
 test('★★★ a Core listed online on a projection kept from before its outage, or on a replayed body, is covered; three new reports of its own end the alarm', () => {
-  const at = (telemetryAt: number, contentAt: number | null, packTemps = [30, 31]): CoreSpec => ({ online: true, packTemps, telemetryAt, contentAt });
+  const at = (telemetryAt: number, contentAt: number | null, packTemps = [41, 42]): CoreSpec => ({ online: true, packTemps, telemetryAt, contentAt });
   const kept = T0 - 30 * MIN;
   next(38, { core: at(kept, kept) });
   let a = only(next(38, { core: at(kept, kept) }));
@@ -563,7 +565,7 @@ test('★★★ a Core listed online on a projection kept from before its outage
   assert.ok(only(next(38, { core: at(clock + MIN, clock + MIN) })).detail.endsWith(OWN_AT(1, '13:19')));
   // Listed offline and online again on the same telemetry: nothing new in it, so the count is at none.
   const stood = clock;
-  next(38, { core: { online: false, packTemps: [30, 31], telemetryAt: stood, contentAt: stood } });
+  next(38, { core: { online: false, packTemps: [41, 42], telemetryAt: stood, contentAt: stood } });
   assert.ok(only(next(38, { core: at(stood, stood) })).detail.endsWith(OWN_AT(0, '13:19')));
   assert.ok(only(next(38, { core: at(clock + MIN, clock + MIN) })).detail.endsWith(OWN_AT(1, '13:22')));
   assert.ok(only(next(38, { core: at(clock + MIN, clock + MIN) })).detail.endsWith(OWN_AT(2, '13:23')));
@@ -611,23 +613,25 @@ test("★★★ what tells a new report of a Core's cells: each cell temperature
   }
 });
 
-test('★★★ the alarm ends on the battery\'s own cells only when each pack with a cell temperature has sent three new reports, however many the others send; every pack\'s count starts again when its cells have been silent for over ten minutes, or it was listed offline', () => {
+test('★★★ the alarm ends on the battery\'s own cells only when each pack that gives a temperature has sent three new reports, however many the others send; every pack\'s count starts again when its cells, or all its telemetry, have been silent for over ten minutes, or it was listed offline', () => {
   let k = 0;
   const moved = [0, 0, 0];
   /** A minute on, the Core's telemetry arriving; the packs named in `move` read otherwise than on any report before. */
-  const pass = (move: number[], online = true): Alert[] => {
+  let arrived = 0;
+  const pass = (move: number[], online = true, sends = true): Alert[] => {
     clock += MIN;
+    if (sends) arrived = clock;
     seq += 1;
     k += 1;
     for (const n of move) moved[n - 1] = k;
-    const d = world(50, { core: { online, packTemps: [30, 30, null], telemetryAt: clock, contentAt: 1 } });
+    const d = world(50, { core: { online, packTemps: [53, 55, null], telemetryAt: arrived, contentAt: 1 } });
     (d[C2].projection as any).packs.forEach((p: any, i: number) => { p.cellVoltagesMv = [3300, moved[i]]; });
     return slotAlerts(d);
   };
   const stands = (fewest: number, ...move: number[]): void => {
     const a = only(pass(move));
     assert.equal(a.severity, 'critical');
-    assert.ok(a.detail.endsWith(`have been counted from each pack with a cell temperature (fewest from one pack so far: ${fewest}), since fewer may be earlier reports repeated.`), a.detail);
+    assert.ok(a.detail.endsWith(OWN_ENDS(fewest, 131, 55)), a.detail);
   };
   for (let i = 0; i < 12; i++) pass([]);
   assert.equal(only(pass([])).severity, 'critical', 'the cells never seen to change');
@@ -645,16 +649,75 @@ test('★★★ the alarm ends on the battery\'s own cells only when each pack w
   for (let i = 0; i < 6; i++) stands(0, 1);
   stands(1, 2);
   stands(2, 2);
+  // Listed online, and nothing of it arriving for over ten minutes: the same.
+  for (let i = 0; i < 11; i++) assert.equal(only(pass([], true, false)).severity, 'critical');
+  for (let i = 0; i < 6; i++) stands(0, 1);
+  stands(1, 2);
+  stands(2, 2);
   assert.deepEqual(pass([2]), [], "pack 2's third: ended, with nothing from pack 3, which has no cell temperature");
   assert.equal(S.panelSlotTempRecords().at(-1)!.kind, 'own-cells');
 });
 
 test('★★★ a Core that reports, listed offline for one evaluation while its slot is hot: an alarm is raised, and the reports it sent before that do not end it', () => {
-  const at = (online: boolean): CoreSpec => ({ online, packTemps: [30, 31], telemetryAt: clock + MIN, contentAt: clock + MIN });
+  const at = (online: boolean): CoreSpec => ({ online, packTemps: [53, 54], telemetryAt: clock + MIN, contentAt: clock + MIN });
   for (let i = 0; i < 6; i++) assert.deepEqual(next(50, { core: at(true) }), [], 'reporting: not covered');
   assert.equal(only(next(50, { core: at(false) })).severity, 'info');
   for (const n of [1, 2]) assert.ok(only(next(50, { core: at(true) })).detail.includes(`(fewest from one pack so far: ${n})`));
   assert.deepEqual(next(50, { core: at(true) }), [], 'the third report since');
+});
+
+test('★★★ own cells that are all cooler than the panel\'s reading do not end the alarm, however many reports they send: the heat is in a pack they do not show; it ends once the hot pack has reported, or on the panel\'s reading', () => {
+  const own = (...packTemps: number[]): CoreSpec => ({ online: true, packTemps, telemetryAt: clock + MIN, contentAt: clock + MIN });
+  raised(50);
+  assert.equal(only(next(50)).severity, 'critical');
+  for (let i = 0; i < 20; i++) {
+    const a = only(next(50, { core: own(30, 31) }));
+    assert.equal(a.severity, 'critical', `minute ${i + 1}`);
+    if (i > 0) assert.ok(a.detail.endsWith(OWN_ENDS(i, 88, 31)), a.detail);
+  }
+  // The hot pack is in its telemetry: its own three reports are waited for.
+  for (let i = 0; i < 3; i++) assert.ok(only(next(50, { core: own(30, 31, 52) })).detail.endsWith(OWN_ENDS(i, 126, 52)));
+  assert.deepEqual(next(50, { core: own(30, 31, 52) }), []);
+  assert.equal(S.panelSlotTempRecords().at(-1)!.kind, 'own-cells');
+
+  // At the panel's reading, not under it: the hottest cell is shown.
+  S._resetPanelSlotTempForTest();
+  raised(50);
+  for (let i = 0; i < 3; i++) assert.equal(next(50, { core: own(50) }).length, 1);
+  assert.deepEqual(next(50, { core: own(50) }), []);
+  S._resetPanelSlotTempForTest();
+  raised(50);
+  for (let i = 0; i < 12; i++) assert.equal(next(50, { core: own(49) }).length, 1);
+  // The slot cools: the panel's reading lowers the alarm, and ends it.
+  assert.equal(only(next(40, { core: own(30) })).severity, 'warning');
+  assert.deepEqual(next(31, { core: own(30) }), []);
+  assert.equal(S.panelSlotTempRecords().at(-1)!.kind, 'cleared');
+});
+
+test('★★★ with the panel not read, its last counted reading above the own cells keeps the alarm for ten minutes; a report that brings a hotter one as they are judged keeps it too', () => {
+  const own = (hot = 30): CoreSpec => ({ online: true, packTemps: [hot], telemetryAt: clock + MIN, contentAt: clock + MIN });
+  const off = { panel: { online: false } };
+  raised(50);
+  const counted = clock;
+  for (let i = 1; i <= 10; i++) assert.equal(next(50, { ...off, core: own() }).length, 1, `minute ${i}`);
+  assert.equal(clock - counted, 10 * MIN, 'control: exactly ten minutes');
+  assert.deepEqual(next(50, { ...off, core: own() }), [], 'over ten minutes old: it says nothing of the battery now');
+  assert.equal(S.panelSlotTempRecords().at(-1)!.kind, 'own-cells');
+
+  // A hottest cell at the last counted reading, not under it: shown.
+  S._resetPanelSlotTempForTest();
+  raised(50);
+  for (let i = 0; i < 3; i++) assert.equal(next(50, { ...off, core: own(50) }).length, 1);
+  assert.deepEqual(next(50, { ...off, core: own(50) }), []);
+
+  // The panel is back on the very evaluation the third report of the own cells arrives.
+  S._resetPanelSlotTempForTest();
+  raised(50);
+  for (let i = 0; i < 12; i++) next(50, off);
+  for (let i = 0; i < 3; i++) assert.equal(next(50, { ...off, core: own() }).length, 1);
+  const a = only(next(50, { core: own() }));
+  assert.ok(a.detail.endsWith(OWN_ENDS(3, 86, 30)), a.detail);
+  for (let i = 0; i < 12; i++) assert.equal(only(next(50, { core: own() })).severity, 'critical');
 });
 
 test('★★★ after a start, a Core listed online whose telemetry arrives is given ten minutes from its first report before the panel reading can raise an alarm for it; one already standing is not ended by it', () => {
@@ -990,7 +1053,7 @@ test('★★★ a restart carries every episode whole: a battery with no Core nu
 });
 
 test('★★★ a restart carries a transition record of every kind whole', () => {
-  const fresh = (): CoreSpec => ({ online: true, packTemps: [30], telemetryAt: clock + MIN, contentAt: clock + MIN });
+  const fresh = (): CoreSpec => ({ online: true, packTemps: [42], telemetryAt: clock + MIN, contentAt: clock + MIN });
   raised(38);
   next(38); // up
   next(33); // down

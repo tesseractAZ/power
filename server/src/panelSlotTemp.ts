@@ -51,9 +51,11 @@
  * resolved. A failure in the pass costs its advance and never a standing alarm: every episode is emitted on every pass.
  *
  * ENDS. A counted reading under the info line; the battery's own cell temperatures current again and, since they were last
- * not, OWN_REPORTS_TO_END new reports from each pack that has a cell temperature (the cloud can answer with two cached
+ * not, OWN_REPORTS_TO_END new reports from each pack that gives a temperature (the cloud can answer with two cached
  * bodies this process had not seen, and the packs can report one by one; until then this alarm stands beside the Core's own;
- * the notice does not say the battery cooled); PANEL_SLOT_TEMP_CONFIRM_READINGS new reports in a row from the episode's
+ * the notice does not say the battery cooled), unless the panel reads the battery hotter than the hottest of them
+ * (panelReadsHotter): a hottest cell reads above its slot's panel reading, so the heat is then in a pack the Core's
+ * telemetry does not show; PANEL_SLOT_TEMP_CONFIRM_READINGS new reports in a row from the episode's
  * panel that list its slot as not connected or with another battery in it (slotNow), while no panel whose reading is current
  * lists it (a listing another panel left behind when it went offline, stale or into a replay says nothing of where the
  * battery is now). A slot listed as not connected that still names the battery, with its hardware link and a temperature at
@@ -339,9 +341,12 @@ export function ownCellsNewAtMs(dev: DeviceSnapshot | undefined, nowMs: number, 
   return packsOf(dev).some((k) => hottestCell(k) != null) ? at : null;
 }
 
-/** The new reports of its own cells counted from the pack with the fewest, of those with a cell temperature (ENDS, above). */
+/** The new reports of its own cells counted from the pack with the fewest, of those that give a temperature (ENDS, above). */
 const ownReports = (dev: DeviceSnapshot): number =>
   Math.min(...packsOf(dev).filter((k) => hottestCell(k) != null).map((k) => reportsOf.get(packKey(dev.sn, k.num))?.news ?? 0));
+
+/** The hottest cell the battery's own telemetry shows, over the packs in it. */
+const ownHottest = (dev: DeviceSnapshot): number => Math.max(...packsOf(dev).map((k) => hottestCell(k) ?? -Infinity));
 
 /** Every pack's count starts again: the battery's own cell temperatures are not current. */
 function restartOwnReports(coreSn: string): void {
@@ -366,7 +371,8 @@ function whyClause(dev: DeviceSnapshot | undefined, ep: SlotTempEpisode, hydrate
   if (!near(arrived, OWN_TELEMETRY_STALE_MS, nowMs) || !near(newAt, OWN_CELLS_NEW_MS, nowMs)) {
     return `${label} is listed online, but the add-on does not take its own cell temperatures as current: its telemetry last arrived at ${arrived ? whenText(arrived, nowMs) : 'a time not known'}, and ${newAt ? `last carried new cell readings at ${whenText(newAt, nowMs)}` : 'its cell readings have not been seen to change since the add-on started'}`;
   }
-  return `${label}'s own telemetry last carried new cell readings at ${whenText(newAt, nowMs)}; this alarm ends for it when ${OWN_REPORTS_TO_END} new reports of its cells have been counted from each pack with a cell temperature (fewest from one pack so far: ${ownReports(dev)}), since fewer may be earlier reports repeated`;
+  const hot = ownHottest(dev);
+  return `${label}'s own telemetry last carried new cell readings at ${whenText(newAt, nowMs)}, its hottest at ${panelSlotTempF(hot)}°F (${hot} °C); this alarm ends for it when ${OWN_REPORTS_TO_END} new reports of its cells have been counted from each pack that gives a temperature (fewest from one pack so far: ${ownReports(dev)}), unless the last counted panel reading is then above its hottest and no more than ${PANEL_SLOT_TEMP_STREAK_GAP_MS / 60_000} min old`;
 }
 
 /* ───────────────────────────── one listing, one pass ───────────────────────────── */
@@ -413,6 +419,14 @@ function observe(l: Listing, coreSn: string, nowMs: number, hydrated: boolean): 
   if (c <= PANEL_SLOT_TEMP_GLITCH_FLOOR_C || c >= PANEL_SLOT_TEMP_GLITCH_CEILING_C) return h('glitch', c);
   if (countedReport.get(countedKey(coreSn, panel.sn)) === report.newest) return { kind: 'same' };
   return { kind: 'counted', c };
+}
+
+/** Whether the panel reads the battery hotter than any cell in the battery's own telemetry (ENDS, above): on the report this
+ *  pass is about to count, else on the last one counted, while that is no older than two readings "in a row" can be apart. */
+function panelReadsHotter(ep: SlotTempEpisode, dev: DeviceSnapshot, l: Listing | undefined, nowMs: number, hydrated: boolean): boolean {
+  const obs = l && observe(l, ep.coreSn, nowMs, hydrated);
+  if (obs?.kind === 'counted') return obs.c > ownHottest(dev);
+  return near(ep.last.atMs, PANEL_SLOT_TEMP_STREAK_GAP_MS, nowMs) && ep.last.c > ownHottest(dev);
 }
 
 function holdKey(h: Hold | undefined): string { return h == null ? '' : `${h.cause}|${h.panelSn}|${h.slot}`; }
@@ -554,11 +568,14 @@ function advanceAll(devices: Record<string, DeviceSnapshot>, nowMs: number, hydr
       const ep = episodes.get(coreSn);
       const own = ownCellsNewAtMs(devices[coreSn], nowMs);
       if (own == null) restartOwnReports(coreSn);
-      else if (ep && ownReports(devices[coreSn]) >= OWN_REPORTS_TO_END) { endEpisode(ep, 'own-cells', nowMs, own); continue; }
       if (!ep && ownCellsNewAtMs(devices[coreSn], nowMs, true) != null) continue;
       const listed = listings.get(coreSn);
       // A listing on another panel than the episode's counts only while that panel's reading is current (ENDS, above).
       const l = ep && listed && listed.panel.sn !== ep.last.panelSn && !shp2ReadbackFresh(listed.panel, nowMs) ? undefined : listed;
+      if (ep && own != null && ownReports(devices[coreSn]) >= OWN_REPORTS_TO_END && !panelReadsHotter(ep, devices[coreSn], l, nowMs, hydrated)) {
+        endEpisode(ep, 'own-cells', nowMs, own);
+        continue;
+      }
       if (ep && devices[coreSn]) {
         ep.label = devices[coreSn].deviceName;
         if (isDpuProduct(devices[coreSn].productName)) ep.coreNum = coreNumber(devices[coreSn], devices);
