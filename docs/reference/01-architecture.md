@@ -989,7 +989,8 @@ macOS resolves `.local` to IPv6). Notable endpoints:
 | `/api/calendar.ics` | forecast + EV windows + active NWS alerts | `public, max-age=300` (5 min; honoured by HA's ics calendar) — a subscribable iCal feed; point a calendar client at it |
 | `/api/circuit/history?sn&(ch\|pair)&days` | `analytics.report('circuitHistory')` | none (worker-cached) |
 | `/api/metrics?sn` | `analytics.listMetrics(sn)` | none |
-| `/api/forecast`, `/api/runway`, `/api/degradation`, … | `analytics.report(name)` (`/api/forecast` adds `siteTimeZone`, the zone its hours were computed in) | 60 s (runway 30 s) |
+| `/api/runway`, `/api/degradation`, … | `analytics.report(name)` | 60 s (runway 30 s) |
+| `/api/forecast` | `analytics.report('forecastCards')`: the `forecast` report plus `panelSolar` (§8); the route adds `siteTimeZone`, the zone its hours were computed in | 60 s |
 | `/api/ha-state` | composed multi-report | short |
 | `/api/lifetime-energy`, `/api/telemetry-gaps`, `/api/debug/*` | recorder/store | varies |
 

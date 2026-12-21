@@ -20,8 +20,8 @@
  * planningGolden.v12167.json is this script's --digest output on v1.216.7 (3d9bbaa9): the tree of that commit with
  * this file, planningGoldenDigest.ts and panelBasisWorld.ts copied in. The test holds the current tree to it.
  * Re-capture only on a tree whose night plan or alarm basis is meant to change, never to make the test pass.
- * v1.217.0 reworded forecastDayAlerts' dip explanation and solar facts with no Core counted (solarModelSns empty);
- * there the capture keeps the alert's id, level, title and figures, not those words. Test serials are placeholders.
+ * v1.217.0 reworded forecastDayAlerts' dip explanation and solar fact and dropped its clear-sky ceiling; of that alert
+ * the capture keeps the id, level, title and the other figures, not those words. Test serials are placeholders.
  *
  * With CAPTURE_WITH_DISPLAY=1 it first builds the forecast cards' panel display basis in each world
  * ('forecastCards', its background build awaited, then served once), and then the same reports: the output is
@@ -75,11 +75,13 @@ function prepare(world: World): void {
   setWeatherCacheForTesting(world.weather(NOW) as Any);
 }
 const ctxOf = (world: World, devices: Any) => ({ recorder: world.recorder, snapshot: { generatedAt: NOW, devices } as Any, log: () => {} });
-/** forecastDayAlerts of a forecast; with no Core counted, without the words v1.217.0 changed (see above). */
+/** forecastDayAlerts of a forecast, the projected dip without the words and the figure v1.217.0 changed (see above). */
 function dayAlerts(fc: Any): unknown {
-  const alerts = forecastDayAlerts(fc) as Any[];
-  if (fc.solarModelSns.length > 0) return alerts;
-  return alerts.map(({ detail: _words, facts, ...a }) => ({ ...a, figures: facts.filter((f: Any) => f.label !== 'Clear-sky ceiling').map((f: Any) => f.value) }));
+  return (forecastDayAlerts(fc) as Any[]).map((alert) => {
+    if (alert.id !== 'forecast-soc-dip') return alert;
+    const { detail: _words, facts, ...a } = alert;
+    return { ...a, figures: facts.filter((f: Any) => f.label !== 'Clear-sky ceiling').map((f: Any) => f.value) };
+  });
 }
 async function reportsOf(world: World, ctx: Any): Promise<Record<string, unknown>> {
   const r: Record<string, unknown> = {};

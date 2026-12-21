@@ -208,6 +208,20 @@ test('★★★ the prewarm reads every slot-day and bridge day of the build, a 
   assert.deepEqual(data(warm), data(cold), 'and builds the same basis');
 });
 
+test('★★★ a slot the membership record names and the panel no longer lists connected: the prewarm reads it too, so the build reads none', async () => {
+  const { world } = setup();
+  const devices = worldDevices({ now: Date.now(), slot3Connected: false });
+  let reads = 0;
+  const rec = { ...world.recorder, queryMulti: (...a: Any[]) => { reads++; return (world.recorder.queryMulti as Any)(...a); } } as Recorder;
+  resetPanelBasisMemos();
+  await prewarmPanelBasisMemos(devices, rec, world.E, async () => {});
+  assert.ok(reads > 0);
+  reads = 0;
+  const built = panelBasisInputs(devices, rec, world.E, { keepConstants: false })!;
+  assert.deepEqual(built.slots, [1, 2], 'slot 3 is not connected now');
+  assert.equal(reads, 0, 'the table\'s days of slot 3 were read a turn at a time, not in the build');
+});
+
 test('★★★ the background build itself gives the worker a macrotask turn between two slot-day reads', async () => {
   const { ctx } = setup();
   const fc = await getDayForecast(ctx.snapshot.devices, ctx.recorder);
@@ -290,10 +304,10 @@ test('★★★ the walk: null with no daylight hour on the panel\'s reading; th
   assert.equal(counted.panelDays, inputs.fieldDaylightDays.length);
   assert.equal(panelSolarWalkForTesting(fc, inputs, { asOfDay: addDaysYmd(world.E, -3), builtAt: 1 })!.basisDaysOld, 3);
   assert.equal(panelSolarWalkForTesting(fc, inputs, { asOfDay: addDaysYmd(world.E, 1), builtAt: 1 })!.basisDaysOld, 0, 'a basis built just after midnight on a forecast from before it');
-  // An empty pool under the load: the SoC sits at 0 for the first hours; the low is the FIRST of them.
-  const empty = panelSolarWalkForTesting(fc, inputs, basis, { socWhStart: 0 })!;
-  assert.equal(empty.hours[0].projectedSocPct, 0);
-  assert.equal(empty.hours[1].projectedSocPct, 0);
+  // An empty pool under a load above any solar, whatever the hour the test runs: the SoC sits at 0; the low is the
+  // FIRST of the equal lows.
+  const empty = panelSolarWalkForTesting(fc, inputs, basis, { socWhStart: 0, loadWs: fc.hours.map(() => 50_000) })!;
+  assert.ok(empty.hours.every((h) => h.projectedSocPct === 0));
   assert.equal(empty.minProjectedSoc, 0);
   assert.equal(empty.minProjectedSocTs, fc.hours[0].ts);
 });
@@ -627,6 +641,22 @@ test('★★★ the build waits for the alarm-path reports in flight', async () 
     await waited;
     assert.equal(done, true, `and resolves once ${name} settled`);
   }
+  // One that fails while a second is in flight: the failure neither ends the wait nor fails it.
+  let fail!: (e: Error) => void;
+  let releaseSecond!: () => void;
+  const failing = flights.run('forecast @PANEXXX00XXX0001 #8', () => new Promise<void>((_r, rej) => { fail = rej; }));
+  const second = flights.run('runway @PANEXXX00XXX0001 #8', () => new Promise<void>((r) => { releaseSecond = r; }));
+  let settled = false;
+  const both = afterAlarmReports().then(() => { settled = true; });
+  await turns(10);
+  fail(new Error('a report failed'));
+  await assert.rejects(failing);
+  await turns(10);
+  assert.equal(settled, false, 'still waits for the second');
+  releaseSecond();
+  await second;
+  await both;
+  assert.equal(settled, true, 'and resolves, the failure contained');
   let releaseOther!: () => void;
   const other = flights.run('multiDayForecast {"days":3} @PANEXXX00XXX0001 #7', () => new Promise<void>((r) => { releaseOther = r; }));
   const raced = await Promise.race([afterAlarmReports().then(() => 'resolved'), turns(50).then(() => 'still waiting')]);
@@ -761,32 +791,39 @@ test('★★★ no alarm, alert, publisher or night-plan path names the panel di
   assert.equal([...r.matchAll(/panelSolarForCards\(/g)].length, 1);
 });
 
-/* ── the dip alert's wording with no Core counted ────────────────────────────────────────────── */
+/* ── the dip alert's wording: what the projection counts, and no cause ───────────────────────── */
+
+const dipOf = (df: DayForecast): Any => forecastDayAlerts(df).find((a) => a.id === 'forecast-soc-dip');
+const factOf = (alert: Any, label: string): string | undefined => (alert.facts ?? []).find((f: Any) => f.label === label)?.value;
+/** The explanation with solar counted, whole: the solar, whose it is, and the average cloud cover when there is one. */
+const counts = (df: DayForecast, cloud: string): string =>
+  ` — below the ${df.reserveSoc}% reserve. The projection counts ~${(df.forecastPvWhNext24 / 1000).toFixed(1)} kWh of solar over the next 24 h, from the panel-wired Cores the add-on has read since it started.${cloud}`;
+const FACTS = ['Projected low SoC', 'Reserve floor', 'Hours below reserve (islanded)', 'Expected at', 'Solar counted (runway alarm basis)', 'Avg cloud cover', 'History depth'];
+/** The world's weather with this cloud cover in every hour. */
+const cloudy = (world: Setup['world'], pct: number): Any => {
+  const wx = world.weather(Date.now());
+  return { ...wx, hours: wx.hours.map((h: Any) => ({ ...h, cloudCoverPct: pct })) };
+};
 
 test('★★ forecast-soc-dip with no Core counted: no cloud explanation, the counted solar labelled', async () => {
   const { ctx } = setup();
   const fc = await getDayForecast(ctx.snapshot.devices, ctx.recorder);
   const df = { ...fc, minProjectedSoc: 5, minProjectedSocTs: fc.hours[10].ts, reserveSoc: 16 } as DayForecast;
-  const dip = forecastDayAlerts(df).find((a) => a.id === 'forecast-soc-dip')!;
+  const dip = dipOf(df);
   assert.ok(dip);
   assert.doesNotMatch(dip.detail, /cloud|clear sky|Sunny/i, dip.detail);
   assert.match(dip.detail, /counts no solar from Cores the add-on has not read since it started/);
-  const labels = (dip.facts ?? []).map((f: Any) => f.label);
-  assert.ok(labels.includes('Solar counted (runway alarm basis)'));
-  assert.ok(!labels.includes('Solar next 24h'));
-  assert.ok(!labels.includes('Clear-sky ceiling'));
-  // A Core counted with solar on record: the cloud cover, the two solar figures, and no claim of what a clear sky would do.
-  const solar = { ...df, typicalPvWhPerDay: 15_000, forecastPvWhNext24: 16_500, solarModel: { ...df.solarModel, hourly: df.solarModel.hourly.map((h, k) => ({ ...h, observedMaxPvW: k === 12 ? 17_460 : 0 })) },
-    hours: df.hours.map((h) => ({ ...h, cloudCoverPct: 80 })) };
-  const counted = forecastDayAlerts({ ...solar, solarModelSns: [WORLD_CORES[0]] } as DayForecast).find((a) => a.id === 'forecast-soc-dip')!;
-  assert.match(counted.detail, / Cloud cover is high \(~80% avg\): the projection counts ~16\.5 kWh of solar, against a clear-sky ceiling of ~17\.5 kWh\.$/);
-  assert.doesNotMatch(counted.detail, /would stay above reserve|Driven primarily/);
-  const cl = (counted.facts ?? []).map((f: Any) => f.label);
-  assert.ok(cl.includes('Solar next 24h') && cl.includes('Clear-sky ceiling'));
+  assert.deepEqual(dip.facts.map((f: Any) => f.label), FACTS);
+  assert.equal(factOf(dip, 'Solar counted (runway alarm basis)'), '0.0 kWh');
+  // A Core counted with solar on record: how much, whose, and the cloud cover.
+  const solar = { ...df, typicalPvWhPerDay: 15_000, forecastPvWhNext24: 16_500, hours: df.hours.map((h) => ({ ...h, cloudCoverPct: 80 })) };
+  const counted = dipOf({ ...solar, solarModelSns: [WORLD_CORES[0]] } as DayForecast);
+  assert.ok(counted.detail.endsWith(' The projection counts ~16.5 kWh of solar over the next 24 h, from the panel-wired Cores the add-on has read since it started. Forecast cloud cover averages ~80%.'), counted.detail);
+  assert.deepEqual(counted.facts.map((f: Any) => f.label), FACTS);
   // An older forecast without the list: not taken as one that counts no Core.
-  const older = forecastDayAlerts({ ...solar, solarModelSns: undefined } as DayForecast).find((a) => a.id === 'forecast-soc-dip')!;
+  const older = dipOf({ ...solar, solarModelSns: undefined } as DayForecast);
   assert.equal(older.detail, counted.detail);
-  // The severity and the numbers are untouched.
+  // The severity and the title are untouched.
   assert.equal(dip.severity, counted.severity);
   assert.equal(dip.title, counted.title);
 });
@@ -797,17 +834,69 @@ test('★★★ forecast-soc-dip with a Core back and no solar of its own in the
   for (const [dark, unavailable] of [[[31, 31, 31], true], [[31, 19, 19], false]] as Array<[number[], boolean]>) {
     resetForecastCachesForTesting();
     const { world, ctx } = setup({ darkFromDays: dark, devices: { projected: [true, false, false] } });
-    const wx = world.weather(Date.now());
-    setWeatherCacheForTesting({ ...wx, hours: wx.hours.map((h: Any) => ({ ...h, cloudCoverPct: 80 })) } as Any);
+    setWeatherCacheForTesting(cloudy(world, 80));
     const fc = await getDayForecast(ctx.snapshot.devices, ctx.recorder);
     assert.deepEqual(fc.solarModelSns, [WORLD_CORES[0]]);
     assert.equal(fc.pvForecastUnavailable, unavailable);
-    const dip = forecastDayAlerts(fc).find((a) => a.id === 'forecast-soc-dip')!;
+    const dip = dipOf(fc);
     assert.ok(dip, 'the dip is projected');
     assert.match(dip.detail, / The projection counts no solar: the Cores it counts had no solar production on record in the 30 days before it was built\. The dip follows from the projected load and the battery's starting point\.$/);
     assert.doesNotMatch(dip.detail, /cloud|clear|has read no panel-wired Core/i);
-    assert.equal((dip.facts ?? []).find((f: Any) => f.label === 'Solar counted (runway alarm basis)')?.value, '0.0 kWh');
-    const labels = (dip.facts ?? []).map((f: Any) => f.label);
-    assert.ok(!labels.includes('Solar next 24h') && !labels.includes('Clear-sky ceiling'));
+    assert.equal(factOf(dip, 'Solar counted (runway alarm basis)'), '0.0 kWh');
+    assert.deepEqual(dip.facts.map((f: Any) => f.label), FACTS);
   }
+});
+
+/** Core 1 back after 31 days dark, with one hour of its own PV on record: yesterday noon, 2.5 kW. */
+const backOneHour = (r: Recorder): Recorder => {
+  const noon = siteDayStartMs(addDaysYmd(siteYmd(Date.now()), -1)) + 12 * 3_600_000;
+  const rows = Array.from({ length: 12 }, (_, i) => ({ ts: noon + i * 300_000, value: 2500 }));
+  const own = (sn: string, m: string, a: number, b: number) => (sn === WORLD_CORES[0] && m === 'pv_total' ? rows.filter((p) => p.ts >= a && p.ts <= b) : null);
+  return {
+    ...r,
+    query: (sn: string, m: string, a: number, b: number, sec?: number) => own(sn, m, a, b) ?? r.query(sn, m, a, b, sec),
+    queryMulti: (sn: string, ms: string[], a: number, b: number, sec?: number) => new Map([...r.queryMulti(sn, ms, a, b, sec)].map(([m, pts]) => [m, own(sn, m, a, b) ?? pts])),
+  } as Recorder;
+};
+
+test('★★★ forecast-soc-dip with a Core just back, or one of three counted: the solar counted and whose it is, no cause and no clear-sky figure, at any cloud cover', async () => {
+  for (const [name, o] of [
+    ['a Core back with one recorded hour', { devices: { projected: [true, false, false] }, recorder: backOneHour }],
+    ['one of three Cores counted', { darkFromDays: [null, 12, 12], devices: { projected: [true, false, false] } }],
+  ] as Array<[string, Parameters<typeof setup>[0]]>) {
+    for (const pct of [20, 40, 80]) {
+      resetForecastCachesForTesting();
+      const { world, ctx } = setup(o);
+      setWeatherCacheForTesting(cloudy(world, pct));
+      const fc = await getDayForecast(ctx.snapshot.devices, ctx.recorder);
+      assert.deepEqual(fc.solarModelSns, [WORLD_CORES[0]]);
+      assert.ok(fc.forecastPvWhNext24 > 500, `${name}: some solar counted (${fc.forecastPvWhNext24} Wh)`);
+      const df = { ...fc, minProjectedSoc: 5, minProjectedSocTs: fc.hours[10].ts } as DayForecast;
+      const dip = dipOf(df);
+      assert.ok(dip.detail.endsWith(counts(df, ` Forecast cloud cover averages ~${pct}%.`)), `${name}, ${pct}%: ${dip.detail}`);
+      assert.deepEqual(dip.facts.map((f: Any) => f.label), FACTS, `${name}, ${pct}%`);
+      assert.equal(factOf(dip, 'Avg cloud cover'), `${pct}%`);
+    }
+  }
+});
+
+test('★★★ the alerts\' cloud cover is averaged over the hours that have one; with none it is not known, never 0%', async () => {
+  const { world, ctx } = setup({ darkFromDays: [null, 12, 12], devices: { projected: [true, false, false] } });
+  const wx = cloudy(world, 80);
+  // No weather on hand: no cloud figure in the words, and the fact says so.
+  setWeatherCacheForTesting({ ...wx, hours: [] });
+  const none = { ...await getDayForecast(ctx.snapshot.devices, ctx.recorder), minProjectedSoc: 5, minProjectedSocTs: Date.now() } as DayForecast;
+  assert.equal(none.hasWeather, false);
+  assert.ok(none.forecastPvWhNext24 > 0);
+  assert.ok(dipOf(none).detail.endsWith(counts(none, '')), dipOf(none).detail);
+  assert.equal(factOf(dipOf(none), 'Avg cloud cover'), 'not known');
+  // A weather forecast that ends within the 24 hours: the hours it covers, not the others as 0%.
+  resetForecastCachesForTesting();
+  const until = Date.now() + 6 * 3_600_000;
+  setWeatherCacheForTesting({ ...wx, hours: wx.hours.filter((h: Any) => h.ts < until) });
+  const part = { ...await getDayForecast(ctx.snapshot.devices, ctx.recorder), minProjectedSoc: 5, minProjectedSocTs: Date.now() } as DayForecast;
+  const covered = part.hours.filter((h) => h.cloudCoverPct != null).length;
+  assert.ok(covered > 0 && covered < 12, `${covered} hours covered`);
+  assert.ok(dipOf(part).detail.endsWith(counts(part, ' Forecast cloud cover averages ~80%.')), dipOf(part).detail);
+  assert.equal(factOf(dipOf(part), 'Avg cloud cover'), '80%');
 });

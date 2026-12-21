@@ -324,6 +324,20 @@ test('★★ the alarm line names whose solar the alarm counts', () => {
   assert.doesNotMatch(PANEL_LINE, /reporting Cores only/);
 });
 
+test('★★ the solar tiles\' hover text (the glossary scanner sets it by label): true on every basis, naming no source', () => {
+  // Read off the sources (glossary.ts needs a DOM): the terms, and the labels as the cards write them.
+  const terms = new Map([...web('../glossary.ts').matchAll(/^def\('([^']+)', '([^']+)'\);$/gm)].flatMap((m) => m[1].split('|').map((k) => [k.trim(), m[2]] as const)));
+  const hintFor = (label: string) => terms.get(label.toLowerCase());
+  const labels = [...`${web('ForecastCard.tsx')}${web('ForecastDetail.tsx')}`.matchAll(/label="((?:Solar next|Typical solar)[^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(labels, ['Solar next 24h', 'Solar next 24 h', 'Typical solar / day']);
+  assert.deepEqual(labels.map(hintFor), [
+    'Projected solar production over the next 24 hours.',
+    'Projected solar production over the next 24 hours.',
+    'Recorded solar production of a typical day: the average for each clock hour, added up.',
+  ]);
+  assert.equal(hintFor('Forecast load 24 h'), 'Projected household load from the typical-day consumption curve.');
+});
+
 /* ── the cards read them ─────────────────────────────────────────────────────────────────────── */
 
 const web = (f: string) => readFileSync(new URL(`../../web/src/cards/${f}`, import.meta.url), 'utf8');

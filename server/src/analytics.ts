@@ -3300,17 +3300,13 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
   // shortfall into "how much is cloud cover" vs "how much is everything
   // else (shading, soiling, model error)". Helps the user understand WHY,
   // not just THAT, the forecast is low.
-  const driverCloud = df.hours.length
-    ? df.hours.reduce((s, h) => s + (h.cloudCoverPct ?? 0), 0) / df.hours.length
-    : 0;
+  // v1.217.0 — averaged over the hours that have a cloud value, null when none has (no weather forecast on hand): a
+  // missing value counted as 0, and the alerts printed "0%" cloud cover.
+  const clouds = df.hours.flatMap((h) => h.cloudCoverPct ?? []);
+  const driverCloud = clouds.length ? mean(clouds) : null;
+  const cloudFact = { label: 'Avg cloud cover', value: driverCloud == null ? 'not known' : `${Math.round(driverCloud)}%` };
   const driverModelled = df.hours.filter((h) => h.modelled).length;
   const driverTotal = df.hours.length;
-  // Clear-sky PV envelope: sum each daylight hour's observed-max PV (the cleanest
-  // recorded output for that hour-of-day) into an idealized "clear-day" total.
-  const clearDayKwh = df.solarModel.hourly.reduce(
-    (s, h) => s + (h.observedMaxPvW || 0),
-    0,
-  ) / 1000;
   if (df.minProjectedSoc != null && df.minProjectedSocTs != null && df.minProjectedSoc < df.reserveSoc) {
     const when = new Date(df.minProjectedSocTs).toLocaleString([], { timeZone: siteTimeZone(), weekday: 'short', hour: 'numeric' });
     // v1.17.0 (engine-review F13) — discriminating power. The islanded-only dip
@@ -3321,25 +3317,23 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
     const hoursBelowReserve = df.hours.filter(
       (h) => h.projectedSocPct != null && h.projectedSocPct < df.reserveSoc,
     ).length;
-    // v1.217.0 — with no Core in the alarm series (solarModelSns empty: no panel-wired Core read since the add-on
-    // started) the projection counts no solar whatever the sky: a cloud-cover explanation, a clear-sky ceiling of the
-    // empty model and an unlabelled "Solar next 24h" beside the forecast cards' panel display basis are not true there.
+    // v1.217.0 — with solar counted, the explanation says how much and from whom, and names no cause. By the average
+    // cloud cover alone it put the dip down to the clouds or to the load, and it called the sum of each clock hour's
+    // highest recorded output a clear-sky ceiling: with some of the Cores counted, or one just back with a few recorded
+    // hours, the solar is small because Cores or hours are missing, whatever the sky.
+    // With no Core in the alarm series (solarModelSns empty: no panel-wired Core read since the add-on started) it
+    // counts no solar at all.
     const noCoreCounted = Array.isArray(df.solarModelSns) && df.solarModelSns.length === 0;
-    // The same with a Core counted and no solar production in the window the series reads (TYPICAL_HISTORY_MS): a Core
-    // just back from an outage longer than it. Read off the series itself: pvForecastUnavailable is false there while
+    // Nor with a Core counted and no solar production in the window the series reads (TYPICAL_HISTORY_MS): a Core just
+    // back from an outage longer than it. Read off the series itself: pvForecastUnavailable is false there while
     // another Core's own records are in the window.
-    const noSolarCounted = noCoreCounted || (df.typicalPvWhPerDay === 0 && df.forecastPvWhNext24 === 0);
-    // Over 50% cloud the text claimed the projection "would stay above reserve" under a clear sky, in every state and
-    // checked in none (with 1 of 3 Cores counted it can be false): it now gives the two solar figures.
+    const noSolarCounted = df.typicalPvWhPerDay === 0 && df.forecastPvWhNext24 === 0;
+    const solarCounted = `${(df.forecastPvWhNext24 / 1000).toFixed(1)} kWh`;
     const why = noCoreCounted
       ? 'The projection counts no solar from Cores the add-on has not read since it started, and it has read no panel-wired Core: the dip follows from the projected load and the battery\'s starting point.'
       : noSolarCounted
-      ? 'The projection counts no solar: the Cores it counts had no solar production on record in the 30 days before it was built. The dip follows from the projected load and the battery\'s starting point.'
-      : driverCloud > 50
-      ? `Cloud cover is high (~${Math.round(driverCloud)}% avg): the projection counts ~${(df.forecastPvWhNext24 / 1000).toFixed(1)} kWh of solar, against a clear-sky ceiling of ~${clearDayKwh.toFixed(1)} kWh.`
-      : driverCloud > 30
-        ? `Driven by elevated cloud cover (~${Math.round(driverCloud)}% avg) AND typical-load curve. Sunny conditions would lift the projection ~${Math.round((clearDayKwh - df.forecastPvWhNext24 / 1000))} kWh.`
-        : `Cloud cover is moderate (~${Math.round(driverCloud)}% avg); the dip is driven mostly by load pattern + current battery starting point.`;
+        ? 'The projection counts no solar: the Cores it counts had no solar production on record in the 30 days before it was built. The dip follows from the projected load and the battery\'s starting point.'
+        : `The projection counts ~${solarCounted} of solar over the next 24 h, from the panel-wired Cores the add-on has read since it started.${driverCloud == null ? '' : ` Forecast cloud cover averages ~${Math.round(driverCloud)}%.`}`;
     // v0.59.0 — grid-aware. When the grid is actively backstopping the load, a
     // projected dip below reserve is informational ("if islanded"), not actionable —
     // the same downgrade the floor alarm (runwayAlarm.classifyRunway) already applies.
@@ -3360,9 +3354,8 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
         { label: 'Reserve floor', value: `${df.reserveSoc}%` },
         { label: 'Hours below reserve (islanded)', value: `${hoursBelowReserve} h` },
         { label: 'Expected at', value: when },
-        { label: noSolarCounted ? 'Solar counted (runway alarm basis)' : 'Solar next 24h', value: `${(df.forecastPvWhNext24 / 1000).toFixed(1)} kWh` },
-        ...(noSolarCounted ? [] : [{ label: 'Clear-sky ceiling', value: `${clearDayKwh.toFixed(1)} kWh` }]),
-        { label: 'Avg cloud cover', value: `${Math.round(driverCloud)}%` },
+        { label: 'Solar counted (runway alarm basis)', value: solarCounted },
+        cloudFact,
         { label: 'History depth', value: `${df.historyDays} days` },
       ],
     });
@@ -3385,11 +3378,13 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
   const typicalBiasAdjusted = df.typicalPvWhPerDay * lowSolarBiasFactor;
   if (df.hasWeather && typicalBiasAdjusted > 0 && df.forecastPvWhNext24 < 0.6 * typicalBiasAdjusted) {
     const shortfallPct = Math.round((1 - df.forecastPvWhNext24 / typicalBiasAdjusted) * 100);
-    const why = driverCloud > 60
-      ? `Cloud cover ~${Math.round(driverCloud)}% (vs typical ~30%) is the dominant driver — this is weather, not equipment.`
-      : driverCloud > 40
-        ? `Cloud cover ~${Math.round(driverCloud)}% explains most of the gap. Some shortfall (~${Math.max(0, shortfallPct - Math.round(driverCloud * 0.6))} pp) is unaccounted-for — check the soiling estimate.`
-        : `Cloud cover is modest (~${Math.round(driverCloud)}%); the shortfall is unexpected. Check for soiling, shading, or under-performing MPPT strings.`;
+    // Never null here: with no cloud value every hour is the typical-day curve, and the total is not below 60% of it.
+    const cloud = driverCloud ?? 0;
+    const why = cloud > 60
+      ? `Cloud cover ~${Math.round(cloud)}% (vs typical ~30%) is the dominant driver — this is weather, not equipment.`
+      : cloud > 40
+        ? `Cloud cover ~${Math.round(cloud)}% explains most of the gap. Some shortfall (~${Math.max(0, shortfallPct - Math.round(cloud * 0.6))} pp) is unaccounted-for — check the soiling estimate.`
+        : `Cloud cover is modest (~${Math.round(cloud)}%); the shortfall is unexpected. Check for soiling, shading, or under-performing MPPT strings.`;
     out.push({
       id: 'forecast-low-solar',
       severity: 'info',
@@ -3402,7 +3397,7 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
         { label: 'Solar next 24h', value: `${(df.forecastPvWhNext24 / 1000).toFixed(1)} kWh` },
         { label: 'Typical per day', value: `${(df.typicalPvWhPerDay / 1000).toFixed(1)} kWh` },
         { label: 'Forecast vs typical', value: `${Math.round((df.forecastPvWhNext24 / typicalBiasAdjusted) * 100)}%` },
-        { label: 'Avg cloud cover', value: `${Math.round(driverCloud)}%` },
+        cloudFact,
         { label: 'Hours modelled', value: `${driverModelled}/${driverTotal}` },
         ...(lowSolarBiasFactor !== 1 ? [{ label: 'Model bias correction', value: `×${lowSolarBiasFactor.toFixed(2)}` }] : []),
       ],
