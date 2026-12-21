@@ -93,14 +93,14 @@ test('★★★ after a restart, the same 25 °C body served and replayed by the
   assert.equal(p.panel().contentNewAtMs, clock, 'control: to the new store the first body IS new content');
   let a = p.alerts();
   assert.deepEqual(a.map((x) => x.id), [ID], 'held at warning: the same id, so nothing is pushed again');
-  assert.ok(a[0].detail.includes('no report from Smart Home Panel 2 with new content has been read since the add-on started at 13:06'), a[0].detail);
+  assert.ok(a[0].detail.includes('no report from Smart Home Panel 2 has been counted since the add-on started at 13:06'), a[0].detail);
   for (let i = 0; i < 6; i++) {
     p.feed(replayed);
     a = p.alerts();
     assert.deepEqual(a.map((x) => x.id), [ID], `replay ${i + 1}: still held`);
   }
   assert.notEqual(p.panel().contentStaleSinceMs ?? null, null, 'control: the store latched the replay');
-  assert.ok(a[0].detail.includes("Smart Home Panel 2's reports have carried the same content since at least"), a[0].detail);
+  assert.ok(a[0].detail.includes("the add-on takes Smart Home Panel 2's reports as a replay of an earlier report; their content first stopped moving at or before 13:07"), a[0].detail);
   assert.deepEqual(S.panelSlotTempRecords().filter((r) => r.kind !== 'up'), [], 'no end recorded while held');
   p.feed(body(100, 25));
   assert.notEqual(p.panel().contentStaleSinceMs ?? null, null, 'control: the first new body after a latch does not yet release it');

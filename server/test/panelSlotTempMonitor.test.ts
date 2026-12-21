@@ -270,7 +270,7 @@ test('★★★ a restart neither drops the standing warning nor pushes it again
   s2.feed(25, { same: last });
   await r2.morePasses(5);
   assert.deepEqual(slotAlerts(s2.store).map((a) => a.id), [idOf('warning')], 'held at warning');
-  assert.ok(slotAlerts(s2.store)[0].detail.includes('with new content has been read since the add-on started'), slotAlerts(s2.store)[0].detail);
+  assert.ok(slotAlerts(s2.store)[0].detail.includes('has been counted since the add-on started'), slotAlerts(s2.store)[0].detail);
   assert.deepEqual(r2.slotPushes(), [], 'not pushed again');
   assert.ok(r2.logs.some((l) => /panel-slot-temp: 1 episode\(s\) carried across the restart \(Core 1 warning since 13:03\)/.test(l)), r2.logs.filter((l) => /slot/.test(l)).join('\n'));
   s2.feed(25);

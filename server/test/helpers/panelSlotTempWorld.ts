@@ -13,7 +13,8 @@ export const C3 = 'COREXXX00XXX0003';
 /** 13:00 at the site (America/Phoenix, UTC−7). */
 export const T0 = Date.UTC(2026, 6, 15, 20, 0, 0);
 
-export interface SlotSpec { slot: number; sn: string | null; temp?: number | null; connected?: boolean; hw?: boolean }
+/** `connected: false` is a slot the panel reports as not connected (isConnect 0); `connected: null`, a body without that key. */
+export interface SlotSpec { slot: number; sn: string | null; temp?: number | null; connected?: boolean | null; hw?: boolean }
 export interface PanelSpec {
   sn?: string;
   name?: string;
@@ -52,7 +53,8 @@ export function panel(o: PanelSpec): DeviceSnapshot {
       circuits: Array.from({ length: 12 }, (_, i) => ({ ch: i + 1, name: `Circuit ${i + 1}`, watts: o.circuits === false ? null : 100 + i + (o.seq ?? 0), setAmp: 20, linkCh: null, linkMark: false, loadPriority: null, loadIsEnable: null })),
       pairedCircuits: [],
       sources: o.slots.map((s) => ({
-        slot: s.slot, sn: s.sn, batteryPercentage: 70, isConnected: s.connected ?? true, isAcOpen: true, fullCap: 30720,
+        slot: s.slot, sn: s.sn, batteryPercentage: 70, isConnected: s.connected === undefined || s.connected === true,
+        ...(s.connected === false ? { disconnectReported: true } : {}), isAcOpen: true, fullCap: 30720,
         ratePower: 7200, emsBatTemp: s.temp ?? null, hwConnect: s.hw ?? true, errorCodeNum: 0, forceCharge: null,
       })),
     },
@@ -67,6 +69,8 @@ export interface CoreSpec {
   /** Give it a DPU projection (packs with these hottest-cell temperatures; null = a pack with none). */
   packTemps?: Array<number | null>;
   telemetryAt?: number;
+  /** contentChangedAtMs (default: telemetryAt); null leaves it unset. */
+  contentAt?: number | null;
 }
 
 export function core(o: CoreSpec = {}): DeviceSnapshot {
@@ -83,6 +87,7 @@ export function core(o: CoreSpec = {}): DeviceSnapshot {
     online: o.online ?? false,
     lastUpdated: o.telemetryAt ?? 0,
     ...(o.telemetryAt != null ? { lastTelemetryAtMs: o.telemetryAt, lastQuotaAtMs: o.telemetryAt } : {}),
+    ...((o.contentAt === undefined ? o.telemetryAt : o.contentAt) != null ? { contentChangedAtMs: o.contentAt ?? o.telemetryAt } : {}),
     ...(o.packTemps != null ? {
       projection: {
         kind: 'dpu', soc: 70, packs,

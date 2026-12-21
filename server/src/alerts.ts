@@ -2930,13 +2930,9 @@ export function computeAlerts(
 
   for (const panel of secondaryPanels(devices)) secondaryPanelAlerts(out, panel, devices, connectivity, poolGrid ? poolGrid(panel.sn) : grid, now);
   // v1.217.0 — the battery temperature read from a panel's slot reading, for every battery in a connected slot with no
-  // fresh cell temperatures of its own (panelSlotTemp.ts). Its holder advances here, once per evaluation, and is
-  // contained per battery there; a failure of the whole pass costs this alarm and no other.
-  try {
-    out.push(...panelSlotTempPass(devices, now, connectivity == null || connectivity.lastDeviceListSuccessAt > 0));
-  } catch {
-    /* the panel-slot temperature alarm could not be evaluated on this pass; every other alert stands */
-  }
+  // current cell temperatures of its own (panelSlotTemp.ts). Its holder advances here, once per evaluation. Its errors are
+  // contained there: a standing alarm is in the returned set even on a pass whose advance failed.
+  out.push(...panelSlotTempPass(devices, now, connectivity == null || connectivity.lastDeviceListSuccessAt > 0));
   // v1.208.0 — LAST, after every panel's reserve pair and every other panel alert. Which ONE alert the spoken message
   // names is ttsService.pickPrimaryAlert's choice, and there this alarm yields to every other candidate of its level
   // (its own clause: the order here would only break a tie inside one category). "Backup at or below reserve" is not
