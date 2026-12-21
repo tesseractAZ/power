@@ -378,16 +378,18 @@ forecast's own day). It is null
 unless `pvForecastUnavailable` is true, `solarModelSns` is empty, no other panel lists a connected source, the
 forecast is one this worker built, at least one daylight hour resolved to the panel's reading and the response
 holds a (GHI, PV) pair; tonight's verdict of the night plan is not asked (it also tests how many field days there
-are and how recent, so it can refuse while days are admitted). The slot basis is built in the background, only while the house panel's reading is
-fresh (`shp2ReadbackFresh`), after the alarm-path reports in flight have settled (`reports.ts`
+are and how recent, so it can refuse while days are admitted). The slot basis is built in the background, only on a fresh reading of the house
+panel (`shp2ReadbackFresh`, asked with the report and, on that same reading, again just before the build), after the
+alarm-path reports in flight have settled (`reports.ts`
 `afterAlarmReports`: forecast, runway and the three alert feeds), a slot-day at a time with a macrotask yield
 (`prewarmPanelBasisMemos`: the table's days and, while no fit is held, the days the constants are fitted on, so the
-build that follows reads no row), and with `keepConstants: false`: it never writes `panel-pv-constants.json`, and its
+build that follows queries no slot-day and no bridge day), and with `keepConstants: false`: it never writes `panel-pv-constants.json`, and its
 own fit is memoised apart from the night plan's. A fresh reading rebuilds it once it is 30 min old
 (`PANEL_SOLAR_BASIS_TTL_MS`), for another site day or for another slot listing (a fresh listing of other
-slots is not served the old basis); a reading that is not fresh (replayed, offline, old) builds nothing and the
-last basis is served with its own `basisBuiltAt`, and the cards name its day once `basisDaysOld` is above 0. The first
-answer after a restart carries none. An error
+slots is not served the old basis); a reading that is not fresh (replayed, offline, old) builds nothing, and the
+last basis, while it is held, is served with its own `basisBuiltAt`, the cards naming its day once `basisDaysOld` is
+above 0. It is held in memory only: a restart, or a reset of the worker's report caches (a new device basis, rows
+moved out of or back into `samples`), drops it, and until a fresh reading has rebuilt it `panelSolar` is null. An error
 yields null and one throttled log line naming no serial. `panelSolar` is not a `DayForecast` field: `hours[]`,
 `pvForecastUnavailable`, the runway, every alert, Home Assistant, the calendar and the night plan read what they
 read before (`planningGoldenIdentity.test.ts` holds the alarm reports and the planning layer byte-identical to

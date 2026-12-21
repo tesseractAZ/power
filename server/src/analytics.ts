@@ -3330,7 +3330,7 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
     // another Core's own records are in the window.
     const noSolarCounted = noCoreCounted || (df.typicalPvWhPerDay === 0 && df.forecastPvWhNext24 === 0);
     // Over 50% cloud the text claimed the projection "would stay above reserve" under a clear sky, in every state and
-    // checked in none (with 1 of 3 Cores counted it would not): it now gives the two solar figures.
+    // checked in none (with 1 of 3 Cores counted it can be false): it now gives the two solar figures.
     const why = noCoreCounted
       ? 'The projection counts no solar from Cores the add-on has not read since it started, and it has read no panel-wired Core: the dip follows from the projected load and the battery\'s starting point.'
       : noSolarCounted

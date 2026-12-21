@@ -762,7 +762,8 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
   SoC with no solar (v1.216.7). Both are built only from the Cores' own PV readings, so waiting
   does not fill them while the Cores are dark. Since v1.217.0, in the second case (with no other
   panel listing a connected Core), once the night plan's checks admit days of the panel's own
-  per-slot readings and a basis has been built on a fresh panel reading, the forecast cards show the solar
+  per-slot readings and while the add-on holds a basis built on a fresh panel reading (a restart drops
+  it), the forecast cards show the solar
   from those readings instead ("Solar from N days of the panel's readings", the runway alarm's own
   figures beside it); the learned response model, the runway, every alert and Home Assistant's
   forecast sensors do not read them.
