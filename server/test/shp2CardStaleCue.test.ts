@@ -1302,15 +1302,15 @@ test('★★★ the "Grid is back — clear" strip: one sentence, true in every 
   const verdict = (devices: Any, o: Any = {}) => resolveGridBackstop({ devices, gridEntity: null, gridEntityConfigured: false, gridAvailableFallback: true, gridEntityStale: false, nowMs: NOW, ...o });
   const dark = read({ online: false, quotaAgo: 2 * H, flipAgo: 2 * H }, 0);
   const cases: Array<[string, Any, boolean, string]> = [
-    ['the panel offline', resolve_(withCores(dark)), false, ' (grid declared present but the SHP2 reports grid not detected (gridSta=0) (last reading; panel offline) — not backstopping)'],
-    ['the same, the grid entity on', resolve_(withCores(dark), { gridEntity: ent('on'), gridEntityConfigured: true, gridAvailableFallback: false }), false,
+    ['the panel offline', verdict(withCores(dark)), false, ' (grid declared present but the SHP2 reports grid not detected (gridSta=0) (last reading; panel offline) — not backstopping)'],
+    ['the same, the grid entity on', verdict(withCores(dark), { gridEntity: ent('on'), gridEntityConfigured: true, gridAvailableFallback: false }), false,
       ' (grid declared present but the SHP2 reports grid not detected (gridSta=0) (last reading; panel offline) — not backstopping)'],
-    ['no device list since a restart', resolve_({}, { persistedGridAbsent: { sta: 0, atMs: NOW - H } }), false,
+    ['no device list since a restart', verdict({}, { persistedGridAbsent: { sta: 0, atMs: NOW - H } }), false,
       ' (grid declared present but the SHP2 reports grid not detected (gridSta=0) (last reading from before a restart; the device list is unreachable) — not backstopping)'],
     // The resolver does not mark these two as last readings, and the third is not about the veto at all.
-    ['the panel last known online, its quota failing', resolve_(withCores(read({ quotaAgo: 7 * MIN }, 2))), false, ''],
-    ['a second panel reading Grid OK now', resolve_(devsOf(dark, read({ sn: PANEL_B, house: false }, 1))), true, ''],
-    ['a second panel drawing from the grid now', resolve_(devsOf(dark, read({ sn: PANEL_B, house: false }, 1, 2400))), true, ''],
+    ['the panel last known online, its quota failing', verdict(withCores(read({ quotaAgo: 7 * MIN }, 2))), false, ''],
+    ['a second panel reading Grid OK now', verdict(devsOf(dark, read({ sn: PANEL_B, house: false }, 1))), true, ''],
+    ['a second panel drawing from the grid now', verdict(devsOf(dark, read({ sn: PANEL_B, house: false }, 1, 2400))), true, ''],
   ];
   for (const [what, g, present, reason] of cases) {
     assert.deepEqual([g.vetoClearable, g.declared, g.present], [true, false, present], what);
@@ -1319,5 +1319,5 @@ test('★★★ the "Grid is back — clear" strip: one sentence, true in every 
     assert.ok(html.includes('Grid is back — clear'), what);
   }
   assert.ok(!/off-grid|islanded|no grid counted/i.test(SAYS), 'no claim about the grid: another panel can show it present');
-  assert.equal(strip(resolve_(withCores(read({}, 0)))), '', 'a fresh reading of no grid: no strip');
+  assert.equal(strip(verdict(withCores(read({}, 0)))), '', 'a fresh reading of no grid: no strip');
 });

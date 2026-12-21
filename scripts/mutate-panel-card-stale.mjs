@@ -15,7 +15,7 @@
  *  - E: the Energy flow card's grid words on the same rule (energyFlowModel.ts, EnergyFlow.tsx).
  *  - W: the frame refresh (server/src/wsFrameCache.ts) and its wiring in index.ts.
  *  - P: the header pill's verdict clause (web/src/freshness.ts).
- *  - K: the card, the pop-up and App wiring (source checks).
+ *  - K: the card, the pop-up and App wiring (source checks, and the card drawn).
  *
  * Round 1 (review): the veto line's title with no grid declaration (G17-G21), the kept reserve and nameplate rows' titles
  * and the "Stored now" label (B34-B38), the banner's visible second line (V12, K9), the age read no earlier than the
@@ -26,6 +26,9 @@
  * veto the resolver does not mark as a last reading (G24-G26); the pop-up looked up in the current view (B39-B42, K13,
  * K14); a refresh no other client's connect can take (W12-W16); the Energy flow card (E1-E5); and the outputs no test had
  * read: slot detail (B43, B44) and the tooltips and details on their way to the screen (K15-K20).
+ *
+ * Round 3 (review): a refresh that throws ends the process (W17-W20); the /ws handler run on fake sockets (W21-W27); the
+ * card and the "Grid is back — clear" strip drawn (K21-K26, G27, G28); one wording of the offline cause (P11).
  *
  *   node scripts/mutate-panel-card-stale.mjs              all mutants
  *   node scripts/mutate-panel-card-stale.mjs --only G     one group (an id prefix)
@@ -49,6 +52,7 @@ const F_GRIDSTATE = resolve(REPO, 'server/src/gridState.ts');
 const F_CARD = resolve(REPO, 'web/src/cards/Shp2Card.tsx');
 const F_MODAL = resolve(REPO, 'web/src/components/CircuitModal.tsx');
 const F_APP = resolve(REPO, 'web/src/App.tsx');
+const F_STRIP = resolve(REPO, 'web/src/components/GridVetoClear.tsx');
 const F_FLOW = resolve(REPO, 'web/src/cards/energyFlowModel.ts');
 const F_FLOWCARD = resolve(REPO, 'web/src/cards/EnergyFlow.tsx');
 
@@ -411,6 +415,14 @@ const MUTANTS = [
     find: "  'does not override that reading. No fresh panel grid status and no grid flow at or above the import threshold shows the grid present.';",
     to: "  'does not override that reading. No fresh panel grid status, no grid flow at or above the import threshold and no usable grid entity shows the grid present.'; /* MUTANT */",
     why: 'With a grid entity reading on and vetoed, the title says no grid entity shows the grid present.' },
+  { id: 'G27-strip-reason-unmarked', file: F_MODEL, tests: [CUE],
+    find: "    `${namesLastReading(grid.reason) ? ` (${grid.reason})` : ''}.`;",
+    to: "    ` (${grid.reason}).`; /* MUTANT */",
+    why: 'The strip prints "the SHP2 reports … islanded" from a reading that is not fresh, or another panel’s live import.' },
+  { id: 'G28-strip-reason-dropped', file: F_MODEL, tests: [CUE],
+    find: "    `${namesLastReading(grid.reason) ? ` (${grid.reason})` : ''}.`;",
+    to: "    '.'; /* MUTANT */",
+    why: 'After a restart with no panel card, nothing says which reading vetoes the declared grid.' },
 
   /* ── E: the Energy flow card ── */
   { id: 'E1-unknown-reads-off', file: F_FLOW, tests: [CUE],
@@ -452,7 +464,7 @@ const MUTANTS = [
     to: '        /* MUTANT */',
     why: 'Every send rebuilds the body: one serialization per client per change, not one per change.' },
   { id: 'W5-refresh-ungated', file: F_FRAMECACHE, tests: [CUE],
-    find: '  if (!cache.due()) return;',
+    find: '  if (!cache.due()) return false;',
     to: '  /* MUTANT */',
     why: 'A frame goes out to every socket every 5 s whether or not one is due.' },
   { id: 'W6-max-age', file: F_FRAMECACHE, tests: [CUE],
@@ -464,20 +476,20 @@ const MUTANTS = [
     to: 'const wsFrameCache = createFrameCache(() => JSON.stringify(snapshotForClient()), () => 0); /* MUTANT */',
     why: 'A store change no longer rebuilds the frame: the dashboard lags every change by up to 30 s.' },
   { id: 'W8-index-send', file: F_INDEX, tests: [CUE],
-    find: '    if (socket.readyState === socket.OPEN) socket.send(snapshotFrame());',
-    to: '    if (socket.readyState === socket.OPEN) void 0; /* MUTANT */',
+    find: '() => sendFrames(wsSockets, snapshotFrame),',
+    to: '() => { /* MUTANT */ },',
     why: 'The refresh sends nothing: a connected client keeps the frozen verdict.' },
-  { id: 'W9-index-register', file: F_INDEX, tests: [CUE],
-    find: '  wsSockets.add(socket);',
+  { id: 'W9-index-register', file: F_FRAMECACHE, tests: [CUE],
+    find: '  sockets.add(socket);',
     to: '  /* MUTANT */',
     why: 'No socket is registered for the refresh.' },
   { id: 'W10-index-stop', file: F_INDEX, tests: [CUE],
     find: '  stopWsFrameRefresh();',
     to: '  /* MUTANT */',
     why: 'The refresh timer outlives the shutdown.' },
-  { id: 'W11-refresh-open-only', file: F_INDEX, tests: [CUE],
-    find: '    if (socket.readyState === socket.OPEN) socket.send(snapshotFrame());',
-    to: '    socket.send(snapshotFrame()); /* MUTANT */',
+  { id: 'W11-refresh-open-only', file: F_FRAMECACHE, tests: [CUE],
+    find: '    if (socket.readyState === socket.OPEN) socket.send(frame());',
+    to: '    socket.send(frame()); /* MUTANT */',
     why: 'The refresh sends to a socket that is closing or closed (ws throws on a send after close).' },
   { id: 'W12-due-by-build', file: F_FRAMECACHE, tests: [CUE],
     find: '      return frameDue(sentToAllAtMs, now(), maxAgeMs);',
@@ -499,6 +511,50 @@ const MUTANTS = [
     find: '        if (s !== builtSeq) sentToAllAtMs = t;',
     to: '        /* MUTANT */',
     why: 'A store change’s fan-out does not restart the interval: a second frame follows it within 30 s.' },
+  { id: 'W17-refresh-throw-fatal', file: F_FRAMECACHE, tests: [CUE],
+    find: '      if (refreshTick(cache, sendAll)) logged = null;\n    } catch (e: any) {',
+    to: '      if (refreshTick(cache, sendAll)) logged = null;\n    } catch (e: any) { throw e; /* MUTANT */',
+    why: 'A database error in the build leaves the timer: the process exits mid-outage, with every reading in memory.' },
+  { id: 'W18-refresh-throw-silent', file: F_FRAMECACHE, tests: [CUE],
+    find: '      if (msg !== logged) log(',
+    to: '      if (false) log( /* MUTANT */',
+    why: 'A refresh that fails leaves no trace.' },
+  { id: 'W19-refresh-throw-every-time', file: F_FRAMECACHE, tests: [CUE],
+    find: '      logged = msg;',
+    to: '      /* MUTANT */',
+    why: 'A standing failure is logged at every attempt.' },
+  { id: 'W20-refresh-throw-once-ever', file: F_FRAMECACHE, tests: [CUE],
+    find: '      if (refreshTick(cache, sendAll)) logged = null;',
+    to: '      refreshTick(cache, sendAll); /* MUTANT */',
+    why: 'The same failure coming back after a good refresh is never logged again.' },
+  { id: 'W21-connect-send', file: F_FRAMECACHE, tests: [CUE],
+    find: '  socket.send(frame());\n  const onChange',
+    to: '  /* MUTANT */\n  const onChange',
+    why: 'A dashboard that connects stays blank until the next change or refresh.' },
+  { id: 'W22-change-send', file: F_FRAMECACHE, tests: [CUE],
+    find: '  const onChange = () => sendFrames([socket], frame);',
+    to: '  const onChange = () => { /* MUTANT */ };',
+    why: 'A change is not sent, and counts as sent to all: the dashboard moves only on the 30 s refresh.' },
+  { id: 'W23-change-listener', file: F_FRAMECACHE, tests: [CUE],
+    find: "  store.on('change', onChange);",
+    to: '  /* MUTANT */',
+    why: 'The same, with no listener attached.' },
+  { id: 'W24-listener-leak', file: F_FRAMECACHE, tests: [CUE],
+    find: "store.off('change', onChange); sockets.delete(socket);",
+    to: 'sockets.delete(socket); /* MUTANT */',
+    why: 'Every reconnect leaves a change listener behind.' },
+  { id: 'W25-first-socket-only', file: F_FRAMECACHE, tests: [CUE],
+    find: '    if (socket.readyState === socket.OPEN) socket.send(frame());',
+    to: '    if (socket.readyState === socket.OPEN) { socket.send(frame()); break; } /* MUTANT */',
+    why: 'The refresh reaches one dashboard and not the others.' },
+  { id: 'W26-socket-set-leak', file: F_FRAMECACHE, tests: [CUE],
+    find: "store.off('change', onChange); sockets.delete(socket);",
+    to: "store.off('change', onChange); /* MUTANT */",
+    why: 'Every closed socket stays in the refresh’s set.' },
+  { id: 'W27-index-handler', file: F_INDEX, tests: [CUE],
+    find: '}, (socket) => serveFrames(socket, wsSockets, store, snapshotFrame));',
+    to: '}, (socket) => serveFrames(socket, new Set(), store, snapshotFrame)); /* MUTANT */',
+    why: 'The sockets served are not the ones the refresh sends to.' },
 
   /* ── P: the header pill ── */
   { id: 'P1-pill-ignores-verdict', file: F_FRESHNESS, tests: [PILL, CUE],
@@ -541,6 +597,10 @@ const MUTANTS = [
     find: "  'or no new reading within the server\\'s 5-minute window); figures on screen may be out of date. ' +",
     to: "  'or no new reading); figures on screen may be out of date. ' + /* MUTANT */",
     why: 'The tooltip stops naming the server’s window.' },
+  { id: 'P11-pill-offline-word', file: F_FRESHNESS, tests: [PILL, CUE],
+    find: '(the panel last known offline in the EcoFlow cloud, a replayed cloud copy, ',
+    to: '(the panel listed offline, a replayed cloud copy, ', /* MUTANT */
+    why: 'The pill claims a current listing that the card beside it does not.' },
 
   /* ── K: the card, the pop-up and App ── */
   { id: 'K1-body-not-dimmed', file: F_CARD, tests: [CUE],
@@ -623,6 +683,30 @@ const MUTANTS = [
     find: '              {pool.energyRows.map((r) => (\n                <div key={r.label} className="kv" title={r.title}>',
     to: '              {pool.energyRows.map((r) => ( /* MUTANT */\n                <div key={r.label} className="kv">',
     why: 'The pool’s nameplate rows lose their tooltip while the slots’ keep theirs.' },
+  { id: 'K21-body-hidden', file: F_CARD, tests: [CUE],
+    find: '      {!body || !pool ? (',
+    to: '      {!body || !pool || !v.fresh ? ( /* MUTANT */',
+    why: 'A not-fresh panel reads "No telemetry yet." in place of its kept figures and circuits.' },
+  { id: 'K22-slots-hidden', file: F_CARD, tests: [CUE],
+    find: '      {v.sources && (',
+    to: '      {v.fresh && v.sources && ( /* MUTANT */',
+    why: 'A not-fresh panel loses its slots.' },
+  { id: 'K23-slot-detail-hidden', file: F_CARD, tests: [CUE],
+    find: '                {s.detail ? <Shp2ViewSection detail={s.detail} /> : null}',
+    to: '                {s.detail && v.fresh ? <Shp2ViewSection detail={s.detail} /> : null} {/* MUTANT */}',
+    why: 'A not-fresh panel loses each slot’s detail block.' },
+  { id: 'K24-grid-line-hidden', file: F_CARD, tests: [CUE],
+    find: '      <GridStatusLine view={v.grid} />',
+    to: '      {v.fresh && <GridStatusLine view={v.grid} />} {/* MUTANT */}',
+    why: 'A not-fresh panel loses its grid line.' },
+  { id: 'K25-badge-hidden', file: F_CARD, tests: [CUE],
+    find: '                {s.staleBadge ? (',
+    to: '                {s.staleBadge && v.fresh ? ( /* MUTANT */',
+    why: 'A not-fresh panel loses the badge of a slot whose Core is offline.' },
+  { id: 'K26-strip-text', file: F_STRIP, tests: [CUE],
+    find: '{gridVetoText(grid)}',
+    to: "{`Off-grid from the panel's last reading, which it is not refreshing (${grid.reason}).`}{/* MUTANT */}",
+    why: 'The strip says off-grid beside a card that says "Grid: not known", or beside another panel’s grid flow.' },
 ];
 
 await runMutantsParallel({
