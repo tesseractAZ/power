@@ -166,26 +166,58 @@ test('★★ panelDays counts days with a daylight hour that RESOLVED to the pan
   assert.ok(halfInputs.hourSources.core > 0, 'the Cores own hours before');
 });
 
-test('★★ the prewarm reads the build\'s slot-days a turn at a time, under the keys the build reads', async () => {
+test('★★★ the prewarm reads every slot-day of the build a turn at a time, so the build itself reads none', async () => {
   const { world } = setup();
   const devices = worldDevices({ now: Date.now() });
   let reads = 0;
-  const rec = { ...world.recorder, queryMulti: (...a: Any[]) => { reads++; return (world.recorder.queryMulti as Any)(...a); } } as Recorder;
+  let mostInOneTurn = 0;
+  let inTurn = 0;
+  const rec = { ...world.recorder, queryMulti: (...a: Any[]) => { reads++; mostInOneTurn = Math.max(mostInOneTurn, ++inTurn); return (world.recorder.queryMulti as Any)(...a); } } as Recorder;
   resetPanelBasisMemos();
   const cold = panelBasisInputs(devices, rec, world.E, { keepConstants: false });
   const coldReads = reads;
+  assert.equal(coldReads, 3 * 60, 'every slot-day of the record: the table and the days the constants are fitted on');
+  assert.ok(ucTableDays(world.E).length < 60, 'some of them before the table');
   resetPanelBasisMemos();
-  let turns = 0;
-  reads = 0;
-  await prewarmPanelBasisMemos(devices, rec, world.E, async () => { turns++; });
-  assert.equal(turns, 3 * ucTableDays(world.E).length, 'one turn per slot-day');
-  assert.equal(reads, turns, 'one read per slot-day');
+  reads = 0; inTurn = 0; mostInOneTurn = 0;
+  await prewarmPanelBasisMemos(devices, rec, world.E, async () => { inTurn = 0; });
+  assert.equal(reads, coldReads, 'the same slot-days');
+  assert.equal(mostInOneTurn, 1, 'one slot-day per turn');
   reads = 0;
   const warm = panelBasisInputs(devices, rec, world.E, { keepConstants: false });
-  assert.ok(reads < coldReads - turns / 2, `the build reads the prewarmed slot-days from the memos (${reads} of ${coldReads} reads)`);
+  assert.equal(reads, 0, 'the build reads them all from the memos');
   // The table carries closures (a fresh one per build); everything else is data.
   const data = (b: typeof cold) => ({ ...b!, table: Object.fromEntries(Object.entries(b!.table).filter(([, v]) => typeof v !== 'function')) });
   assert.deepEqual(data(warm), data(cold), 'and builds the same basis');
+});
+
+test('★★ the constants are fitted once for the display: a rebuild and its prewarm look for no fit days', async () => {
+  const { world } = setup();
+  const devices = worldDevices({ now: Date.now() });
+  let looked = 0; // the first and last slot-percent rows are read only to list the days of a fit
+  const rec = { ...world.recorder, queryFirstLast: (sn: string, m: string, a: number, b: number) => { if (/^src\d_pct$/.test(m)) looked++; return world.recorder.queryFirstLast!(sn, m, a, b); } } as Recorder;
+  resetPanelBasisMemos();
+  const first = panelBasisInputs(devices, rec, world.E, { keepConstants: false })!;
+  assert.equal(looked, 3, 'three slots fitted');
+  looked = 0;
+  await prewarmPanelBasisMemos(devices, rec, world.E, async () => {});
+  const again = panelBasisInputs(devices, rec, world.E, { keepConstants: false })!;
+  assert.equal(looked, 0, 'the fits are held');
+  assert.deepEqual(again.verdict, first.verdict);
+  // The night plan's own call does not take them: it fits (and keeps) as before.
+  panelBasisInputs(devices, rec, world.E);
+  assert.equal(looked, 3);
+  // A record that holds the fits (panel-pv-constants.json, on a fresh start): the prewarm reads the table's days only.
+  tmp = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'panel-solar-'));
+  setPanelBasisConstantsPathForTesting(join(tmp, 'panel-pv-constants.json'));
+  resetPanelBasisMemos();
+  panelBasisInputs(devices, rec, world.E);
+  resetPanelBasisMemos();
+  looked = 0;
+  let turns = 0;
+  await prewarmPanelBasisMemos(devices, rec, world.E, async () => { turns++; });
+  assert.equal(looked, 0, 'the kept fits are held');
+  assert.equal(turns, 3 * ucTableDays(world.E).length);
 });
 
 test('★★★ the walk: null with no daylight hour on the panel\'s reading; the counts the cards print; the first of equal lows', async () => {
@@ -234,7 +266,7 @@ test('★★★ a build whose basis generation moved on writes nothing (and none
   reads = 0;
   release();
   await p;
-  assert.equal(reads, 3 * ucTableDays(world.E).length, 'the closed slot-days were read; no basis was built on a superseded map');
+  assert.equal(reads, 3 * 60, 'the closed slot-days were read; no basis was built on a superseded map');
   assert.equal(panelSolarForCards(devices, recorder, fc), null, 'nothing was written');
   await panelSolarRefreshForTesting();
   // Asked from inside a superseded flight: no build starts.
