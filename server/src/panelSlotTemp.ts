@@ -21,12 +21,13 @@
  * A NEW REPORT. A body is told by its CONTENT, never by its time: the host clock can be set back, and the cloud can serve an
  * older cached body again with no replay latch set. Of a panel the circuit and grid watts and the slot data are compared
  * (panelReport), the slot temperature with them: on a panel with few loads the watts alone recur from minute to minute. Of a
- * Core, every cell temperature and cell voltage of its packs (coreReport), and nothing that arrives without them: its
- * inverter's messages, and a pack's charge and power, say nothing of when its cells were last read. The first body this
- * process sees from a device is not new (it may repeat one from before a restart), nor is one among the last
- * REPORTS_REMEMBERED that differed from the one before them; an older cached body this process had not read is taken as new,
- * at any time. The memory is no longer than that because a panel whose readings recur would otherwise never have a second
- * rise to a temperature, or a fall to one, counted.
+ * Core, every cell temperature and cell voltage of its packs (coreReport), and of each pack its own (packCells, for the
+ * count that ends an alarm); nothing that arrives without them is a report of its cells: its inverter's messages, and a
+ * pack's charge, power and pack temperature, say nothing of when its cells were last read, and can arrive before any cell
+ * has been. The first report this process sees from a device, or from a pack, is not new (it may repeat one from before a
+ * restart), nor is one among the last REPORTS_REMEMBERED that differed from the one before them; an older cached body this
+ * process had not read is taken as new, at any time. The memory is no longer than that because a panel whose readings recur
+ * would otherwise never have a second rise to a temperature, or a fall to one, counted.
  *
  * A COUNTED READING. The panel's reading is current by the server's rule (shp2ReadbackFresh: listed online, a quota within
  * five minutes, not a cloud replay), its report carries circuit readings and is new, and is not the one last counted for
@@ -50,16 +51,16 @@
  * resolved. A failure in the pass costs its advance and never a standing alarm: every episode is emitted on every pass.
  *
  * ENDS. A counted reading under the info line; the battery's own cell temperatures current again and, since they were last
- * not, OWN_REPORTS_TO_END new reports of its cells, with new readings from every pack that has a cell temperature (the cloud
- * can answer with two cached bodies this process had not seen, and the packs can report one by one; until then this alarm
- * stands beside the Core's own; the notice does not say the battery cooled); PANEL_SLOT_TEMP_CONFIRM_READINGS new reports in
- * a row from the episode's panel that list its slot as not connected or with another battery in it (slotNow), while no panel
- * whose reading is current lists it (a listing another panel left behind when it went offline, stale or into a replay says
- * nothing of where the battery is now). A slot listed as not connected that still names the battery, with its hardware link
- * and a temperature at or above the info line, keeps the alarm: a reading at or above the standing level's own line is
- * counted, and can raise it; one under that line is held. Any other report that does not list the battery (a partial body)
- * neither raises nor ends anything. No cold-side alarm: the panel's reading is offset from the HOTTEST cell (not the
- * coldest), and its one-sample glitch is a reading of about 0 °C, exactly a cold false positive.
+ * not, OWN_REPORTS_TO_END new reports from each pack that has a cell temperature (the cloud can answer with two cached
+ * bodies this process had not seen, and the packs can report one by one; until then this alarm stands beside the Core's own;
+ * the notice does not say the battery cooled); PANEL_SLOT_TEMP_CONFIRM_READINGS new reports in a row from the episode's
+ * panel that list its slot as not connected or with another battery in it (slotNow), while no panel whose reading is current
+ * lists it (a listing another panel left behind when it went offline, stale or into a replay says nothing of where the
+ * battery is now). A slot listed as not connected that still names the battery, with its hardware link and a temperature at
+ * or above the info line, keeps the alarm: a reading at or above the standing level's own line is counted, and can raise it;
+ * one under that line is held. Any other report that does not list the battery (a partial body) neither raises nor ends
+ * anything. No cold-side alarm: the panel's reading is offset from the HOTTEST cell (not the coldest), and its one-sample
+ * glitch is a reading of about 0 °C, exactly a cold false positive.
  *
  * STATE. Per battery, in a main-thread holder like the host-pressure episode; written beside the DB (panel-slot-temp.json,
  * atomic) after each evaluation that changed it, at most once a minute for a new reading alone, and read back before the
@@ -97,9 +98,10 @@ export const OWN_TELEMETRY_STALE_MS = 3 * 60_000;
 /** A Core's own cells are current for this long after their last new report. Its BMS publishes cell voltages about every 3
  *  minutes (alerts.ts VDIFF_KNEE_RELAX_MS) and a poll reads them once a minute: two missed in a row are allowed for. */
 export const OWN_CELLS_NEW_MS = 10 * 60_000;
-/** An episode ends on the battery's own telemetry after this many new reports of its cells, seen while they are current. */
+/** An episode ends on the battery's own telemetry after this many new reports from each pack, seen while its cells are
+ *  current: more than the two cached bodies the cloud can serve in turn. */
 export const OWN_REPORTS_TO_END = 3;
-/** The reports remembered per device: the last ones that differed from the one before (an hour of a panel's polls, or more). */
+/** The reports remembered per device, and per pack: the last ones that differed from the one before (an hour of a panel's polls, or more). */
 export const REPORTS_REMEMBERED = 60;
 /** Transition records are kept this long (the notify record's own lifetime). */
 export const PANEL_SLOT_TEMP_RECORD_KEEP_MS = 24 * 3600_000;
@@ -189,16 +191,14 @@ export interface SlotTempTransition {
 const episodes = new Map<string, SlotTempEpisode>();
 const holds = new Map<string, Hold>();
 let records: SlotTempTransition[] = [];
-/** Per device, the reports (panelReport, coreReport) this process has seen from it: the newest, when it arrived, and whether
- *  it is the first one, new, or a repeat of one seen before another came in between (A NEW REPORT, above); how many were new,
- *  and when the last of those arrived; the last REPORTS_REMEMBERED, in order. */
+/** Per device, and per pack of a Core (packKey), the reports (panelReport, coreReport, packCells) this process has seen from
+ *  it: the newest, when it arrived, and whether it is the first one, new, or a repeat of one seen before another came in
+ *  between (A NEW REPORT, above); how many were new (a pack's count starts again: restartOwnReports), and when the last of
+ *  those arrived; the last REPORTS_REMEMBERED, in order. */
 interface Reports { newest: string; atMs: number; is: 'first' | 'new' | 'repeat'; news: number; newAtMs: number | null; recent: string[] }
 const reportsOf = new Map<string, Reports>();
 /** Per battery and panel (`<battery>|<panel>`): the panel report last counted for that battery. */
 const countedReport = new Map<string, string>();
-/** Per standing episode, as it was when the battery's own cell temperatures were last not current: its count of new reports,
- *  and each pack's cell readings (packCells). */
-const ownBase = new Map<string, { news: number; packs: ReadonlyMap<number, string> }>();
 /** The ids that left the alert set on a recorded transition since they were last emitted. */
 const leftOnRecord = new Set<string>();
 let startedAtMs: number | null = null;
@@ -214,7 +214,6 @@ export function _resetPanelSlotTempForTest(): void {
   records = [];
   reportsOf.clear();
   countedReport.clear();
-  ownBase.clear();
   leftOnRecord.clear();
   startedAtMs = null;
   logger = () => {};
@@ -275,21 +274,26 @@ export function panelReport(p: Shp2Projection): string | null {
 
 /** A pack's hottest cell, as the Core's own cell alarm reads it (alerts.ts `temp-cell-`). */
 const hottestCell = (k: DpuPack): number | null => k.maxCellTemp ?? k.temp;
-/** A pack's cell temperatures and voltages. Not its charge, flow or pack temperature, which arrive in messages with no cell
- *  reading in them (mqttTranslate.ts cmdId 4). */
-const packCells = (k: DpuPack): string =>
-  JSON.stringify([k.num, hottestCell(k), k.minCellTemp, k.cellTemps, k.minCellVoltageMv, k.maxCellVoltageMv, k.cellVoltagesMv]);
-
-/** What is compared of a Core's own telemetry: its packs' cells, and nothing of its inverter (mqttTranslate.ts cmdId 1, 2 and
- *  21), whose messages go on while no pack reports. PURE. */
-export function coreReport(p: DpuProjection): string {
-  return p.packs.map(packCells).join();
+/** A pack's cell temperatures and voltages; null while none of them has been read. Not its charge, flow or pack temperature,
+ *  which arrive in messages with no cell reading in them (mqttTranslate.ts cmdId 4), before the first poll of its cells too. */
+function packCells(k: DpuPack): string | null {
+  const cells = [k.minCellTemp, k.cellTemps, k.minCellVoltageMv, k.maxCellVoltageMv, k.cellVoltagesMv];
+  return k.maxCellTemp == null && cells.flat().every((v) => v == null) ? null : JSON.stringify([k.num, hottestCell(k), ...cells]);
 }
 
-/** Fold a device's newest report, which arrived at `atMs`, into what this process has seen from it. */
-function noteReport(sn: string, report: string, atMs: number): void {
-  const r = reportsOf.get(sn);
-  if (!r) { reportsOf.set(sn, { newest: report, atMs, is: 'first', news: 0, newAtMs: null, recent: [report] }); return; }
+/** What is compared of a Core's own telemetry: its packs' cells, and nothing of its inverter (mqttTranslate.ts cmdId 1, 2 and
+ *  21), whose messages go on while no pack reports; null while no cell of it has been read. PURE. */
+export function coreReport(p: DpuProjection): string | null {
+  return p.packs.map(packCells).filter((c) => c != null).join() || null;
+}
+
+const packKey = (coreSn: string, num: number | ''): string => `${coreSn}|${num}`;
+
+/** Fold the newest report of a device or a pack, which arrived at `atMs`, into what this process has seen from it. */
+function noteReport(key: string, report: string | null, atMs: number): void {
+  if (report == null) return;
+  const r = reportsOf.get(key);
+  if (!r) { reportsOf.set(key, { newest: report, atMs, is: 'first', news: 0, newAtMs: null, recent: [report] }); return; }
   if (report === r.newest) return;
   r.newest = report;
   r.atMs = atMs;
@@ -305,8 +309,11 @@ function noteReports(devices: Record<string, DeviceSnapshot>, nowMs: number): vo
   for (const dev of Object.values(devices)) {
     try {
       const p = dev.projection;
-      const report = p?.kind === 'shp2' ? panelReport(p) : p?.kind === 'dpu' ? coreReport(p) : null;
-      if (report != null) noteReport(dev.sn, report, dev.lastTelemetryAtMs ?? nowMs);
+      const atMs = dev.lastTelemetryAtMs ?? nowMs;
+      if (p?.kind === 'shp2') noteReport(dev.sn, panelReport(p), atMs);
+      if (p?.kind !== 'dpu') continue;
+      noteReport(dev.sn, coreReport(p), atMs);
+      for (const k of p.packs) noteReport(packKey(dev.sn, k.num), packCells(k), atMs);
     } catch {
       /* nothing new is known of this device on this pass */
     }
@@ -332,22 +339,13 @@ export function ownCellsNewAtMs(dev: DeviceSnapshot | undefined, nowMs: number, 
   return packsOf(dev).some((k) => hottestCell(k) != null) ? at : null;
 }
 
-/** New reports of a standing episode's battery since its own cell temperatures were last not current. */
-const ownNewReports = (coreSn: string): number => {
-  const news = reportsOf.get(coreSn)?.news ?? 0;
-  return news - (ownBase.get(coreSn)?.news ?? news);
-};
+/** The new reports of its own cells counted from the pack with the fewest, of those with a cell temperature (ENDS, above). */
+const ownReports = (dev: DeviceSnapshot): number =>
+  Math.min(...packsOf(dev).filter((k) => hottestCell(k) != null).map((k) => reportsOf.get(packKey(dev.sn, k.num))?.news ?? 0));
 
-/** Does the battery's own telemetry end its episode (ENDS, above)? Both counts start again whenever its own cell
- *  temperatures are not current (`own` null). */
-function ownTelemetryIsBack(coreSn: string, own: number | null, dev: DeviceSnapshot | undefined): boolean {
-  const base = ownBase.get(coreSn);
-  if (own == null || base == null) {
-    ownBase.set(coreSn, { news: reportsOf.get(coreSn)?.news ?? 0, packs: new Map(packsOf(dev).map((k) => [k.num, packCells(k)])) });
-    return false;
-  }
-  return ownNewReports(coreSn) >= OWN_REPORTS_TO_END
-    && packsOf(dev).every((k) => hottestCell(k) == null || packCells(k) !== base.packs.get(k.num));
+/** Every pack's count starts again: the battery's own cell temperatures are not current. */
+function restartOwnReports(coreSn: string): void {
+  for (const [key, r] of reportsOf) if (key.startsWith(packKey(coreSn, ''))) r.news = 0;
 }
 
 /** Why the panel's reading is the basis, as one clause about the battery's own cell temperatures. */
@@ -368,7 +366,7 @@ function whyClause(dev: DeviceSnapshot | undefined, ep: SlotTempEpisode, hydrate
   if (!near(arrived, OWN_TELEMETRY_STALE_MS, nowMs) || !near(newAt, OWN_CELLS_NEW_MS, nowMs)) {
     return `${label} is listed online, but the add-on does not take its own cell temperatures as current: its telemetry last arrived at ${arrived ? whenText(arrived, nowMs) : 'a time not known'}, and ${newAt ? `last carried new cell readings at ${whenText(newAt, nowMs)}` : 'its cell readings have not been seen to change since the add-on started'}`;
   }
-  return `${label}'s own telemetry last carried new cell readings at ${whenText(newAt, nowMs)}; this alarm ends for it when ${OWN_REPORTS_TO_END} reports with new cell readings have been counted (${ownNewReports(ep.coreSn)} so far), some from every pack with a cell temperature, since fewer may be earlier reports repeated`;
+  return `${label}'s own telemetry last carried new cell readings at ${whenText(newAt, nowMs)}; this alarm ends for it when ${OWN_REPORTS_TO_END} new reports of its cells have been counted from each pack with a cell temperature (fewest from one pack so far: ${ownReports(dev)}), since fewer may be earlier reports repeated`;
 }
 
 /* ───────────────────────────── one listing, one pass ───────────────────────────── */
@@ -446,7 +444,6 @@ function endEpisode(ep: SlotTempEpisode, kind: Exclude<SlotTempTransitionKind, '
   pushRecord(ep, kind, null, atMs, ownAtMs);
   episodes.delete(ep.coreSn);
   holds.delete(ep.coreSn);
-  ownBase.delete(ep.coreSn);
   const why = kind === 'cleared'
     ? `${ep.last.panelName} slot ${ep.last.slot} counted ${ep.last.c} °C, under the ${lineText('info')} line`
     : kind === 'own-cells'
@@ -556,8 +553,9 @@ function advanceAll(devices: Record<string, DeviceSnapshot>, nowMs: number, hydr
     try {
       const ep = episodes.get(coreSn);
       const own = ownCellsNewAtMs(devices[coreSn], nowMs);
+      if (own == null) restartOwnReports(coreSn);
+      else if (ep && ownReports(devices[coreSn]) >= OWN_REPORTS_TO_END) { endEpisode(ep, 'own-cells', nowMs, own); continue; }
       if (!ep && ownCellsNewAtMs(devices[coreSn], nowMs, true) != null) continue;
-      if (ep && ownTelemetryIsBack(coreSn, own, devices[coreSn])) { endEpisode(ep, 'own-cells', nowMs, own); continue; }
       const listed = listings.get(coreSn);
       // A listing on another panel than the episode's counts only while that panel's reading is current (ENDS, above).
       const l = ep && listed && listed.panel.sn !== ep.last.panelSn && !shp2ReadbackFresh(listed.panel, nowMs) ? undefined : listed;

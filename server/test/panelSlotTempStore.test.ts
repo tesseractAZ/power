@@ -246,7 +246,7 @@ test('★★★ with no alarm standing, a Core answered with two cached bodies i
   assert.equal(raisedAt, T0 + 14 * MIN, 'critical two readings after the second body, seen at 13:02, is over 10 minutes old');
 });
 
-test('★★★ a Core listed online whose inverter alone sends (no pack report, its quota not read): the critical stands, however long; it ends once each pack has sent its cells again', () => {
+test('★★★ a Core listed online whose inverter alone sends (no pack report, its quota not read): the critical stands, however long; it ends once each pack has sent its cells three times', () => {
   clock = T0;
   S.restorePanelSlotTemp(join(ROOT, 'inverter-only.json'), clock, () => {});
   const p = newStore();
@@ -277,9 +277,74 @@ test('★★★ a Core listed online whose inverter alone sends (no pack report,
   // Pack 1 reports its cells again, then pack 2.
   const pack = (n: number, k: number): void => message(p.store, CORE, 28, { packSn: `PACKXXX00XXX000${n}`, maxCellTemp: 61, minCellTemp: 58, cellTemp: [58, 60, 61], cellVol: [3290, 3300, 3280 + k] });
   for (let i = 0; i < 5; i++) for (const a of minute((k) => { inverter(k); pack(1, k); })) assert.deepEqual(a, [crit], 'pack 1 alone');
-  assert.deepEqual(minute((k) => { inverter(k); pack(2, k); }), [[], [], []], 'the first report of pack 2 ends it');
+  assert.deepEqual(minute((k) => { inverter(k); pack(2, k); }), [[crit], [crit], []], 'the third report of pack 2 ends it');
   assert.equal(S.panelSlotTempRecords().at(-1)?.kind, 'own-cells');
   assert.ok(computeAlerts(p.store.get().devices).some((a) => a.id.startsWith(`temp-cell-${CORE}-`)), "the Core's own cell alarm stands");
+});
+
+/** Core 1 dark, slot 1 at 52 °C and its critical standing; `up`, `poll`: the Core is back, listed online. */
+function darkCore(file: string, first?: Record<string, unknown>) {
+  clock = T0;
+  S.restorePanelSlotTemp(join(ROOT, file), clock, () => {});
+  const p = newStore();
+  const CORE = CORE_SNS[0];
+  const crit = `temp-slot-${CORE}-critical`;
+  let seq = 4000;
+  /** The poll on the minute: the panel's body, and the Core's when it is given. */
+  const poll = (listed: any[], own?: Record<string, unknown>): void => {
+    p.store.setDeviceList(listed);
+    p.store.setDeviceQuota(PANEL_SN, body(seq++, 52));
+    if (own) p.store.setDeviceQuota(CORE, own);
+  };
+  if (first) { p.store.setDeviceList(LISTED); p.store.setDeviceQuota(CORE, first); }
+  for (let i = 0; i < 4; i++) { poll(LISTED); p.alerts(); clock += MIN; }
+  assert.deepEqual(p.alerts().map((x) => x.id), [crit], 'control: the critical stands');
+  let sent = 0;
+  return {
+    up: () => p.store.setDeviceOnline(CORE, true),
+    poll: (own: Record<string, unknown>) => poll(online(CORE), own),
+    send: (cmdId: number, param: Record<string, unknown>) => message(p.store, CORE, cmdId, param),
+    /** Pack `n` sends its cells, read otherwise than before. */
+    cells: (n: number) => message(p.store, CORE, 28, { packSn: `PACKXXX00XXX000${n}`, maxCellTemp: n === 2 ? 61 : 40, minCellTemp: 38, cellTemp: [38, 39, 40], cellVol: [3290, 3300, 3100 + sent++] }),
+    /** `s` seconds on, the critical judged to stand; its detail. */
+    stands: (what: string, s = 20): string => { clock += s * 1000; const a = p.alerts(); assert.deepEqual(a.map((x) => x.id), [crit], what); return a[0].detail; },
+    ended: (s = 20): void => { clock += s * 1000; assert.deepEqual(p.alerts(), []); assert.equal(S.panelSlotTempRecords().at(-1)?.kind, 'own-cells'); },
+    notice: () => S.panelSlotTempNotice(crit, clock)!.body,
+  };
+}
+const bpInfo = (temp: number) => ({ bpInfo: [1, 2].map((n) => ({ bpNo: n, bpSoc: 60, bpTemp: temp, bpPwr: -150 })) });
+
+test('★★★ a Core never read since the start whose messages arrive before its first poll: that poll may repeat readings from before its outage, and the critical stands until each pack has sent its cells three times', () => {
+  for (const messages of ['the inverter alone', 'the packs\' charge and temperature too']) {
+    const w = darkCore('messages-first.json');
+    w.up();
+    w.send(1, { outAc5p8Pwr: 300, soc: 60, bpNum: 2 });
+    assert.match(w.stands(messages), /Core 1's own telemetry carries no cell temperature\.$/);
+    if (messages !== 'the inverter alone') for (const t of [29, 30, 31, 32, 33]) { w.send(4, bpInfo(t)); assert.match(w.stands(`${messages}, ${t} °C`), /its cell readings have not been seen to change since the add-on started\.$/); }
+    w.poll(coreBody(1)); // the cloud's copy, its cells from before the outage
+    assert.match(w.stands('the first poll'), /its cell readings have not been seen to change since the add-on started\.$/);
+    for (let i = 0; i < 5; i++) { w.cells(1); assert.match(w.stands(`pack 1 alone, ${i + 1}`), /\(fewest from one pack so far: 0\)/); }
+    w.cells(2); // the hot one, at 61 °C
+    w.stands('its first report');
+    w.cells(2);
+    w.stands('its second');
+    w.cells(2);
+    w.ended();
+  }
+});
+
+test('★★★ a Core read before its outage and answered with bodies this process had not read: two of them, and one pack alone after them, do not end the critical', () => {
+  for (const bodies of [1, 2]) {
+    const w = darkCore('unseen-body.json', coreBody(1));
+    for (let i = 0; i < bodies; i++) { w.poll(coreBody(2 + i)); w.stands(`body ${i + 1} of ${bodies}`, 60); }
+    for (let i = 0; i < 6; i++) { w.cells(1); assert.ok(w.stands(`${bodies}, then pack 1 alone, ${i + 1}`).includes(`(fewest from one pack so far: ${bodies})`)); }
+    for (let i = bodies; i < 3; i++) { if (i > bodies) w.stands('pack 2 has not sent three'); w.cells(2); }
+    // The notice gives when the cells were last read, not when the alarm was judged.
+    const at = clock;
+    w.ended(60);
+    const hm = (ms: number) => new Date(ms - 7 * 3600_000).toISOString().slice(11, 16);
+    assert.ok(w.notice().startsWith(`At ${hm(at + MIN)} Core 1 was reporting its own cell temperatures again (its own telemetry last carried new cell readings at ${hm(at)}), so`), w.notice());
+  }
 });
 
 /** A Core at rest, streaming: no flow, its charge steady. Twelve of its cells sit on an edge between two millivolts. */

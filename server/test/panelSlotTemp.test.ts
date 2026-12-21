@@ -437,7 +437,9 @@ test('★★★ a battery that goes on heating in a slot listed as not connected
   const warn = gone(38);
   assert.equal(warn.severity, 'warning');
   assert.ok(warn.detail.startsWith("Smart Home Panel 2's last counted reading for slot 2 (Core 2), at 13:04, was 100°F (38 °C), at or above the 99°F warning line."), warn.detail);
-  assert.equal(gone(35).severity, 'warning', 'under the standing line: held, not lowered');
+  assert.ok(gone(37).detail.includes('at 13:05, was 99°F (37 °C)'), 'exactly at the standing line: counted');
+  const under = gone(35);
+  assert.deepEqual([under.severity, under.detail.includes('at 13:05, was 99°F (37 °C)')], ['warning', true], 'under it: held, not lowered');
   gone(60);
   const crit = gone(60);
   assert.equal(crit.severity, 'critical');
@@ -540,7 +542,7 @@ test('a battery moved to another slot of the same panel: the report that lists i
 
 /* ══ the battery's own telemetry ═══════════════════════════════════════════════════════════════════ */
 
-const OWN_AT = (n: number, at: string) => `Core 2's own telemetry last carried new cell readings at ${at}; this alarm ends for it when 3 reports with new cell readings have been counted (${n} so far), some from every pack with a cell temperature, since fewer may be earlier reports repeated.`;
+const OWN_AT = (n: number, at: string) => `Core 2's own telemetry last carried new cell readings at ${at}; this alarm ends for it when 3 new reports of its cells have been counted from each pack with a cell temperature (fewest from one pack so far: ${n}), since fewer may be earlier reports repeated.`;
 
 test('★★★ a Core listed online on a projection kept from before its outage, or on a replayed body, is covered; three new reports of its own end the alarm', () => {
   const at = (telemetryAt: number, contentAt: number | null, packTemps = [30, 31]): CoreSpec => ({ online: true, packTemps, telemetryAt, contentAt });
@@ -588,7 +590,7 @@ test("★★★ what tells a new report of a Core's cells: each cell temperature
     (p) => { p.acInWatts += 1; }, (p) => { p.acOutWatts += 1; }, (p) => { p.pvTotalWatts += 1; }, (p) => { p.soc += 1; }, (p) => { p.batVol += 1; }, (p) => { p.batAmp += 1; },
     (p) => { read(p).soc += 1; }, (p) => { read(p).inputWatts += 1; }, (p) => { read(p).outputWatts += 1; }, (p) => { read(p).temp += 1; }, (p) => { read(p).remainTimeMin = 5; },
   ];
-  const report = (change: (p: any) => void): string => {
+  const report = (change: (p: any) => void): string | null => {
     const p = structuredClone(core({ packTemps: [30], telemetryAt: T0 }).projection) as any;
     change(p);
     return S.coreReport(p);
@@ -599,23 +601,51 @@ test("★★★ what tells a new report of a Core's cells: each cell temperature
   // A pack with no highest cell temperature is read by its pack temperature, as the Core's own cell alarm reads it.
   const one = (temp: number) => report((p) => { read(p).maxCellTemp = null; read(p).temp = temp; });
   assert.notEqual(one(30), one(31));
+  // Its charge and pack temperature alone, before any cell of it has been read: no report of its cells.
+  const noCells = { maxCellTemp: null, minCellTemp: null, cellTemps: [], minCellVoltageMv: null, maxCellVoltageMv: null, cellVoltagesMv: [] };
+  assert.equal(report((p) => { Object.assign(read(p), noCells); }), null);
+  assert.equal(report((p) => { p.packs = []; }), null);
+  assert.equal(report((p) => { p.packs.push({ ...read(p), ...noCells, num: 2 }); }), was, 'nor does it change the report of another pack');
+  for (const part of [{ maxCellTemp: 30 }, { minCellTemp: 30 }, { cellTemps: [30] }, { minCellVoltageMv: 3300 }, { maxCellVoltageMv: 3300 }, { cellVoltagesMv: [3300] }]) {
+    assert.notEqual(report((p) => { Object.assign(read(p), noCells, part); }), null, JSON.stringify(part));
+  }
 });
 
-test('★★★ the alarm ends on the battery\'s own cells only when every pack with a cell temperature has sent new readings, however many reports the others bring', () => {
+test('★★★ the alarm ends on the battery\'s own cells only when each pack with a cell temperature has sent three new reports, however many the others send; every pack\'s count starts again when its cells have been silent for over ten minutes, or it was listed offline', () => {
   let k = 0;
-  /** The Core online; the packs named in `move` read otherwise than on any report before. */
-  const at = (...move: number[]): Record<string, DeviceSnapshot> => {
-    const d = world(50, { core: { online: true, packTemps: [30, 30, null], telemetryAt: clock, contentAt: 1 } });
-    k += 1;
-    (d[C2].projection as any).packs.forEach((p: any, i: number) => { moved[i] = move.includes(i + 1) ? k : moved[i]; p.cellVoltagesMv = [3300, moved[i]]; });
-    return d;
-  };
   const moved = [0, 0, 0];
-  const pass = (...move: number[]): Alert[] => { clock += MIN; seq += 1; return slotAlerts(at(...move)); };
-  for (let i = 0; i < 12; i++) pass();
-  assert.equal(only(pass()).severity, 'critical', 'the cells never seen to change');
-  for (let i = 1; i <= 6; i++) assert.ok(only(pass(1)).detail.includes(`(${i} so far), some from every pack with a cell temperature`), `pack 1 alone, ${i}`);
-  assert.deepEqual(pass(2), [], 'pack 2 at last: ended, with nothing from pack 3, which has no cell temperature');
+  /** A minute on, the Core's telemetry arriving; the packs named in `move` read otherwise than on any report before. */
+  const pass = (move: number[], online = true): Alert[] => {
+    clock += MIN;
+    seq += 1;
+    k += 1;
+    for (const n of move) moved[n - 1] = k;
+    const d = world(50, { core: { online, packTemps: [30, 30, null], telemetryAt: clock, contentAt: 1 } });
+    (d[C2].projection as any).packs.forEach((p: any, i: number) => { p.cellVoltagesMv = [3300, moved[i]]; });
+    return slotAlerts(d);
+  };
+  const stands = (fewest: number, ...move: number[]): void => {
+    const a = only(pass(move));
+    assert.equal(a.severity, 'critical');
+    assert.ok(a.detail.endsWith(`have been counted from each pack with a cell temperature (fewest from one pack so far: ${fewest}), since fewer may be earlier reports repeated.`), a.detail);
+  };
+  for (let i = 0; i < 12; i++) pass([]);
+  assert.equal(only(pass([])).severity, 'critical', 'the cells never seen to change');
+  for (let i = 0; i < 6; i++) stands(0, 1);
+  stands(1, 1, 2);
+  stands(2, 2);
+  // Silent for over ten minutes, its telemetry arriving: pack 2's two reports are of before that.
+  for (let i = 0; i < 11; i++) pass([]);
+  assert.match(only(pass([])).detail, /does not take its own cell temperatures as current/);
+  for (let i = 0; i < 6; i++) stands(0, 1);
+  stands(1, 2);
+  stands(2, 1, 2);
+  // Listed offline for one evaluation: the same.
+  assert.equal(only(pass([1, 2], false)).severity, 'critical');
+  for (let i = 0; i < 6; i++) stands(0, 1);
+  stands(1, 2);
+  stands(2, 2);
+  assert.deepEqual(pass([2]), [], "pack 2's third: ended, with nothing from pack 3, which has no cell temperature");
   assert.equal(S.panelSlotTempRecords().at(-1)!.kind, 'own-cells');
 });
 
