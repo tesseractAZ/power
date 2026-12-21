@@ -446,8 +446,36 @@ export interface DayForecast {
   solarModelSns?: string[];
   /** v1.218.0 — the forecast cards' solar on the panel's own per-slot readings, sent by GET /api/forecast while no
    *  Core PV is in the forecast's window and no Core is counted (null otherwise; absent from an older server). Display
-   *  only: the runway alarm, every alert and Home Assistant read the fields above (cardText.forecastView). */
+   *  only: the runway alarm, every alert and Home Assistant read the fields above (cardText.forecastView). v1.220.0 —
+   *  null too while those fields count the panel's readings themselves (`alarmSolar.basis` 'panel'). */
   panelSolar?: PanelSolarDisplay | null;
+  /** v1.220.0 — whose solar the fields above (and the runway alarm) count. Absent from an older server. */
+  alarmSolar?: AlarmSolar;
+}
+
+/** v1.220.0 — whose solar the runway alarm, the alerts and Home Assistant's forecast sensors count (server analytics.ts
+ *  AlarmSolar): the panel's own per-slot readings ('panel'), or the panel-wired Cores the add-on has read since it
+ *  started ('cores'). Counts and days only. */
+export interface AlarmSolar {
+  basis: 'cores' | 'panel';
+  /** Why the panel's readings are not counted for a Core the figures miss, and the same in words (a clause, no full
+   *  stop). Null on 'panel', and where no slot needs them. */
+  why: string | null;
+  whyText: string | null;
+  slotsConnected: number;
+  /** Connected slots whose Core the add-on has read since it started; slots the panel basis counts. */
+  slotsRead: number;
+  slotsCounted: number;
+  /** The Cores' own series: no PV history at all; a home Core listed online with no reading yet. */
+  coresPvUnavailable: boolean;
+  coresPending: boolean;
+  /** The panel basis counted (null otherwise): the site day it is as of, how many days before the forecast's own that
+   *  is, and what is in it (types.ts PanelSolarDisplay). */
+  asOfDay: string | null;
+  basisDaysOld: number | null;
+  panelDays: number | null;
+  coreHours: number | null;
+  partialFit: boolean | null;
 }
 
 /** v1.218.0 — GET /api/forecast `panelSolar` (server analytics.ts PanelSolarDisplay). Slot numbers only. */
@@ -607,6 +635,8 @@ export interface RunwayProjection {
   overheadW?: number | null;
   /** v1.216.7 — η in the drain the trough is walked with (overheadW + load/η); null where that is not the drain. */
   drainEfficiency?: number | null;
+  /** v1.220.0 — whose solar forecastPvUsedKwh counts. Absent from an older server. */
+  alarmSolar?: AlarmSolar;
 }
 
 export interface RoundTripDay {

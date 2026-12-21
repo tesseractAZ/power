@@ -257,7 +257,7 @@ test('★★ a response fitted on hours that miss a slot: the popover says its h
     [{ ...unmodelled, fit: partial }, true],
     [{ ...PANEL, fit: partial }, false],
   ] as Array<[Any, boolean]>) assert.ok(!texts({ ...FC, panelSolar: p }, wx).info.includes('read low'));
-  assert.deepEqual(panelWords({ ...PANEL, coreHours: 1, fit: partial }), { coreRecords: true, asOf: null, partialFit: true });
+  assert.deepEqual(panelWords({ ...PANEL, coreHours: 1, fit: partial }), { coreRecords: true, asOf: null, partialFit: true, counted: null });
   assert.equal(panelWords(null), null);
 });
 
@@ -357,22 +357,21 @@ const web = (f: string) => readFileSync(new URL(`../../web/src/cards/${f}`, impo
 test('★★ the cards read the shown reason, the panel badge and the alarm basis beside the panel view', () => {
   const card = web('ForecastCard.tsx');
   assert.match(card, /const solarReason = fc \? displaySolarReason\(fc\) : null;/);
-  assert.match(card, /view\?\.panel && \(/);
-  assert.match(card, /panelSolarBadge\(view\.panel\)/);
+  assert.match(card, /\{view\?\.solarBadgeText && \(\s*<span className="badge badge-muted normal-case tracking-normal">\{view\.solarBadgeText\}<\/span>/);
   assert.equal((card.match(/view!\.alarmBeside && \(/g) ?? []).length, 2, 'the alarm line and the dashed SoC line');
   assert.doesNotMatch(card, /view!\.restored && \(/);
-  assert.match(card, /panel: panelWords\(view!\.panel\),/);
+  assert.match(card, /panel: view!\.solarWords,/);
   const detail = web('ForecastDetail.tsx');
   assert.match(detail, /const solarReason = displaySolarReason\(fc\);/);
-  assert.match(detail, /\{view\.alarmBeside && <div className="text-xs text-muted mt-1">\{alarmBasisLine\(view\.alarm\)\}\.<\/div>\}/);
+  assert.match(detail, /\{view\.alarmBeside && <div className="text-xs text-muted mt-1">\{alarmBasisLine\(view\.alarm, fc\.alarmSolar\)\}\.<\/div>\}/);
   assert.match(detail, /\{view\.alarmBeside && <Th>Alarm-basis SoC<\/Th>\}/);
   assert.match(detail, /alarmSocPct=\{view\.alarmBeside \? h\.alarmSocPct : undefined\}/);
-  assert.match(detail, /\{view\.panel && <span className="badge badge-muted">\{panelSolarBadge\(view\.panel\)\}<\/span>\}/);
-  assert.match(detail, /panel: panelWords\(view\.panel\),/);
+  assert.match(detail, /\{view\.solarBadgeText && <span className="badge badge-muted">\{view\.solarBadgeText\}<\/span>\}/);
+  assert.match(detail, /panel: view\.solarWords,/);
   // The model card stays the Cores' own fit: its reason is solarNotForecastReason, with the panel sentence added.
   for (const f of ['learnedModelNotFittedText(solarNotForecastReason(fc), m.pairCount, panel)', 'modelFallbackText(solarNotForecastReason(fc), panel)',
     'orientationNotInferredText(solarNotForecastReason(fc), panel)', 'soilingNotAssessedText(solarNotForecastReason(fc), panel)', '<SoilingNote fc={fc} panel={panel} />']) {
     assert.ok(detail.includes(f), f);
   }
-  assert.match(detail, /const words = panelWords\(shownView\.panel\);\s*const panel: PanelShown \| null = words\s*\? \{ anyModelled: anyModelledHour\(shownView\.hours\), hasWeather: fc\.hasWeather, coreRecords: words\.coreRecords \}\s*: null;/);
+  assert.match(detail, /const words = shownView\.solarWords;\s*const panel: PanelShown \| null = words\s*\? \{ anyModelled: anyModelledHour\(shownView\.hours\), hasWeather: fc\.hasWeather, coreRecords: words\.coreRecords \}\s*: null;/);
 });

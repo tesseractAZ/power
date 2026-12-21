@@ -109,7 +109,7 @@ function alertRig(store: Store, opts: { name?: string; quietHours?: string } = {
   const logs: string[] = [];
   const pushes: Push[] = [];
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), (m) => logs.push(m), {
-    analytics: { report: async (n: string) => (n === 'forecast' ? null : []) } as any,
+    analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : []) } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,
     send: async (_cfg: unknown, msg: Push) => { pushes.push({ title: msg.title, body: msg.body, severity: msg.severity }); },

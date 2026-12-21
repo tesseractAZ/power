@@ -8,7 +8,9 @@
  * Writes one JSON object to stdout: per world, the reports the night-charge planner reads (planningForecast,
  * planningProbabilisticForecast, multiDayForecast {basis: 'planning'}) and the alarm-basis reports (forecast,
  * runway, forecastAlerts, clipping, probabilisticForecast, multiDayForecast), each through the worker's report
- * chokepoint (reports.ts buildReport), and the alert monitor's forecastDayAlerts on that forecast. The worlds
+ * chokepoint (reports.ts buildReport), and the alert monitor's forecastDayAlerts on that forecast. v1.220.0 — the 'runway' and
+ * 'forecastAlerts' reports count the panel's readings where the checks accept them (alarmSolarBasis.test.ts); here both are
+ * computed on the 'forecast' report, the Cores' own series, which every world's figures are still those of v1.216.7 on. The worlds
  * (test/helpers/panelBasisWorld.ts), all with the clock frozen at one instant before any analytics module loads:
  *  - dark: every Core's own meter stops at E−19; the panel's field reads the solar after that (the
  *    planningForecast.test.ts world);
@@ -23,10 +25,12 @@
  * v1.218.0 reworded forecastDayAlerts' dip explanation and solar fact and dropped its clear-sky ceiling; of that alert
  * the capture keeps the id, level, title and the other figures, not those words. Test serials are placeholders.
  *
- * With CAPTURE_WITH_DISPLAY=1 it first builds the forecast cards' panel display basis in each world
- * ('forecastCards', its background build awaited, then served once), and then the same reports: the output is
+ * With CAPTURE_WITH_DISPLAY=1 it first builds the panel solar basis in each world ('forecastCards', its background build
+ * awaited), then what is read off it: the 'alarmForecast' and 'runway' reports, and the display (panelSolarForCards); and
+ * then the same reports: the output is
  * { reports, display, variants }, where `reports` must still equal the golden (the display changes no alarm or
- * night-plan figure), `display` is each world's served `panelSolar` (proof it was built where it should be), and
+ * night-plan figure), `display` is each world's served display and `alarm` its alarm basis (proof it was built where it
+ * should be), and
  * `variants` holds worlds the golden has no capture of (the panel replayed, offline or old after the basis was
  * built, a Core returned, a second panel listing a connected source), each built twice — `plain` and
  * `withDisplay` — which must be equal.
@@ -43,7 +47,10 @@ class FrozenDate extends RealDate {
 (globalThis as { Date: DateConstructor }).Date = FrozenDate as unknown as DateConstructor;
 
 const { buildPanelWorld, worldDevices } = await import('../helpers/panelBasisWorld.js');
-const { resetForecastCachesForTesting, resetWorkerReportCaches, resetRunwayCache, forecastDayAlerts } = await import('../../src/analytics.js');
+const {
+  resetForecastCachesForTesting, resetWorkerReportCaches, resetWorkerSampleCaches, resetRunwayCache, resetForecastAlertsCache, forecastDayAlerts,
+  computeRunway, computeForecastAlerts, panelSolarForCards,
+} = await import('../../src/analytics.js');
 const { digestWorlds, formatDigests } = await import('./planningGoldenDigest.js');
 const {
   setPanelBasisConstantsPathForTesting, setPanelBasisMembershipForTesting, setPanelBasisSunForTesting, setPanelBasisVendorForTesting,
@@ -65,6 +72,7 @@ type World = ReturnType<typeof buildPanelWorld>;
 function prepare(world: World): void {
   resetForecastCachesForTesting();
   resetWorkerReportCaches();
+  resetWorkerSampleCaches();
   resetPanelBasisMemos();
   resetRunwayCache();
   resetReportBasisForTesting();
@@ -86,8 +94,11 @@ function dayAlerts(fc: Any): unknown {
 async function reportsOf(world: World, ctx: Any): Promise<Record<string, unknown>> {
   const r: Record<string, unknown> = {};
   r.forecast = await buildReport('forecast', ctx);
-  r.runway = await buildReport('runway', ctx);
-  r.forecastAlerts = await buildReport('forecastAlerts', ctx);
+  // On the Cores' own series, from no state of a projection on the panel's.
+  resetRunwayCache();
+  resetForecastAlertsCache();
+  r.runway = computeRunway(ctx.snapshot.devices, ctx.recorder, r.forecast as Any);
+  r.forecastAlerts = computeForecastAlerts(ctx.snapshot.devices, ctx.recorder, r.forecast as Any);
   r.forecastDayAlerts = dayAlerts(r.forecast);
   r.clipping = await buildReport('clipping', ctx);
   r.probabilisticForecast = await buildReport('probabilisticForecast', ctx);
@@ -97,21 +108,25 @@ async function reportsOf(world: World, ctx: Any): Promise<Record<string, unknown
   r.planningMultiDayForecast = await buildReport('multiDayForecast', ctx, { days: 3, basis: 'planning', asOfDay: world.E });
   return r;
 }
-/** The forecast cards' panel display basis built (its background build awaited) and served once on `ctx`. */
-async function display(ctx: Any): Promise<unknown> {
+/** The panel solar basis built (its background build awaited), the reports that count it built, and the display on `ctx`. */
+async function display(ctx: Any): Promise<{ panel: unknown; alarm: unknown }> {
   await buildReport('forecastCards', ctx);
   await panelSolarRefreshForTesting();
-  return ((await buildReport('forecastCards', ctx)) as Any)?.panelSolar ?? null;
+  await buildReport('forecastCards', ctx);
+  await buildReport('runway', ctx);
+  const alarm = ((await buildReport('alarmForecast', ctx)) as Any).alarmSolar;
+  return { panel: panelSolarForCards(ctx.snapshot.devices, ctx.recorder, await buildReport('forecast', ctx) as Any), alarm };
 }
 
 const withDisplay = process.env.CAPTURE_WITH_DISPLAY === '1';
 const out: Record<string, Record<string, unknown>> = {};
 const shown: Record<string, unknown> = {};
+const alarms: Record<string, unknown> = {};
 for (const [name, w] of Object.entries(WORLDS)) {
   const world = buildPanelWorld({ now: NOW, startDays: w.startDays, darkFromDays: w.darkFromDays });
   prepare(world);
   const ctx = ctxOf(world, worldDevices({ now: NOW, projected: w.projected }));
-  if (withDisplay) shown[name] = await display(ctx);
+  if (withDisplay) { const d = await display(ctx); shown[name] = d.panel; alarms[name] = d.alarm; }
   out[name] = await reportsOf(world, ctx);
 }
 if (!withDisplay) {
@@ -135,9 +150,9 @@ if (!withDisplay) {
     const builtOn = await display(ctxOf(world, worldDevices({ now: NOW })));
     const after = ctxOf(world, worldDevices({ now: NOW, ...v }));
     const served = await display(after);
-    variants[name] = { plain, withDisplay: await reportsOf(world, after), builtOn: builtOn != null, served: served != null };
+    variants[name] = { plain, withDisplay: await reportsOf(world, after), builtOn: builtOn.panel != null, served: served.panel != null, alarm: served.alarm };
   }
-  process.stdout.write(JSON.stringify({ reports: out, display: shown, variants }) + '\n');
+  process.stdout.write(JSON.stringify({ reports: out, display: shown, alarm: alarms, variants }) + '\n');
 }
 
 // A module (top-level await); every import above is dynamic, so it runs after the clock is frozen.

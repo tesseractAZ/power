@@ -92,7 +92,7 @@ async function demotedEpisode(fam: string, afterPush: () => void = () => {}) {
   store.markFirstPollSettled();
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), (m) => logs.push(m), {
     analytics: {
-      report: async (n: string) => (n === 'forecast' ? null : n === 'curtailmentAlerts' && phase === 'hot' ? [alert] : []),
+      report: async (n: string) => (n === 'alarmForecast' ? null : n === 'curtailmentAlerts' && phase === 'hot' ? [alert] : []),
     } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,

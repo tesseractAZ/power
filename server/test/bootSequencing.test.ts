@@ -118,7 +118,7 @@ function alertRig(store: Store, opts: {
   const logs: string[] = [];
   const pushes: string[] = [];
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), (m) => logs.push(m), {
-    analytics: { report: opts.report ?? (async (n: string) => (n === 'forecast' ? null : [])) } as any,
+    analytics: { report: opts.report ?? (async (n: string) => (n === 'alarmForecast' ? null : [])) } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,
     send: async (_cfg: unknown, msg: { title: string }) => { pushes.push(msg.title); },
@@ -210,7 +210,7 @@ test('★★ the alarm counts wait for a complete set: hydrated, every feed deli
   const a = alertRig(store, {
     bootHydrationMaxMs: 60_000,
     // The curtailment feed is cold until released (a worker still warming up).
-    report: async (n) => { if (n === 'curtailmentAlerts') { await gate; return []; } return n === 'forecast' ? null : []; },
+    report: async (n) => { if (n === 'curtailmentAlerts') { await gate; return []; } return n === 'alarmForecast' ? null : []; },
   });
   await sleep(250);
   assert.equal(store.get().alertsComplete, undefined, 'not before the first pass');
@@ -229,7 +229,7 @@ test('★★ the boot orphan sweep holds only what a cold feed owns: a live-snap
   store.setDeviceList([core(sn, 'Core 1', 1)]); // back online: the pushed offline alarm cleared across the restart
   store.markFirstPollSettled();
   const a = alertRig(store, {
-    report: (n) => (n === 'curtailmentAlerts' ? never() : Promise.resolve(n === 'forecast' ? null : [])), // one feed never delivers
+    report: (n) => (n === 'curtailmentAlerts' ? never() : Promise.resolve(n === 'alarmForecast' ? null : [])), // one feed never delivers
     notifyState: {
       [id]: { ts: Date.now() - HOUR, sent: true, sev: 'warning', title: 'Core 1 offline', sourceSn: sn },
       'pv-curtailment-active': { ts: Date.now() - HOUR, sent: true, sev: 'warning', title: 'Curtailment', sourceSn: 'SYSTEM' },

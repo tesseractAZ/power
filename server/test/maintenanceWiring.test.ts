@@ -89,7 +89,7 @@ function harness(sn: string, n: number, opts: { windowsOnDisk?: unknown[]; injec
     fmtClock: (ms) => new Date(ms).toISOString().slice(11, 16),
   });
   const monitor = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), (m) => logs.push(m), {
-    analytics: { report: async (r: string) => (r === 'forecast' ? null : []) } as any,
+    analytics: { report: async (r: string) => (r === 'alarmForecast' ? null : []) } as any,
     // A fresh copy every tick: the monitor stamps the objects it is handed.
     stormPrep: async () => injected.map((a) => ({ ...a })),
     captureLrFeatures: (async () => null) as any,

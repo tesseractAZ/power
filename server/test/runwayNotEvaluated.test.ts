@@ -166,7 +166,7 @@ test('SOURCE PIN: the card fetches the forecast basis and renders the four helpe
   // The reason reads the runway it labels (its counted solar) and the basis poll's age on the basis poll's own interval.
   assert.ok(card.includes('const pvReason = runwayPvNotEvaluated(fcBasis, runway, { lastOkAt: fcLastOkAt, nowMs: now, pollMs: FORECAST_BASIS_POLL_MS });'));
   assert.ok(card.includes('const pvStat = runwayPvStat(runway, pvReason);') && card.includes('value={pvStat.value}'));
-  assert.ok(card.includes('title={runwayBasisTitle(pvReason)}'));
+  assert.ok(card.includes('title={runwayBasisTitle(pvReason, runway.alarmSolar)}'));
   assert.ok(card.includes('{runwayDrainCaption(runway, pvReason)}'));
 });
 

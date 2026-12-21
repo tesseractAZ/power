@@ -493,7 +493,7 @@ test('★★★ settleStateReports: a slow report does not hold the others; its 
 });
 
 const REPORT_FIXTURES: Record<string, unknown> = {
-  forecast: { forecastPvWhNext24: 12_000, forecastPvWhNext24Display: 12_000, minProjectedSoc: 42, structurallyIncomplete: false, pvForecastUnavailable: false, soiling: null },
+  alarmForecast: { forecastPvWhNext24: 12_000, forecastPvWhNext24Display: 12_000, minProjectedSoc: 42, structurallyIncomplete: false, pvForecastUnavailable: false, soiling: null },
   degradation: { generatedAt: 1, eolSoh: 70, packs: [] },
   runway: { hoursToReserve: 7.5, hoursToEmpty: 12, unavailable: null, backupRemainingKwh: 20, backupReserveKwh: 5 },
   roundTripEfficiency: { efficiencyPct: 91 },

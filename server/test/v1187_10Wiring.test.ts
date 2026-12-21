@@ -109,7 +109,7 @@ test('★★★ v1.187.10 end to end: the rehydrate line names what a full ledge
   let feed: Alert[] = [];
   const logs: string[] = [];
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), () => {}, {
-    analytics: { report: async (n: string) => (n === 'forecast' ? null : n === 'curtailmentAlerts' ? feed : []) } as any,
+    analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : n === 'curtailmentAlerts' ? feed : []) } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,
     send: (async () => {}) as any,

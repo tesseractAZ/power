@@ -183,7 +183,7 @@ function plant(store: Store) {
   process.env.CLEARED_LOG_PATH = join(ROOT, `${name}-cleared.json`);
   const logs: string[] = [];
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(`[alert] ${m}`), (m) => logs.push(`[alert] ${m}`), {
-    analytics: { report: async (n: string) => (n === 'forecast' ? null : []) } as any,
+    analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : []) } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,
     send: async () => {},

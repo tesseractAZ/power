@@ -25,6 +25,7 @@
  * caller; nothing here reads the wall clock, the network or the disk.
  */
 import type {
+  AlarmSolar,
   Alert,
   AmbientThermalReport,
   ChargeCurveReport,
@@ -867,18 +868,27 @@ function forecast(): DayForecast {
     homeDpusCoveragePartial: false,
     // v1.218.0 — the payload a current server sends with every Core reporting: the Cores counted, Core PV in the
     // window, and no panel display basis (GET /api/forecast `panelSolar` is null unless no Core PV is in the window
-    // and no Core is counted), so the README cards show the forecast's own figures.
+    // and no Core is counted), so the README cards show the forecast's own figures. v1.220.0 — and the descriptor that
+    // says so (server analytics.ts AlarmSolar).
     pvForecastUnavailable: false,
     solarModelSns: [...CORE_SNS],
     panelSolar: null,
+    alarmSolar: CORES_COUNTED,
     siteTimeZone: SITE_ZONE,
   };
 }
 
+/** v1.220.0 — the runway counts the Cores' own solar, every slot's Core read. */
+const CORES_COUNTED: AlarmSolar = {
+  basis: 'cores', why: null, whyText: null, slotsConnected: 3, slotsRead: 3, slotsCounted: 0,
+  coresPvUnavailable: false, coresPending: false, asOfDay: null, basisDaysOld: null, partialFit: null,
+  panelDays: null, coreHours: null,
+};
+
 /**
  * v1.218.0 — GET /api/forecast while no Core's PV is in the forecast's window and no Core is counted by the runway
  * alarm, with the panel display basis built: the same hours, their solar in `panelSolar` and none in the alarm's own
- * series. Not on a README page (ROUTES serves forecast()); screenshotFixture.test.ts reads the cards' texts from it.
+ * series. v1.220.0 — that is the payload while the checks refuse the panel's readings. Not on a README page (ROUTES serves forecast()); screenshotFixture.test.ts reads the cards' texts from it.
  */
 export function panelBasisForecast(): DayForecast {
   const fc = forecast();
@@ -904,6 +914,9 @@ export function panelBasisForecast(): DayForecast {
     pvForecastUnavailable: true,
     solarModelSns: [],
     restoredCoreCount: 0,
+    alarmSolar: {
+      ...CORES_COUNTED, why: 'refused', whyText: "they read more solar than the plant's own energy flows account for", slotsRead: 0, coresPvUnavailable: true,
+    },
     panelSolar: {
       forecastTs: fc.generatedAt,
       basisBuiltAt: fc.generatedAt - 12 * MIN,
@@ -961,6 +974,7 @@ function runway(): RunwayProjection {
     capacityScale: CAPACITY_SCALE,
     capacityBasis: 'measured',
     overheadW: OVERHEAD_W,
+    alarmSolar: CORES_COUNTED,
   };
 }
 

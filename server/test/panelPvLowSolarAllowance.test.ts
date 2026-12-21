@@ -699,11 +699,13 @@ test('★★★ v1.212.0 the plan\'s sentence, the push and the card in a low-so
   const en = plan(v);
   const es = plan(v, 'es');
   assert.ok(en.includes(', and the 7-day energy balance reads 1.0413 on the week to 2026-12-02: '));
-  assert.ok(en.endsWith(' (refused above 1.0736 this week: with little solar the line allows 13.2 kWh over the estimate instead of 5%). The runway alarm does not read these readings: it counts only the solar of Cores that report their own.'), en);
-  assert.ok(es.endsWith(' (se rechaza por encima de 1.0736 esta semana: con poca solar la línea admite 13.2 kWh sobre la estimación en lugar del 5 %). La alarma de autonomía no lee estas lecturas: solo cuenta la solar de los Cores que informan la suya.'), es);
+  assert.ok(en.endsWith(' (refused above 1.0736 this week: with little solar the line allows 13.2 kWh over the estimate instead of 5%).'), en);
+  assert.ok(es.endsWith(' (se rechaza por encima de 1.0736 esta semana: con poca solar la línea admite 13.2 kWh sobre la estimación en lugar del 5 %).'), es);
   assert.equal(en, plan(v0).replace('(refused above 1.05)', '(refused above 1.0736 this week: with little solar the line allows 13.2 kWh over the estimate instead of 5%)'));
   assert.equal(es, plan(v0, 'es').replace('(se rechaza por encima de 1.05)', '(se rechaza por encima de 1.0736 esta semana: con poca solar la línea admite 13.2 kWh sobre la estimación en lugar del 5 %)'));
-  assert.ok(plan(v0).includes(' (refused above 1.05). The runway alarm') && plan(v0, 'es').includes(' (se rechaza por encima de 1.05). La alarma'));
+  assert.ok(plan(v0).endsWith(' (refused above 1.05).') && plan(v0, 'es').endsWith(' (se rechaza por encima de 1.05).'));
+  // v1.220.0 — nothing on the runway: it counts these readings while the checks accept them.
+  for (const t of [en, es, plan(v0), plan(v0, 'es')]) assert.doesNotMatch(t, /runway|autonom/i);
   // Not a low-solar week (lowSolar false), or a verdict built before v1.212.0 (the figures absent): the same bytes.
   for (const lang of ['en', 'es'] as const) {
     assert.equal(plan({ ...v0, checks: before(v0.checks) }, lang), plan(v0, lang), lang);

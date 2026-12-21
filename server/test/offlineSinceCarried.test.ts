@@ -176,7 +176,7 @@ test('★★★ end to end: the monitor reads the persisted stamp into the hint,
   store.markFirstPollSettled();
   const logs: string[] = [];
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), () => {}, {
-    analytics: { report: async (n: string) => (n === 'forecast' ? null : []) } as any,
+    analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : []) } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,
     send: (async () => {}) as any,

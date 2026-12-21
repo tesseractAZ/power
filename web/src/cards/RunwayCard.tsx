@@ -57,7 +57,9 @@ export const RunwayCard = memo(function RunwayCard() {
   const note = gridNote(runway.grid);
   // v1.216.7 — the runway counts the solar only of the panel-wired Cores read since the add-on started. With no PV
   // forecast at all it is "not forecast"; with a forecast but no such Core, "no solar counted". A runway that counted solar,
-  // or a stale basis poll, gets no such label (runwayText.runwayPvNotEvaluated).
+  // or a stale basis poll, gets no such label (runwayText.runwayPvNotEvaluated). v1.220.0 — the runway says itself whose
+  // solar it counts (alarmSolar), the panel's readings of a dark Core's slot among them; the forecast poll answers only
+  // for an older server.
   const pvReason = runwayPvNotEvaluated(fcBasis, runway, { lastOkAt: fcLastOkAt, nowMs: now, pollMs: FORECAST_BASIS_POLL_MS });
   const pvStat = runwayPvStat(runway, pvReason);
   const headlineHours = below
@@ -98,7 +100,7 @@ export const RunwayCard = memo(function RunwayCard() {
           // v1.177.0 — name the load model actually used. The flat last-hour load drives the
           // whole horizon only in the degraded fallback; normally it is the day-of-week curve
           // (2.2× the last hour, live) with the last hour blended into the first 4 hours.
-          <span className="text-xs text-muted normal-case tracking-normal" title={runwayBasisTitle(pvReason)}>
+          <span className="text-xs text-muted normal-case tracking-normal" title={runwayBasisTitle(pvReason, runway.alarmSolar)}>
             {runwayBasisHeader(runway, pvReason)}
           </span>
         )}

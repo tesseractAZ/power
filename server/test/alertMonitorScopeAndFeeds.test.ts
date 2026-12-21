@@ -417,7 +417,7 @@ test('★★★ a worker feed first delivering AFTER tick 1 re-tracks a pre-rest
     store: new SnapshotStore(),
     sent,
     report: async (n) => {
-      if (n !== 'curtailmentAlerts') return n === 'forecast' ? null : [];
+      if (n !== 'curtailmentAlerts') return n === 'alarmForecast' ? null : [];
       calls++;
       // The first request outlives tick 1's budget (a cold worker at boot).
       if (calls === 1) await sleep(ALERT_FEED_BUDGET_MS + 200);
@@ -474,7 +474,7 @@ test('★★★ a worker that answers once and then hangs: its alert is CARRIED,
     store: st,
     sent,
     report: async (n) => {
-      if (n === 'forecast') return null;
+      if (n === 'alarmForecast') return null;
       if (n !== 'curtailmentAlerts') return [];
       curtailCalls++;
       if (curtailCalls === 1) return [alert(carryId, 'warning')];
@@ -506,7 +506,7 @@ test('★★ the feature snapshot runs off the dispatch path: a hung capture blo
     sent,
     captureLrFeatures: () => { captureCalls++; return never(); },
     report: async (n) => {
-      if (n === 'forecast') return null;
+      if (n === 'alarmForecast') return null;
       if (n !== 'curtailmentAlerts') return [];
       calls++;
       return calls === 1 ? [] : ids.map((id) => alert(id, 'warning'));
@@ -528,7 +528,7 @@ test('★★ end to end: a muted alert feeds no rollup; an annunciating one feed
   const { mon } = startMonitor('scope', {
     store: new SnapshotStore(),
     report: async (n) => {
-      if (n === 'forecast') return null;
+      if (n === 'alarmForecast') return null;
       if (n !== 'curtailmentAlerts') return [];
       calls++;
       if (calls === 2) return [alert(liveId, 'warning'), alert(mutedId, 'warning', { annunciate: false })];
@@ -574,7 +574,7 @@ test('★★ end to end: a demoted push names its rule and counts; a suppressed 
     store: new SnapshotStore(),
     sent,
     report: async (n) => {
-      if (n === 'forecast') return null;
+      if (n === 'alarmForecast') return null;
       if (n !== 'curtailmentAlerts') return [];
       calls++;
       if (calls === 1) return [];

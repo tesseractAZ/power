@@ -92,7 +92,7 @@ test('★★★ end to end: (a) re-tracked muted, (b) pushed then muted — both
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), (m) => logs.push(m), {
     analytics: {
       report: async (n: string) => {
-        if (n === 'forecast') return null;
+        if (n === 'alarmForecast') return null;
         if (n !== 'curtailmentAlerts') return [];
         const a = mk(A, { severity: 'info', annunciate: false, muteReason: COOLER });
         const c = mk(C, { annunciate: false, muteReason: EXPLAINED });

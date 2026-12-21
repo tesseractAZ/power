@@ -99,7 +99,7 @@ function start(): Run {
   const realGet = store.get.bind(store);
   store.get = (() => ({ ...realGet(), devices: devices() })) as unknown as typeof store.get;
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), (m) => logs.push(m), {
-    analytics: { report: async (n: string) => (n === 'forecast' ? null : []) } as any,
+    analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : []) } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,
     send: (async () => {}) as any,

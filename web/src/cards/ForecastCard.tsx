@@ -3,7 +3,7 @@ import { outlookOf, forecastView, restoredSolarBadge, alarmBasisLine } from './c
 import { kwTick, wholeHourTicks } from '../charts/axisFormat';
 import {
   socShiftMs, projectedLowAtMs, lowAtLabel, fmtProjectedSoc, displaySolarReason, solarBadge, forecastChartCaption,
-  projectedLowTiming, projectedLowSub, typicalSolarSub, panelSolarBadge, panelWords,
+  projectedLowTiming, projectedLowSub, typicalSolarSub,
 } from './forecastText';
 import { forecastChartRows, anyModelledHour } from './forecastChart';
 import {
@@ -92,9 +92,9 @@ export const ForecastCard = memo(function ForecastCard() {
           {view?.restored && (
             <span className="badge badge-muted normal-case tracking-normal">{restoredSolarBadge(view.restoredCores, view.pending)}</span>
           )}
-          {/* v1.218.0 — on the panel display basis, what it is built from (forecastText.panelSolarBadge). */}
-          {view?.panel && (
-            <span className="badge badge-muted normal-case tracking-normal">{panelSolarBadge(view.panel)}</span>
+          {/* v1.218.0 — on the panel's readings, what they are (ForecastView.solarBadgeText). */}
+          {view?.solarBadgeText && (
+            <span className="badge badge-muted normal-case tracking-normal">{view.solarBadgeText}</span>
           )}
           {fc && <span>{fc.historyDays.toFixed(1)} days of history</span>}
         </span>
@@ -133,7 +133,7 @@ export const ForecastCard = memo(function ForecastCard() {
           {/* v1.195.0 — on the restored basis, the runway alarm's own figures beside it. v1.218.0 — and on the
               panel display basis. */}
           {view!.alarmBeside && (
-            <div className="text-[11px] text-muted -mt-1 mb-3">{alarmBasisLine(view!.alarm)}</div>
+            <div className="text-[11px] text-muted -mt-1 mb-3">{alarmBasisLine(view!.alarm, fc!.alarmSolar)}</div>
           )}
 
           <div style={{ width: '100%', height: 280 }}>
@@ -195,7 +195,7 @@ export const ForecastCard = memo(function ForecastCard() {
               anyModelled: anyModelledHour(view!.hours),
               reserveSoc: fc!.reserveSoc,
               restored: view!.restored,
-              panel: panelWords(view!.panel),
+              panel: view!.solarWords,
             })}
           </div>
         </>

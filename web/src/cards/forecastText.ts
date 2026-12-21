@@ -14,6 +14,7 @@
 
 import { zonedHourIn, fmtLocaleIn } from '../siteTime';
 import { notEvaluatedCaption } from '../notEvaluated';
+import type { AlarmSolar } from '../types';
 
 const HOUR_MS = 3_600_000;
 
@@ -184,6 +185,14 @@ export interface SolarBasisInput {
   hours?: ReadonlyArray<{ ts: number }>;
   /** v1.218.0 — the panel display basis (absent from an older server, null when none was built). */
   panelSolar?: PanelSolarInput | null;
+  /** v1.220.0 — whose solar the figures and the runway alarm count (absent from an older server). */
+  alarmSolar?: AlarmSolar;
+}
+
+/** v1.220.0 — the figures of GET /api/forecast, and the runway alarm, count the panel's own readings: there is one series,
+ *  no figure beside it, and solar IS forecast. */
+export function panelSolarCounted(fc: Pick<SolarBasisInput, 'alarmSolar'>): boolean {
+  return fc.alarmSolar?.basis === 'panel';
 }
 
 /** The panel lists connected Cores and none of them feeds the alarm-basis model (solarModelSns empty; an
@@ -198,9 +207,11 @@ export function coresNotReporting(fc: SolarBasisInput): boolean {
  * (pvForecastUnavailable — the PV model reads only the Cores' own records, and with every Core dark past the
  * history window there are none) every hour's solar is a model-less 0 W. The chart drew that 0 W as a
  * "Solar" area under a "cloud-aware" badge and an "equipment-tuned GHI response model" caption.
+ * v1.220.0 — on a panel basis the server clears pvForecastUnavailable (its figures are a forecast) and keeps the Cores'
+ * own in alarmSolar.coresPvUnavailable: this stays the statement about the Cores' own PV that the model card makes.
  */
 export function solarNotForecastReason(fc: SolarBasisInput): SolarNotForecastReason | null {
-  if (fc.pvForecastUnavailable !== true) return null;
+  if ((fc.alarmSolar?.coresPvUnavailable ?? fc.pvForecastUnavailable) !== true) return null;
   return coresNotReporting(fc) ? 'cores' : 'no-data';
 }
 
@@ -221,9 +232,10 @@ export function panelSolarShown(fc: SolarBasisInput): boolean {
 }
 
 /** v1.218.0 — why solar is not forecast ON THE CARDS: null while they show the panel display basis
- *  (panelSolarShown), else solarNotForecastReason. solarNotForecastReason keeps its meaning (no Core PV records). */
+ *  (panelSolarShown) or, v1.220.0, count the panel's readings (panelSolarCounted), else solarNotForecastReason.
+ *  solarNotForecastReason keeps its meaning (no Core PV records). */
 export function displaySolarReason(fc: SolarBasisInput): SolarNotForecastReason | null {
-  return panelSolarShown(fc) ? null : solarNotForecastReason(fc);
+  return panelSolarCounted(fc) || panelSolarShown(fc) ? null : solarNotForecastReason(fc);
 }
 
 /** v1.218.0 — "Dec 14", the day the panel display basis was last built, once that is not the forecast's own day (the
@@ -242,6 +254,9 @@ export interface PanelWords {
   asOf: string | null;
   /** The response was fitted on hours that can miss a slot (too few hours every slot covers). */
   partialFit: boolean;
+  /** v1.220.0 — set when the runway alarm counts this solar: on how many of the connected slots, and whether any of the
+   *  Cores' own PV is in the forecast's window (the model card's). Null while it counts none of it. */
+  counted: { slots: number; of: number; coresPv: boolean } | null;
 }
 
 export function panelWords(p: PanelSolarInput | null): PanelWords | null {
@@ -249,7 +264,31 @@ export function panelWords(p: PanelSolarInput | null): PanelWords | null {
     coreRecords: p.coreHours > 0,
     asOf: panelBasisAsOf(p),
     partialFit: !p.fit.usedFullCoverageOnly && p.fit.fullHours < p.fit.unionHours,
+    counted: null,
   };
+}
+
+/** v1.220.0 — the same for a panel basis the figures themselves count (alarmSolar); null on the Cores' own series. */
+export function countedPanelWords(a: AlarmSolar | null | undefined): PanelWords | null {
+  return a?.basis !== 'panel' || a.asOfDay == null ? null : {
+    coreRecords: (a.coreHours ?? 0) > 0,
+    asOf: panelBasisAsOf({ asOfDay: a.asOfDay, basisDaysOld: a.basisDaysOld ?? 0 }),
+    partialFit: a.partialFit === true,
+    counted: { slots: a.slotsCounted, of: a.slotsConnected, coresPv: a.slotsRead > 0 && !a.coresPvUnavailable },
+  };
+}
+
+/** v1.220.0 — panelSolarBadge for a panel basis the figures count: the slots counted stand where the slots with readings did. */
+export function countedPanelBadge(a: AlarmSolar): string {
+  return panelSolarBadge({
+    panelDays: a.panelDays ?? 0, coreHours: a.coreHours ?? 0, slotsConnected: a.slotsConnected, slotsWithReadings: a.slotsCounted,
+    asOfDay: a.asOfDay ?? '', basisDaysOld: a.basisDaysOld ?? 0,
+  });
+}
+
+/** v1.220.0 — "The runway alarm counts this solar" and, with a slot left out, on how many. */
+export function countedByAlarmText(c: NonNullable<PanelWords['counted']>): string {
+  return `The runway alarm counts this solar${c.slots < c.of ? `: ${c.slots} of the panel's ${c.of} connected slots` : ''}.`;
 }
 
 /** v1.218.0 — the badge beside the card title on the panel display basis: how many days of the panel's readings it
@@ -346,7 +385,7 @@ export function forecastChartCaption(o: {
   reserveSoc: number;
   restored: boolean;
   /** v1.218.0 — set while the panel display basis is shown (panelWords of ForecastView.panel). */
-  panel?: Pick<PanelWords, 'coreRecords'> | null;
+  panel?: Pick<PanelWords, 'coreRecords' | 'counted'> | null;
 }): string {
   const reserve = `${o.reserveSoc.toFixed(0)}%`;
   if (o.reason) {
@@ -362,7 +401,9 @@ export function forecastChartCaption(o: {
       : o.hasWeather
         ? `the typical-day production of the panel's own readings of each slot's solar${core}, scaled by the Open-Meteo cloud forecast where it covers the hour`
         : `the typical-day production of the panel's own readings of each slot's solar${core}`;
-    return `Solar = ${panelSolar}; load = typical-day curve from history; SoC = the backup pool at the panel's last reading when this forecast was built, integrated forward (red dashed line marks the ${reserve} reserve). The dashed SoC line is the runway alarm's: it counts solar only from the panel-wired Cores the add-on has read since it started, and there are none. Sharpens as more history accumulates.`;
+    const alarm = o.panel.counted ? countedByAlarmText(o.panel.counted)
+      : "The dashed SoC line is the runway alarm's: it counts solar only from the panel-wired Cores the add-on has read since it started, and there are none.";
+    return `Solar = ${panelSolar}; load = typical-day curve from history; SoC = the backup pool at the panel's last reading when this forecast was built, integrated forward (red dashed line marks the ${reserve} reserve). ${alarm} Sharpens as more history accumulates.`;
   }
   const solar = o.hasWeather && o.anyModelled
     ? 'your equipment-tuned GHI response model applied to the Open-Meteo radiation forecast'

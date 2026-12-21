@@ -148,7 +148,7 @@ function alertRig(store: Store, opts: { name?: string; quietHours?: string; send
   /** Every send the monitor tried, delivered or not (`opts.send` may throw: Home Assistant unreachable). */
   const attempts: Push[] = [];
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), (m) => logs.push(m), {
-    analytics: { report: async (n: string) => (n === 'forecast' ? null : []) } as any,
+    analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : []) } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,
     send: async (_cfg: unknown, msg: Push) => {
