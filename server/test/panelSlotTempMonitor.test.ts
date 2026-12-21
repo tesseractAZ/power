@@ -228,6 +228,23 @@ test('★★★ boot orphan: a pushed warning raised to critical in the quiet ho
   assert.match(r2.slotPushes().find((p) => p.severity === 'resolved')!.body, /so this warning alarm was replaced by the critical one\./);
 });
 
+test('★★ a warning raised to critical in the quiet hours, and ended in them: the morning notice that the critical replaced it says that it ended', async () => {
+  const s = storeWith('up-ended');
+  s.at(NIGHT - 75 * MIN); // 21:45
+  const r = alertRig(s.store, { name: 'up-ended' });
+  for (const t of [38, 38, 38]) { s.feed(t); await r.morePasses(3); }
+  await until(() => r.slotPushes().length === 1, 'the warning push, before the quiet hours', r.logs);
+  s.at(NIGHT);
+  for (const t of [48, 48, 25]) { s.feed(t); await r.morePasses(3); }
+  assert.deepEqual([slotAlerts(s.store).length, r.slotPushes().length], [0, 1], 'control: ended, and nothing pushed in the quiet hours');
+  s.at(Date.UTC(2026, 6, 16, 13, 19, 0));
+  s.feed(25); // 06:20: the quiet hours are over
+  await until(() => r.slotPushes().length === 2, 'the notice', r.logs);
+  await r.morePasses(5);
+  assert.deepEqual(r.slotPushes().slice(1).map((p) => p.title), ['Power · Replaced: Battery temperature alarm raised to critical (panel slot reading) — Core 1']);
+  assert.match(r.slotPushes()[1].body, /^At Wed 23:02 .* so this warning alarm was replaced by the critical one\..* Since then the alarm ended, at Wed 23:03, on a counted reading of 77°F \(25 °C\)\./);
+});
+
 test('★★★ the host clock set back in the quiet hours, while the notice of an ended critical waits: the next critical is pushed, once', async () => {
   const s = storeWith('clock-quiet');
   s.at(NIGHT);

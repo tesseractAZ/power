@@ -2,7 +2,8 @@
  * v1.217.0 — the battery temperature alarm read from a panel's slot reading (panelSlotTemp.ts), as computeAlerts emits it.
  *
  * Each test starts a fresh holder (a fresh process) and walks a clock a minute a body. A body is NEW when its content (the
- * circuit vector, `seq`) is; the first body this process sees from a panel is the baseline and is never counted. Serials are placeholders; the site zone is America/Phoenix (UTC−7, no DST), so T0 is 13:00.
+ * circuit vector, `seq`, and the slots) is; the first body this process sees from a panel is the baseline and is never
+ * counted. Serials are placeholders; the site zone is America/Phoenix (UTC−7, no DST), so T0 is 13:00.
  *
  * READING A RED TEST. Every "held" case pairs the frozen value that WOULD clear or raise the alarm with the assertion
  * that it did not; every raise pairs the reading that raises with the one before that did not.
@@ -202,6 +203,31 @@ test('★★★ up and down: info → critical → warning → critical → info
   assert.match(down.body, /was 91°F \(33 °C\), under the 117°F critical line, so this critical alarm was replaced by the info one\./);
 });
 
+test('★★ the notice of a change of level says what became of the alarm after it: ended, on a reading or not, or changed again', () => {
+  const body = (lvl: string) => S.panelSlotTempNotice(`temp-slot-${C2}-${lvl}`, clock)!.body;
+  const cell = "not Core 2's hottest cell.";
+  next(38); next(38); next(38); next(48); next(48);
+  assert.ok(body('warning').endsWith(cell), 'nothing since');
+  next(40);
+  assert.ok(body('warning').endsWith(`${cell} Since then the alarm was lowered to warning, at 13:06.`), body('warning'));
+  next(48); next(48);
+  assert.ok(body('critical').endsWith(`${cell} Since then the alarm was raised to critical, at 13:08.`), body('critical'));
+  next(25);
+  assert.match(body('warning'), /^At 13:08 /);
+  assert.ok(body('warning').endsWith(`${cell} Since then the alarm ended, at 13:09, on a counted reading of 77°F (25 °C).`), body('warning'));
+  assert.ok(body('critical').startsWith('At 13:09 ') && !body('critical').includes('Since then'), 'the end itself');
+
+  // An end that is not a reading; another battery's record is not this one's.
+  S._resetPanelSlotTempForTest();
+  const slots = (t1: number, two: SlotSpec): SlotSpec[] => [{ slot: 1, sn: C1, temp: t1 }, two];
+  const on: SlotSpec = { slot: 2, sn: C2, temp: 38 };
+  for (let i = 0; i < 3; i++) next(null, { slots: slots(38, on) });
+  next(null, { slots: slots(25, on) });
+  assert.ok(body('info').endsWith(cell), body('info'));
+  for (let i = 0; i < 2; i++) next(null, { slots: slots(25, { slot: 2, sn: null, connected: false }) });
+  assert.match(body('info'), /hottest cell\. Since then the alarm ended, at 13:15; that end does not say the battery cooled\.$/);
+});
+
 /* ══ held, never cleared or raised from a frozen value ═══════════════════════════════════════════════ */
 
 const HELD = (cause: string) => `No reading has been counted since then: ${cause}. The alarm is held, not cleared.`;
@@ -249,7 +275,7 @@ test('★★★ a replayed cloud shadow (the latch set): held, and the replayed 
 test('a panel whose reports carry no circuit readings cannot show a new body: held', () => {
   raised(38);
   const a = only(next(25, { panel: { circuits: false } }));
-  assert.ok(a.detail.includes(HELD("Smart Home Panel 2's reports carry no circuit readings, so whether a report is new cannot be told")), a.detail);
+  assert.ok(a.detail.includes(HELD("Smart Home Panel 2's latest report carries no circuit readings, so whether it is new cannot be told")), a.detail);
 });
 
 test('the slot with no hardware link, or no temperature: held, not cleared', () => {
@@ -286,13 +312,15 @@ test('★★★ glitch floor and ceiling: 1 °C or less and 90 °C or more (roun
 
 /* ══ the slot table ═══════════════════════════════════════════════════════════════════════════════ */
 
+const GONE = 'list the slot as not connected or with another battery in it';
+const ENDS = (n: number) => `; this alarm ends after 2 reports in a row that ${GONE} (${n} so far)`;
 const UNCLEAR = "Smart Home Panel 2's latest report is missing slot data, so whether Core 2 is still in one of its slots cannot be told";
 
-test('★★★ a report that does not show the battery gone from its slot neither ends nor raises anything; two counted reports in a row that show it end it', () => {
+test('★★★ a report that leaves open where the battery is neither ends nor raises anything; two in a row that list its slot as not connected or with another battery in it end it', () => {
   raised(38);
   next(38);
   const S1: SlotSpec = { slot: 1, sn: C1, temp: 25 };
-  // Each of these lists the battery in no connected slot (a body is read key by key), and none shows it gone.
+  // Each of these lists the battery in no connected slot (a body is read key by key), and in each a slot may still hold it.
   const unclear: Array<[string, SlotSpec[]]> = [
     ['no slot data at all', []],
     ['its slot is absent', [S1]],
@@ -309,7 +337,7 @@ test('★★★ a report that does not show the battery gone from its slot neith
   }
   const table = [{ slot: 1, sn: C1, temp: 25 }, { slot: 2, sn: null, connected: false }];
   let a = only(next(null, { slots: table }));
-  assert.ok(a.detail.includes(HELD("Smart Home Panel 2's latest report shows Core 2 gone from slot 2; this alarm ends after 2 such reports in a row (1 so far)")), a.detail);
+  assert.ok(a.detail.includes(HELD(`Smart Home Panel 2's latest report lists slot 2 as not connected${ENDS(1)}`)), a.detail);
   a = only(again(null, clock, { slots: table }));
   assert.ok(a.detail.includes('(1 so far)'), 'the same report is not a second one');
   assert.deepEqual(next(null, { slots: table }), [], 'the second: ended');
@@ -318,15 +346,65 @@ test('★★★ a report that does not show the battery gone from its slot neith
   const n = S.panelSlotTempNotice(r.id, clock)!;
   assert.equal(n.prefix, 'Ended');
   assert.equal(n.title, 'Battery temperature no longer read (panel slot reading)');
-  assert.equal(n.body, "At 13:19 Smart Home Panel 2's last 2 counted reports showed Core 2 gone from slot 2, and no panel whose reading was current listed it in a connected slot, so this alarm on the panel's slot reading ended. "
+  assert.equal(n.body, "At 13:19 Smart Home Panel 2's last 2 counted reports listed slot 2 as not connected or with another battery in it, and no panel whose reading was current listed Core 2 in a connected slot, so this alarm on the panel's slot reading ended. "
     + 'Its last counted reading, at 13:03, was 100°F (38 °C); whether Core 2 has cooled is not known here.');
 
-  // Another battery in its slot shows it gone too.
+  // Another battery in its slot is the other such report.
   S._resetPanelSlotTempForTest();
   raised(38);
   const swapped: SlotSpec[] = [S1, { slot: 2, sn: C3, temp: 25 }];
-  assert.ok(only(next(null, { slots: swapped })).detail.includes('shows Core 2 gone from slot 2'));
+  a = only(next(null, { slots: swapped }));
+  assert.ok(a.detail.includes(HELD(`Smart Home Panel 2's latest report lists another battery in slot 2${ENDS(1)}`)), a.detail);
   assert.deepEqual(next(null, { slots: swapped }), []);
+});
+
+test('★★★ a report that lists its slot as not connected counts for nothing while its panel is offline, stale or replayed, or while it is the first after a start, a repeat or not measurable', () => {
+  const gone: SlotSpec[] = [{ slot: 1, sn: C1, temp: 25 }, { slot: 2, sn: null, connected: false }];
+  raised(38);
+  const pass = (o: Partial<PanelSpec>): Alert[] => { clock += MIN; return slotAlerts(world(null, { slots: gone, panel: { seq, ...o } })); };
+  const held = (what: string, cause: string, o: () => Partial<PanelSpec>) => {
+    for (let i = 0; i < 3; i++) {
+      const a = only(pass(o()));
+      assert.ok(a.detail.includes(cause) && a.detail.includes('The alarm is held, not cleared.'), `${what}: ${a.detail}`);
+      assert.ok(!a.detail.includes('so far)'), `${what}: ${a.detail}`);
+    }
+  };
+  held('offline', 'EcoFlow lists Smart Home Panel 2 offline', () => ({ seq: ++seq, online: false }));
+  const seen = seq;
+  held('stale', 'has been read for 7 min', () => ({ seq: ++seq, quotaAt: clock - 6 * MIN }));
+  held('replayed', 'as a replay of an earlier report', () => ({ seq: ++seq, staleSince: T0 }));
+  held('no circuit readings', 'carries no circuit readings', () => ({ seq: ++seq, circuits: false }));
+  held('a repeat', 'is not taken as a new report', () => ({ seq: seen }));
+  assert.ok(only(pass({ seq: ++seq })).detail.includes('(1 so far)'), 'a new one from a current panel: the first that counts');
+  const file = join(ROOT, 'gone-restart.json');
+  S.persistPanelSlotTemp(file, clock);
+  assert.deepEqual(pass({ seq: ++seq }), [], 'control: the second');
+
+  // After a start the first one is not counted; the run goes on from the count on file.
+  S.restorePanelSlotTemp(file, clock, () => {});
+  assert.equal(S.panelSlotTempEpisodes()[0].unlisted, 1);
+  held('the first after a start', 'has been counted since the add-on started', () => ({ seq }));
+  assert.equal(S.panelSlotTempEpisodes()[0].unlisted, 1);
+  assert.deepEqual(pass({ seq: ++seq }), []);
+});
+
+test('★★★ a slot listed as not connected that still names the battery, with its hardware link and a temperature at or above the info line, holds the alarm; without any one of these it counts toward the end', () => {
+  const slot = (o: Partial<SlotSpec>): SlotSpec[] => [{ slot: 1, sn: C1, temp: 25 }, { slot: 2, sn: C2, temp: 52, connected: false, ...o }];
+  next(48); next(48);
+  assert.equal(only(next(48)).severity, 'critical');
+  for (const temp of [52, 32, 31.5]) for (let i = 0; i < 3; i++) {
+    const a = only(next(null, { slots: slot({ temp }) }));
+    const c = Math.round(temp);
+    assert.equal(a.severity, 'critical', `${temp} °C`);
+    assert.ok(a.detail.includes(HELD(`Smart Home Panel 2's latest report lists slot 2 as not connected, and still gives a temperature for Core 2 there at or above the 90°F info line: ${S.panelSlotTempF(c)}°F (${c} °C)`)), a.detail);
+  }
+  for (const [what, o] of [['cooled', { temp: 31 }], ['no temperature', { temp: null }], ['no hardware link', { hw: false }], ['no serial', { sn: null }], ['another serial', { sn: C3 }]] as Array<[string, Partial<SlotSpec>]>) {
+    assert.ok(only(next(null, { slots: slot(o) })).detail.includes(HELD(`Smart Home Panel 2's latest report lists slot 2 as not connected${ENDS(1)}`)), what);
+    assert.ok(only(next(null, { slots: slot({}) })).detail.includes('126°F (52 °C)'), 'at the line again: the run is broken');
+  }
+  assert.ok(only(next(null, { slots: slot({ temp: 31 }) })).detail.includes('(1 so far)'));
+  assert.deepEqual(next(null, { slots: slot({ temp: 31 }) }), [], 'two in a row: ended');
+  assert.equal(S.panelSlotTempRecords().at(-1)!.kind, 'unlisted');
 });
 
 test('a report that lists the battery again breaks the run of reports that do not', () => {
@@ -389,7 +467,7 @@ test('★★★ a listing another panel left behind when it went offline is neit
   const gone: SlotSpec = { slot: 3, sn: null, connected: false };
   step(here);
   assert.equal(only(step(here)).id, `temp-slot-${C2}-info-${P2}`);
-  assert.ok(only(step(gone)).detail.includes(HELD("Garage Panel's latest report shows Core 2 gone from slot 3; this alarm ends after 2 such reports in a row (1 so far)")));
+  assert.ok(only(step(gone)).detail.includes(HELD(`Garage Panel's latest report lists slot 3 as not connected${ENDS(1)}`)));
   assert.deepEqual(step(gone), [], 'the second report from its own panel ends it');
   assert.equal(S.panelSlotTempRecords().at(-1)!.kind, 'unlisted');
 
@@ -412,55 +490,77 @@ test('a battery moved to another slot of the same panel: the report that lists i
 
 /* ══ the battery's own telemetry ═══════════════════════════════════════════════════════════════════ */
 
-const OWN_AT = (n: number, at: string) => `Core 2's own telemetry last changed at ${at}; this alarm ends for it when 2 changes have been counted (${n} so far), since one alone may be an earlier report repeated.`;
+const OWN_AT = (n: number, at: string) => `Core 2's own telemetry last carried new readings at ${at}; this alarm ends for it when 3 reports with new readings have been counted (${n} so far), since fewer may be earlier reports repeated.`;
 
-test('★★★ a Core listed online on a projection kept from before its outage, or on a replayed body, is covered; two changes of its own telemetry end the alarm', () => {
+test('★★★ a Core listed online on a projection kept from before its outage, or on a replayed body, is covered; three new reports of its own end the alarm', () => {
   const at = (telemetryAt: number, contentAt: number | null, packTemps = [30, 31]): CoreSpec => ({ online: true, packTemps, telemetryAt, contentAt });
   const kept = T0 - 30 * MIN;
   next(38, { core: at(kept, kept) });
   let a = only(next(38, { core: at(kept, kept) }));
-  assert.ok(a.detail.endsWith('Core 2 is listed online, but its own telemetry is not current: it last arrived at 12:30, and its readings last changed at 12:30.'), a.detail);
+  assert.ok(a.detail.endsWith('Core 2 is listed online, but its own telemetry is not current: it last arrived at 12:30, and its readings have not been seen to change since the add-on started.'), a.detail);
   // A REST 200 a minute repeating the cached body: it arrives, and changes nothing.
   for (let i = 0; i < 4; i++) a = only(next(38, { core: at(clock + MIN, kept) }));
   assert.equal(a.severity, 'warning');
-  assert.ok(a.detail.endsWith('it last arrived at 13:06, and its readings last changed at 12:30.'), a.detail);
+  assert.ok(a.detail.endsWith('it last arrived at 13:06, and its readings have not been seen to change since the add-on started.'), a.detail);
   // One change, then repeated: it may be a cached body this process had not seen. The alarm stands beside the Core's own.
   const once = clock + MIN;
   assert.ok(only(next(38, { core: at(once, once) })).detail.endsWith(OWN_AT(1, '13:07')));
   for (let i = 0; i < 5; i++) assert.ok(only(next(38, { core: at(clock + MIN, once) })).detail.endsWith(OWN_AT(1, '13:07')));
-  assert.match(only(next(38, { core: at(clock + MIN, once) })).detail, /its readings last changed at 13:07\.$/, 'six minutes without a change: not current');
-  // It returns: the count starts again, and the second change ends the alarm.
+  assert.match(only(next(38, { core: at(clock + MIN, once) })).detail, /not current: it last arrived at 13:13, and last carried new readings at 13:07\.$/, 'six minutes without a new one: not current');
+  // It returns: the count starts again.
   assert.ok(only(next(38, { core: at(clock + MIN, clock + MIN) })).detail.endsWith(OWN_AT(1, '13:14')));
-  // Listed offline and online again on the same telemetry: no change of it, so the count is at none.
+  // Listed offline and online again on the same telemetry: nothing new in it, so the count is at none.
   const stood = clock;
   next(38, { core: { online: false, packTemps: [30, 31], telemetryAt: stood, contentAt: stood } });
   assert.ok(only(next(38, { core: at(stood, stood) })).detail.endsWith(OWN_AT(0, '13:14')));
   assert.ok(only(next(38, { core: at(clock + MIN, clock + MIN) })).detail.endsWith(OWN_AT(1, '13:17')));
+  assert.ok(only(next(38, { core: at(clock + MIN, clock + MIN) })).detail.endsWith(OWN_AT(2, '13:18')));
   assert.deepEqual(S.panelSlotTempRecords().map((r) => r.kind), ['up'], 'nothing ended so far');
-  assert.deepEqual(next(38, { core: at(clock + MIN, clock + MIN) }), [], 'the second change: ended');
+  assert.deepEqual(next(38, { core: at(clock + MIN, clock + MIN) }), [], 'the third new report: ended');
   const r = S.panelSlotTempRecords().at(-1)!;
   assert.equal(r.kind, 'own-cells');
   const n = S.panelSlotTempNotice(r.id, clock)!;
   assert.equal(n.prefix, 'Ended');
   assert.equal(n.title, "Battery temperature read from Core 2's own cells again");
-  assert.match(n.body, /^At 13:18 Core 2 was reporting its own cell temperatures again \(its own telemetry last changed at 13:18\), so this alarm on Smart Home Panel 2's slot reading ended/);
-  assert.match(n.body, /This notice does not say the battery cooled: Smart Home Panel 2's last counted reading for slot 2, at 13:17, was 100°F \(38 °C\)\.$/);
+  assert.match(n.body, /^At 13:19 Core 2 was reporting its own cell temperatures again \(its own telemetry last carried new readings at 13:19\), so this alarm on Smart Home Panel 2's slot reading ended/);
+  assert.match(n.body, /This notice does not say the battery cooled: Smart Home Panel 2's last counted reading for slot 2, at 13:18, was 100°F \(38 °C\)\.$/);
   assert.ok(!/cooled (?:to|down|off)|back under|below the line/.test(n.body), n.body);
 });
 
-test('the ages at which a Core\'s own telemetry stops being current: 3 minutes since it arrived, 5 since it changed, and a time ahead of the clock by more', () => {
-  const covered = (telemetryAgeMs: number, contentAgeMs: number | null): boolean => {
+test("a change of any of a Core's own readings is a new report of it: its power, a pack's charge, a cell temperature, a cell voltage", () => {
+  const changes: Array<(p: any) => void> = [
+    (p) => { p.acOutWatts += 1; }, (p) => { p.packs[0].soc += 1; }, (p) => { p.packs[0].maxCellTemp += 1; }, (p) => { p.packs[0].minCellVoltageMv += 1; },
+  ];
+  for (const change of changes) {
     S._resetPanelSlotTempForTest();
-    const spec = (): CoreSpec => ({ online: true, packTemps: [30], telemetryAt: clock + MIN - telemetryAgeMs, contentAt: contentAgeMs == null ? null : clock + MIN - contentAgeMs });
-    next(38, { core: spec() });
-    return next(38, { core: spec() }).length === 1;
+    const pass = (changed: boolean): Alert[] => {
+      clock += MIN; seq += 1;
+      const d = world(38, { core: { online: true, packTemps: [30], telemetryAt: clock, contentAt: T0 } });
+      if (changed) change(d[C2].projection);
+      return slotAlerts(d);
+    };
+    pass(false);
+    assert.deepEqual(pass(true), [], `current: ${change}`);
+  }
+});
+
+test('the ages at which a Core\'s own telemetry stops being current: 3 minutes since it arrived, 5 since it was last new, and a time ahead of the clock by more', () => {
+  const covered = (telemetryAgeMs: number, newAgeMs: number | null): boolean => {
+    S._resetPanelSlotTempForTest();
+    const at = (telemetryAt: number, contentAt: number): CoreSpec => ({ online: true, packTemps: [30], telemetryAt, contentAt });
+    const pass = clock + 30 * MIN; // the one that is judged
+    const newAt = pass - (newAgeMs ?? 0);
+    const go = (ms: number, c: CoreSpec): Alert[] => { clock = ms; seq += 1; return slotAlerts(world(38, { core: c })); };
+    go(newAt - MIN, at(newAt - MIN, 1));
+    if (newAgeMs != null) assert.deepEqual(go(newAt, at(newAt, 2)), [], 'control: current when it is new');
+    return go(pass, at(pass - telemetryAgeMs, newAgeMs == null ? 1 : 2)).length === 1;
   };
   assert.equal(covered(STALE_MS, 5 * MIN), false, 'both exactly at their age: current');
-  assert.equal(covered(STALE_MS + 1, 0), true);
-  assert.equal(covered(0, 5 * MIN + 1), true, 'arriving, not changing: a replay raises the alarm too');
+  assert.equal(covered(STALE_MS + 1, 4 * MIN), true);
+  assert.equal(covered(0, 5 * MIN + 1), true, 'arriving, nothing new in it: a replay raises the alarm too');
   assert.equal(covered(0, null), true, 'never seen to change since the start');
-  assert.match(only(next(38, { core: { online: true, packTemps: [30], telemetryAt: clock + MIN, contentAt: null } })).detail, /its readings have not been seen to change since the add-on started\.$/);
-  assert.equal(covered(-STALE_MS - 1, 0), true, 'the clock set back: a time from before the step says nothing');
+  assert.match(only(next(38, { core: { online: true, packTemps: [30], telemetryAt: clock + MIN, contentAt: 1 } })).detail, /its readings have not been seen to change since the add-on started\.$/);
+  assert.equal(covered(-STALE_MS - 1, 4 * MIN), true, 'the clock set back: a time from before the step says nothing');
   assert.equal(covered(0, -5 * MIN - 1), true);
 });
 
@@ -588,7 +688,7 @@ test('★★ a report is told by its content: the one last counted, or the first
 });
 
 test('★★★ a report seen before another one came in between is not counted again: it neither ends nor raises an alarm, and the hold says why', () => {
-  const REPEAT = "Smart Home Panel 2's latest report has the same circuit and pool readings as an earlier one, so it is not taken as a new report";
+  const REPEAT = "Smart Home Panel 2's latest report has the same circuit and grid watts and slot data as an earlier one, so it is not taken as a new report";
   const back = (at: number, temp: number): Alert[] => { clock += MIN; return slotAlerts(world(temp, { panel: { seq: at } })); };
   next(25);
   const first = seq;
@@ -614,17 +714,32 @@ test('★★★ a report seen before another one came in between is not counted 
   assert.deepEqual(back(missed, 48), []);
 });
 
-test('the reports remembered are bounded, and one served again is the last to be forgotten', async () => {
-  const { SHP2_LATCH_SEEN_MAX } = await import('../src/shp2Shadow.js');
-  const pass = (at: number, temp: number) => { clock += MIN; return S.panelSlotTempPass(world(temp, { panel: { seq: at } }), clock, true); };
-  pass(1, 25);
-  pass(2, 25);
-  pass(3, 25);
-  pass(2, 25); // served again: 3 is now the older of the two
-  for (let i = 0; i < SHP2_LATCH_SEEN_MAX - 1; i++) pass(1000 + i, 25);
-  assert.deepEqual(pass(2, 50), [], 'still remembered');
-  const taken = only(pass(3, 50)); // forgotten: taken as new
-  assert.ok(taken.facts!.find((f) => f.label === 'Counted reading')!.value.includes('that is not the first one after the add-on starts, and whose circuit and pool readings are not those of an earlier one (the last 1440 different reports since that start are remembered)'));
+test('★★★ a slot temperature is part of what tells a report: with every watt as before, a new one is counted, and the same one again is not', () => {
+  const back = (at: number, temp: number): Alert[] => { clock += MIN; return slotAlerts(world(temp, { panel: { seq: at } })); };
+  back(1, 30);
+  back(2, 30);
+  assert.deepEqual(back(1, 30), [], 'the watts and the slots of an earlier report');
+  assert.equal(only(back(2, 48)).severity, 'info', 'the watts of an earlier report, at a new temperature: counted');
+  assert.equal(only(back(1, 48)).severity, 'critical', 'a second one');
+  const held = only(back(2, 48));
+  assert.ok(held.detail.includes('at 13:05, was 118°F (48 °C)') && held.detail.includes('is not taken as a new report'), held.detail);
+  assert.deepEqual(back(2, 25), [], 'a fall is counted too');
+});
+
+test('the reports remembered are bounded, and one served again is the last to be forgotten', () => {
+  const N = S.REPORTS_REMEMBERED;
+  assert.equal(N, 60);
+  /** A report from a panel listed offline: seen, and counted for nothing. */
+  const seen = (at: number, temp: number) => { clock += MIN; slotAlerts(world(temp, { panel: { seq: at, online: false } })); };
+  const back = (at: number, temp: number): Alert[] => { clock += MIN; return slotAlerts(world(temp, { panel: { seq: at } })); };
+  seen(1, 25);
+  seen(2, 50);
+  seen(3, 50);
+  seen(2, 50); // served again: 3 is now the older of the two
+  for (let i = 0; i < N - 1; i++) seen(1000 + i, 25);
+  assert.deepEqual(back(2, 50), [], 'still remembered');
+  const taken = only(back(3, 50)); // forgotten: taken as new
+  assert.ok(taken.facts!.find((f) => f.label === 'Counted reading')!.value.includes('that is not the first one after the add-on starts, and whose circuit and grid watts and slot data are not all those of an earlier one (the last 60 reports that differed from the one before are remembered)'));
 });
 
 test('★★ a reading is dated by when its report arrived, not by when it was counted', () => {
@@ -638,12 +753,12 @@ test('★★ a reading is dated by when its report arrived, not by when it was c
 
 /* ══ what the log says, and what an error costs ════════════════════════════════════════════════════ */
 
-test('★★ a hold that ends on the report last counted is not logged as a reading counted; one that ends on a reading is', () => {
+test('★★ a hold is logged once, however many evaluations it stands; one that ends on the report last counted is not logged as a reading counted; one that ends on a reading is', () => {
   const logs: string[] = [];
   raised(38);
   S.setPanelSlotTempLogger((m) => logs.push(m));
   const bodyAt = clock;
-  assert.ok(only(again(38, bodyAt, { panel: { online: false } })).detail.includes('EcoFlow lists Smart Home Panel 2 offline'));
+  for (let i = 0; i < 3; i++) assert.ok(only(again(38, bodyAt, { panel: { online: false } })).detail.includes('EcoFlow lists Smart Home Panel 2 offline'));
   const back = only(again(38, bodyAt));
   assert.ok(!back.detail.includes('No reading has been counted'), 'the newest report is the counted one: no hold');
   assert.deepEqual(logs, [
@@ -747,7 +862,7 @@ test('★★★ a restart carries a transition record of every kind whole', () =
   next(33); // down
   next(25); // cleared
   next(38);
-  for (let i = 0; i < 3; i++) next(38, { core: fresh() }); // own cells
+  for (let i = 0; i < 4; i++) next(38, { core: fresh() }); // own cells
   next(38);
   next(null, { slots: [{ slot: 1, sn: C1, temp: 25 }, { slot: 2, sn: null, connected: false }] });
   next(null, { slots: [{ slot: 1, sn: C1, temp: 25 }, { slot: 2, sn: null, connected: false }] }); // unlisted
@@ -972,7 +1087,7 @@ test('★★★ the slot tile is painted on this alarm\'s lines while the batter
   }
   assert.equal(M.slotTempPlate(null, false), null);
   // Whose cells are current: the alarm's own rule, read by the tile from what the client is sent (telemetry that stopped 3
-  // to 5 minutes ago apart: ownCellsCurrent).
+  // to 5 minutes ago, and cached bodies served in turn, apart: ownCellsCurrent).
   const min = MIN;
   const at = (telemetryAgeMs: number, contentAgeMs: number | null, packTemps: Array<number | null> = [30]): CoreSpec =>
     ({ online: true, packTemps, telemetryAt: clock - telemetryAgeMs, contentAt: contentAgeMs == null ? null : clock - contentAgeMs });
@@ -986,12 +1101,18 @@ test('★★★ the slot tile is painted on this alarm\'s lines while the batter
     ['another product', { ...at(0, 0), product: 'DELTA Pro' }, false],
     ['not on the account', null, false],
   ];
+  const now = clock;
   for (const [what, spec, own] of states) {
+    S._resetPanelSlotTempForTest();
+    const changedAt = spec?.contentAt;
+    for (const t of changedAt != null ? [changedAt - MIN, changedAt] : []) { clock = t; slotAlerts(world(38, { core: { ...spec, telemetryAt: t, contentAt: t } })); }
+    clock = now;
     const devs = world(38, { core: spec });
+    slotAlerts(devs);
     const sent = panelForClient(devs[P1] as any, devs, clock).projection.sources[1];
     const dpu = Object.values(devs).filter((d) => d.productName?.toLowerCase().includes('delta pro ultra')).find((d) => d.sn === sent.sn); // as ThermalPanel finds it
     assert.equal(M.ownCellsCurrent(dpu as any, sent), own, what);
-    assert.equal(S.ownCellsChangedAtMs(devs[C2], clock) != null, own, `the alarm's rule: ${what}`);
+    assert.equal(S.ownCellsNewAtMs(devs[C2], clock) != null, own, `the alarm's rule: ${what}`);
   }
   const page = readFileSync(new URL('../../web/src/pages/ThermalPanel.tsx', import.meta.url), 'utf8');
   assert.ok(page.includes('${slotTempClass(s.emsBatTemp, ownCellsCurrent(dpu, s))}'));

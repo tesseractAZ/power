@@ -1,7 +1,7 @@
 /**
  * v1.217.0 — device maps for the panel-slot battery temperature alarm (panelSlotTemp.ts), as computeAlerts reads them.
- * Serials are placeholders. A panel body is "new" when its contentNewAtMs moves; the circuit vector moves with `seq`, so
- * every body has a content witness unless a test removes the circuit readings.
+ * Serials are placeholders. A panel body is told by its readings: the circuit vector moves with `seq`, and every body has one
+ * unless a test removes the circuit readings. A Core's own readings move with `contentAt`.
  */
 import type { DeviceSnapshot } from '../../src/snapshot.js';
 
@@ -69,12 +69,13 @@ export interface CoreSpec {
   /** Give it a DPU projection (packs with these hottest-cell temperatures; null = a pack with none). */
   packTemps?: Array<number | null>;
   telemetryAt?: number;
-  /** contentChangedAtMs (default: telemetryAt); null leaves it unset. */
+  /** contentChangedAtMs (default: telemetryAt), and the readings themselves: another time is other content. null leaves it unset. */
   contentAt?: number | null;
 }
 
 export function core(o: CoreSpec = {}): DeviceSnapshot {
   const sn = o.sn ?? C2;
+  const contentAt = o.contentAt === undefined ? o.telemetryAt : o.contentAt;
   const packs = (o.packTemps ?? []).map((t, i) => ({
     num: i + 1, soc: 70, soh: 100, actSoh: 100, inputWatts: 0, outputWatts: 0, temp: t, cycles: 10, remainTimeMin: null,
     packSn: null, designCapMah: null, fullCapMah: null, maxCellTemp: t, minCellTemp: t, maxMosTemp: null, hwBoardTemp: null,
@@ -87,13 +88,13 @@ export function core(o: CoreSpec = {}): DeviceSnapshot {
     online: o.online ?? false,
     lastUpdated: o.telemetryAt ?? 0,
     ...(o.telemetryAt != null ? { lastTelemetryAtMs: o.telemetryAt, lastQuotaAtMs: o.telemetryAt } : {}),
-    ...((o.contentAt === undefined ? o.telemetryAt : o.contentAt) != null ? { contentChangedAtMs: o.contentAt ?? o.telemetryAt } : {}),
+    ...(contentAt != null ? { contentChangedAtMs: contentAt } : {}),
     ...(o.packTemps != null ? {
       projection: {
         kind: 'dpu', soc: 70, packs,
         pvHighWatts: 0, pvLowWatts: 0, pvTotalWatts: 0, pvHighVolts: 0, pvHighAmps: 0, pvLowVolts: 0, pvLowAmps: 0,
         pvHighErrCode: 0, pvLowErrCode: 0, acInWatts: 0, acOutWatts: 0, totalInWatts: 0, totalOutWatts: 0,
-        batVol: 53, batAmp: 0, mpptHvTemp: 35, mpptLvTemp: 35,
+        batVol: 53, batAmp: (contentAt ?? 0) / 1000, mpptHvTemp: 35, mpptLvTemp: 35,
         splitPhase: { L11: null, L12: null, L14: null, L21: null, L22: null },
         sysErrCode: 0, emsParaVolMaxMv: 58_000, emsParaVolMinMv: 42_000, chgMaxSoc: 100, dsgMinSoc: 10,
       },

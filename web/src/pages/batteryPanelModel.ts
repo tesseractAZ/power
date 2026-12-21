@@ -111,8 +111,8 @@ export function emsTileView(panelFresh: boolean, dpuStale: boolean | undefined):
 export const PANEL_SLOT_TEMP_LINES_C = { info: 32, warning: 37, critical: 47 } as const;
 
 /** Does the slot's Core report cell temperatures of its own now: listed online, its telemetry not frozen (the server's
- *  `dpuFrozen`), at least one pack temperature read? As the alarm judges it, but for telemetry that stopped 3 to 5 minutes
- *  ago: no longer current to the alarm, not yet frozen here. */
+ *  `dpuFrozen`), at least one pack temperature read? As the alarm judges it, but for two states no longer current to the
+ *  alarm and not frozen here: telemetry that stopped 3 to 5 minutes ago, and cached reports served in turn. */
 export function ownCellsCurrent(
   core: { online: boolean; projection?: { packs?: ReadonlyArray<{ maxCellTemp?: number | null; temp?: number | null }> | null } | null } | undefined,
   slot: { dpuFrozen?: boolean },
