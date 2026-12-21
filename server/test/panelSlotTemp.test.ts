@@ -367,6 +367,17 @@ test('a battery listed by two panels is read at the panel whose reading is curre
   const a = only(step(38, 25));
   assert.equal(a.id, `temp-slot-${C2}-info-${P2}`, 'raised on the current panel, its serial in the id');
   assert.ok(a.detail.startsWith("Garage Panel's last counted reading for slot 3 (Core 2)"), a.detail);
+
+  // Each panel's report is remembered apart: the first panel back on the report counted before the other took over.
+  S._resetPanelSlotTempForTest();
+  const one = (at: number, first: number, second: number, houseOnline: boolean) => { clock += MIN; return slotAlerts(byKey(
+    panel({ now: clock, seq: first, online: houseOnline, slots: [{ slot: 2, sn: C2, temp: at }] }),
+    panel({ sn: P2, now: clock, seq: second, online: !houseOnline, slots: [{ slot: 3, sn: C2, temp: 33 }] }), core())); };
+  one(38, 1, 1, true);
+  one(38, 2, 1, true);
+  one(38, 2, 2, false);
+  assert.equal(only(one(38, 2, 2, true)).severity, 'info', 'not a second reading at the warning line');
+  assert.equal(S.panelSlotTempEpisodes()[0].last.panelSn, P2);
 });
 
 /* ══ the battery's own telemetry ═══════════════════════════════════════════════════════════════════ */
@@ -390,6 +401,11 @@ test('★★★ a Core listed online on a projection kept from before its outage
   assert.match(only(next(38, { core: at(clock + MIN, once) })).detail, /its readings last changed at 13:07\.$/, 'six minutes without a change: not current');
   // It returns: the count starts again, and the second change ends the alarm.
   assert.ok(only(next(38, { core: at(clock + MIN, clock + MIN) })).detail.endsWith(OWN_AT(1, '13:14')));
+  // Listed offline and online again on the same telemetry: no change of it, so the count is at none.
+  const stood = clock;
+  next(38, { core: { online: false, packTemps: [30, 31], telemetryAt: stood, contentAt: stood } });
+  assert.ok(only(next(38, { core: at(stood, stood) })).detail.endsWith(OWN_AT(0, '13:14')));
+  assert.ok(only(next(38, { core: at(clock + MIN, clock + MIN) })).detail.endsWith(OWN_AT(1, '13:17')));
   assert.deepEqual(S.panelSlotTempRecords().map((r) => r.kind), ['up'], 'nothing ended so far');
   assert.deepEqual(next(38, { core: at(clock + MIN, clock + MIN) }), [], 'the second change: ended');
   const r = S.panelSlotTempRecords().at(-1)!;
@@ -397,8 +413,8 @@ test('★★★ a Core listed online on a projection kept from before its outage
   const n = S.panelSlotTempNotice(r.id, clock)!;
   assert.equal(n.prefix, 'Ended');
   assert.equal(n.title, "Battery temperature read from Core 2's own cells again");
-  assert.match(n.body, /^At 13:15 Core 2 was reporting its own cell temperatures again \(its own telemetry last changed at 13:15\), so this alarm on Smart Home Panel 2's slot reading ended/);
-  assert.match(n.body, /This notice does not say the battery cooled: Smart Home Panel 2's last counted reading for slot 2, at 13:14, was 100°F \(38 °C\)\.$/);
+  assert.match(n.body, /^At 13:18 Core 2 was reporting its own cell temperatures again \(its own telemetry last changed at 13:18\), so this alarm on Smart Home Panel 2's slot reading ended/);
+  assert.match(n.body, /This notice does not say the battery cooled: Smart Home Panel 2's last counted reading for slot 2, at 13:17, was 100°F \(38 °C\)\.$/);
   assert.ok(!/cooled (?:to|down|off)|back under|below the line/.test(n.body), n.body);
 });
 
@@ -562,7 +578,7 @@ test('★★★ an error never takes a standing alarm out of the set: not in the
   assert.match(a.detail, /at 13:02, was 100°F \(38 °C\)/);
 
   // One battery: its own telemetry clock throws. Its alarm stands in its short form, and the other battery is judged.
-  const slots: SlotSpec[] = [{ slot: 1, sn: C1, temp: 48 }, { slot: 2, sn: C2, temp: 25 }];
+  const slots: SlotSpec[] = [{ slot: 2, sn: C2, temp: 25 }, { slot: 1, sn: C1, temp: 48 }]; // the failing one is judged first
   const step = (): Alert[] => {
     clock += MIN; seq += 1;
     const d = world(null, { slots, core: { online: true, packTemps: [30] } });

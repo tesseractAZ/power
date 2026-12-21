@@ -2,9 +2,10 @@
  * panelSlotTemp.ts — the battery temperature alarm read from a panel's slot reading, for a battery in a connected panel
  * slot that sends no fresh telemetry of its own.
  *
- * WHY. A Core's own cell temperature alarm (alerts.ts `temp-cell-…`) reads its packs, and a Core the EcoFlow cloud lists
- * offline, or one that has sent nothing since the add-on started, has no packs to read: no battery temperature alarm can
- * fire for it at all. The panel still reports ONE temperature per connected slot (`emsBatTemp`, whole °C). This module
+ * WHY. A Core's own cell temperature alarm (alerts.ts `temp-cell-…`) skips a Core the EcoFlow cloud lists offline, and has
+ * no packs to read for one that has sent nothing since the add-on started: neither can raise a battery temperature alarm of
+ * its own. A Core listed online on telemetry that has stopped keeps its alarm on the last cell temperatures it sent. The
+ * panel still reports ONE temperature per connected slot (`emsBatTemp`, whole °C). This module
  * alarms on that reading, on lines of its own: while the Cores reported their own cells, a Core's hottest cell read above
  * its slot's panel reading, so each line here is the cell line of the same level less PANEL_SLOT_TEMP_OFFSET_C.
  *
