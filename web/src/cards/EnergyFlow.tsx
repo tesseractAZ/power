@@ -27,7 +27,7 @@ const FONT_MONO = 'var(--font-mono)';
  * rebalancing. Three states the flow renders:
  *   (1) ACTIVE   — homeGridWatts>0 (or importWatts>0): grid carrying the home now.
  *   (2) STANDBY  — present/declared but homeGridWatts≈0: there, not yet needed.
- *   (3) OFF-GRID — present false: islanded.
+ *   (3) OFF-GRID — present false: islanded. v1.217.0 — or NOT KNOWN, on the panel card's own rule for its grid line.
  */
 interface Props {
   devices: Record<string, DeviceSnapshot>;
@@ -70,6 +70,8 @@ export function EnergyFlow({ devices, grid }: Props) {
         <span className="flex items-center gap-2 normal-case tracking-normal text-xs text-muted">
           {gridState === 'off' ? (
             <span className="badge badge-warn">off-grid</span>
+          ) : gridState === 'unknown' ? (
+            <span className="badge badge-muted">grid not known</span>
           ) : gridState === 'active' ? (
             <span className="badge badge-ok">grid active</span>
           ) : (
@@ -121,13 +123,13 @@ export function EnergyFlow({ devices, grid }: Props) {
         {/* Grid node — 3-state subtitle + value:
             active → live kW into the home; standby → "available as backup"
             (v1.186.3 — plain words; the old label read as the grid powering the house);
-            off → "islanded". The amber/accent treatment is reserved for the
+            off → "islanded"; unknown → "not known" (v1.217.0). The amber/accent treatment is reserved for the
             ACTIVE state so a backstopping grid reads as a live source. */}
         <Node
           {...Grid}
           title="Grid"
-          subtitle={gridState === 'active' ? 'importing' : gridState === 'standby' ? 'available as backup' : 'islanded'}
-          value={gridState === 'active' ? fmtW(gridSupplyW) : gridState === 'standby' ? 'available' : 'off'}
+          subtitle={gridState === 'active' ? 'importing' : gridState === 'standby' ? 'available as backup' : gridState === 'unknown' ? 'not known' : 'islanded'}
+          value={gridState === 'active' ? fmtW(gridSupplyW) : gridState === 'standby' ? 'available' : gridState === 'unknown' ? '—' : 'off'}
           icon="⌁"
           accent={gridState === 'active' ? HUES.battery : HUES.grid}
           dim={gridState !== 'active'}

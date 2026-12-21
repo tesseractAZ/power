@@ -28,6 +28,8 @@ const F_CARDS_CARDTEXT = resolve(REPO, 'web/src/cards/cardText.ts');
 const F_CARDS_DPUCARD = resolve(REPO, 'web/src/cards/DpuCard.tsx');
 const F_CARDS_SHP2POOLTEXT = resolve(REPO, 'web/src/cards/shp2PoolText.ts');
 const F_CARDS_SHP2CARD = resolve(REPO, 'web/src/cards/Shp2Card.tsx');
+// v1.217.0 — the panel card's rows are built by its pure model; the card lays them out.
+const F_CARDS_SHP2CARDMODEL = resolve(REPO, 'web/src/cards/shp2CardModel.ts');
 const F_CARDS_SHP2CHARGETEXT = resolve(REPO, 'web/src/cards/shp2ChargeText.ts');
 const F_FRESHNESS = resolve(REPO, 'web/src/freshness.ts');
 const F_APP = resolve(REPO, 'web/src/App.tsx');
@@ -120,9 +122,9 @@ const MUTANTS = [
     find: "{ label: 'Nameplate capacity', value: fmtWh(fullCapWh), title: SLOT_NAMEPLATE_TITLE },",
     to: "{ label: 'Capacity (nameplate)', value: fmtWh(fullCapWh), title: SLOT_NAMEPLATE_TITLE },",
     why: "The glossary scanner replaces the nameplate tooltip with its generic 'capacity' line on hover." },
-  { id: "P-F1-card-wiring", file: F_CARDS_SHP2CARD, tests: ["test/shp2PoolText.test.ts"],
-    find: "{poolEnergyRows(p.backupFullCapWh, p.backupRemainWh).map((r) => (",
-    to: "{[{ label: 'Capacity (full)', value: String(p.backupFullCapWh), title: '' }].map((r) => (",
+  { id: "P-F1-card-wiring", file: F_CARDS_SHP2CARDMODEL, tests: ["test/shp2PoolText.test.ts"],
+    find: "const [full, stored] = poolEnergyRows(p.backupFullCapWh, p.backupRemainWh);",
+    to: "const [full, stored] = [{ label: 'Capacity (full)', value: String(p.backupFullCapWh), title: '' }, { label: 'Capacity (now)', value: String(p.backupRemainWh), title: '' }];",
     why: "The card stops rendering the labelled nameplate rows." },
   { id: "P-F2-banner", file: F_CARDS_SHP2POOLTEXT, tests: ["test/shp2PoolText.test.ts"],
     find: "\"The pool capacity on this card is the panel's nameplate figure, not a measured capacity. \" +",
@@ -455,7 +457,8 @@ const MUTANTS = [
     to: "  if (!reason) return null; /* MUTANT */",
     why: "A model with paired hours would read \"no hour of PV is paired\"." },
   { id: "I4 ForecastDetail keeps \"Fit from 0 pairs … still calibrating\"", file: F_CARDS_FORECASTDETAIL, tests: ["test/forecastSolarBasisText.test.ts"],
-    find: "{learnedModelNotFittedText(solarNotForecastReason(fc), m.pairCount) ?? <>",
+    // v1.218.0 — re-pointed: the line also takes the panel display basis's sentence (panel).
+    find: "{learnedModelNotFittedText(solarNotForecastReason(fc), m.pairCount, panel) ?? <>",
     to: "{null /* MUTANT */ ?? <>",
     why: "The takeaway would read as a model still accruing data while no Core reports." },
   { id: "I5 orientation reads not-evaluated with PV recorded", file: F_CARDS_FORECASTTEXT, tests: ["test/forecastSolarBasisText.test.ts"],
@@ -463,8 +466,9 @@ const MUTANTS = [
     to: "  return !reason /* MUTANT */\n    ? `${notEvaluatedLead('cores')} — array orientation is inferred from recorded PV.`",
     why: "The two branches swap: \"not enough PV yet\" with no Core reporting, \"not evaluated\" with one." },
   { id: "I6 soiling keeps \"needs 6 clear-sky days\" while not evaluated", file: F_CARDS_FORECASTDETAIL, tests: ["test/forecastSolarBasisText.test.ts"],
-    find: "        ? soilingNotAssessedText(solarNotForecastReason(fc))",
-    to: "        ? soilingNotAssessedText(null) /* MUTANT */",
+    // v1.218.0 — re-pointed: the line also takes the panel display basis (panel).
+    find: "        ? soilingNotAssessedText(solarNotForecastReason(fc), panel)",
+    to: "        ? soilingNotAssessedText(null, panel) /* MUTANT */",
     why: "Soiling would read as history still accruing." },
   { id: "I7 the drain efficiency is shown where max() takes the other leg", file: F_ANALYTICS, tests: ["test/runwayDischargeEfficiency.test.ts"],
     find: "etaM > 0 && etaM <= etaD ? etaM : null;",
@@ -573,9 +577,13 @@ const MUTANTS = [
     to: "(false as boolean) /* MUTANT */ ? `, by ${o.lowAt}` : `, around ${o.lowAt}`",
     why: "The Runtime note puts a 0% low 'around' the step's end, up to an hour after the modelled depletion." },
   { id: "R-C-note-lead", file: F_CARDS_FORECASTTEXT, tests: ["test/forecastSolarBasisText.test.ts"],
-    find: "const lead = o.solarReason != null ? 'With no solar counted' : 'Consumption outpaces solar';",
-    to: "const lead = 'Consumption outpaces solar'; /* MUTANT */",
-    why: "With no PV forecast (Cores dark), a fall below the floor is blamed on consumption outpacing a solar figure that was never counted." },
+    find: "const lead = o.solarReason != null ? 'With no solar counted — the' : 'The';",
+    to: "const lead = 'The'; /* MUTANT */",
+    why: "With no PV forecast (Cores dark), a fall below the floor does not say that no solar was counted." },
+  { id: "R-C-note-no-cause", file: F_CARDS_FORECASTTEXT, tests: ["test/forecastSolarBasisText.test.ts"],
+    find: "'With no solar counted — the' : 'The';",
+    to: "'With no solar counted — the' : 'Consumption outpaces solar — the'; /* MUTANT */",
+    why: "A low before sunrise reads 'Consumption outpaces solar' under a day's solar that is over its load." },
   { id: "R-C-soc-header", file: F_CARDS_FORECASTTEXT, tests: ["test/forecastSolarBasisText.test.ts"],
     find: "return min >= 60 ? 'Proj. SoC (hour + 1 h)' : `Proj. SoC (hour + ${min} min)`;",
     to: "return 'Proj. SoC after hour'; /* MUTANT */",

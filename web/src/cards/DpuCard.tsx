@@ -15,7 +15,9 @@ export interface DpuViaShp2 {
   shp2Sn: string;           // for pulling SHP2-attributed history (src{N}_pct, src{N}_w)
   /** v1.216.7 (final review) — the panel's own reading is fresh (batteryPanelModel.panelReadingFresh; App.tsx).
    *  Absent is not known fresh: the slot's figures are then not shown as current (cardText.slotReadingFresh).
-   *  Optional so the panel card's own slot detail (Shp2Card), which reads none of them, needs no verdict. */
+   *  Optional: absent reads as not fresh. v1.217.0 — the panel card (Shp2Card) no longer builds this contract; its slot
+   *  detail comes from shp2CardModel.slotView on the same verdict (panelReadingFresh), and its two sparklines use
+   *  cardText.slotSparkNote, the rule and words this card uses. */
   panelFresh?: boolean;
 }
 

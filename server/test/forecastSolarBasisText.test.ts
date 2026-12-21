@@ -96,7 +96,7 @@ test('★★★ a low inside the window keeps "at" / "around": the walk is linea
     'The backup pool does not fall below the 16% reserve floor across the 24-hour window — projected low of 42.3% around Wed 6:45 AM.',
     'Cores reporting, a dawn low: the text printed before, word for word');
   assert.equal(forecastRuntimeNote({ minSoc: 9.8, reserveSoc: 16, solarReason: null, lowAt: at, timing: 'at', windowHours: 24 }),
-    'Consumption outpaces solar — the backup pool is projected to fall to 9.8%, below the 16% reserve floor, around Wed 6:45 AM.');
+    'The backup pool is projected to fall to 9.8%, below the 16% reserve floor, around Wed 6:45 AM.');
 });
 
 test('★★★ a 0% low is the walk\'s clamp: the crossing lies inside the step, so its end is a bound ("by"), never "at"/"around"', () => {
@@ -124,16 +124,17 @@ test('★★ no build time (an older payload) or no low: the label is the row st
   assert.equal(forecastRuntimeNote({ minSoc: 31.0, reserveSoc: 16, solarReason: null, lowAt: null, timing: 'window-end', windowHours: 24 }),
     'The backup pool does not fall below the 16% reserve floor across the 24-hour window — projected low of 31.0%.');
   assert.equal(forecastRuntimeNote({ minSoc: 12.0, reserveSoc: 16, solarReason: null, lowAt: null, timing: 'empty', windowHours: 24 }),
-    'Consumption outpaces solar — the backup pool is projected to fall to 12.0%, below the 16% reserve floor.');
+    'The backup pool is projected to fall to 12.0%, below the 16% reserve floor.');
   assert.equal(forecastRuntimeNote({ minSoc: null, reserveSoc: 16, solarReason: null, lowAt: 'Wed 7:45 PM', timing: 'at', windowHours: 24 }),
     'Battery SoC projection unavailable — not enough history yet.');
 });
 
-test('★★★ the runtime note\'s lead: "With no solar counted" with no PV forecast, "Consumption outpaces solar" only with one', () => {
+test('★★★ the runtime note\'s lead: "With no solar counted" with no PV forecast, and no cause named with one', () => {
   const o = { minSoc: 10, reserveSoc: 16, lowAt: 'Wed 6:45 AM', timing: 'at' as const, windowHours: 24 };
   assert.match(forecastRuntimeNote({ ...o, solarReason: 'cores' }), /^With no solar counted — /);
   assert.match(forecastRuntimeNote({ ...o, solarReason: 'no-data' }), /^With no solar counted — /);
-  assert.match(forecastRuntimeNote({ ...o, solarReason: null }), /^Consumption outpaces solar — /);
+  assert.match(forecastRuntimeNote({ ...o, solarReason: null }), /^The backup pool is projected to fall to 10\.0%, below the 16% reserve floor, around Wed 6:45 AM\.$/,
+    'the low can come before sunrise on a day whose solar is over its load');
 });
 
 test('★★ the hour table\'s SoC column names the instant its values apply to: the row\'s hour + the shift, as the low tile prints', () => {
@@ -357,14 +358,15 @@ test('★★ built on the hour: each SoC lands on the next hour\'s row (merged),
 
 test('SOURCE PIN: both cards render the basis, the low and the rows through the helpers', () => {
   const card = web('ForecastCard.tsx');
-  assert.ok(card.includes('const solarReason = fc ? solarNotForecastReason(fc) : null;'));
+  // v1.218.0 — the reason ON THE CARDS: null while they show the panel display basis (forecastText.displaySolarReason).
+  assert.ok(card.includes('const solarReason = fc ? displaySolarReason(fc) : null;'));
   assert.ok(card.includes("solarBadge(solarReason, fc.hasWeather, 'history only')") && card.includes('{badge.label}'));
   assert.match(card, /\{solarReason == null && \(\s*<Area yAxisId="w" type="monotone" dataKey="forecastPvW" name="Solar"/, 'no Solar series with no PV forecast');
   assert.ok(card.includes('forecastChartCaption({'), 'the caption');
   assert.ok(card.includes('const shift = fc && fc.hours.length > 0 ? socShiftMs(fc.generatedAt, fc.hours[0].ts) : 0;'));
   assert.match(card, /dataKey="forecastLoadW" name="Load"[^>]*connectNulls/, 'the load line is not broken by the SoC-only rows');
   const detail = web('ForecastDetail.tsx');
-  assert.ok(detail.includes('const solarReason = solarNotForecastReason(fc);'));
+  assert.ok(detail.includes('const solarReason = displaySolarReason(fc);'));
   assert.ok(detail.includes("solarBadge(solarReason, fc.hasWeather, 'typical-day fallback')"));
   assert.ok(detail.includes("value={view.minSoc != null ? lowSoc : '—'}") && detail.includes('const lowSoc = fmtProjectedSoc(view.minSoc);'));
   assert.ok(detail.includes("{solarShown ? fmtW(h.forecastPvW) : '—'}"), 'no "0 W" per hour with no PV forecast');
@@ -383,7 +385,7 @@ test('SOURCE PIN: both cards render the basis, the low and the rows through the 
   assert.ok(detail.includes('<Th>{projectedSocHeader(socShift)}</Th>') && !detail.includes('after hour'), 'the SoC column header');
   assert.ok(detail.includes('takeaway={forecastTakeaway(view.pvWh, loadWh, solarReason)}'), 'the takeaway');
   // v1.216.7 (final review) — the info popover through cardText.forecastInfoText, on the hours SHOWN (the view's).
-  assert.match(detail, /const infoText = forecastInfoText\(\{\s*reason: solarReason, hasWeather: fc\.hasWeather, anyModelled: anyModelledHour\(view\.hours\), restored: view\.restored,\s*\}\);/);
+  assert.match(detail, /const infoText = forecastInfoText\(\{\s*reason: solarReason, hasWeather: fc\.hasWeather, anyModelled: anyModelledHour\(view\.hours\), restored: view\.restored,\s*panel: panelWords\(view\.panel\),\s*\}\);/);
   assert.ok(detail.includes('info={infoText}'), 'the info popover');
   assert.ok(!detail.includes("Each hour's GHI is run through"), 'no unconditional model claim left in the card');
   assert.ok(detail.includes('const source = hourSourceBadge(solarShown, h.modelled);')
@@ -415,9 +417,10 @@ test('★★ orientation and soiling say why there is nothing to assess while so
 
 test('★ ForecastDetail wires the three lines to the forecast\'s own reason (SOURCE PIN: a React render no test drives)', () => {
   const src = readFileSync(new URL('../../web/src/cards/ForecastDetail.tsx', import.meta.url), 'utf8');
-  assert.match(src, /\{learnedModelNotFittedText\(solarNotForecastReason\(fc\), m\.pairCount\) \?\? <>/);
-  assert.match(src, /\{orientationNotInferredText\(solarNotForecastReason\(fc\)\)\}/);
-  assert.match(src, /\? soilingNotAssessedText\(solarNotForecastReason\(fc\)\)/);
+  // v1.218.0 — with the panel sentence (PanelShown) while the forecast above shows the panel display basis.
+  assert.match(src, /\{learnedModelNotFittedText\(solarNotForecastReason\(fc\), m\.pairCount, panel\) \?\? <>/);
+  assert.match(src, /\{orientationNotInferredText\(solarNotForecastReason\(fc\), panel\)\}/);
+  assert.match(src, /\? soilingNotAssessedText\(solarNotForecastReason\(fc\), panel\)/);
   // v1.216.7 review — the two solar tiles say why there is no figure (not "no PV history" while Cores are the cause).
   assert.ok(src.includes(`<Tile label="Solar next 24 h" value={pvText} accent="text-accent" sub={view.pvWh == null ? notEvaluatedCaption(solarReason ?? 'no-data') : undefined} />`), 'Solar next 24 h');
   assert.ok(src.includes(`sub={view.typicalWh == null ? notEvaluatedCaption(solarReason ?? 'no-data') : undefined}`), 'Typical solar / day');

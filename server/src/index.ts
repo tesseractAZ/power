@@ -203,7 +203,8 @@ import { createRunwayAlarm, shouldGateRunwayAudible, runwayAlarmStatePathFor } f
 import type { Shp2Projection } from './ecoflow/project.js';
 import { panelPoolNetWatts, noteDrainSample, panelDrainRunway, type DrainSample, type PanelRunway } from './panelRunway.js';
 import { PoolEnergyBasisTracker, defaultPoolEnergyBasisPath, CAPACITY_SCALE_MIN } from './poolEnergyBasis.js';
-import { liveGridBackstop, livePoolGridBackstop, gridPresenceEntityId, setPersistedGridAbsentSource, type GridBackstop } from './gridState.js';
+import { liveGridBackstop, livePoolGridBackstop, gridPresenceEntityId, setPersistedGridAbsentSource, liveGridEntityAbsent, type GridBackstop } from './gridState.js';
+import { createFrameCache, sendFrames, serveFrames, startFrameRefresh, type FrameSocket } from './wsFrameCache.js';
 import { getBroadcastHealth } from './broadcastHealth.js';
 import { publishReadiness, withholdUnready } from './publishReadiness.js';
 import { hostPowerEntityId } from './hostPower.js';
@@ -728,7 +729,10 @@ setPersistedGridAbsentSource(() => store.persistedGridAbsent());
 /** v0.36.0 — snapshot the dashboard/TUI consume, augmented with the live grid backstop. */
 function snapshotForClient(): FleetSnapshot {
   const s = store.get();
-  const grid = liveGridBackstop(s.devices);
+  // v1.217.0 — plus `entityAbsent` (display only, gridState.ts liveGridEntityAbsent): the panel card's grid line says
+  // "Off-grid (islanded)" in the present tense only on a fresh panel reading or a grid entity reporting the grid absent.
+  // The backstop itself, off_grid and every consumer of store.get() are unchanged.
+  const grid = { ...liveGridBackstop(s.devices), entityAbsent: liveGridEntityAbsent() };
   const off_grid = !grid.present;
   // Attach the grid backstop onto the SHP2 device too, so device-scoped
   // consumers (Shp2Card) get it directly off `devices[shp2sn]`. IMMUTABLE:
@@ -1199,8 +1203,12 @@ app.get<{ Querystring: { sn?: string } }>('/api/metrics', async (req, reply) => 
 // from the same browser tab.
 // v1.191.1 — `siteTimeZone`: the zone the forecast's hours were computed in; the cards label an hour
 // in it, never in the browser's zone (as /api/night-charge/status does, T16).
+// v1.218.0 — the 'forecastCards' report: the 'forecast' report's day forecast plus `panelSolar`, the cards' solar on
+// the panel's own per-slot readings while no Core PV is in the window (null otherwise). The ONLY reader of that
+// report; every other reader of the day forecast (alerts, runway, Home Assistant, calendar, night plan) reads
+// 'forecast'. Its builder never waits for the panel basis (built in the background), so no fallback is needed.
 app.get('/api/forecast', async (req, reply) => {
-  const fc = await analytics.report<Record<string, unknown> | null>('forecast');
+  const fc = await analytics.report<Record<string, unknown> | null>('forecastCards');
   return cached(req, reply, fc && typeof fc === 'object' ? { ...fc, siteTimeZone: siteTimeZone() } : fc, 60);
 });
 
@@ -2468,8 +2476,11 @@ app.get('/api/alerts/outcomes/stats', async (req, reply) =>
 // one synchronous emit, and `store.frameSeq` is bumped once per emit, so caching
 // on frameSeq yields byte-identical frames per emit with one JSON.stringify
 // instead of one-per-client. (store.get() === the emitted `snap`.)
-let wsFrameSeq = -1;
-let wsDataStr = '';
+// v1.217.0 — and REBUILT once it is a frame interval old (wsFrameCache.ts), so each panel's readbackFresh and the
+// other verdicts stamped at build time age on the server's clock in an outage that changes nothing in the store.
+const wsFrameCache = createFrameCache(() => JSON.stringify(snapshotForClient()), () => store.frameSeq);
+/** v1.217.0 — the open dashboard sockets, for the refresh below. */
+const wsSockets = new Set<FrameSocket>();
 /**
  * v1.176.0 — every frame carries `serverNowMs`, stamped at SEND time, so the dashboard can
  * measure data age on the server's clock. The header age and LIVE pill compare
@@ -2481,12 +2492,13 @@ let wsDataStr = '';
  * a body cached minutes ago.
  */
 function snapshotFrame(): string {
-  if (store.frameSeq !== wsFrameSeq) {
-    wsDataStr = JSON.stringify(snapshotForClient());
-    wsFrameSeq = store.frameSeq;
-  }
+  const wsDataStr = wsFrameCache.body();
   return `{"type":"snapshot","serverNowMs":${Date.now()},"data":${wsDataStr}}`;
 }
+// v1.217.0 — no frame to every open socket for a frame interval (nothing changed the store; a connect's own frame does
+// not count): rebuild and send to every open socket.
+// Never emits 'change'. A build or send that throws is logged, not fatal (startFrameRefresh).
+const stopWsFrameRefresh = startFrameRefresh(wsFrameCache, () => sendFrames(wsSockets, snapshotFrame), (m) => app.log.warn(m));
 app.get('/ws', {
   websocket: true,
   // v0.68.0 — reject cross-origin upgrades on the snapshot socket too, matching
@@ -2502,16 +2514,7 @@ app.get('/ws', {
     }
     done();
   },
-}, (socket) => {
-  socket.send(snapshotFrame());
-  const onChange = () => {
-    if (socket.readyState === socket.OPEN) {
-      socket.send(snapshotFrame());
-    }
-  };
-  store.on('change', onChange);
-  socket.on('close', () => store.off('change', onChange));
-});
+}, (socket) => serveFrames(socket, wsSockets, store, snapshotFrame));
 
 // v1.139.0 — the EcoFlow-enablement doorbell (v1.88.0) is DELETED, along with
 // the long-failure-recovered callback it was wired to. It watched for the 1006-blocked
@@ -9962,6 +9965,7 @@ installProcessGuards({
 const shutdown = async () => {
   app.log.info('shutting down');
   stopPoll();
+  stopWsFrameRefresh();
   clearInterval(ghiPersistTick);
   clearTimeout(siteLocationCheck);
   clearInterval(restTrackerTick);

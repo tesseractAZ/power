@@ -119,15 +119,15 @@ const MUTANTS = [
   {
     id: 'W-i. ★★★ the view\'s low is the alarm basis only',
     file: TXT,
-    find: '    minSoc: restored ? (fc.minProjectedSocDisplay ?? null) : fc.minProjectedSoc,',
-    to: '    minSoc: fc.minProjectedSoc, /* MUTANT */',
+    find: '    minSoc: panel ? panel.minProjectedSoc : restored ? (fc.minProjectedSocDisplay ?? null) : fc.minProjectedSoc,',
+    to: '    minSoc: panel ? panel.minProjectedSoc : fc.minProjectedSoc, /* MUTANT */',
     why: 'With every Core dark the card reads a 0% low and "Tight" again.',
   },
   {
     id: 'W-ii. ★★★ the view\'s solar is the alarm basis only',
     file: TXT,
-    find: '    pvWh: noPv ? null : restored ? (fc.forecastPvWhNext24Display ?? fc.forecastPvWhNext24) : fc.forecastPvWhNext24,',
-    to: '    pvWh: noPv ? null : fc.forecastPvWhNext24, /* MUTANT */',
+    find: '    pvWh: panel ? panel.pvWhNext24 : noPv ? null : restored ? (fc.forecastPvWhNext24Display ?? fc.forecastPvWhNext24) : fc.forecastPvWhNext24,',
+    to: '    pvWh: panel ? panel.pvWhNext24 : noPv ? null : fc.forecastPvWhNext24, /* MUTANT */',
     why: 'The card reads 0 kWh of solar while Home Assistant shows the restored ~50 kWh.',
   },
   {
@@ -154,8 +154,8 @@ const MUTANTS = [
   {
     id: 'W-vi. ★★ the view\'s typical day is the alarm basis only',
     file: TXT,
-    find: '    typicalWh: noPv ? null : restored ? (fc.typicalPvWhPerDayDisplay ?? fc.typicalPvWhPerDay) : fc.typicalPvWhPerDay,',
-    to: '    typicalWh: noPv ? null : fc.typicalPvWhPerDay, /* MUTANT */',
+    find: '    typicalWh: panel ? panel.typicalPvWhPerDay : noPv ? null : restored ? (fc.typicalPvWhPerDayDisplay ?? fc.typicalPvWhPerDay) : fc.typicalPvWhPerDay,',
+    to: '    typicalWh: panel ? panel.typicalPvWhPerDay : noPv ? null : fc.typicalPvWhPerDay, /* MUTANT */',
     why: 'The solar tile\'s "typical 0.0 kWh/day" under a restored 45 kWh.',
   },
   {

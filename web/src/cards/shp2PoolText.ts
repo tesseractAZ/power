@@ -27,11 +27,31 @@ export const SLOT_NAMEPLATE_TITLE =
   "The % is a share of the packs' BMS full-charge capacity, so the kWh read high when the packs hold less than nameplate. " +
   "The Off-grid runway card counts the pool on the packs' measured capacity where one is known, and names its basis.";
 
-/** The slot banner's tooltip while the slot's Core is listed offline (`dpuStale`). */
+/** The slot banner's tooltip while the slot's Core is listed offline (`dpuStale`) and the panel's reading is fresh. */
 export const SLOT_STALE_BANNER_TITLE =
   "The panel still counts this slot's battery in the backup pool. " +
   "The pool capacity on this card is the panel's nameplate figure, not a measured capacity. " +
   "The slot's DPU is marked offline (last-known EcoFlow-cloud state), so its own per-DPU telemetry is stale.";
+
+/** v1.217.0 — the slot badge while the slot's Core is listed offline (`dpuStale`) and the panel's own reading is
+ *  fresh: the panel counts the battery now. */
+export const SLOT_STALE_BADGE = '⚠ DPU telemetry stale · battery still counted';
+
+/** v1.217.0 — the same badge while the PANEL's own reading is not fresh: "still counts" is a present-tense claim a
+ *  reading that is not fresh cannot support, so the badge and its tooltip speak of the panel's last reading. */
+export const SLOT_STALE_BADGE_LAST = "⚠ DPU telemetry stale · counted in the panel's last reading";
+
+export const SLOT_STALE_BANNER_TITLE_LAST = SLOT_STALE_BANNER_TITLE.replace(
+  "The panel still counts this slot's battery in the backup pool. ",
+  "In its last reading on hand the panel counted this slot's battery in the backup pool; the panel's own reading is not fresh. ",
+);
+
+/** v1.217.0 — the slot badge's text and tooltip on the panel's own verdict (shp2CardModel.ts). */
+export function slotStaleBadge(panelFresh: boolean): { text: string; title: string } {
+  return panelFresh
+    ? { text: SLOT_STALE_BADGE, title: SLOT_STALE_BANNER_TITLE }
+    : { text: SLOT_STALE_BADGE_LAST, title: SLOT_STALE_BANNER_TITLE_LAST };
+}
 
 export interface KvRow {
   label: string;

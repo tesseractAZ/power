@@ -177,6 +177,8 @@ Every mutating store method ends with `this.emit('change', this.snap, sn?)`.
 on `frameSeq` — not `generatedAt`, which can collide within a millisecond under
 sub-second MQTT bursts. This lets `index.ts` serialize the WS snapshot frame
 **once per emit** (`snapshotFrame()`), reusing the same bytes across all clients.
+Since v1.217.0 the frame is also rebuilt, with no emit, once it is 30 s old
+(`wsFrameCache.ts`; see "WebSocket `/ws`" below).
 
 ---
 
@@ -899,27 +901,32 @@ Using `/api/forecast` as the canonical example:
 ```
 HTTP GET /api/forecast
   → index.ts route handler
-      fc = await analytics.report('forecast')
+      fc = await analytics.report('forecastCards')
       cached(req, reply, { ...fc, siteTimeZone: siteTimeZone() }, 60)
                               │
-        analyticsClient.report('forecast', {})
+        analyticsClient.report('forecastCards', {})
           1) TTL fresh?  → return structuredClone(cachedValue)         [no worker]
           2) in-flight?  → await the coalesced promise, then clone
-          3) miss        → request({kind:'report', name:'forecast', id})
+          3) miss        → request({kind:'report', name:'forecastCards', id})
                               worker.postMessage(...)
                                  │
                   analyticsWorker on('message', {kind:'report'})
-                    buildReport('forecast', ctx, {})
-                       reports.ts BUILDERS.forecast(ctx, args)
-                         = getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log, weatherAgeOpts(args))
+                    buildReport('forecastCards', ctx, {})
+                       reports.ts BUILDERS.forecastCards(ctx)
+                         fc = getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log)
                               reads samples via read-only recorder (readRecorder.ts)
+                         = { ...fc, panelSolar: panelSolarForCards(…) }   [display only]
                                  │
                     postMessage({kind:'result', id, ok:true, result})
                               │
-          cache RAW value under 5s TTL; resolve promise
+          cache RAW value under its TTL (20 s by default); resolve promise
       → cached(): sets Cache-Control: private, max-age=60 + ETag (sha1)
                   returns 304 if If-None-Match matches, else the body
 ```
+
+The route's name and its report's differ here (v1.218.0): the alarm path reads the `forecast`
+report, and `forecastCards` is that forecast plus `panelSolar` ([chapter 3](03-solar-forecast.md)),
+for this route alone.
 
 Two caching layers stack: the **HTTP** `cached()` helper (ETag + `max-age`, per
 browser tab) and the **analyticsClient** TTL/coalesce layer (per process). Under
@@ -984,7 +991,8 @@ macOS resolves `.local` to IPv6). Notable endpoints:
 | `/api/calendar.ics` | forecast + EV windows + active NWS alerts | `public, max-age=300` (5 min; honoured by HA's ics calendar) — a subscribable iCal feed; point a calendar client at it |
 | `/api/circuit/history?sn&(ch\|pair)&days` | `analytics.report('circuitHistory')` | none (worker-cached) |
 | `/api/metrics?sn` | `analytics.listMetrics(sn)` | none |
-| `/api/forecast`, `/api/runway`, `/api/degradation`, … | `analytics.report(name)` (`/api/forecast` adds `siteTimeZone`, the zone its hours were computed in) | 60 s (runway 30 s) |
+| `/api/runway`, `/api/degradation`, … | `analytics.report(name)` | 60 s (runway 30 s) |
+| `/api/forecast` | `analytics.report('forecastCards')`: the `forecast` report plus `panelSolar`, as traced above; the route adds `siteTimeZone`, the zone its hours were computed in | 60 s |
 | `/api/ha-state` | composed multi-report | short |
 | `/api/lifetime-energy`, `/api/telemetry-gaps`, `/api/debug/*` | recorder/store | varies |
 
@@ -996,6 +1004,10 @@ private, max-age=N`, and returns a `304` (via `reply.code(304).send()`) on an
 
 On connect, sends the current `snapshotFrame()`; on every store `'change'`, sends
 the (frame-sequence-cached) `{type:'snapshot', serverNowMs, data: snapshotForClient()}`. The body is serialized once per emit; `serverNowMs` is stamped at send time (v1.176.0) so the dashboard measures data age on the server's clock.
+Since v1.217.0 a frame is also rebuilt and sent to every open socket when none has gone to them all for
+30 s (`wsFrameCache.ts`, checked every 5 s), with no `'change'`: the verdicts in the body that depend on
+the time are judged when it is built. A refresh that throws (the build can write a
+`bridge_offline_*` row to the recorder's database) is logged, and the next one falls due 30 s later.
 Cross-origin upgrades are rejected (`isAllowedOrigin`); missing-Origin
 (same-origin / HA dashboards / curl) passes. Registered with permessage-deflate
 and a 64 KiB inbound frame cap.

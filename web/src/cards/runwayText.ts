@@ -1,6 +1,6 @@
 import type { RunwayProjection } from '../types';
 import { NOT_EVALUATED_VALUE, notEvaluatedCaption } from '../notEvaluated';
-import { coresNotReporting, solarNotForecastReason, type SolarBasisInput, type SolarNotForecastReason } from './forecastText';
+import { coresNotReporting, displaySolarReason, type SolarBasisInput, type SolarNotForecastReason } from './forecastText';
 import { pollStale } from '../freshness';
 
 /**
@@ -128,6 +128,9 @@ export type RunwaySolarReason = SolarNotForecastReason | 'not-counted';
  *    (coresNotReporting: solarModelSns empty, the Cores with a projection):
  *    'not-counted'. Solar IS forecast here — the forecast card shows it — so "not forecast" would be false;
  *    the runway counts none of it by rule.
+ *  - v1.218.0 — no Core PV forecast, but the forecast cards show the panel display basis (solar from the panel's
+ *    own per-slot readings, forecastText.panelSolarShown): solar is forecast there too, so it is 'not-counted' as
+ *    well (forecastText.displaySolarReason), never "not forecast" beside a card that shows it.
  * The forecast basis (GET /api/forecast, SolarBasisInput) is polled apart from the runway and more slowly, so
  * it can describe a different build than the runway it labels:
  *  - a runway that counted solar (forecastPvUsedKwh > 0) is never labelled "no solar", whatever the basis says
@@ -141,7 +144,7 @@ export function runwayPvNotEvaluated(
 ): RunwaySolarReason | null {
   if (fc == null || pollStale(fcPoll.lastOkAt, fcPoll.nowMs, fcPoll.pollMs)) return null;
   if (r.forecastPvUsedKwh > 0) return null;
-  const notForecast = solarNotForecastReason(fc);
+  const notForecast = displaySolarReason(fc);
   if (notForecast != null) return notForecast;
   return coresNotReporting(fc) ? 'not-counted' : null;
 }

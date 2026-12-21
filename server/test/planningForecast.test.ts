@@ -255,11 +255,13 @@ test('★★★ the published band, the published rollup and the runway are unto
   assert.deepEqual(bandP.solarModelSns, p.planningModelKeys);
   assert.ok(mdP.days.some((d) => d.pvKwh > 0) && md0.days.every((d) => d.pvKwh === 0));
   assert.notEqual(skill0, sp);
-  // computeRunway's source never names a planning field.
+  // computeRunway's source never names a planning field. v1.218.0 — nor the forecast cards' panel display basis
+  // (panelSolar, panelSolarForCards, its walk, the 'forecastCards' report), which reads the same derivation.
   const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/analytics.ts'), 'utf8');
   const at = src.indexOf('export function computeRunway(');
   const body = src.slice(at, src.indexOf('\n}\n', at));
   assert.ok(at > 0 && !/\bplanning[A-Z]\w*|PlanningForecast|planningDayForecast/.test(body), 'computeRunway reads no planning field');
+  assert.ok(!/panelSolar|PanelSolar|forecastCards|prewarmPanelBasisMemos|panelBasisInputs/.test(body), 'computeRunway reads no panel display field');
 });
 
 test('★★★ the planning band\'s cache is keyed by E: another evening\'s layer, built at the same instant, is never served from it', async () => {

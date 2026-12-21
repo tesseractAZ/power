@@ -243,7 +243,7 @@ Stale ids are pruned each cycle. Served at **`/api/repair-issues`** (cached 60 s
 
 **Root-cause graph.** A static, hand-curated causal DAG (`CAUSE_GRAPH`) over the EcoFlow LFP architecture (cell imbalance / high temp / high R → fade rate → capacity loss → EOL; MPPT temp → efficiency drop → PV underperformance; cloud → PV shortfall → low forecast; grid disconnect → battery draw → reserve depletion). `rootCausesFor(alertId)` walks one hop backwards (matching by 2-token id family or `to`-prefix) and returns upstream `{id, description}` causes.
 
-**Counterfactual driver analysis** lives inside `forecastDayAlerts` (§3.4): it decomposes a PV shortfall into cloud-cover vs everything-else and writes the `why` narrative into `forecast-soc-dip` / `forecast-low-solar`, so the operator learns *why*, not just *that*, the forecast is low.
+**Counterfactual driver analysis** lives inside `forecastDayAlerts` (§3.4): it decomposes a PV shortfall into cloud-cover vs everything-else and writes the `why` narrative into `forecast-low-solar`, so the operator learns *why*, not just *that*, the forecast is low. `forecast-soc-dip` states the solar its projection counts and names no cause (v1.218.0, [chapter 8.1](08-1-alerts.md)).
 
 Served at **`/api/root-cause?alertId=<id>`** → `{ causes }`.
 

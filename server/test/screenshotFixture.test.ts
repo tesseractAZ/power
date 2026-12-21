@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import {
   COMMENT_ONLY, CORE_SNS, FIXTURE_NAMES, FIXTURE_NOW_MS, FIXTURE_SERIALS, IDENTITIES, PANEL_SN, ROUTES, WRITE_ONLY,
-  fixtureAlerts, fixtureSnapshot, historySeries, localDayStart, poolSocNow,
+  fixtureAlerts, fixtureSnapshot, historySeries, localDayStart, panelBasisForecast, poolSocNow,
 } from '../../scripts/screenshots/fixture.mjs';
 import { DEFAULT_NAME_TAIL, isPlaceholderSerial, ocrTextProblems, renderedTextProblems } from '../../scripts/screenshots/leakGate.mjs';
 import { route, snapshotFrame, startFixtureServer } from '../../scripts/screenshots/serve.mjs';
@@ -14,6 +14,8 @@ import { ApiIdle, REPORTS_UNAVAILABLE, STILL_LOADING, TABS, clockScript, distIsS
 import { energyFlowModel } from '../../web/src/cards/energyFlowModel.js';
 import { linkState, oldestHomeTelemetryAt } from '../../web/src/freshness.js';
 import { holdsLabel, troughTight } from '../../web/src/cards/runwayText.js';
+import { displaySolarReason, panelSolarBadge } from '../../web/src/cards/forecastText.js';
+import { forecastView } from '../../web/src/cards/cardText.js';
 import type { DpuProjection, RunwayProjection, Shp2Projection } from '../../web/src/types.js';
 
 /**
@@ -226,9 +228,32 @@ test('T6: one clock — the snapshot, its readings and every series stop at FIXT
   assert.equal(day.length, 1441);
   assert.equal(day[0].ts, FIXTURE_NOW_MS - 86_400_000);
   assert.ok(day[day.length - 1].ts <= FIXTURE_NOW_MS);
-  const fc = ROUTES['api/forecast'](new URLSearchParams()) as { hours: Array<{ ts: number }> };
+  const fc = ROUTES['api/forecast'](new URLSearchParams()) as { hours: Array<{ ts: number }>; panelSolar?: unknown; pvForecastUnavailable?: boolean; solarModelSns?: string[] };
   assert.equal(fc.hours.length, 24);
   assert.ok(fc.hours[0].ts > FIXTURE_NOW_MS && fc.hours[0].ts - FIXTURE_NOW_MS <= 3_600_000);
+  // v1.218.0 — a current server's payload with every Core reporting: no panel display basis, solar forecast.
+  assert.equal(fc.panelSolar, null);
+  assert.equal(fc.pvForecastUnavailable, false);
+  assert.equal(fc.solarModelSns?.length, 3);
+});
+
+test('T6b: the forecast with the panel display basis (v1.218.0) — the cards read the panel figures, the alarm series holds no solar', () => {
+  const fc = panelBasisForecast();
+  const plain = ROUTES['api/forecast'](new URLSearchParams()) as typeof fc;
+  assert.equal(displaySolarReason(fc), null, 'the cards show solar');
+  const v = forecastView(fc);
+  assert.equal(v.restored, false);
+  assert.equal(v.alarmBeside, true, 'the alarm basis stands beside it');
+  assert.equal(v.pvWh, plain.forecastPvWhNext24);
+  assert.equal(v.minSoc, plain.minProjectedSoc);
+  assert.equal(v.alarm.pvWh, 0);
+  assert.equal(panelSolarBadge(v.panel!), "Solar from 30 days of the panel's readings");
+  assert.ok(fc.hours.every((h) => h.forecastPvW === 0) && fc.forecastPvWhNext24 === 0);
+  assert.ok(fc.minProjectedSoc! < plain.minProjectedSoc!, 'no solar counted: the alarm basis is the lower one');
+  assert.deepEqual(fc.panelSolar!.hours.map((h) => h.ts), fc.hours.map((h) => h.ts));
+  // Without the payload field (an older server, or no basis built yet) the same forecast shows none.
+  assert.equal(displaySolarReason({ ...fc, panelSolar: undefined }), 'cores');
+  assert.doesNotMatch(JSON.stringify(fc), /[A-Z]{4}[A-Z0-9]{12}/, 'no serial in the payload');
 });
 
 test('T7: the dashboard reads one consistent plant — energy flow, panel, Cores and history agree', () => {
