@@ -7,7 +7,8 @@
  * balance reads 1.
  *
  * Every instant is derived from the `now` passed in (E = the site day of `now`), so a capture with a frozen
- * clock is the same to the byte on every run. The series are sorted by time and read by binary search.
+ * clock is the same to the byte on every run. The series are sorted by time and read by binary search. A world is
+ * built once per (E, the 5-min step of `now`, startDays, darkFromDays) and shared: nothing in a test writes its rows.
  * Serials are placeholders.
  */
 import { makeRecorderStub } from './recorderStub.js';
@@ -46,7 +47,17 @@ export interface PanelWorld {
   weather: (now: number) => Any;
 }
 
+const built = new Map<string, PanelWorld>();
+
 export function buildPanelWorld(o: PanelWorldOpts): PanelWorld {
+  // Every row, window and total below is a function of this key (the last panel_load row is the last step ≤ now).
+  const key = JSON.stringify([siteYmd(o.now), Math.floor(o.now / STEP), o.startDays, o.darkFromDays]);
+  let w = built.get(key);
+  if (!w) built.set(key, (w = buildWorld(o)));
+  return { ...w, vendor: new Map(w.vendor) };
+}
+
+function buildWorld(o: PanelWorldOpts): PanelWorld {
   const E = siteYmd(o.now);
   const START = siteDayStartMs(addDaysYmd(E, -o.startDays));
   const END = siteDayStartMs(E);

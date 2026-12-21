@@ -10,11 +10,12 @@
  * test/fixtures/planningGoldenCapture.ts builds, with the clock frozen, in a child process with TZ=America/Phoenix
  * and a reduced environment: per world (dark, mixed, identity, and real — every Core dark past the 30-day window),
  * planningForecast, planningProbabilisticForecast and multiDayForecast {basis: 'planning'}, and the alarm-basis
- * reports forecast, runway, forecastAlerts, probabilisticForecast and multiDayForecast. planningGolden.v12167.json
- * is that capture on v1.216.7 (3d9bbaa9), taken before any v1.217.0 source change; the current tree must write the
- * same to the byte — and the same again with the panel display basis built first in every world, and in the
- * variants (the panel's reading replayed, offline or old, a Core returned, a second panel) with and without it.
- * Test serials are placeholders.
+ * reports forecast, runway, forecastAlerts, clipping, probabilisticForecast and multiDayForecast, with the alert
+ * monitor's forecastDayAlerts. planningGolden.v12167.json is that capture on v1.216.7 (3d9bbaa9), kept as the
+ * SHA-256 of each report's JSON plus its short fields (planningGoldenDigest.ts), so a failure names the report and
+ * the field; the current tree must write the same bytes — and the same again with the panel display basis built
+ * first in every world, and in the variants (the panel's reading replayed, offline or old, a Core returned, a
+ * second panel) with and without it. Test serials are placeholders.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,6 +23,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { digestDiff, digestReport, digestWorlds, type WorldDigests } from './fixtures/planningGoldenDigest.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SERVER = resolve(HERE, '..');
@@ -45,29 +47,42 @@ function capture(withDisplay = false): Promise<string> {
   });
 }
 
-/** The first line at which two texts differ, with both sides. */
-function firstLineDiff(a: string, b: string): string | null {
-  const al = a.split('\n');
-  const bl = b.split('\n');
-  for (let i = 0; i < Math.max(al.length, bl.length); i++) {
-    if (al[i] !== bl[i]) return `line ${i + 1}: golden ${JSON.stringify(al[i])} ≠ live ${JSON.stringify(bl[i])}`;
-  }
-  return null;
-}
+const golden = (): WorldDigests => JSON.parse(readFileSync(GOLDEN, 'utf8')) as WorldDigests;
+type Worlds = Record<string, Record<string, any>>;
+let plain: Promise<Worlds> | null = null;
+/** The four worlds' reports with no display basis built (one capture for the file). */
+const plainCapture = (): Promise<Worlds> => (plain ??= capture().then((t) => JSON.parse(t) as Worlds));
 
 test('★★★ the night plan\'s planning layer and the alarm basis are byte-identical to v1.216.7 in the dark, mixed, identity and real worlds', async () => {
-  const golden = readFileSync(GOLDEN, 'utf8');
-  const live = await capture();
-  assert.equal(firstLineDiff(golden, live), null, 'the capture differs from v1.216.7');
-  assert.equal(live, golden);
+  assert.deepEqual(digestDiff(golden(), digestWorlds(await plainCapture())), [], 'a report differs from v1.216.7 (planningGoldenDigest.ts says how to print the figures)');
 });
 
-test('★★ the golden holds what it claims: the real world is the not-forecast state, the planning layer is on the panel there, and each world reports', () => {
-  const g = JSON.parse(readFileSync(GOLDEN, 'utf8')) as Record<string, Record<string, any>>;
-  assert.deepEqual(Object.keys(g), ['dark', 'mixed', 'identity', 'real']);
-  for (const w of Object.values(g)) {
-    for (const k of ['forecast', 'runway', 'forecastAlerts', 'probabilisticForecast', 'multiDayForecast', 'planningForecast', 'planningProbabilisticForecast', 'planningMultiDayForecast']) {
-      assert.ok(w[k] != null, `${k} captured`);
+test('★★ the digest fails on one changed byte, a field gone, added or reordered, and a report or world gone, naming it', async () => {
+  const live = await plainCapture();
+  const moved = (f: (w: Worlds) => void): string[] => { const w = structuredClone(live); f(w); return digestDiff(golden(), digestWorlds(w)); };
+  assert.deepEqual(moved(() => {}), []);
+  const pct = live.real.planningForecast.planningHours[7].projectedSocPct;
+  assert.match(moved((w) => { w.real.planningForecast.planningHours[7].projectedSocPct = pct + 0.1; }).join(), /^real\.planningForecast\.planningHours: golden "#[0-9a-f]{10}" ≠ live "#[0-9a-f]{10}"$/);
+  assert.deepEqual(moved((w) => { w.dark.forecast.forecastPvWhNext24 = 1; }), ['dark.forecast.forecastPvWhNext24: golden 0 ≠ live 1']);
+  assert.equal(moved((w) => { delete w.mixed.runway.hoursToEmpty; }).length, 1, 'a field gone');
+  assert.deepEqual(moved((w) => { w.mixed.runway.added = true; }), ['mixed.runway.added: golden undefined ≠ live true']);
+  assert.deepEqual(moved((w) => { const { generatedAt, ...rest } = w.identity.runway; w.identity.runway = { ...rest, generatedAt }; }), ['identity.runway: the JSON differs (field order)']);
+  assert.deepEqual(moved((w) => { w.real.forecastAlerts.push({ id: 'x' }); }), ['real.forecastAlerts.0: golden undefined ≠ live {"id":"x"}']);
+  assert.deepEqual(moved((w) => { delete w.dark.clipping; }), ['dark.clipping: only in the golden']);
+  assert.equal(moved((w) => { delete w.identity; }).length, Object.keys(live.identity).length, 'a world gone');
+  // The hash covers the whole report, whatever the fields show.
+  assert.notEqual(digestReport({ a: 'x'.repeat(100) }).sha256, digestReport({ a: 'x'.repeat(99) + 'y' }).sha256);
+});
+
+test('★★ the golden holds what it claims: the real world is the not-forecast state, the planning layer is on the panel there, and each world reports', async () => {
+  // The figures are read from the live capture, which the test above holds to the golden.
+  const g = await plainCapture();
+  const reports = ['forecast', 'runway', 'forecastAlerts', 'forecastDayAlerts', 'clipping', 'probabilisticForecast', 'multiDayForecast', 'planningForecast', 'planningProbabilisticForecast', 'planningMultiDayForecast'];
+  for (const at of [g, golden()]) {
+    assert.deepEqual(Object.keys(at), ['dark', 'mixed', 'identity', 'real']);
+    for (const w of Object.values(at)) {
+      assert.deepEqual(Object.keys(w), reports);
+      for (const k of reports) assert.ok(w[k] != null, `${k} captured`);
     }
   }
   assert.equal(g.real.forecast.pvForecastUnavailable, true, 'no Core PV in the forecast window');
@@ -78,24 +93,22 @@ test('★★ the golden holds what it claims: the real world is the not-forecast
   assert.equal(g.dark.forecast.pvForecastUnavailable, false, 'the dark world is the restored state');
   assert.equal(g.identity.planningForecast.identity, true);
   assert.equal(g.mixed.planningForecast.planningPvBasis, 'mixed');
+  for (const w of ['dark', 'mixed', 'real']) assert.deepEqual(g[w].forecastDayAlerts.map((a: any) => a.id), ['forecast-soc-dip'], `${w}: the projected dip is on`);
 });
 
 test('★★★ with the forecast cards\' panel display basis built first, every alarm and night-plan report is still byte-identical to v1.216.7', async () => {
-  const golden = readFileSync(GOLDEN, 'utf8');
-  const out = JSON.parse(await capture(true)) as { reports: unknown; display: Record<string, any>; variants: Record<string, any> };
-  const live = JSON.stringify(out.reports, null, 1) + '\n';
-  assert.equal(firstLineDiff(golden, live), null, 'a report moved with the display basis built');
-  assert.equal(live, golden);
+  const out = JSON.parse(await capture(true)) as { reports: Worlds; display: Record<string, any>; variants: Record<string, any> };
+  assert.deepEqual(digestDiff(golden(), digestWorlds(out.reports)), [], 'a report moved with the display basis built');
   // The display was built where it should be (the real state) and nowhere else.
   assert.ok(out.display.real != null, 'the real state: built and served');
-  assert.equal(out.display.real.forecastTs, (out.reports as any).real.forecast.generatedAt);
+  assert.equal(out.display.real.forecastTs, out.reports.real.forecast.generatedAt);
   assert.ok(out.display.real.pvWhNext24 > 0);
   for (const w of ['dark', 'mixed', 'identity']) assert.equal(out.display[w], null, `${w}: no panel display basis`);
   // The variants: the basis built on the real state, then the device map moves on; nothing alarm-facing moves.
   assert.deepEqual(Object.keys(out.variants), ['replayed', 'offline', 'oldReading', 'coreReturned', 'secondPanel']);
   for (const [name, v] of Object.entries(out.variants)) {
     assert.equal(v.builtOn, true, `${name}: the basis was built first`);
-    assert.deepEqual(v.withDisplay, v.plain, `${name}: the reports are the same with the display built`);
+    assert.deepEqual(digestDiff(digestWorlds({ [name]: v.plain }), digestWorlds({ [name]: v.withDisplay })), [], `${name}: the reports are the same with the display built`);
   }
   // Not fresh: the last basis is still served beside the forecast; a Core back or a second panel: none.
   for (const name of ['replayed', 'offline', 'oldReading']) assert.equal(out.variants[name].served, true, name);

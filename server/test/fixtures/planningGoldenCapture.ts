@@ -2,13 +2,14 @@
  * v1.217.0 — the night plan's planning layer and the alarm basis, built on four fixed panel worlds, for
  * planningGoldenIdentity.test.ts.
  *
- *   node --import tsx test/fixtures/planningGoldenCapture.ts      (cwd server/, TZ=America/Phoenix)
+ *   node --import tsx test/fixtures/planningGoldenCapture.ts            (cwd server/, TZ=America/Phoenix)
+ *   node --import tsx test/fixtures/planningGoldenCapture.ts --digest   the golden file's form
  *
  * Writes one JSON object to stdout: per world, the reports the night-charge planner reads (planningForecast,
  * planningProbabilisticForecast, multiDayForecast {basis: 'planning'}) and the alarm-basis reports (forecast,
- * runway, forecastAlerts, probabilisticForecast, multiDayForecast), each through the worker's report chokepoint
- * (reports.ts buildReport). The worlds (test/helpers/panelBasisWorld.ts), all with the clock frozen at one
- * instant before any analytics module loads:
+ * runway, forecastAlerts, clipping, probabilisticForecast, multiDayForecast), each through the worker's report
+ * chokepoint (reports.ts buildReport), and the alert monitor's forecastDayAlerts on that forecast. The worlds
+ * (test/helpers/panelBasisWorld.ts), all with the clock frozen at one instant before any analytics module loads:
  *  - dark: every Core's own meter stops at E−19; the panel's field reads the solar after that (the
  *    planningForecast.test.ts world);
  *  - mixed: Core 1 keeps reporting (projected, its own meter to E), Cores 2 and 3 dark from E−19;
@@ -16,18 +17,19 @@
  *  - real: every Core dark from E−31, so no Core PV is in the forecast's 30-day window (pvForecastUnavailable),
  *    the state the v1.217.0 panel display basis runs in.
  *
- * planningGolden.v12167.json is this script's output on v1.216.7 (3d9bbaa9), captured BEFORE the v1.217.0
- * change touched analytics/panelBasisInputs.ts; the test holds the current tree to it byte for byte. Re-capture
- * only on a tree whose night plan or alarm basis is meant to change, never to make the test pass. Test serials
- * are placeholders.
+ * planningGolden.v12167.json is this script's --digest output on v1.216.7 (3d9bbaa9): the tree of that commit with
+ * this file, planningGoldenDigest.ts and panelBasisWorld.ts copied in. The test holds the current tree to it.
+ * Re-capture only on a tree whose night plan or alarm basis is meant to change, never to make the test pass.
+ * v1.217.0 reworded forecastDayAlerts' dip explanation and solar facts with no Core counted (solarModelSns empty);
+ * there the capture keeps the alert's id, level, title and figures, not those words. Test serials are placeholders.
  *
- * v1.217.0 — with CAPTURE_WITH_DISPLAY=1 it first builds the forecast cards' panel display basis in each world
+ * With CAPTURE_WITH_DISPLAY=1 it first builds the forecast cards' panel display basis in each world
  * ('forecastCards', its background build awaited, then served once), and then the same reports: the output is
- * { reports, display, variants }, where `reports` must still equal the golden byte for byte (the display changes
- * no alarm or night-plan figure), `display` is each world's served `panelSolar` (proof it was built where it
- * should be), and `variants` holds worlds the golden has no capture of (the panel replayed, offline or old after
- * the basis was built, a Core returned, a second panel listing a connected source), each built twice — `plain`
- * and `withDisplay` — which must be equal.
+ * { reports, display, variants }, where `reports` must still equal the golden (the display changes no alarm or
+ * night-plan figure), `display` is each world's served `panelSolar` (proof it was built where it should be), and
+ * `variants` holds worlds the golden has no capture of (the panel replayed, offline or old after the basis was
+ * built, a Core returned, a second panel listing a connected source), each built twice — `plain` and
+ * `withDisplay` — which must be equal.
  */
 const NOW = Date.UTC(2026, 11, 17, 2, 30); // Tue 2026-12-16 19:30 at the site (America/Phoenix, UTC−7)
 const RealDate = Date;
@@ -41,7 +43,8 @@ class FrozenDate extends RealDate {
 (globalThis as { Date: DateConstructor }).Date = FrozenDate as unknown as DateConstructor;
 
 const { buildPanelWorld, worldDevices } = await import('../helpers/panelBasisWorld.js');
-const { resetForecastCachesForTesting, resetWorkerReportCaches, resetRunwayCache } = await import('../../src/analytics.js');
+const { resetForecastCachesForTesting, resetWorkerReportCaches, resetRunwayCache, forecastDayAlerts } = await import('../../src/analytics.js');
+const { digestWorlds, formatDigests } = await import('./planningGoldenDigest.js');
 const {
   setPanelBasisConstantsPathForTesting, setPanelBasisMembershipForTesting, setPanelBasisSunForTesting, setPanelBasisVendorForTesting,
   resetPanelBasisMemos,
@@ -72,11 +75,19 @@ function prepare(world: World): void {
   setWeatherCacheForTesting(world.weather(NOW) as Any);
 }
 const ctxOf = (world: World, devices: Any) => ({ recorder: world.recorder, snapshot: { generatedAt: NOW, devices } as Any, log: () => {} });
+/** forecastDayAlerts of a forecast; with no Core counted, without the words v1.217.0 changed (see above). */
+function dayAlerts(fc: Any): unknown {
+  const alerts = forecastDayAlerts(fc) as Any[];
+  if (fc.solarModelSns.length > 0) return alerts;
+  return alerts.map(({ detail: _words, facts, ...a }) => ({ ...a, figures: facts.filter((f: Any) => f.label !== 'Clear-sky ceiling').map((f: Any) => f.value) }));
+}
 async function reportsOf(world: World, ctx: Any): Promise<Record<string, unknown>> {
   const r: Record<string, unknown> = {};
   r.forecast = await buildReport('forecast', ctx);
   r.runway = await buildReport('runway', ctx);
   r.forecastAlerts = await buildReport('forecastAlerts', ctx);
+  r.forecastDayAlerts = dayAlerts(r.forecast);
+  r.clipping = await buildReport('clipping', ctx);
   r.probabilisticForecast = await buildReport('probabilisticForecast', ctx);
   r.multiDayForecast = await buildReport('multiDayForecast', ctx, { days: 3 });
   r.planningForecast = await buildReport('planningForecast', ctx, { asOfDay: world.E });
@@ -102,7 +113,7 @@ for (const [name, w] of Object.entries(WORLDS)) {
   out[name] = await reportsOf(world, ctx);
 }
 if (!withDisplay) {
-  process.stdout.write(JSON.stringify(out, null, 1) + '\n');
+  process.stdout.write(process.argv.includes('--digest') ? formatDigests(digestWorlds(out)) : JSON.stringify(out, null, 1) + '\n');
 } else {
   // The variants: the display built on the real state with a fresh panel, then the device map moves on.
   const REAL = WORLDS.real;
@@ -124,7 +135,7 @@ if (!withDisplay) {
     const served = await display(after);
     variants[name] = { plain, withDisplay: await reportsOf(world, after), builtOn: builtOn != null, served: served != null };
   }
-  process.stdout.write(JSON.stringify({ reports: out, display: shown, variants }, null, 1) + '\n');
+  process.stdout.write(JSON.stringify({ reports: out, display: shown, variants }) + '\n');
 }
 
 // A module (top-level await); every import above is dynamic, so it runs after the clock is frozen.
