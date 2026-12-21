@@ -41,7 +41,7 @@ test('★★★ the tooltip no longer claims every Core reading is fresh', () =>
       'by the server for 30 seconds or more. ' +
       'A Core the EcoFlow cloud lists offline, or one the add-on has no reading of at all, is not part of this check. ' +
       'STALE = linked, but one of those readings is older than that or has not arrived since the add-on started, ' +
-      'or the server has counted a panel\'s reading not fresh for 30 seconds or more (the panel listed offline, a replayed cloud copy, ' +
+      'or the server has counted a panel\'s reading not fresh for 30 seconds or more (the panel last known offline in the EcoFlow cloud, a replayed cloud copy, ' +
       'or no new reading within the server\'s 5-minute window); figures on screen may be out of date. ' +
       'LINKING = (re)connecting. OFFLINE = no link to the server.',
   );
@@ -57,11 +57,11 @@ const verdictPanel = (o: { readbackFresh?: boolean; online?: boolean; quotaAgo: 
   ...(o.replayAgo != null ? { contentStaleSinceMs: NOW - o.replayAgo } : {}),
 });
 
-test('★★★ a panel listed offline 40 s ago with a 40-s-old reading: STALE (it read LIVE above a card flagged "listed offline")', () => {
+test('★★★ a panel gone offline 40 s ago with a 40-s-old reading: STALE (it read LIVE above a card flagged "last known offline")', () => {
   const d = devs(verdictPanel({ readbackFresh: false, online: false, quotaAgo: 40 * S, flipAgo: 40 * S }));
   assert.equal(linkState('open', d, NOW), 'stale');
   // The LIVE sentence is not true here, and the STALE sentence is: the verdict has stood for 30 s or more.
-  assert.match(LINK_PILL_TITLE, /or the server has counted a panel's reading not fresh for 30 seconds or more \(the panel listed offline/);
+  assert.match(LINK_PILL_TITLE, /or the server has counted a panel's reading not fresh for 30 seconds or more \(the panel last known offline in the EcoFlow cloud,/);
 });
 
 test('★★★ a 6-second /status blip does not flip the pill: a verdict younger than one frame interval is not yet counted', () => {

@@ -42,7 +42,7 @@ export const LINK_PILL_TITLE =
   'by the server for 30 seconds or more. ' +
   'A Core the EcoFlow cloud lists offline, or one the add-on has no reading of at all, is not part of this check. ' +
   'STALE = linked, but one of those readings is older than that or has not arrived since the add-on started, ' +
-  'or the server has counted a panel\'s reading not fresh for 30 seconds or more (the panel listed offline, a replayed cloud copy, ' +
+  'or the server has counted a panel\'s reading not fresh for 30 seconds or more (the panel last known offline in the EcoFlow cloud, a replayed cloud copy, ' +
   'or no new reading within the server\'s 5-minute window); figures on screen may be out of date. ' +
   'LINKING = (re)connecting. OFFLINE = no link to the server.';
 

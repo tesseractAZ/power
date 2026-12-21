@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { GridBackstop } from '../types';
 import { apiUrl } from '../api';
 import { UI } from '../theme';
+import { gridVetoText } from '../cards/shp2CardModel';
 
 /**
  * v1.184.0 — "Grid is back — clear", shown while a declared grid is vetoed by a panel reading the
@@ -31,9 +32,7 @@ export function GridVetoClear({ grid }: { grid: GridBackstop | undefined }) {
   };
   return (
     <div className="card col-span-full flex items-center gap-3 text-sm">
-      <span style={{ color: UI.muted }}>
-        Off-grid from the panel's last reading, which it is not refreshing{grid?.reason ? ` (${grid.reason})` : ''}.
-      </span>
+      <span style={{ color: UI.muted }}>{gridVetoText(grid)}</span>
       <button onClick={clear} disabled={state === 'busy'} className="ml-auto shrink-0 px-2 py-1 rounded-sm border border-line bg-panel hover:bg-panel2 text-ink disabled:opacity-50">
         Grid is back — clear
       </button>

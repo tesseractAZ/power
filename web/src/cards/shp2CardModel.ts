@@ -205,6 +205,17 @@ const isDeclaredVeto = (reason: string | undefined): boolean =>
 const namesLastReading = (reason: string | undefined): boolean =>
   isDeclaredVeto(reason) && reason!.includes(' (last reading');
 
+/**
+ * The "Grid is back — clear" strip's sentence (GridVetoClear.tsx; shown while `vetoClearable`: a declared grid vetoed by a
+ * last not-Grid-OK reading, every such panel's reading not fresh). It says nothing of the grid itself, which another
+ * panel's fresh reading or a measured flow can still show present. The server's reason follows only where it marks that
+ * reading as a last one, as on the grid line.
+ */
+export function gridVetoText(grid: Pick<GridBackstop, 'reason'>): string {
+  return "Declared grid not counted: a panel's last grid reading was not Grid OK, and no fresh reading has replaced it" +
+    `${namesLastReading(grid.reason) ? ` (${grid.reason})` : ''}.`;
+}
+
 /** The resolver's reason when nothing is declared and nothing flows: its words for the off-grid verdict itself. */
 const RESOLVER_UNDECLARED_REASON = 'off-grid (no grid declared, no import)';
 

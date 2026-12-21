@@ -14,20 +14,22 @@
  * panelForClient, so it carries the verdict the server would send.
  */
 
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import {
   shp2CardView, panelFreshView, panelReadingCause, gridLineView, legTileView, pairedTileView, slotView, poolView,
-  circuitModalNow, circuitModalStaleLine, selectedCircuit,
+  circuitModalNow, circuitModalStaleLine, selectedCircuit, gridVetoText,
   PANEL_STALE_TAIL, PANEL_FLOW_STALE_TITLE, PANEL_SPARK_STALE_NOTE, PANEL_STATE_STALE_TITLE, PANEL_DIM_CLASS,
   CIRCUIT_MODAL_STALE_LINE, GRID_NOT_KNOWN_TITLE, GRID_LAST_READING_TITLE, GRID_COUNTED_ABSENT_TITLE, PANEL_STALE_CHIP,
   POOL_STORED_LABEL_LAST, type CircuitSelection, type GridLineView,
 } from '../../web/src/cards/shp2CardModel.js';
+import * as cardModel from '../../web/src/cards/shp2CardModel.js';
 import { PANEL_CHARGE_TIMER_STALE_TITLE, PANEL_DISCHARGE_TIMER_STALE_TITLE, DISCHARGE_TIMER_TITLE } from '../../web/src/cards/shp2ChargeText.js';
 import {
   SLOT_STALE_BADGE, SLOT_STALE_BADGE_LAST, SLOT_STALE_BANNER_TITLE, SLOT_STALE_BANNER_TITLE_LAST, POOL_NAMEPLATE_TITLE, SLOT_NAMEPLATE_TITLE,
@@ -42,7 +44,9 @@ import {
 import { panelForClient, SHP2_READBACK_STALE_MS } from '../src/shp2Membership.js';
 import { resolveGridBackstop, gridEntityReportsAbsent, liveGridEntityAbsent } from '../src/gridState.js';
 import { publishReadiness, withholdUnready } from '../src/publishReadiness.js';
-import { createFrameCache, frameDue, refreshTick, startFrameRefresh, WS_FRAME_MAX_AGE_MS, WS_FRAME_REFRESH_TICK_MS } from '../src/wsFrameCache.js';
+import {
+  createFrameCache, frameDue, refreshTick, sendFrames, serveFrames, startFrameRefresh, WS_FRAME_MAX_AGE_MS, WS_FRAME_REFRESH_TICK_MS, type FrameSocket,
+} from '../src/wsFrameCache.js';
 import { SnapshotStore, refreshAll } from '../src/snapshot.js';
 import { ecoflow } from '../src/ecoflow/rest.js';
 
@@ -608,7 +612,7 @@ test('★★★ the refresh resends a due frame to every socket and never emits 
   let t = NOW, sent = 0;
   const cache = createFrameCache(() => 'body', () => 1, () => t);
   cache.body();
-  const stop = startFrameRefresh(cache, () => { sent++; }, 5);
+  const stop = startFrameRefresh(cache, () => { sent++; }, () => assert.fail('nothing to log'), 5);
   try {
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(sent, 0, 'not due: nothing sent');
@@ -673,19 +677,79 @@ test('★★ a store change reaches every open socket, so it restarts the refres
   assert.equal(cache.due(), true);
 });
 
-test('★★ the server’s wiring: one cache for the connect send and the change send, a refresh to every open socket, no emit', () => {
+test('★★★ a refresh that throws is logged and the timer runs on: the next due frame is sent (an exception out of a timer ends the process)', () => {
+  mock.timers.enable({ apis: ['setInterval', 'Date'], now: NOW });
+  try {
+    const cache = createFrameCache(() => String(Date.now()), () => 1);
+    cache.body();
+    const sent: number[] = [], logged: string[] = [];
+    let fail: string | null = null;
+    const stop = startFrameRefresh(cache, () => { if (fail) throw new Error(fail); sent.push(Date.now() - NOW); }, (m) => logged.push(m));
+    const run = (ms: number) => { for (let i = 0; i < ms; i += WS_FRAME_REFRESH_TICK_MS) mock.timers.tick(WS_FRAME_REFRESH_TICK_MS); };
+    const line = (why: string) => `dashboard frame refresh failed (${why}): not every open dashboard was sent the frame that was due`;
+    fail = 'database or disk is full';
+    run(30 * S);
+    assert.deepEqual([sent, logged], [[], [line('database or disk is full')]]);
+    fail = null;
+    run(25 * S);
+    assert.deepEqual(sent, [], 'the failed attempt counts: no retry on every tick');
+    run(5 * S);
+    assert.deepEqual(sent, [60 * S], 'the next one, a frame interval later');
+    fail = 'database or disk is full';
+    run(90 * S);
+    assert.equal(logged.length, 2, 'a new failure after a good refresh has its line, its repeats none');
+    fail = 'disk I/O error';
+    run(30 * S);
+    assert.deepEqual(logged.slice(2), [line('disk I/O error')]);
+    stop();
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+/** A dashboard's socket: what it was sent, and its close listener. */
+class FakeSocket implements FrameSocket {
+  readonly OPEN = 1;
+  readyState = 1;
+  sent: string[] = [];
+  private closed: Array<() => void> = [];
+  send(data: string): void { this.sent.push(data); }
+  on(_event: 'close', listener: () => void): void { this.closed.push(listener); }
+  close(): void { this.readyState = 3; for (const l of this.closed) l(); }
+}
+
+test('★★★ two dashboards through connect, change, refresh and close: each is sent every frame while open, and nothing once closed', () => {
+  const store = new EventEmitter(), sockets = new Set<FrameSocket>(), a = new FakeSocket(), b = new FakeSocket();
+  let n = 0;
+  const frame = () => `frame ${++n}`;
+  serveFrames(a, sockets, store, frame);
+  assert.deepEqual(a.sent, ['frame 1'], 'the connect sends one');
+  serveFrames(b, sockets, store, frame);
+  assert.deepEqual([a.sent, b.sent], [['frame 1'], ['frame 2']], 'to the one connecting alone');
+  store.emit('change');
+  assert.deepEqual([a.sent.length, b.sent.length], [2, 2], 'a change reaches both');
+  sendFrames(sockets, frame);
+  assert.deepEqual([a.sent.length, b.sent.length], [3, 3], 'and so does the refresh');
+  a.readyState = 2; // closing: ws has not emitted 'close' yet
+  store.emit('change');
+  sendFrames(sockets, frame);
+  assert.deepEqual([a.sent.length, b.sent.length], [3, 5], 'nothing to a socket that is not open');
+  a.close();
+  assert.deepEqual([store.listenerCount('change'), [...sockets]], [1, [b]], 'a closed socket leaves no listener and no place behind');
+  b.close();
+  assert.deepEqual([store.listenerCount('change'), sockets.size], [0, 0]);
+});
+
+test('★★ the server’s wiring: one cache for the connect send, the change send and the refresh, no emit', () => {
   const idx = src('server/src/index.ts');
   assert.ok(idx.includes('const wsFrameCache = createFrameCache(() => JSON.stringify(snapshotForClient()), () => store.frameSeq);'));
   assert.ok(idx.includes('const wsDataStr = wsFrameCache.body();'));
   assert.ok(idx.includes('return `{"type":"snapshot","serverNowMs":${Date.now()},"data":${wsDataStr}}`;'), 'the stamp is per send');
-  const refresh = idx.slice(idx.indexOf('const stopWsFrameRefresh = startFrameRefresh('), idx.indexOf("app.get('/ws', {"));
-  assert.ok(refresh.includes('for (const socket of wsSockets)') && refresh.includes('socket.send(snapshotFrame())'));
-  assert.ok(refresh.includes('if (socket.readyState === socket.OPEN) socket.send(snapshotFrame());'), 'only to an open socket');
-  assert.ok(!/emit\(|store\./.test(refresh), 'the refresh never touches the store');
-  assert.ok(idx.includes('wsSockets.add(socket);') && idx.includes('wsSockets.delete(socket);'));
+  assert.ok(idx.includes('const stopWsFrameRefresh = startFrameRefresh(wsFrameCache, () => sendFrames(wsSockets, snapshotFrame), (m) => app.log.warn(m));'));
+  assert.ok(idx.includes('}, (socket) => serveFrames(socket, wsSockets, store, snapshotFrame));'), 'the /ws handler');
   assert.ok(idx.includes('stopWsFrameRefresh();'), 'stopped at shutdown');
   const mod = src('server/src/wsFrameCache.ts');
-  assert.ok(!/from '\.\/snapshot/.test(mod) && !/\.emit\(/.test(mod), 'the cache module has no store');
+  assert.ok(!/from '\.\/snapshot/.test(mod) && !/\.emit\(/.test(mod), 'the cache module emits nothing');
 });
 
 /* ══ 6. the grid line ══════════════════════════════════════════════════════════════════════ */
@@ -1030,7 +1094,8 @@ test('★★★ the pill’s verdict clause on every fixture: STALE once the ser
   assert.equal(panelNotFreshSinceMs(F.FRESH, NOW), null);
   assert.equal(panelNotFreshSinceMs(F.OLDER_SERVER_OFFLINE, NOW), null, 'no verdict sent: the clause does not apply');
   assert.equal(panelNotFreshSinceMs(F.OFFLINE_NO_READING, NOW), 0, 'no onset known: long ago');
-  assert.match(LINK_PILL_TITLE, /the panel listed offline, a replayed cloud copy, or no new reading within the server's 5-minute window/);
+  assert.match(LINK_PILL_TITLE, /the panel last known offline in the EcoFlow cloud, a replayed cloud copy, or no new reading within the server's 5-minute window/);
+  assert.match(src('ecoflow_panel/DOCS.md'), /\(the panel last known offline in\s+the EcoFlow cloud, a replayed cloud copy, or no new reading for 5 minutes\)/, 'the same cause, in the same words');
 });
 
 test('★★ the onset is the EARLIEST cause in force: a blip on top of a replay or of no reading at all does not reset it', () => {
@@ -1073,6 +1138,7 @@ function servedTexts(): string[] {
     const v = gridLineView(g, !g.present, false)!;
     out.add(v.label); if (v.detail) out.add(v.detail); if (v.title) out.add(v.title);
   }
+  out.add(gridVetoText({ reason: 'grid declared present' }));
   out.add(CIRCUIT_MODAL_STALE_LINE); out.add(PANEL_FLOW_STALE_TITLE); out.add(DISCHARGE_TIMER_TITLE); out.add(LINK_PILL_TITLE);
   return [...out];
 }
@@ -1082,6 +1148,7 @@ test('★★★ every new served text: no claim about the future, no "live", "no
   assert.ok(texts.length > 30);
   for (const t of texts) {
     assert.ok(!/\b(will|until|yet|soon|resum|expect)/i.test(t), `future claim: ${t}`);
+    assert.ok(!/listed offline/i.test(t), `the panel's status is the last one received, not the listing now: ${t}`);
     const withoutLive = t.replace(/^LIVE = |LIVE\b/g, '');
     assert.ok(!/\blive\b/i.test(withoutLive.replace(/live grid import|live home-grid/g, '')), `"live": ${t}`);
     const nowFree = t.replace(/not shown as the [a-z -]+ now/g, '');
@@ -1140,7 +1207,7 @@ test('★★ the card lays out the model, once per render, on the server clock A
   assert.ok(!/fmtW\(|fmtPct\(|backupTimerText\(|resolveGridStatus/.test(card), 'no figure is formatted outside the model');
   const app = src('web/src/App.tsx');
   assert.equal(app.match(/serverNowMs=\{serverNow\}/g)?.length, 2, 'both panel cards get the server clock');
-  // Every output of the model reaches the card: a field added to a view and not drawn fails here.
+  // Every output of the model is named in the card: a field added to a view and not drawn fails here (section 11 draws it).
   const v = shp2CardView({ ...F.OFFLINE, grid: grid({}), off_grid: true }, NOW);
   const drawn = (prefix: string, view: object, not: string[] = []) => {
     for (const k of Object.keys(view)) if (!not.includes(k)) assert.ok(new RegExp(`\\b${prefix}\\.${k}\\b`).test(card), `${prefix}.${k} is not drawn`);
@@ -1157,4 +1224,100 @@ test('★★ the card lays out the model, once per render, on the server clock A
   assert.ok(modal.includes('<Stat label="Now" value={now.value} title={now.title} />'));
   assert.ok(modal.includes('{staleLine && <div className="text-xs text-muted mb-2">{staleLine}</div>}'));
   assert.ok(modal.includes('panelFresh: boolean;'), 'required: no default that reads fresh');
+});
+
+/* ══ 11. the card and the strip, drawn ═════════════════════════════════════════════════════ */
+
+/**
+ * A web component drawn to text: its real JSX, compiled by the server's TypeScript and run on stand-ins for React and for
+ * the imports named in `modules` (the CI job that runs this suite installs no web dependency). An element is its tag, its
+ * title and its children; a component is called; state keeps its first value.
+ */
+const element = (type: Any, props: Any, ...children: Any[]): string => {
+  const inner = children.flat(Infinity).filter((c) => c != null && typeof c !== 'boolean').join('');
+  return typeof type === 'function' ? type({ ...props, children: inner }) ?? '' : `<${type}${props?.title ? ` title="${props.title}"` : ''}>${inner}</${type}>`;
+};
+const REACT = {
+  createElement: element, memo: (c: Any) => c, lazy: () => () => '', Suspense: (p: Any) => p.children,
+  useState: (init: Any) => [typeof init === 'function' ? init() : init, () => {}], useEffect: () => {},
+};
+const THEME = { UI: {}, HUES: {} };
+function draw(rel: string, name: string, modules: Record<string, Any>, props: Any): string {
+  const js = ts.transpileModule(src(rel), { compilerOptions: { jsx: ts.JsxEmit.React, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const from: Record<string, Any> = { react: REACT, '../theme': THEME, ...modules };
+  const exports: Any = {};
+  new Function('React', 'require', 'exports', js)(REACT, (id: string) => from[id] ?? assert.fail(`${rel} imports ${id}: give it a stand-in`), exports);
+  return element(exports[name], props);
+}
+const drawCard = (d: Any) => draw('web/src/cards/Shp2Card.tsx', 'Shp2Card', {
+  './shp2CardModel': cardModel,
+  '../charts/LazySparkline': { LazySparkline: (p: Any) => `[chart ${p.metric}]` },
+  '../components/RefreshCloudButton': { RefreshCloudButton: () => '' },
+}, { d, serverNowMs: NOW }).replace(/ title="[^"]*"/g, ''); // what is on screen without hover
+
+test('★★★ the card as drawn, fresh and on every cause: every figure, badge, note and line of the model is on it', () => {
+  for (const k of [...FRESH_KEYS, ...NOT_FRESH]) {
+    const d = { ...F[k], grid: grid({ presenceUnknown: true }), off_grid: true };
+    const v = shp2CardView(d, NOW), pool = v.body!.pool;
+    const html = drawCard(d);
+    const has = (text: string | null | undefined, what: string) => assert.ok(text != null && html.includes(`>${text}<`), `${k}: ${what} (${text}) is not drawn`);
+    assert.ok(!html.includes('No telemetry yet.'), `${k}: the kept figures stay`);
+    if (v.fresh) assert.ok(!/not fresh/.test(html), `${k}: no cue on a fresh card`);
+    else { has(v.chip!.text, 'the chip'); has(v.banner!.text, 'the banner'); has(v.banner!.detail, 'its second line'); }
+    has(v.online.text, 'the online badge');
+    for (const part of v.grid!.parts) has(part.text, 'the grid line');
+    if (v.grid!.detail) has(v.grid!.detail, 'the grid line’s detail');
+    has('79%', 'the backup %'); assert.equal(pool.pct, '79%');
+    has(`reserve ${pool.reserve}`, 'the reserve');
+    has(pool.discharge.value, 'the discharge timer'); has(pool.charge.value, 'the charge timer');
+    assert.equal(pool.energyRows.length, 2);
+    for (const r of pool.energyRows) { has(r.label, 'a pool row'); has(r.value, r.label); }
+    has(pool.chargeLimit.label, 'the charge limit');
+    assert.equal(v.body!.paired.length, 3);
+    for (const t of v.body!.paired) for (const x of [t.name, t.amps, t.watts, t.chLabel]) has(x, `circuit ${t.name}`);
+    // Each slot on its own: the three hold the same figures.
+    const slots = html.slice(html.indexOf('Energy sources (3)')).split('Slot ').slice(1);
+    assert.equal(slots.length, 3, `${k}: three slots`);
+    v.sources!.forEach((s, i) => {
+      const { energyRows, ratedPower, hwLink } = s.detail!;
+      for (const x of [s.sn, s.status.text, s.staleBadge?.text ?? s.status.text, s.soc, s.watts, s.temp, ...energyRows.flatMap((r) => [r.label, r.value]), ratedPower, hwLink]) {
+        assert.ok(slots[i].includes(`>${x}<`), `${k}: slot ${s.slot}: ${x} is not drawn`);
+      }
+    });
+    // Two pool charts, one per paired circuit, two per slot: each a chart, or the note in its place.
+    assert.equal(html.match(/\[chart /g)?.length ?? 0, v.fresh ? 11 : 0, `${k}: charts`);
+    assert.equal(html.match(/>panel reading not fresh<\/div>/g)?.length ?? 0, v.fresh ? 0 : 11, `${k}: notes`);
+  }
+  const none = drawCard({ ...F.OFFLINE_NO_READING, projection: undefined });
+  assert.ok(none.includes('>No telemetry yet.<') && !none.includes('Energy sources'), 'a panel never read: no body, no slots');
+});
+
+test('★★★ the "Grid is back — clear" strip: one sentence, true in every state that offers the button, on the real resolver', () => {
+  const strip = (g: Any) => draw('web/src/components/GridVetoClear.tsx', 'GridVetoClear', { '../api': {}, '../cards/shp2CardModel': cardModel }, { grid: g });
+  const SAYS = "Declared grid not counted: a panel's last grid reading was not Grid OK, and no fresh reading has replaced it";
+  const read = (o: Parameters<typeof rawPanel>[0], sta: number, gridWatt = 0): Any => {
+    const raw = rawPanel(o);
+    return { ...raw, projection: { ...raw.projection, gridConnected: sta === 1, gridSta: sta, gridWatt } };
+  };
+  const verdict = (devices: Any, o: Any = {}) => resolveGridBackstop({ devices, gridEntity: null, gridEntityConfigured: false, gridAvailableFallback: true, gridEntityStale: false, nowMs: NOW, ...o });
+  const dark = read({ online: false, quotaAgo: 2 * H, flipAgo: 2 * H }, 0);
+  const cases: Array<[string, Any, boolean, string]> = [
+    ['the panel offline', resolve_(withCores(dark)), false, ' (grid declared present but the SHP2 reports grid not detected (gridSta=0) (last reading; panel offline) — not backstopping)'],
+    ['the same, the grid entity on', resolve_(withCores(dark), { gridEntity: ent('on'), gridEntityConfigured: true, gridAvailableFallback: false }), false,
+      ' (grid declared present but the SHP2 reports grid not detected (gridSta=0) (last reading; panel offline) — not backstopping)'],
+    ['no device list since a restart', resolve_({}, { persistedGridAbsent: { sta: 0, atMs: NOW - H } }), false,
+      ' (grid declared present but the SHP2 reports grid not detected (gridSta=0) (last reading from before a restart; the device list is unreachable) — not backstopping)'],
+    // The resolver does not mark these two as last readings, and the third is not about the veto at all.
+    ['the panel last known online, its quota failing', resolve_(withCores(read({ quotaAgo: 7 * MIN }, 2))), false, ''],
+    ['a second panel reading Grid OK now', resolve_(devsOf(dark, read({ sn: PANEL_B, house: false }, 1))), true, ''],
+    ['a second panel drawing from the grid now', resolve_(devsOf(dark, read({ sn: PANEL_B, house: false }, 1, 2400))), true, ''],
+  ];
+  for (const [what, g, present, reason] of cases) {
+    assert.deepEqual([g.vetoClearable, g.declared, g.present], [true, false, present], what);
+    const html = strip(g);
+    assert.ok(html.includes(`<span>${SAYS}${reason}.</span>`), `${what}: ${html}`);
+    assert.ok(html.includes('Grid is back — clear'), what);
+  }
+  assert.ok(!/off-grid|islanded|no grid counted/i.test(SAYS), 'no claim about the grid: another panel can show it present');
+  assert.equal(strip(resolve_(withCores(read({}, 0)))), '', 'a fresh reading of no grid: no strip');
 });

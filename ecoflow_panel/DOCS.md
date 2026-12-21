@@ -437,13 +437,13 @@ Open **Power** in the Home Assistant sidebar. The dashboard has five pages:
 - **Alerts**: active, learned and cleared alerts, and **Alert Settings**: the broadcast switch,
   one card per priority with its switch, tone and spoken preview, and the tone library.
 
-A panel card whose reading the add-on does not count as fresh (the panel listed offline in the
-EcoFlow cloud, a replayed cloud copy, or no new reading for 5 minutes) carries a **stale** chip
-and a banner with the cause and the age of its last reading; the banner's second line says what
-is blanked and what is kept. Its backup %, reserve, stored energy and slot charge stay, dimmed, as
-its latest reading on hand; its circuit and slot power, both time estimates and its last-hour
-charts are blanked. The header pill reads **STALE** once a panel has
-been counted not fresh for 30 seconds.
+A panel card whose reading the add-on does not count as fresh (the panel last known offline in
+the EcoFlow cloud, a replayed cloud copy, or no new reading for 5 minutes) carries a **stale**
+chip and a banner with the cause and the age of its last reading; the banner's second line says
+what is blanked and what is kept. Its backup %, reserve, stored energy and slot charge stay,
+dimmed, as its latest reading on hand; its circuit and slot power, both time estimates and its
+last-hour charts are blanked. The header pill reads **STALE** once a panel has been counted not
+fresh for 30 seconds.
 
 On your LAN the dashboard is also at `http://<host>:8787`. The control-room console is in the
 browser at `http://<host>:8787/console`, and over SSH on port 2323 once `SSH_ENABLED` is on:

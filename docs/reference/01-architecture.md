@@ -1000,7 +1000,8 @@ On connect, sends the current `snapshotFrame()`; on every store `'change'`, send
 the (frame-sequence-cached) `{type:'snapshot', serverNowMs, data: snapshotForClient()}`. The body is serialized once per emit; `serverNowMs` is stamped at send time (v1.176.0) so the dashboard measures data age on the server's clock.
 Since v1.217.0 a frame is also rebuilt and sent to every open socket when none has gone to them all for
 30 s (`wsFrameCache.ts`, checked every 5 s), with no `'change'`: the verdicts in the body that depend on
-the time are judged when it is built.
+the time are judged when it is built. A refresh that throws (the build reads the recorder's database and
+can write a `bridge_offline_*` row) is logged, and the next one falls due 30 s later.
 Cross-origin upgrades are rejected (`isAllowedOrigin`); missing-Origin
 (same-origin / HA dashboards / curl) passes. Registered with permessage-deflate
 and a 64 KiB inbound frame cap.

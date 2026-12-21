@@ -14,8 +14,9 @@
  * WHAT. The body is rebuilt on a new store change (as before), or when it is WS_FRAME_MAX_AGE_MS old. A
  * refresh tick rebuilds it and sends it to every open socket once none has gone to them all for that long.
  * Two clocks: a client that connects asks for the body too, and may rebuild it, but only that client is sent
- * it, so a connect must not hold off the refresh for the others. Nothing here touches the store: no 'change'
- * is emitted, so the recorder, the analytics and the alarms are untouched by construction.
+ * it, so a connect must not hold off the refresh for the others. Nothing here emits a store 'change', so what
+ * listens to the store does not run. The build itself is snapshotForClient, as on a change: its bridgedFleetFlow can
+ * write or delete a Core's `bridge_offline_*` row (energyBridge.ts observe), and so can throw a database error.
  */
 
 /** One frame interval: a body this old is rebuilt, and open sockets sent no frame for this long are sent one. */
@@ -76,20 +77,70 @@ export function createFrameCache(
   };
 }
 
-/** One refresh tick: when a frame is due, `sendAll` sends every open socket a body rebuilt for this send. */
-export function refreshTick(cache: Pick<FrameCache, 'due' | 'startSendToAll'>, sendAll: () => void): void {
-  if (!cache.due()) return;
-  cache.startSendToAll();
-  sendAll();
+/** What this module uses of a dashboard's socket (ws). */
+export interface FrameSocket {
+  readonly readyState: number;
+  readonly OPEN: number;
+  send(data: string): void;
+  on(event: 'close', listener: () => void): unknown;
 }
 
-/** refreshTick every `tickMs`. Returns the stop function. The timer is unref'd: it never keeps the process alive. */
+/** `frame()` to every open socket. */
+export function sendFrames(sockets: Iterable<FrameSocket>, frame: () => string): void {
+  for (const socket of sockets) {
+    if (socket.readyState === socket.OPEN) socket.send(frame());
+  }
+}
+
+/**
+ * The /ws handler, one client: a frame at the connect, one on every store change while it is open, and its place in
+ * `sockets` (whom the refresh sends to), until it closes. body() counts a new store change as sent to every open socket
+ * because each of them listens for the change here.
+ */
+export function serveFrames(
+  socket: FrameSocket,
+  sockets: Set<FrameSocket>,
+  store: { on(event: 'change', listener: () => void): unknown; off(event: 'change', listener: () => void): unknown },
+  frame: () => string,
+): void {
+  socket.send(frame());
+  const onChange = () => sendFrames([socket], frame);
+  store.on('change', onChange);
+  sockets.add(socket);
+  socket.on('close', () => { store.off('change', onChange); sockets.delete(socket); });
+}
+
+/** One refresh tick: when a frame is due, `sendAll` sends every open socket a body rebuilt for this send. True when it did. */
+export function refreshTick(cache: Pick<FrameCache, 'due' | 'startSendToAll'>, sendAll: () => void): boolean {
+  if (!cache.due()) return false;
+  cache.startSendToAll();
+  sendAll();
+  return true;
+}
+
+/**
+ * refreshTick every `tickMs`. Returns the stop function. The timer is unref'd: it never keeps the process alive.
+ *
+ * A failed refresh is logged and nothing more. An exception that leaves a timer ends the process (processGuard.ts), and
+ * with it every reading held in memory, in the outage this refresh is for. startSendToAll has already run, so the next
+ * attempt is a frame interval later. One line per message until a refresh succeeds.
+ */
 export function startFrameRefresh(
   cache: Pick<FrameCache, 'due' | 'startSendToAll'>,
   sendAll: () => void,
+  log: (msg: string) => void,
   tickMs: number = WS_FRAME_REFRESH_TICK_MS,
 ): () => void {
-  const t = setInterval(() => refreshTick(cache, sendAll), tickMs);
+  let logged: string | null = null;
+  const t = setInterval(() => {
+    try {
+      if (refreshTick(cache, sendAll)) logged = null;
+    } catch (e: any) {
+      const msg = String(e?.message ?? e);
+      if (msg !== logged) log(`dashboard frame refresh failed (${msg}): not every open dashboard was sent the frame that was due`);
+      logged = msg;
+    }
+  }, tickMs);
   t.unref?.();
   return () => clearInterval(t);
 }

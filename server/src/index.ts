@@ -204,7 +204,7 @@ import type { Shp2Projection } from './ecoflow/project.js';
 import { panelPoolNetWatts, noteDrainSample, panelDrainRunway, type DrainSample, type PanelRunway } from './panelRunway.js';
 import { PoolEnergyBasisTracker, defaultPoolEnergyBasisPath, CAPACITY_SCALE_MIN } from './poolEnergyBasis.js';
 import { liveGridBackstop, livePoolGridBackstop, gridPresenceEntityId, setPersistedGridAbsentSource, liveGridEntityAbsent, type GridBackstop } from './gridState.js';
-import { createFrameCache, startFrameRefresh } from './wsFrameCache.js';
+import { createFrameCache, sendFrames, serveFrames, startFrameRefresh, type FrameSocket } from './wsFrameCache.js';
 import { getBroadcastHealth } from './broadcastHealth.js';
 import { publishReadiness, withholdUnready } from './publishReadiness.js';
 import { hostPowerEntityId } from './hostPower.js';
@@ -2476,7 +2476,7 @@ app.get('/api/alerts/outcomes/stats', async (req, reply) =>
 // other verdicts stamped at build time age on the server's clock in an outage that changes nothing in the store.
 const wsFrameCache = createFrameCache(() => JSON.stringify(snapshotForClient()), () => store.frameSeq);
 /** v1.217.0 — the open dashboard sockets, for the refresh below. */
-const wsSockets = new Set<{ readyState: number; OPEN: number; send: (data: string) => void }>();
+const wsSockets = new Set<FrameSocket>();
 /**
  * v1.176.0 — every frame carries `serverNowMs`, stamped at SEND time, so the dashboard can
  * measure data age on the server's clock. The header age and LIVE pill compare
@@ -2493,12 +2493,8 @@ function snapshotFrame(): string {
 }
 // v1.217.0 — no frame to every open socket for a frame interval (nothing changed the store; a connect's own frame does
 // not count): rebuild and send to every open socket.
-// Never emits 'change': the recorder, the analytics and the alarms see nothing of it.
-const stopWsFrameRefresh = startFrameRefresh(wsFrameCache, () => {
-  for (const socket of wsSockets) {
-    if (socket.readyState === socket.OPEN) socket.send(snapshotFrame());
-  }
-});
+// Never emits 'change'. A build or send that throws is logged, not fatal (startFrameRefresh).
+const stopWsFrameRefresh = startFrameRefresh(wsFrameCache, () => sendFrames(wsSockets, snapshotFrame), (m) => app.log.warn(m));
 app.get('/ws', {
   websocket: true,
   // v0.68.0 — reject cross-origin upgrades on the snapshot socket too, matching
@@ -2514,17 +2510,7 @@ app.get('/ws', {
     }
     done();
   },
-}, (socket) => {
-  socket.send(snapshotFrame());
-  const onChange = () => {
-    if (socket.readyState === socket.OPEN) {
-      socket.send(snapshotFrame());
-    }
-  };
-  store.on('change', onChange);
-  wsSockets.add(socket);
-  socket.on('close', () => { store.off('change', onChange); wsSockets.delete(socket); });
-});
+}, (socket) => serveFrames(socket, wsSockets, store, snapshotFrame));
 
 // v1.139.0 — the EcoFlow-enablement doorbell (v1.88.0) is DELETED, along with
 // the long-failure-recovered callback it was wired to. It watched for the 1006-blocked
