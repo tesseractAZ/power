@@ -5,9 +5,9 @@
  * WHY. A Core's own cell temperature alarm (alerts.ts `temp-cell-…`) skips a Core the EcoFlow cloud lists offline, and has
  * no packs to read for one that has sent nothing since the add-on started: neither can raise a battery temperature alarm of
  * its own. A Core listed online on telemetry that has stopped keeps its alarm on the last cell temperatures it sent. The
- * panel still reports ONE temperature per connected slot (`emsBatTemp`, whole °C). This module
- * alarms on that reading, on lines of its own: while the Cores reported their own cells, a Core's hottest cell read above
- * its slot's panel reading, so each line here is the cell line of the same level less PANEL_SLOT_TEMP_OFFSET_C.
+ * panel still reports ONE temperature per connected slot (`emsBatTemp`, whole °C). This module alarms on that reading, on
+ * lines of its own: while the Cores reported their own cells, a Core's hottest cell read above its slot's panel reading, so
+ * each line here is the cell line of the same level less PANEL_SLOT_TEMP_OFFSET_C.
  *
  * WHO IS COVERED. A battery a panel lists in a connected slot with a serial (connectedSourceListings: one listing per
  * battery, a panel whose reading is current first), on any panel, whose own cell temperatures are not current: its device
@@ -22,9 +22,8 @@
  * baseline), nor of any body seen from it before the one in front of it (the cloud can serve an older cached body again
  * with no replay latch set; the newest SHP2_LATCH_SEEN_MAX different bodies are remembered), nor of the one last counted
  * for that battery. A body is told by its CONTENT, never by its time: the host clock can be set back, and a new report then
- * carries an earlier time. The slot has a hardware link and a
- * temperature; a value of PANEL_SLOT_TEMP_GLITCH_FLOOR_C or less, or PANEL_SLOT_TEMP_GLITCH_CEILING_C or more (after
- * rounding), is not a reading. Classified and printed on the rounded °C; °F is shown from the rounded °C.
+ * carries an earlier time. The slot has a hardware link and a temperature; a value of PANEL_SLOT_TEMP_GLITCH_FLOOR_C or
+ * less, or PANEL_SLOT_TEMP_GLITCH_CEILING_C or more (after rounding), is not a reading. Classified and printed on the rounded °C; °F is shown from the rounded °C.
  *
  * LEVELS. Info on one counted reading at or above its line; warning and critical on PANEL_SLOT_TEMP_CONFIRM_READINGS
  * counted readings in a row at or above theirs (a gap of more than PANEL_SLOT_TEMP_STREAK_GAP_MS between counted readings
@@ -47,8 +46,8 @@
  * reports in a row from the episode's panel that show the battery gone from its slot (slotShowsGone: another battery there,
  * or reported disconnected), while no panel whose reading is current lists it (a listing another panel left behind when it
  * went offline, stale or into a replay says nothing of where the battery is now). Any other report that does not list it (a
- * partial body) neither raises nor ends anything. No cold-side alarm: the panel's reading is offset from the HOTTEST cell (not the coldest), and
- * its one-sample glitch is a reading of about 0 °C, exactly a cold false positive.
+ * partial body) neither raises nor ends anything. No cold-side alarm: the panel's reading is offset from the HOTTEST cell
+ * (not the coldest), and its one-sample glitch is a reading of about 0 °C, exactly a cold false positive.
  *
  * STATE. Per battery, in a main-thread holder like the host-pressure episode; written beside the DB (panel-slot-temp.json,
  * atomic) after each evaluation that changed it, at most once a minute for a new reading alone, and read back before the

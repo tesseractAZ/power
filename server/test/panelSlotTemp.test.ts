@@ -970,7 +970,8 @@ test('★★★ the slot tile is painted on this alarm\'s lines while the batter
     assert.equal(M.slotTempPlate(c, true), null);
   }
   assert.equal(M.slotTempPlate(null, false), null);
-  // Whose cells are current: the alarm's own rule, read by the tile from what the client is sent.
+  // Whose cells are current: the alarm's own rule, read by the tile from what the client is sent (telemetry that stopped 3
+  // to 5 minutes ago apart: ownCellsCurrent).
   const min = MIN;
   const at = (telemetryAgeMs: number, contentAgeMs: number | null, packTemps: Array<number | null> = [30]): CoreSpec =>
     ({ online: true, packTemps, telemetryAt: clock - telemetryAgeMs, contentAt: contentAgeMs == null ? null : clock - contentAgeMs });
