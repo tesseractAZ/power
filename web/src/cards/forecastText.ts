@@ -110,7 +110,8 @@ export function projectedLowSub(lowAt: string | null, timing: ProjectedLowTiming
 /**
  * v1.216.7 — the Solar tab's Runtime note (ForecastDetail). `lowAt` is lowAtLabel(…) (null without a zone) and
  * `timing` projectedLowTiming(…); `solarReason` is solarNotForecastReason(fc): with no PV forecast the walk counts no
- * solar, so a fall below the floor is not said to be consumption outpacing solar.
+ * solar, and a fall below the floor says so. With one it names no cause (v1.218.0): it read "Consumption outpaces solar",
+ * also where the day's solar is over its load and the low is before sunrise.
  */
 export function forecastRuntimeNote(o: {
   minSoc: number | null;
@@ -124,11 +125,11 @@ export function forecastRuntimeNote(o: {
   const low = fmtProjectedSoc(o.minSoc);
   const span = `${o.windowHours}-hour window`;
   if (o.minSoc < o.reserveSoc) {
-    const lead = o.solarReason != null ? 'With no solar counted' : 'Consumption outpaces solar';
+    const lead = o.solarReason != null ? 'With no solar counted — the' : 'The';
     const when = o.lowAt == null ? ''
       : o.timing === 'window-end' ? `, by ${o.lowAt}, the end of the ${span}`
         : o.timing === 'empty' ? `, by ${o.lowAt}` : `, around ${o.lowAt}`;
-    return `${lead} — the backup pool is projected to fall to ${low}, below the ${o.reserveSoc}% reserve floor${when}.`;
+    return `${lead} backup pool is projected to fall to ${low}, below the ${o.reserveSoc}% reserve floor${when}.`;
   }
   const lowText = o.lowAt == null ? `projected low of ${low}`
     : o.timing === 'window-end' ? `projected to fall to ${low} by ${o.lowAt}, the end of the window`

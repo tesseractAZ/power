@@ -14,6 +14,7 @@
   - Its solar fact reads "Solar counted (runway alarm basis)". The "Clear-sky ceiling" fact is gone: it added up each clock hour's highest recorded output, which is no clear-sky figure for a Core with a few recorded hours.
   - Only the wording changed: the trigger and the level are the same.
 - **An hour the weather forecast does not cover is no longer averaged as 0% cloud.** The "Avg cloud cover" of the projected-dip and low-solar alerts is averaged over the hours the weather forecast covers. With no weather forecast on hand the projected-dip alert reads "not known" instead of "0%".
+- **The Solar tab's runtime note names no cause for a low below the reserve.** It read "Consumption outpaces solar" whenever solar was forecast, also on a day whose solar is over its load, with the low before sunrise. It now says how far the pool is projected to fall and when.
 - **The hover text of the solar tiles names no source.** "Solar next 24h" said the figure came from the cloud forecast run through the learned array model, which is not so on the panel's readings or without weather. "Typical solar / day" was described as household load.
 
 ### Verification

@@ -96,7 +96,7 @@ test('★★★ a low inside the window keeps "at" / "around": the walk is linea
     'The backup pool does not fall below the 16% reserve floor across the 24-hour window — projected low of 42.3% around Wed 6:45 AM.',
     'Cores reporting, a dawn low: the text printed before, word for word');
   assert.equal(forecastRuntimeNote({ minSoc: 9.8, reserveSoc: 16, solarReason: null, lowAt: at, timing: 'at', windowHours: 24 }),
-    'Consumption outpaces solar — the backup pool is projected to fall to 9.8%, below the 16% reserve floor, around Wed 6:45 AM.');
+    'The backup pool is projected to fall to 9.8%, below the 16% reserve floor, around Wed 6:45 AM.');
 });
 
 test('★★★ a 0% low is the walk\'s clamp: the crossing lies inside the step, so its end is a bound ("by"), never "at"/"around"', () => {
@@ -124,16 +124,17 @@ test('★★ no build time (an older payload) or no low: the label is the row st
   assert.equal(forecastRuntimeNote({ minSoc: 31.0, reserveSoc: 16, solarReason: null, lowAt: null, timing: 'window-end', windowHours: 24 }),
     'The backup pool does not fall below the 16% reserve floor across the 24-hour window — projected low of 31.0%.');
   assert.equal(forecastRuntimeNote({ minSoc: 12.0, reserveSoc: 16, solarReason: null, lowAt: null, timing: 'empty', windowHours: 24 }),
-    'Consumption outpaces solar — the backup pool is projected to fall to 12.0%, below the 16% reserve floor.');
+    'The backup pool is projected to fall to 12.0%, below the 16% reserve floor.');
   assert.equal(forecastRuntimeNote({ minSoc: null, reserveSoc: 16, solarReason: null, lowAt: 'Wed 7:45 PM', timing: 'at', windowHours: 24 }),
     'Battery SoC projection unavailable — not enough history yet.');
 });
 
-test('★★★ the runtime note\'s lead: "With no solar counted" with no PV forecast, "Consumption outpaces solar" only with one', () => {
+test('★★★ the runtime note\'s lead: "With no solar counted" with no PV forecast, and no cause named with one', () => {
   const o = { minSoc: 10, reserveSoc: 16, lowAt: 'Wed 6:45 AM', timing: 'at' as const, windowHours: 24 };
   assert.match(forecastRuntimeNote({ ...o, solarReason: 'cores' }), /^With no solar counted — /);
   assert.match(forecastRuntimeNote({ ...o, solarReason: 'no-data' }), /^With no solar counted — /);
-  assert.match(forecastRuntimeNote({ ...o, solarReason: null }), /^Consumption outpaces solar — /);
+  assert.match(forecastRuntimeNote({ ...o, solarReason: null }), /^The backup pool is projected to fall to 10\.0%, below the 16% reserve floor, around Wed 6:45 AM\.$/,
+    'the low can come before sunrise on a day whose solar is over its load');
 });
 
 test('★★ the hour table\'s SoC column names the instant its values apply to: the row\'s hour + the shift, as the low tile prints', () => {
