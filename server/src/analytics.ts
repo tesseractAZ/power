@@ -3041,7 +3041,8 @@ export function planningDayForecast(fc: DayForecast, p: PlanningForecast): DayFo
  *  - HOW: the slot readings basis (panelBasisInputs, `keepConstants: false`: it never writes panel-pv-constants.json)
  *    is built in the BACKGROUND, only on a fresh house-panel reading, after the alarm-path reports in flight have
  *    settled, with a macrotask yield after each slot-day read; the last basis is served (its own build time,
- *    `basisBuiltAt`) until a new one lands. The walk on a forecast is cheap and memoised per forecast. Any error:
+ *    `basisBuiltAt`) until a new one lands. It is held in memory only: a restart, or a reset of the report caches
+ *    (resetWorkerReportCaches), drops it. The walk on a forecast is cheap and memoised per forecast. Any error:
  *    null, and a log line naming no slot key.
  *  - WHERE: only on GET /api/forecast, through the 'forecastCards' report, as `panelSolar`. It is NOT a DayForecast
  *    field: the 'forecast' report, the runway alarm, the alerts, Home Assistant / MQTT, the calendar, the archive and
@@ -3061,7 +3062,8 @@ export interface PanelSolarHour {
 export interface PanelSolarDisplay {
   /** The DayForecast (generatedAt) this was walked on: the cards show it only beside that forecast. */
   forecastTs: number;
-  /** When the slot readings basis was built (the house panel's reading was fresh then). */
+  /** When the slot readings basis was built, on the house panel's reading its report was asked with (fresh by its age
+   *  at that instant; a replay that began after the ask is not seen). */
   basisBuiltAt: number;
   /** The site day the basis was built as of: its window is the 30 site days before it. */
   asOfDay: string;
@@ -3192,7 +3194,9 @@ export function panelSolarWalkForTesting(
 /**
  * v1.217.0 — start the background build of the slot readings basis unless one is already running on this basis
  * generation. It waits for the alarm-path reports in flight, reads the closed slot-days a turn at a time, then judges
- * the panel's freshness and builds from the same device map with no await between them.
+ * the panel's freshness again and builds from the same device map with no await between them. That map is the one the
+ * report was asked with (the worker takes each later snapshot as a new object), so the second judgement refuses a
+ * reading that grew too old during the wait, not a replay or an offline flip that began in it.
  */
 function refreshPanelSolarBasis(
   devices: Record<string, DeviceSnapshot>,
@@ -3321,10 +3325,18 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
     // started) the projection counts no solar whatever the sky: a cloud-cover explanation, a clear-sky ceiling of the
     // empty model and an unlabelled "Solar next 24h" beside the forecast cards' panel display basis are not true there.
     const noCoreCounted = Array.isArray(df.solarModelSns) && df.solarModelSns.length === 0;
+    // The same with a Core counted and no solar production in the window the series reads (TYPICAL_HISTORY_MS): a Core
+    // just back from an outage longer than it. Read off the series itself: pvForecastUnavailable is false there while
+    // another Core's own records are in the window.
+    const noSolarCounted = noCoreCounted || (df.typicalPvWhPerDay === 0 && df.forecastPvWhNext24 === 0);
+    // Over 50% cloud the text claimed the projection "would stay above reserve" under a clear sky, in every state and
+    // checked in none (with 1 of 3 Cores counted it would not): it now gives the two solar figures.
     const why = noCoreCounted
       ? 'The projection counts no solar from Cores the add-on has not read since it started, and it has read no panel-wired Core: the dip follows from the projected load and the battery\'s starting point.'
+      : noSolarCounted
+      ? 'The projection counts no solar: the Cores it counts had no solar production on record in the 30 days before it was built. The dip follows from the projected load and the battery\'s starting point.'
       : driverCloud > 50
-      ? `Driven primarily by tomorrow's high cloud cover (~${Math.round(driverCloud)}% avg). Under typical clear sky (~20% cloud) the projection would stay above reserve.`
+      ? `Cloud cover is high (~${Math.round(driverCloud)}% avg): the projection counts ~${(df.forecastPvWhNext24 / 1000).toFixed(1)} kWh of solar, against a clear-sky ceiling of ~${clearDayKwh.toFixed(1)} kWh.`
       : driverCloud > 30
         ? `Driven by elevated cloud cover (~${Math.round(driverCloud)}% avg) AND typical-load curve. Sunny conditions would lift the projection ~${Math.round((clearDayKwh - df.forecastPvWhNext24 / 1000))} kWh.`
         : `Cloud cover is moderate (~${Math.round(driverCloud)}% avg); the dip is driven mostly by load pattern + current battery starting point.`;
@@ -3348,8 +3360,8 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
         { label: 'Reserve floor', value: `${df.reserveSoc}%` },
         { label: 'Hours below reserve (islanded)', value: `${hoursBelowReserve} h` },
         { label: 'Expected at', value: when },
-        { label: noCoreCounted ? 'Solar counted (runway alarm basis)' : 'Solar next 24h', value: `${(df.forecastPvWhNext24 / 1000).toFixed(1)} kWh` },
-        ...(noCoreCounted ? [] : [{ label: 'Clear-sky ceiling', value: `${clearDayKwh.toFixed(1)} kWh` }]),
+        { label: noSolarCounted ? 'Solar counted (runway alarm basis)' : 'Solar next 24h', value: `${(df.forecastPvWhNext24 / 1000).toFixed(1)} kWh` },
+        ...(noSolarCounted ? [] : [{ label: 'Clear-sky ceiling', value: `${clearDayKwh.toFixed(1)} kWh` }]),
         { label: 'Avg cloud cover', value: `${Math.round(driverCloud)}%` },
         { label: 'History depth', value: `${df.historyDays} days` },
       ],

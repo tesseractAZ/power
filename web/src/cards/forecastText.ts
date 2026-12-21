@@ -349,14 +349,15 @@ export function forecastChartCaption(o: {
   }
   if (o.panel) {
     // v1.217.0 — the panel display basis: the solar is rebuilt from the panel's own per-slot readings, and the dashed
-    // line is the runway alarm's, which counts no Core (the basis is shown only then) and so no solar.
+    // line is the runway alarm's, which counts no Core (the basis is shown only then) and so no solar. The walk starts
+    // from the panel's last reading however old it is, so the pool is not called "current" here.
     const core = o.panel.coreRecords ? " (a slot's Core's own records where they cover an hour)" : '';
     const panelSolar = o.hasWeather && o.anyModelled
       ? `a response model fitted on the panel's own readings of each slot's solar${core}, applied to the Open-Meteo radiation forecast for the hours it covers, and the typical-day production of those readings, scaled by the cloud forecast where it covers the hour, for the others`
       : o.hasWeather
         ? `the typical-day production of the panel's own readings of each slot's solar${core}, scaled by the Open-Meteo cloud forecast where it covers the hour`
         : `the typical-day production of the panel's own readings of each slot's solar${core}`;
-    return `Solar = ${panelSolar}; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the ${reserve} reserve). The dashed SoC line is the runway alarm's: it counts solar only from the Cores the add-on has read since it started, and it has read none of the panel's Cores. Sharpens as more history accumulates.`;
+    return `Solar = ${panelSolar}; load = typical-day curve from history; SoC = the backup pool at the panel's last reading when this forecast was built, integrated forward (red dashed line marks the ${reserve} reserve). The dashed SoC line is the runway alarm's: it counts solar only from the panel-wired Cores the add-on has read since it started, and there are none. Sharpens as more history accumulates.`;
   }
   const solar = o.hasWeather && o.anyModelled
     ? 'your equipment-tuned GHI response model applied to the Open-Meteo radiation forecast'

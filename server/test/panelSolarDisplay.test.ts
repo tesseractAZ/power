@@ -174,29 +174,57 @@ test('★★ panelDays counts days with a daylight hour that RESOLVED to the pan
   assert.ok(halfInputs.hourSources.core > 0, 'the Cores own hours before');
 });
 
-test('★★★ the prewarm reads every slot-day of the build a turn at a time, so the build itself reads none', async () => {
+test('★★★ the prewarm reads every slot-day and bridge day of the build, a slot-day a turn, so the build itself reads none', async () => {
   const { world } = setup();
   const devices = worldDevices({ now: Date.now() });
   let reads = 0;
+  let bridgeReads = 0;
   let mostInOneTurn = 0;
   let inTurn = 0;
-  const rec = { ...world.recorder, queryMulti: (...a: Any[]) => { reads++; mostInOneTurn = Math.max(mostInOneTurn, ++inTurn); return (world.recorder.queryMulti as Any)(...a); } } as Recorder;
+  const rec = {
+    ...world.recorder,
+    queryMulti: (...a: Any[]) => { reads++; mostInOneTurn = Math.max(mostInOneTurn, ++inTurn); return (world.recorder.queryMulti as Any)(...a); },
+    bridgeLedger: (...a: Any[]) => { bridgeReads++; return (world.recorder.bridgeLedger as Any)(...a); },
+  } as Recorder;
   resetPanelBasisMemos();
   const cold = panelBasisInputs(devices, rec, world.E, { keepConstants: false });
   const coldReads = reads;
+  const coldBridgeReads = bridgeReads;
+  assert.ok(coldBridgeReads > 0, 'a cold build reads the bridge ledger');
   assert.equal(coldReads, 3 * 60, 'every slot-day of the record: the table and the days the constants are fitted on');
   assert.ok(ucTableDays(world.E).length < 60, 'some of them before the table');
   resetPanelBasisMemos();
-  reads = 0; inTurn = 0; mostInOneTurn = 0;
+  reads = 0; bridgeReads = 0; inTurn = 0; mostInOneTurn = 0;
   await prewarmPanelBasisMemos(devices, rec, world.E, async () => { inTurn = 0; });
   assert.equal(reads, coldReads, 'the same slot-days');
+  assert.equal(bridgeReads, coldBridgeReads, 'the same bridge days');
   assert.equal(mostInOneTurn, 1, 'one slot-day per turn');
-  reads = 0;
+  reads = 0; bridgeReads = 0;
   const warm = panelBasisInputs(devices, rec, world.E, { keepConstants: false });
   assert.equal(reads, 0, 'the build reads them all from the memos');
+  assert.equal(bridgeReads, 0, 'and the bridge days');
   // The table carries closures (a fresh one per build); everything else is data.
   const data = (b: typeof cold) => ({ ...b!, table: Object.fromEntries(Object.entries(b!.table).filter(([, v]) => typeof v !== 'function')) });
   assert.deepEqual(data(warm), data(cold), 'and builds the same basis');
+});
+
+test('★★★ the background build itself gives the worker a macrotask turn between two slot-day reads', async () => {
+  const { ctx } = setup();
+  const fc = await getDayForecast(ctx.snapshot.devices, ctx.recorder);
+  let reads = 0;
+  let sinceTurn = 0;
+  let most = 0;
+  const recorder = { ...ctx.recorder, queryMulti: (...a: Any[]) => { reads++; most = Math.max(most, ++sinceTurn); return (ctx.recorder.queryMulti as Any)(...a); } } as Recorder;
+  // As a queued worker message would run: a macrotask of its own, once per turn of the loop while the build runs.
+  let running = true;
+  const beat = () => { sinceTurn = 0; if (running) setImmediate(beat); };
+  setImmediate(beat);
+  assert.equal(panelSolarForCards(ctx.snapshot.devices, recorder, fc), null, 'asked for');
+  await panelSolarRefreshForTesting();
+  running = false;
+  assert.equal(reads, 3 * 60, 'every slot-day of a cold build');
+  assert.equal(most, 1, 'never two slot-days in one turn');
+  assert.ok(panelSolarForCards(ctx.snapshot.devices, recorder, fc), 'and built');
 });
 
 test('★★ the constants are fitted once for the display: a rebuild and its prewarm look for no fit days', async () => {
@@ -239,6 +267,16 @@ test('★★★ the walk: null with no daylight hour on the panel\'s reading; th
   // No site day with a daylight hour on the panel's reading, or no such hour: not shown, whatever else is fitted.
   assert.equal(panelSolarWalkForTesting(fc, { ...inputs, fieldDaylightDays: [] }, basis), null);
   assert.equal(panelSolarWalkForTesting(fc, { ...inputs, fieldDaylightHoursBySlot: new Map([...inputs.fieldDaylightHoursBySlot.keys()].map((k) => [k, 0])) }, basis), null);
+  // The hours the response is fitted on: every slot covers each of them here.
+  const whole = inputs.slotMaps.get(`${WORLD_PANEL}#1`)!.size;
+  assert.ok(whole >= 30 * 23, `the window's hours (${whole})`);
+  assert.deepEqual(real.fit, { usedFullCoverageOnly: true, fullHours: whole, unionHours: whole });
+  // Slot 3 read in 40 hours only, too few for a fit on whole hours: fitted on every hour any slot covers, and served
+  // as such (the popover then says its hours can read low).
+  const short = panelSolarWalkForTesting(fc, {
+    ...inputs, slotMaps: new Map([...inputs.slotMaps].map(([k, m]) => [k, k === `${WORLD_PANEL}#3` ? new Map([...m].slice(0, 40)) : m])),
+  }, basis)!;
+  assert.deepEqual(short.fit, { usedFullCoverageOnly: false, fullHours: 40, unionHours: whole });
   // The counts: the Cores' own hours (whole and partial), the slots with any reading.
   const counted = panelSolarWalkForTesting(fc, {
     ...inputs,
@@ -484,16 +522,26 @@ test('★★ a new site day rebuilds the basis on a fresh reading, even within i
   }
 });
 
-test('★★★ a panel reading that goes stale before the background build reads it: nothing is built', async () => {
+test('★★★ a panel reading that grows too old while the background build waits: nothing is built', async () => {
   const { ctx } = setup();
-  const first = await buildReport('forecastCards', ctx) as Any;
-  assert.equal(first.panelSolar, null);
-  assert.ok(panelSolarRefreshForTesting(), 'a build was asked for on a fresh reading');
-  // The cloud replays the panel's last payload before the build runs (it waits for the alarm path first).
-  ctx.snapshot.devices[WORLD_PANEL].contentStaleSinceMs = Date.now();
-  await panelSolarRefreshForTesting();
-  const second = await buildReport('forecastCards', ctx) as Any;
-  assert.equal(second.panelSolar, null, 'the build judged the reading again and built nothing');
+  const fc = await getDayForecast(ctx.snapshot.devices, ctx.recorder);
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  assert.equal(panelSolarForCards(ctx.snapshot.devices, ctx.recorder, fc, { afterAlarmReports: () => gate }), null);
+  const p = panelSolarRefreshForTesting();
+  assert.ok(p, 'a build was asked for on a fresh reading');
+  // The build judges the reading it was asked with again: an hour on, it is old. (A later snapshot is a new object in
+  // the worker, so a replay that begins during the wait is not seen here.)
+  const realNow = Date.now;
+  const later = realNow() + 3_600_000;
+  try {
+    Date.now = () => later;
+    release();
+    await p;
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(panelSolarForCards(ctx.snapshot.devices, ctx.recorder, fc, { afterAlarmReports: () => new Promise<void>((r) => setImmediate(r)) }), null, 'nothing was built');
 });
 
 test('★★★ the background build reads nothing until the alarm-path reports have settled', async () => {
@@ -559,6 +607,11 @@ test('★★★ the build waits for the alarm-path reports in flight', async () 
   await afterAlarmReports();
   assert.equal(runwayDone, true, 'the runway in flight settled first');
   await runway;
+  // With none in flight it still gives queued macrotasks (the worker's messages) a turn before the build's first read.
+  let turned = false;
+  setImmediate(() => { turned = true; });
+  await afterAlarmReports();
+  assert.equal(turned, true, 'a macrotask queued before the ask ran first');
   // Held in flight: each alarm-path report (as its flight key is written), then a report off the path.
   const flights = reportFlightsForTesting();
   const turns = async (n: number) => { for (let i = 0; i < n; i++) await new Promise<void>((r) => setImmediate(r)); };
@@ -722,16 +775,39 @@ test('★★ forecast-soc-dip with no Core counted: no cloud explanation, the co
   assert.ok(labels.includes('Solar counted (runway alarm basis)'));
   assert.ok(!labels.includes('Solar next 24h'));
   assert.ok(!labels.includes('Clear-sky ceiling'));
-  // A Core counted: the wording as before.
-  const counted = forecastDayAlerts({ ...df, solarModelSns: [WORLD_CORES[0]], hours: df.hours.map((h) => ({ ...h, cloudCoverPct: 80 })) } as DayForecast)
-    .find((a) => a.id === 'forecast-soc-dip')!;
-  assert.match(counted.detail, /Driven primarily by tomorrow's high cloud cover \(~80% avg\)/);
+  // A Core counted with solar on record: the cloud cover, the two solar figures, and no claim of what a clear sky would do.
+  const solar = { ...df, typicalPvWhPerDay: 15_000, forecastPvWhNext24: 16_500, solarModel: { ...df.solarModel, hourly: df.solarModel.hourly.map((h, k) => ({ ...h, observedMaxPvW: k === 12 ? 17_460 : 0 })) },
+    hours: df.hours.map((h) => ({ ...h, cloudCoverPct: 80 })) };
+  const counted = forecastDayAlerts({ ...solar, solarModelSns: [WORLD_CORES[0]] } as DayForecast).find((a) => a.id === 'forecast-soc-dip')!;
+  assert.match(counted.detail, / Cloud cover is high \(~80% avg\): the projection counts ~16\.5 kWh of solar, against a clear-sky ceiling of ~17\.5 kWh\.$/);
+  assert.doesNotMatch(counted.detail, /would stay above reserve|Driven primarily/);
   const cl = (counted.facts ?? []).map((f: Any) => f.label);
   assert.ok(cl.includes('Solar next 24h') && cl.includes('Clear-sky ceiling'));
-  // An older forecast without the list: as before.
-  const older = forecastDayAlerts({ ...df, solarModelSns: undefined } as DayForecast).find((a) => a.id === 'forecast-soc-dip')!;
-  assert.doesNotMatch(older.detail, /counts no solar/);
+  // An older forecast without the list: not taken as one that counts no Core.
+  const older = forecastDayAlerts({ ...solar, solarModelSns: undefined } as DayForecast).find((a) => a.id === 'forecast-soc-dip')!;
+  assert.equal(older.detail, counted.detail);
   // The severity and the numbers are untouched.
   assert.equal(dip.severity, counted.severity);
   assert.equal(dip.title, counted.title);
+});
+
+test('★★★ forecast-soc-dip with a Core back and no solar of its own in the window: no cloud explanation, whatever the other Cores hold', async () => {
+  // Core 1 is read again after 31 days dark. Its records are out of the window: the alarm series counts no solar. In the
+  // second world the other Cores' own records are in it, so pvForecastUnavailable is false there.
+  for (const [dark, unavailable] of [[[31, 31, 31], true], [[31, 19, 19], false]] as Array<[number[], boolean]>) {
+    resetForecastCachesForTesting();
+    const { world, ctx } = setup({ darkFromDays: dark, devices: { projected: [true, false, false] } });
+    const wx = world.weather(Date.now());
+    setWeatherCacheForTesting({ ...wx, hours: wx.hours.map((h: Any) => ({ ...h, cloudCoverPct: 80 })) } as Any);
+    const fc = await getDayForecast(ctx.snapshot.devices, ctx.recorder);
+    assert.deepEqual(fc.solarModelSns, [WORLD_CORES[0]]);
+    assert.equal(fc.pvForecastUnavailable, unavailable);
+    const dip = forecastDayAlerts(fc).find((a) => a.id === 'forecast-soc-dip')!;
+    assert.ok(dip, 'the dip is projected');
+    assert.match(dip.detail, / The projection counts no solar: the Cores it counts had no solar production on record in the 30 days before it was built\. The dip follows from the projected load and the battery's starting point\.$/);
+    assert.doesNotMatch(dip.detail, /cloud|clear|has read no panel-wired Core/i);
+    assert.equal((dip.facts ?? []).find((f: Any) => f.label === 'Solar counted (runway alarm basis)')?.value, '0.0 kWh');
+    const labels = (dip.facts ?? []).map((f: Any) => f.label);
+    assert.ok(!labels.includes('Solar next 24h') && !labels.includes('Clear-sky ceiling'));
+  }
 });

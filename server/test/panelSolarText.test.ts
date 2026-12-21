@@ -132,9 +132,9 @@ test('★★★ no panel basis (an older server, null, another build, other hour
 
 /* ── shown ───────────────────────────────────────────────────────────────────────────────────── */
 
-const PANEL_LINE = 'Runway alarm basis (Cores the add-on has read since it started): 0.0 kWh solar, low 0.0%';
+const PANEL_LINE = 'Runway alarm basis (panel-wired Cores the add-on has read since it started): 0.0 kWh solar, low 0.0%';
 const INFO_SOURCE = "The solar here is rebuilt from the panel's own readings of each slot's solar over the last 30 days, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total. The response model below is fitted on the connected Cores' own PV alone, and none of it is in the forecast's window.";
-const DASHED = "The dashed SoC line is the runway alarm's: it counts solar only from the Cores the add-on has read since it started, and it has read none of the panel's Cores. Sharpens as more history accumulates.";
+const DASHED = "The dashed SoC line is the runway alarm's: it counts solar only from the panel-wired Cores the add-on has read since it started, and there are none. Sharpens as more history accumulates.";
 const SHOWN_COMMON = {
   basisBadge: "Solar from 30 days of the panel's readings",
   pv: 44_308,
@@ -159,7 +159,7 @@ test('★★★ shown, with weather and a modelled hour', () => {
     ...SHOWN_COMMON,
     badge: 'cloud-aware',
     detailBadge: 'cloud-aware',
-    caption: "Solar = a response model fitted on the panel's own readings of each slot's solar, applied to the Open-Meteo radiation forecast for the hours it covers, and the typical-day production of those readings, scaled by the cloud forecast where it covers the hour, for the others; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the 16% reserve). " + DASHED,
+    caption: "Solar = a response model fitted on the panel's own readings of each slot's solar, applied to the Open-Meteo radiation forecast for the hours it covers, and the typical-day production of those readings, scaled by the cloud forecast where it covers the hour, for the others; load = typical-day curve from history; SoC = the backup pool at the panel's last reading when this forecast was built, integrated forward (red dashed line marks the 16% reserve). " + DASHED,
     info: `Open-Meteo supplies an hourly cloud-cover and solar-radiation (GHI) forecast for your location. ${INFO_SOURCE} Each hour the Source column marks "model" has its GHI run through a response fitted on those readings, not the model below; every other hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour. That PV is integrated against the typical-day load curve into a battery SoC track. The runway alarm counts none of it: its own SoC track is the Alarm-basis SoC column.`,
     sources: PANEL.hours.map((h: Any) => (h.modelled ? 'model' : 'typical')).join(''),
     fallback: `No response model from the connected Cores' own PV: none of it is in the forecast's window. ${model}`,
@@ -176,7 +176,7 @@ test('★★★ shown, with weather and NO modelled hour: no fitted response is 
     ...SHOWN_COMMON,
     badge: 'cloud-aware',
     detailBadge: 'cloud-aware',
-    caption: "Solar = the typical-day production of the panel's own readings of each slot's solar, scaled by the Open-Meteo cloud forecast where it covers the hour; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the 16% reserve). " + DASHED,
+    caption: "Solar = the typical-day production of the panel's own readings of each slot's solar, scaled by the Open-Meteo cloud forecast where it covers the hour; load = typical-day curve from history; SoC = the backup pool at the panel's last reading when this forecast was built, integrated forward (red dashed line marks the 16% reserve). " + DASHED,
     info: `Open-Meteo supplies an hourly cloud-cover and solar-radiation (GHI) forecast for your location. ${INFO_SOURCE} No hour here was projected by a fitted response: each hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour. That PV is integrated against the typical-day load curve into a battery SoC track. The runway alarm counts none of it: its own SoC track is the Alarm-basis SoC column.`,
     sources: 'typical'.repeat(24),
     fallback: `No response model from the connected Cores' own PV: none of it is in the forecast's window. ${model}`,
@@ -194,7 +194,7 @@ test('★★★ shown, with NO weather: no cloud forecast or fitted response is 
       ...SHOWN_COMMON,
       badge: 'history only',
       detailBadge: 'typical-day fallback',
-      caption: "Solar = the typical-day production of the panel's own readings of each slot's solar; load = typical-day curve from history; SoC = current backup pool integrated forward (red dashed line marks the 16% reserve). " + DASHED,
+      caption: "Solar = the typical-day production of the panel's own readings of each slot's solar; load = typical-day curve from history; SoC = the backup pool at the panel's last reading when this forecast was built, integrated forward (red dashed line marks the 16% reserve). " + DASHED,
       info: `No Open-Meteo cloud-cover or solar-radiation (GHI) forecast was on hand when this forecast was built. ${INFO_SOURCE} Each hour's PV is based on the typical-day production of those readings. That PV is integrated against the typical-day load curve into a battery SoC track. The runway alarm counts none of it: its own SoC track is the Alarm-basis SoC column.`,
       sources: undefined,
       fallback: `No response model from the connected Cores' own PV: none of it is in the forecast's window. ${model}`,
@@ -223,6 +223,7 @@ test('★★★ a basis last built on an earlier day (no fresh panel reading sin
   assert.equal(t.basisBadge, "Solar from 30 days of the panel's readings · as of Dec 14");
   assert.ok(t.info.includes("readings of each slot's solar over the 30 days before Dec 14, when this basis was last built (it is built only on a fresh panel reading), on days that passed"), t.info);
   assert.doesNotMatch(t.info, /last 30 days/, 'its 30 days did not end today');
+  assert.doesNotMatch(t.caption, /current/, 'the walk starts from the last reading, two days old here');
   // Nothing else moves, and on the forecast's own day neither says it.
   assert.deepEqual({ ...t, basisBadge: null, info: null }, { ...now, basisBadge: null, info: null });
   assert.equal(panelBasisAsOf({ asOfDay: '2026-12-16', basisDaysOld: 0 }), null);

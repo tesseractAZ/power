@@ -150,7 +150,7 @@ export interface ForecastView<H extends ForecastHourLike> {
    *  restored basis when `restored`. `alarmSocPct` is the runway alarm's own SoC path, set only when
    *  `restored` (the chart's dashed line); `alarmPvW` the alarm's solar. */
   hours: Array<H & { alarmSocPct: number | null; alarmPvW: number }>;
-  /** The runway alarm's basis (the Cores the add-on has read since it started), for the line beside the tiles. */
+  /** The runway alarm's basis (the panel-wired Cores the add-on has read since it started), for the line beside the tiles. */
   alarm: { pvWh: number; minSoc: number | null; minSocTs: number | null };
   /** v1.217.0 — the figures are the PANEL DISPLAY BASIS (forecastText.panelSolarShown): solar from the panel's own
    *  per-slot readings, while no Core PV is in the window and no Core is counted. Null otherwise (and never while
@@ -227,7 +227,7 @@ export function alarmBasisLine(alarm: ForecastView<ForecastHourLike>['alarm']): 
   const low = fmtProjectedSoc(alarm.minSoc);
   // v1.217.0 — "reporting Cores only" said more than the alarm reads: its solar counts the panel-wired Cores the
   // add-on has read since it started (DayForecast.solarModelSns), reporting now or not.
-  return `Runway alarm basis (Cores the add-on has read since it started): ${(alarm.pvWh / 1000).toFixed(1)} kWh solar, low ${low}`;
+  return `Runway alarm basis (panel-wired Cores the add-on has read since it started): ${(alarm.pvWh / 1000).toFixed(1)} kWh solar, low ${low}`;
 }
 
 /**
