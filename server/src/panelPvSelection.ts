@@ -715,8 +715,8 @@ export function panelPvBasisText(o: {
       : `, and the 7-day energy balance reads ${ratio} on the week to ${v.checks.newestFieldDay}: the panel's solar against what the plant's own metered flows account for over 7 whole days, ${constantsPhrase(v.checks, 'en')} (${refusedAbove})`)
     : '';
   return es
-    ? ` SOLAR DE LAS LECTURAS DEL PANEL: ${slotsText}; la banda está calibrada en ${o.calScoredDays} días puntuados${mix}${bal}. La alarma de autonomía no lee estas lecturas: solo cuenta la solar de los Cores que informan la suya.`
-    : ` SOLAR FROM THE PANEL'S READINGS: ${slotsText}; the band is calibrated on ${o.calScoredDays} scored days${mix}${bal}. The runway alarm does not read these readings: it counts only the solar of Cores that report their own.`;
+    ? ` SOLAR DE LAS LECTURAS DEL PANEL: ${slotsText}; la banda está calibrada en ${o.calScoredDays} días puntuados${mix}${bal}.`
+    : ` SOLAR FROM THE PANEL'S READINGS: ${slotsText}; the band is calibrated on ${o.calScoredDays} scored days${mix}${bal}.`;
 }
 
 /** v1.211.0 — the constants a passing balance was read on: the Core fit's ("on constants measured against each Core's own solar

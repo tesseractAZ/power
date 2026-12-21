@@ -46,6 +46,8 @@ export interface RunwayAlarmInput {
    *  "already AT/below the reserve floor" as its own (critical) condition. */
   backupRemainingKwh?: number | null;
   backupReserveKwh?: number | null;
+  /** v1.220.0 — whose solar the projection counts (analytics.ts AlarmSolar); read for `why: 'pending'` alone. */
+  alarmSolar?: { why: string | null };
 }
 
 /** Default re-announce cadence for a persisting projection (minutes → ms). */
@@ -304,6 +306,10 @@ export function createRunwayAlarm(opts: RunwayAlarmOptions): RunwayAlarm {
       // a depletion that persisted past the re-announce window, or re-arms on a real recovery.
       if (p.unavailable != null) return;
       const desired = classifyRunway(p, grid);
+      // v1.220.0 — a projection that still waits for the panel's solar counts none (analytics.ts alarmDayForecast; minutes, after a
+      // start). It acts from 'high' up: no solar is the cautious side, and hours to empty or the floor itself do not wait. Below
+      // that the state is HELD, as on an unavailable projection: a runway cut short only by the missing solar is no news.
+      if (p.alarmSolar?.why === 'pending' && (desired == null || RANK[desired] < RANK.high)) return;
       const now = p.generatedAt;
 
       if (desired == null) {

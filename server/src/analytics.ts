@@ -3390,6 +3390,9 @@ export interface AlarmSolar {
   code: UcReason['code'] | null;
   /** 'few-days': the whole days counted and needed. */
   days: { n: number; need: number } | null;
+  /** v1.220.0 — `why` in words, the one wording of the alert and the cards: the clause after "The panel's own solar readings are
+   *  not counted:". Null with `why`. */
+  whyText: string | null;
   /** The panel's connected slots; how many of them a Core read since the start serves; how many the panel basis counts. */
   slotsConnected: number;
   slotsRead: number;
@@ -3434,6 +3437,31 @@ const whyOfReason = (r: UcReason | null): AlarmSolarWhy =>
     : r.code === 'too-few-field-days' || r.code === 'stale' ? 'few-days'
       : r.code === 'restart' ? 'slots-changed'
         : 'refused';
+
+/** v1.220.0 — AlarmSolar.whyText. States what is, never when it ends. PURE. */
+export function alarmSolarWhyText(why: AlarmSolarWhy, reason: UcReason | null): string {
+  switch (why) {
+    case 'pending': return 'the add-on has not finished checking them since it started';
+    case 'no-fresh-reading': return 'the panel has no fresh reading to check them on';
+    case 'not-built': return 'the add-on could not work them out from its records';
+    case 'old': return `the newest check of them is more than ${ALARM_BASIS_MAX_AGE_DAYS} days old`;
+    case 'other-panel': return "Cores are connected to a second panel, and only the main panel's readings are checked";
+    case 'few-days': return reason?.code === 'too-few-field-days'
+      ? `they cover ${reason.n} of the ${reason.need} whole days the check needs`
+      : 'the newest whole day of them is too old for the check';
+    case 'slots-changed': return "the panel's slots, or the Cores on them, changed, and the check counts whole days from then on";
+    case 'not-judged': return 'a Core reported its own solar on that slot until recently, so no check has covered them there';
+    case 'pool-short': return "the panel's battery pool has no room for that Core's battery, so the Core may be out of the pool";
+    case 'no-readings': return 'none of them falls in daylight hours with sunlight data';
+    case 'refused': switch (reason?.code) {
+      case 'balance': return "they read more solar than the plant's own energy flows account for";
+      case 'overlap-hold': return "on a recent day they read above a Core's own figure";
+      case 'night-reading': return 'on a recent night they read solar in the dark';
+      case 'vendor-mismatch': return "on a recent day they do not add up to the panel's own daily total";
+      default: return 'the check cannot be made on the records so far';
+    }
+  }
+}
 
 type AlarmPick =
   | { basis: PanelSolarBasis; walk: PanelSolarDisplay; slots: number[] }
@@ -3544,6 +3572,7 @@ export function alarmForecastParts(
     const alarmSolar: AlarmSolar = {
       basis: 'cores', why: pick.why, code: reason?.code ?? null,
       days: reason?.code === 'too-few-field-days' ? { n: reason.n, need: reason.need } : null,
+      whyText: pick.why == null ? null : alarmSolarWhyText(pick.why, reason),
       ...common, slotsCounted: 0, asOfDay: null, basisBuiltAt: null, panelDays: null, coreHours: null,
     };
     // Pending: the publishers' own mark (publishReadiness.ts) and the runway's (computeRunway neither caches it nor lets it
@@ -3571,7 +3600,7 @@ export function alarmForecastParts(
     restoredCoreCount: 0,
     pvForecastUnavailable: false,
     alarmSolar: {
-      basis: 'panel', why: null, code: null, days: null, ...common, slotsCounted: pick.slots.length,
+      basis: 'panel', why: null, code: null, days: null, whyText: null, ...common, slotsCounted: pick.slots.length,
       asOfDay: p.asOfDay, basisBuiltAt: p.basisBuiltAt, panelDays: p.panelDays, coreHours: p.coreHours,
     },
   };
@@ -3581,6 +3610,14 @@ export function alarmForecastParts(
 /** v1.220.0 — alarmForecastParts' forecast alone (the 'alarmForecast' report). */
 export function alarmDayForecast(...a: Parameters<typeof alarmForecastParts>): DayForecast {
   return alarmForecastParts(...a).forecast;
+}
+
+/** v1.220.0 — whose solar a panel basis counts, in words (the dip alert). PURE. */
+export function alarmSolarSourceText(a: AlarmSolar, atMs: number): string {
+  const own = (a.coreHours ?? 0) > 0 ? " and the Cores' own records" : '';
+  const some = a.slotsCounted < a.slotsConnected ? ` on ${a.slotsCounted} of its ${a.slotsConnected} connected slots` : '';
+  const day = a.asOfDay != null && a.asOfDay !== siteYmd(atMs) ? `, as of ${a.asOfDay}` : '';
+  return `the panel's own solar readings${own}${some}${day}`;
 }
 
 /** Forecast-driven alerts derived from a DayForecast. */
@@ -3619,11 +3656,18 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
     // another Core's own records are in the window.
     const noSolarCounted = df.typicalPvWhPerDay === 0 && df.forecastPvWhNext24 === 0;
     const solarCounted = `${(df.forecastPvWhNext24 / 1000).toFixed(1)} kWh`;
-    const why = noCoreCounted
+    // v1.220.0 — on the panel basis (alarmDayForecast) the solar is what the panel measured; on the Cores' own, a Core the
+    // series misses has its reason (AlarmSolar.whyText).
+    const alarmSolar = df.alarmSolar;
+    const skyNote = driverCloud == null ? '' : ` Forecast cloud cover averages ~${Math.round(driverCloud)}%.`;
+    const notCounted = alarmSolar?.whyText ? ` The panel's own solar readings are not counted: ${alarmSolar.whyText}.` : '';
+    const why = alarmSolar?.basis === 'panel'
+      ? `The projection counts ~${solarCounted} of solar over the next 24 h, from ${alarmSolarSourceText(alarmSolar, df.generatedAt)}.${skyNote}`
+      : `${noCoreCounted
       ? 'The projection counts no solar from Cores the add-on has not read since it started, and it has read no panel-wired Core: the dip follows from the projected load and the battery\'s starting point.'
       : noSolarCounted
         ? 'The projection counts no solar: the Cores it counts had no solar production on record in the 30 days before it was built. The dip follows from the projected load and the battery\'s starting point.'
-        : `The projection counts ~${solarCounted} of solar over the next 24 h, from the panel-wired Cores the add-on has read since it started.${driverCloud == null ? '' : ` Forecast cloud cover averages ~${Math.round(driverCloud)}%.`}`;
+        : `The projection counts ~${solarCounted} of solar over the next 24 h, from the panel-wired Cores the add-on has read since it started.${skyNote}`}${notCounted}`;
     // v0.59.0 — grid-aware. When the grid is actively backstopping the load, a
     // projected dip below reserve is informational ("if islanded"), not actionable —
     // the same downgrade the floor alarm (runwayAlarm.classifyRunway) already applies.

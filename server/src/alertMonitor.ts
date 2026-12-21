@@ -30,6 +30,7 @@ import {
   forecastDayAlerts,
   stormPrepAlerts,
   type DayForecast,
+  alarmSolarPending, PANEL_BASIS_PENDING_MESSAGE,
 } from './analytics.js';
 import { loadNotifyConfig, sendNotification, isConfigured, type NotifyConfig } from './notify.js';
 import { applyMaintenanceMute, windowsOnCores, type MaintenanceController } from './maintenanceWindow.js';
@@ -3459,7 +3460,13 @@ export function startAlertMonitor(
     //   - baselineAlerts / forecastAlerts: v0.10.0 recorder-backed signals, from the
     //                        worker so this 20 s eval never scans SQLite on the main thread.
     const feedReads = Promise.all([
-      feedForecast.read(() => analyticsClient().report('forecast'), ALERT_FEED_BUDGET_MS),
+      // v1.220.0 — the forecast as the runway counts it. One still waiting for the worker's first panel basis is a FAILED read, as
+      // the 'forecastAlerts' report's is: the last good value stands, and with none these alerts are unknown, not absent.
+      feedForecast.read(async () => {
+        const f: DayForecast = await analyticsClient().report('alarmForecast');
+        if (alarmSolarPending(f)) throw new Error(PANEL_BASIS_PENDING_MESSAGE);
+        return f;
+      }, ALERT_FEED_BUDGET_MS),
       feedStormPrep.read(() => (deps.stormPrep ?? stormPrepAlerts)(snap.devices), ALERT_FEED_BUDGET_MS),
       feedCurtailment.read(() => analyticsClient().report('curtailmentAlerts'), ALERT_FEED_BUDGET_MS),
       feedBaseline.read(() => analyticsClient().report('baselineAlerts'), ALERT_FEED_BUDGET_MS),

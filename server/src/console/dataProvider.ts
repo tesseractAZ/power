@@ -105,7 +105,7 @@ export function createTuiDataProvider(opts: CreateTuiDataProviderOptions): {
   const refreshForecast = async (): Promise<boolean> => {
     if (!storeReady()) return false;
     try {
-      const f = await getAnalytics().report('forecast');
+      const f = await getAnalytics().report('alarmForecast'); // v1.220.0 — as the runway counts it
       if (f.historyDays > 0 || forecast == null) forecast = f;
       return f.historyDays > 0;
     } catch (e: any) {

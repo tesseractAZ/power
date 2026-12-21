@@ -1511,7 +1511,8 @@ export async function startMqttDiscovery(
     // snapshot, alarm and readiness fields publish on the 30 s cadence regardless.
     const reports = await settleStateReports(
       [
-        'forecast', 'degradation', 'runway', 'roundTripEfficiency', 'clipping',
+        // v1.220.0 — 'alarmForecast': the forecast as the runway counts it (analytics.ts alarmDayForecast).
+        'alarmForecast', 'degradation', 'runway', 'roundTripEfficiency', 'clipping',
         'selfConsumption', 'carbon', 'tariff',
         // v0.15.3 — the curtailment report was never fetched here, so the five
         // pv_curtailment_* sensors (added v0.9.77) referenced value_json keys that
@@ -1524,7 +1525,7 @@ export async function startMqttDiscovery(
       stateReportLastGood,
       { onError: logStateReportError },
     );
-    const { forecast: fc, degradation: deg, runway, roundTripEfficiency: rte, clipping, selfConsumption: sc, carbon, tariff, curtailment } = reports;
+    const { alarmForecast: fc, degradation: deg, runway, roundTripEfficiency: rte, clipping, selfConsumption: sc, carbon, tariff, curtailment } = reports;
     // v0.9.74 — match /api/ha-state: spare cores (not in SHP2 sources)
     // can't deliver energy to the home, so they don't count toward
     // fleet PV / total-in / total-out / battery-net or grid-import.
