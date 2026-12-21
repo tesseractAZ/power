@@ -12,17 +12,21 @@
  * WHO IS COVERED. A battery a panel lists in a connected slot with a serial (connectedSourceListings: one listing per
  * battery, a panel whose reading is current first), on any panel, whose own cell temperatures are not current: its device
  * is not on the account, is not a DELTA Pro Ultra, is listed offline, has no projection, has sent no telemetry of its own
- * within OWN_TELEMETRY_STALE_MS (alerts.ts STALE_MS, pinned equal by test), none that was a NEW report (below) within
- * SHP2_READBACK_STALE_MS, or carries no cell temperature. A Core listed online on a projection kept from before an outage,
- * or answered with one cached body or with several in turn, is covered.
+ * within OWN_TELEMETRY_STALE_MS (alerts.ts STALE_MS, pinned equal by test), has sent no NEW report of its cells (below)
+ * within OWN_CELLS_NEW_MS, or carries no cell temperature. A Core listed online on a projection kept from before an outage,
+ * answered with one cached body or with several in turn, or sending its inverter's messages alone, is covered. The first
+ * report this process reads from a Core keeps an alarm from being raised for as long, and never ends one: after a start, a
+ * panel's second report can be read before a Core's second.
  *
  * A NEW REPORT. A body is told by its CONTENT, never by its time: the host clock can be set back, and the cloud can serve an
  * older cached body again with no replay latch set. Of a panel the circuit and grid watts and the slot data are compared
  * (panelReport), the slot temperature with them: on a panel with few loads the watts alone recur from minute to minute. Of a
- * Core, its power flows and each pack's charge, flow, temperatures and cell voltages (coreReport). The first body this
+ * Core, every cell temperature and cell voltage of its packs (coreReport), and nothing that arrives without them: its
+ * inverter's messages, and a pack's charge and power, say nothing of when its cells were last read. The first body this
  * process sees from a device is not new (it may repeat one from before a restart), nor is one among the last
- * REPORTS_REMEMBERED that differed from the one before them. The memory is no longer than that because a panel whose
- * readings recur would otherwise never have a second rise to a temperature, or a fall to one, counted.
+ * REPORTS_REMEMBERED that differed from the one before them; an older cached body this process had not read is taken as new,
+ * at any time. The memory is no longer than that because a panel whose readings recur would otherwise never have a second
+ * rise to a temperature, or a fall to one, counted.
  *
  * A COUNTED READING. The panel's reading is current by the server's rule (shp2ReadbackFresh: listed online, a quota within
  * five minutes, not a cloud replay), its report carries circuit readings and is new, and is not the one last counted for
@@ -45,15 +49,17 @@
  * (panelSlotTempLeftOnRecord), with its text (panelSlotTempNotice); an id that leaves with no record is frozen, never
  * resolved. A failure in the pass costs its advance and never a standing alarm: every episode is emitted on every pass.
  *
- * ENDS. A counted reading under the info line; the battery's own cell temperatures current again and OWN_REPORTS_TO_END new
- * reports of its own since they were last not (the cloud can answer with two cached bodies this process had not seen; until
- * then this alarm stands beside the Core's own; the notice does not say the battery cooled); PANEL_SLOT_TEMP_CONFIRM_READINGS
- * new reports in a row from the episode's panel that list its slot as not connected or with another battery in it (slotNow),
- * while no panel whose reading is current lists it (a listing another panel left behind when it went offline, stale or into
- * a replay says nothing of where the battery is now). A slot listed as not connected that still names the battery, with its
- * hardware link and a temperature at or above the info line, holds the alarm. Any other report that does not list the
- * battery (a partial body) neither raises nor ends anything. No cold-side alarm: the panel's reading is offset from the
- * HOTTEST cell (not the coldest), and its one-sample glitch is a reading of about 0 °C, exactly a cold false positive.
+ * ENDS. A counted reading under the info line; the battery's own cell temperatures current again and, since they were last
+ * not, OWN_REPORTS_TO_END new reports of its cells, with new readings from every pack that has a cell temperature (the cloud
+ * can answer with two cached bodies this process had not seen, and the packs can report one by one; until then this alarm
+ * stands beside the Core's own; the notice does not say the battery cooled); PANEL_SLOT_TEMP_CONFIRM_READINGS new reports in
+ * a row from the episode's panel that list its slot as not connected or with another battery in it (slotNow), while no panel
+ * whose reading is current lists it (a listing another panel left behind when it went offline, stale or into a replay says
+ * nothing of where the battery is now). A slot listed as not connected that still names the battery, with its hardware link
+ * and a temperature at or above the info line, keeps the alarm: a reading at or above the standing level's own line is
+ * counted, and can raise it; one under that line is held. Any other report that does not list the battery (a partial body)
+ * neither raises nor ends anything. No cold-side alarm: the panel's reading is offset from the HOTTEST cell (not the
+ * coldest), and its one-sample glitch is a reading of about 0 °C, exactly a cold false positive.
  *
  * STATE. Per battery, in a main-thread holder like the host-pressure episode; written beside the DB (panel-slot-temp.json,
  * atomic) after each evaluation that changed it, at most once a minute for a new reading alone, and read back before the
@@ -63,7 +69,7 @@
  */
 import { existsSync, readFileSync } from 'node:fs';
 import type { DeviceSnapshot } from './snapshot.js';
-import type { DpuProjection, Shp2Projection } from './ecoflow/project.js';
+import type { DpuPack, DpuProjection, Shp2Projection } from './ecoflow/project.js';
 import type { Alert, AlertFact, Severity } from './alerts.js';
 import { atomicWriteFileSync } from './atomicWrite.js';
 import { connectedSourceListings, poolOutHouseSn, shp2ReadbackFresh, SHP2_READBACK_STALE_MS } from './shp2Membership.js';
@@ -88,7 +94,10 @@ export const PANEL_SLOT_TEMP_GLITCH_CEILING_C = 90;
 export const PANEL_SLOT_TEMP_STREAK_GAP_MS = 10 * 60_000;
 /** A battery's own telemetry older than this is not current (alerts.ts STALE_MS, the 'Telemetry stale' line). */
 export const OWN_TELEMETRY_STALE_MS = 3 * 60_000;
-/** An episode ends on the battery's own telemetry after this many new reports of its own, seen while it is current. */
+/** A Core's own cells are current for this long after their last new report. Its BMS publishes cell voltages about every 3
+ *  minutes (alerts.ts VDIFF_KNEE_RELAX_MS) and a poll reads them once a minute: two missed in a row are allowed for. */
+export const OWN_CELLS_NEW_MS = 10 * 60_000;
+/** An episode ends on the battery's own telemetry after this many new reports of its cells, seen while they are current. */
 export const OWN_REPORTS_TO_END = 3;
 /** The reports remembered per device: the last ones that differed from the one before (an hour of a panel's polls, or more). */
 export const REPORTS_REMEMBERED = 60;
@@ -187,8 +196,9 @@ interface Reports { newest: string; atMs: number; is: 'first' | 'new' | 'repeat'
 const reportsOf = new Map<string, Reports>();
 /** Per battery and panel (`<battery>|<panel>`): the panel report last counted for that battery. */
 const countedReport = new Map<string, string>();
-/** Per standing episode: the battery's count of new reports when its own cell temperatures were last not current. */
-const ownBase = new Map<string, number>();
+/** Per standing episode, as it was when the battery's own cell temperatures were last not current: its count of new reports,
+ *  and each pack's cell readings (packCells). */
+const ownBase = new Map<string, { news: number; packs: ReadonlyMap<number, string> }>();
 /** The ids that left the alert set on a recorded transition since they were last emitted. */
 const leftOnRecord = new Set<string>();
 let startedAtMs: number | null = null;
@@ -263,10 +273,17 @@ export function panelReport(p: Shp2Projection): string | null {
   return shp2ContentWitness(p) == null ? null : JSON.stringify([p.circuits.map((c) => c.watts), p.gridWatt, p.sourceWatts, p.sources]);
 }
 
-/** What is compared of a Core's own telemetry. PURE. */
+/** A pack's hottest cell, as the Core's own cell alarm reads it (alerts.ts `temp-cell-`). */
+const hottestCell = (k: DpuPack): number | null => k.maxCellTemp ?? k.temp;
+/** A pack's cell temperatures and voltages. Not its charge, flow or pack temperature, which arrive in messages with no cell
+ *  reading in them (mqttTranslate.ts cmdId 4). */
+const packCells = (k: DpuPack): string =>
+  JSON.stringify([k.num, hottestCell(k), k.minCellTemp, k.cellTemps, k.minCellVoltageMv, k.maxCellVoltageMv, k.cellVoltagesMv]);
+
+/** What is compared of a Core's own telemetry: its packs' cells, and nothing of its inverter (mqttTranslate.ts cmdId 1, 2 and
+ *  21), whose messages go on while no pack reports. PURE. */
 export function coreReport(p: DpuProjection): string {
-  return JSON.stringify([p.acInWatts, p.acOutWatts, p.pvTotalWatts, p.soc, p.batVol, p.batAmp,
-    p.packs.map((k) => [k.num, k.soc, k.inputWatts, k.outputWatts, k.temp, k.maxCellTemp, k.minCellTemp, k.minCellVoltageMv, k.maxCellVoltageMv])]);
+  return p.packs.map(packCells).join();
 }
 
 /** Fold a device's newest report, which arrived at `atMs`, into what this process has seen from it. */
@@ -302,26 +319,35 @@ function noteReports(devices: Record<string, DeviceSnapshot>, nowMs: number): vo
 const near = (t: number | null | undefined, ms: number, nowMs: number): t is number =>
   typeof t === 'number' && Number.isFinite(t) && Math.abs(nowMs - t) <= ms;
 
-/** When the battery's own cell temperatures are current: the time its own telemetry last carried a new report, else null (WHO
- *  IS COVERED, above). */
-export function ownCellsNewAtMs(dev: DeviceSnapshot | undefined, nowMs: number): number | null {
+const packsOf = (dev: DeviceSnapshot | undefined): DpuPack[] =>
+  (dev?.projection?.kind === 'dpu' ? (dev.projection as DpuProjection).packs : []);
+
+/** When the battery's own cell temperatures are current: the time its cells last sent a new report (or, `orFirst`, the first
+ *  one this process has read), else null (WHO IS COVERED, above). */
+export function ownCellsNewAtMs(dev: DeviceSnapshot | undefined, nowMs: number, orFirst = false): number | null {
   if (!dev || !isDpuProduct(dev.productName) || dev.online !== true || dev.projection?.kind !== 'dpu') return null;
-  const newAtMs = reportsOf.get(dev.sn)?.newAtMs;
-  if (!near(dev.lastTelemetryAtMs, OWN_TELEMETRY_STALE_MS, nowMs) || !near(newAtMs, SHP2_READBACK_STALE_MS, nowMs)) return null;
-  return (dev.projection as DpuProjection).packs.some((pk) => (pk.maxCellTemp ?? pk.temp) != null) ? newAtMs : null;
+  const r = reportsOf.get(dev.sn);
+  const at = r?.newAtMs ?? (orFirst ? r?.atMs : null);
+  if (!near(dev.lastTelemetryAtMs, OWN_TELEMETRY_STALE_MS, nowMs) || !near(at, OWN_CELLS_NEW_MS, nowMs)) return null;
+  return packsOf(dev).some((k) => hottestCell(k) != null) ? at : null;
 }
 
 /** New reports of a standing episode's battery since its own cell temperatures were last not current. */
 const ownNewReports = (coreSn: string): number => {
   const news = reportsOf.get(coreSn)?.news ?? 0;
-  return news - (ownBase.get(coreSn) ?? news);
+  return news - (ownBase.get(coreSn)?.news ?? news);
 };
 
-/** Does the battery's own telemetry end its episode? The count starts again whenever its own cell temperatures are not
- *  current (`own` null). */
-function ownTelemetryIsBack(coreSn: string, own: number | null): boolean {
-  if (own == null || !ownBase.has(coreSn)) { ownBase.set(coreSn, reportsOf.get(coreSn)?.news ?? 0); return false; }
-  return ownNewReports(coreSn) >= OWN_REPORTS_TO_END;
+/** Does the battery's own telemetry end its episode (ENDS, above)? Both counts start again whenever its own cell
+ *  temperatures are not current (`own` null). */
+function ownTelemetryIsBack(coreSn: string, own: number | null, dev: DeviceSnapshot | undefined): boolean {
+  const base = ownBase.get(coreSn);
+  if (own == null || base == null) {
+    ownBase.set(coreSn, { news: reportsOf.get(coreSn)?.news ?? 0, packs: new Map(packsOf(dev).map((k) => [k.num, packCells(k)])) });
+    return false;
+  }
+  return ownNewReports(coreSn) >= OWN_REPORTS_TO_END
+    && packsOf(dev).every((k) => hottestCell(k) == null || packCells(k) !== base.packs.get(k.num));
 }
 
 /** Why the panel's reading is the basis, as one clause about the battery's own cell temperatures. */
@@ -336,13 +362,13 @@ function whyClause(dev: DeviceSnapshot | undefined, ep: SlotTempEpisode, hydrate
   if (!isDpuProduct(dev.productName)) return `${label} is not a DELTA Pro Ultra, so the add-on reads no cell temperature from it`;
   if (dev.online !== true) return `EcoFlow lists ${label} offline, so its own cell temperatures are not evaluated`;
   if (dev.projection?.kind !== 'dpu') return `${label} has sent no telemetry of its own since the add-on started, so its own cell temperatures are not read`;
+  if (packsOf(dev).every((k) => hottestCell(k) == null)) return `${label}'s own telemetry carries no cell temperature`;
   const arrived = dev.lastTelemetryAtMs;
   const newAt = reportsOf.get(dev.sn)?.newAtMs;
-  if (!near(arrived, OWN_TELEMETRY_STALE_MS, nowMs) || !near(newAt, SHP2_READBACK_STALE_MS, nowMs)) {
-    return `${label} is listed online, but the add-on does not take its own telemetry as current: it last arrived at ${arrived ? whenText(arrived, nowMs) : 'a time not known'}, and ${newAt ? `last carried new readings at ${whenText(newAt, nowMs)}` : 'its readings have not been seen to change since the add-on started'}`;
+  if (!near(arrived, OWN_TELEMETRY_STALE_MS, nowMs) || !near(newAt, OWN_CELLS_NEW_MS, nowMs)) {
+    return `${label} is listed online, but the add-on does not take its own cell temperatures as current: its telemetry last arrived at ${arrived ? whenText(arrived, nowMs) : 'a time not known'}, and ${newAt ? `last carried new cell readings at ${whenText(newAt, nowMs)}` : 'its cell readings have not been seen to change since the add-on started'}`;
   }
-  if (ownCellsNewAtMs(dev, nowMs) == null) return `${label}'s own telemetry carries no cell temperature`;
-  return `${label}'s own telemetry last carried new readings at ${whenText(newAt, nowMs)}; this alarm ends for it when ${OWN_REPORTS_TO_END} reports with new readings have been counted (${ownNewReports(ep.coreSn)} so far), since fewer may be earlier reports repeated`;
+  return `${label}'s own telemetry last carried new cell readings at ${whenText(newAt, nowMs)}; this alarm ends for it when ${OWN_REPORTS_TO_END} reports with new cell readings have been counted (${ownNewReports(ep.coreSn)} so far), some from every pack with a cell temperature, since fewer may be earlier reports repeated`;
 }
 
 /* ───────────────────────────── one listing, one pass ───────────────────────────── */
@@ -481,7 +507,17 @@ function slotNow(panel: Shp2Device, ep: SlotTempEpisode): SlotNow {
     ? 'hot-not-connected' : 'not-connected';
 }
 
-function advanceUnlisted(ep: SlotTempEpisode, devices: Record<string, DeviceSnapshot>, nowMs: number, hydrated: boolean): void {
+/** A listed battery's newest report, folded into its episode (or into a new one). */
+function advanceListed(ep: SlotTempEpisode | undefined, coreSn: string, l: Listing, devices: Record<string, DeviceSnapshot>,
+  nowMs: number, hydrated: boolean, houseSn: string | undefined): void {
+  const obs = observe(l, coreSn, nowMs, hydrated);
+  if (obs.kind === 'counted') applyReading(ep, coreSn, obs.c, l, devices, nowMs, houseSn);
+  else if (ep && obs.kind === 'hold') setHold(ep, obs.hold, nowMs);
+  // 'same': the panel is current again on the very report last counted. The hold is over, and no reading was counted.
+  else if (ep) clearHold(ep, `${l.panel.deviceName}'s reading is current again; its newest report is the one last counted for this battery, at ${whenText(ep.last.atMs, nowMs)}`);
+}
+
+function advanceUnlisted(ep: SlotTempEpisode, devices: Record<string, DeviceSnapshot>, nowMs: number, hydrated: boolean, houseSn: string | undefined): void {
   const panel = devices[ep.last.panelSn];
   const name = panel?.deviceName ?? ep.last.panelName;
   const held = panelHold(panel, ep.last.slot, nowMs, hydrated, name, ep.last.panelSn);
@@ -491,7 +527,10 @@ function advanceUnlisted(ep: SlotTempEpisode, devices: Record<string, DeviceSnap
   const hold: Hold = { cause: is, panelSn: p.sn, panelName: name, slot: ep.last.slot };
   if (is === 'hot-not-connected') {
     ep.unlisted = 0;
-    hold.x = Math.round(p.projection.sources.find((s) => s.slot === ep.last.slot)?.emsBatTemp as number);
+    const src = p.projection.sources.find((s) => s.slot === ep.last.slot) as Listing['src'];
+    hold.x = Math.round(src.emsBatTemp as number);
+    // Read as a listed slot at or above the standing level's own line, where a reading can raise it and never lowers it.
+    if (hold.x >= PANEL_SLOT_TEMP_LINES_C[ep.level]) { advanceListed(ep, ep.coreSn, { panel: p, src }, devices, nowMs, hydrated, houseSn); return; }
   } else if (is !== 'slot-unclear') {
     const key = countedKey(ep.coreSn, p.sn);
     const { newest } = reportsOf.get(p.sn) as Reports;
@@ -517,8 +556,8 @@ function advanceAll(devices: Record<string, DeviceSnapshot>, nowMs: number, hydr
     try {
       const ep = episodes.get(coreSn);
       const own = ownCellsNewAtMs(devices[coreSn], nowMs);
-      if (!ep && own != null) continue;
-      if (ep && ownTelemetryIsBack(coreSn, own)) { endEpisode(ep, 'own-cells', nowMs, own); continue; }
+      if (!ep && ownCellsNewAtMs(devices[coreSn], nowMs, true) != null) continue;
+      if (ep && ownTelemetryIsBack(coreSn, own, devices[coreSn])) { endEpisode(ep, 'own-cells', nowMs, own); continue; }
       const listed = listings.get(coreSn);
       // A listing on another panel than the episode's counts only while that panel's reading is current (ENDS, above).
       const l = ep && listed && listed.panel.sn !== ep.last.panelSn && !shp2ReadbackFresh(listed.panel, nowMs) ? undefined : listed;
@@ -527,16 +566,11 @@ function advanceAll(devices: Record<string, DeviceSnapshot>, nowMs: number, hydr
         if (isDpuProduct(devices[coreSn].productName)) ep.coreNum = coreNumber(devices[coreSn], devices);
       }
       if (!l) {
-        if (ep) advanceUnlisted(ep, devices, nowMs, hydrated);
+        if (ep) advanceUnlisted(ep, devices, nowMs, hydrated, houseSn);
         continue;
       }
       if (ep) ep.unlisted = 0; // a report that lists the battery breaks a run of reports that do not
-      const obs = observe(l, coreSn, nowMs, hydrated);
-      if (obs.kind === 'counted') { applyReading(ep, coreSn, obs.c, l, devices, nowMs, houseSn); continue; }
-      if (!ep) continue;
-      if (obs.kind === 'hold') { setHold(ep, obs.hold, nowMs); continue; }
-      // 'same': the panel is current again on the very report last counted. The hold is over, and no reading was counted.
-      clearHold(ep, `${l.panel.deviceName}'s reading is current again; its newest report is the one last counted for this battery, at ${whenText(ep.last.atMs, nowMs)}`);
+      advanceListed(ep, coreSn, l, devices, nowMs, hydrated, houseSn);
     } catch {
       /* this battery's advance failed on this pass; its episode, if any, is emitted as it stood */
     }
@@ -587,9 +621,9 @@ function holdCauseText(h: Hold, ep: SlotTempEpisode, nowMs: number): string {
       case 'offline': return `EcoFlow lists ${P} offline`;
       case 'no-poll': return `no polled report from ${P} has been read since the add-on started`;
       case 'stale': return `no polled report from ${P} has been read for ${ageAtLeast(nowMs - (h.atMs ?? nowMs))}`;
-      case 'replay': return `the add-on takes ${P}'s reports as a replay of an earlier report; their content first stopped moving at or before ${whenText(h.atMs ?? nowMs, nowMs)}`;
+      case 'replay': return `the add-on takes ${P}'s reports as a replay of an earlier report; their circuit, grid and pool readings first stopped moving at or before ${whenText(h.atMs ?? nowMs, nowMs)}`;
       case 'not-fresh': return `the add-on does not take ${P}'s reading as current`;
-      case 'unmeasured': return `${P}'s latest report carries no circuit readings, so whether it is new cannot be told`;
+      case 'unmeasured': return `${P}'s latest report carries no circuit readings, so it is not taken as a new report`;
       case 'baseline': return `no report from ${P} has been counted since the add-on started at ${whenText(start, nowMs)} (the first one read after a start is not counted: it may repeat one from before the start)`;
       case 'repeat': return `${P}'s latest report has the same circuit and grid watts and slot data as an earlier one, so it is not taken as a new report`;
       case 'no-hw': return `${P} shows slot ${s} with no hardware link`;
@@ -686,16 +720,22 @@ export function panelSlotTempEndedEpisodeAt(alert: Pick<Alert, 'id'>, rec: { ts:
   return ep != null && ep.levelSinceMs <= rec.ts ? null : panelSlotTempFellAt(alert.id, rec.ts);
 }
 
-/** What became of an alarm since the change of level `rec`, as a sentence: its battery's newest record, when that is a later
- *  one (a notice can wait for the quiet hours to end). */
+/** After an alarm that ended: whether one for its battery stands again, as a sentence (a raise writes no record). */
+function standsAgainText(ended: SlotTempTransition, nowMs: number): string {
+  const ep = [...episodes.values()].find((e) => ended.id.startsWith(`${PANEL_SLOT_TEMP_ID_PREFIX}${e.coreSn}-`));
+  return ep ? ` An alarm for this battery stands again, at ${ep.level} since ${whenText(ep.levelSinceMs, nowMs)}.` : '';
+}
+
+/** What became of an alarm since the change of level `rec`, as a sentence or two: its battery's newest record, when that is a
+ *  later one (a notice can wait for the quiet hours to end). */
 function sinceThenText(rec: SlotTempTransition, nowMs: number): string {
   const alarmOf = (r: SlotTempTransition): string => r.id.replace(`-${r.from}`, '');
   const now = records.findLast((r) => alarmOf(r) === alarmOf(rec));
   if (now == null || now === rec) return '';
   const at = whenText(now.atMs, nowMs);
   if (now.to != null) return ` Since then the alarm was ${now.kind === 'up' ? 'raised' : 'lowered'} to ${now.to}, at ${at}.`;
-  return now.kind === 'cleared' ? ` Since then the alarm ended, at ${at}, on a counted reading of ${panelSlotTempF(now.last.c)}°F (${now.last.c} °C).`
-    : ` Since then the alarm ended, at ${at}; that end does not say the battery cooled.`;
+  return (now.kind === 'cleared' ? ` Since then the alarm ended, at ${at}, on a counted reading of ${panelSlotTempF(now.last.c)}°F (${now.last.c} °C).`
+    : ` Since then the alarm ended, at ${at}; that end does not say the battery cooled.`) + standsAgainText(now, nowMs);
 }
 
 /** What the resolve push of a temp-slot id says, from the newest transition of that id: the word in place of "Resolved",
@@ -728,19 +768,19 @@ export function panelSlotTempNotice(id: string, nowMs: number): { prefix: string
       return {
         prefix: 'Resolved',
         title: 'Battery temperature under the line (panel slot reading)',
-        body: `At ${at} ${where} was ${F}°F (${r.c} °C), under the ${lineText('info')} line, so the alarm on the panel's reading ended; it had reached ${panelSlotTempF(rec.peak.c)}°F (${rec.peak.c} °C) at ${whenText(rec.peak.atMs, nowMs)}. ${what}`,
+        body: `At ${at} ${where} was ${F}°F (${r.c} °C), under the ${lineText('info')} line, so the alarm on the panel's reading ended; it had reached ${panelSlotTempF(rec.peak.c)}°F (${rec.peak.c} °C) at ${whenText(rec.peak.atMs, nowMs)}. ${what}${standsAgainText(rec, nowMs)}`,
       };
     case 'own-cells':
       return {
         prefix: 'Ended',
         title: `Battery temperature read from ${possessive(C)} own cells again`,
-        body: `At ${at} ${C} was reporting its own cell temperatures again (its own telemetry last carried new readings at ${whenText(rec.ownAtMs ?? rec.atMs, nowMs)}), so this alarm on ${P}'s slot reading ended, and the add-on went back to judging ${possessive(C)} temperature from its own cells. This notice does not say the battery cooled: ${P}'s last counted reading for slot ${r.slot}, at ${whenText(r.atMs, nowMs)}, was ${F}°F (${r.c} °C).`,
+        body: `At ${at} ${C} was reporting its own cell temperatures again (its own telemetry last carried new cell readings at ${whenText(rec.ownAtMs ?? rec.atMs, nowMs)}), so this alarm on ${P}'s slot reading ended, and the add-on went back to judging ${possessive(C)} temperature from its own cells. This notice does not say the battery cooled: ${P}'s last counted reading for slot ${r.slot}, at ${whenText(r.atMs, nowMs)}, was ${F}°F (${r.c} °C).${standsAgainText(rec, nowMs)}`,
       };
     case 'unlisted':
       return {
         prefix: 'Ended',
         title: 'Battery temperature no longer read (panel slot reading)',
-        body: `At ${at} ${P}'s last ${PANEL_SLOT_TEMP_CONFIRM_READINGS} counted reports listed slot ${r.slot} as not connected or with another battery in it, and no panel whose reading was current listed ${C} in a connected slot, so this alarm on the panel's slot reading ended. Its last counted reading, at ${whenText(r.atMs, nowMs)}, was ${F}°F (${r.c} °C); whether ${C} has cooled is not known here.`,
+        body: `At ${at} ${P}'s last ${PANEL_SLOT_TEMP_CONFIRM_READINGS} counted reports listed slot ${r.slot} as not connected or with another battery in it, and no panel whose reading was current listed ${C} in a connected slot, so this alarm on the panel's slot reading ended. Its last counted reading, at ${whenText(r.atMs, nowMs)}, was ${F}°F (${r.c} °C); whether ${C} has cooled is not known here.${standsAgainText(rec, nowMs)}`,
       };
   }
 }
