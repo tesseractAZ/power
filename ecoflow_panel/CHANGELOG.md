@@ -2,18 +2,18 @@
 
 ### The runway counts the panel's solar while the Cores are offline
 
-- **The off-grid runway now counts the solar the panel measures for a Core the add-on has not read since it started.** Until now it counted only Cores read since the add-on started. With every Core offline in the cloud it therefore assumed no sun at all, day after day, while the panel measured each slot's solar. It now counts those readings while the checks the night plan already runs on them pass (among them a 7-day energy balance and the panel's daily solar total). Expect a longer runway and a higher projected low while the Cores are offline.
+- **The off-grid runway now counts the solar the panel measures for a Core the add-on has not read since it started.** Until now it counted only Cores read since the add-on started. After a restart with every Core offline in the cloud it therefore assumed no sun at all, day after day, while the panel measured each slot's solar. It now counts those readings while the checks the night plan already runs on them pass (among them a 7-day energy balance and the panel's daily solar total). Expect a longer runway and a higher projected low in that state.
 - **Everything read off the runway or the forecast changes with it:** the runway alarm, the projected-dip, forecast-runtime and low-solar alerts, the lighting posture, load-shed advice, the calendar's dip event, the console and the dashboard cards.
 - **Home Assistant's solar-forecast sensors publish the same figure.** The forecast for the next 24 hours and the typical day read "unknown" once the Cores had recorded no solar for 30 days; before that they gave the offline Cores' own records. They now give the panel's solar while the runway counts it, and Projected Low SoC is computed on it.
-- **When the readings are not counted, the runway goes back to the Cores' own solar and says why.** The runway card, the line under the forecast tiles and the projected-dip alert give the reason. They are not counted when:
+- **When the readings are not counted, the runway goes back to the Cores' own solar and says why.** While a Core is not read, the runway card, the line under the forecast tiles and the projected-dip alert give the reason. The readings are not counted when:
   - a check refuses them (only a later check that passes brings them back), or has too few whole days to judge (the last readings that passed then stand in, for as long as their check is at most two days old and no refusal has come since);
   - the newest check is more than two days old, because the panel has given no fresh reading since, or the panel has given none since the add-on started;
   - a Core reported its own solar until recently and is not read now, so no check covers its slot yet;
-  - the panel's battery pool has no room for that Core's battery, which is how a Core that has dropped out of the pool shows, or the panel gives no capacity for its pool. The pool is checked against every connected slot. It does not say which Core is out, so of those it could be, the ones with the most solar are left out;
+  - the panel's battery pool is too small for all the connected Cores, which is how a Core that has dropped out of it shows, or the panel gives no capacity for its pool. The panel does not say which Core is out, so the add-on leaves out the one whose absence leaves the least solar;
   - the slot now holds another Core, or Cores are connected to a second panel.
-- **A Core that comes back does not by itself shorten the runway.** Until most of the daylight hours in the 30-day window are its own, its slot stays on the panel's readings, under the same checks. One check is new for it: a day on which the panel reads more than 2 % above the Core's own figure drops the panel's solar for every slot until the Core's own hours are the most of its slot's. With every Core read and recording, the runway is computed as before.
-- **The cards say whose solar they show:** the panel's readings, how many of its connected slots are counted and why one is left out, and the day of the newest check that passed. They ask again every minute while they show it. With no solar on any basis they still say why the panel's readings are not counted.
-- **After a start there is a short wait** while a Core is offline, or was offline for more than about a quarter of the last 30 days. The readings have to be checked again, which takes up to about four minutes once the panel gives a fresh reading. Until then Home Assistant's runway and forecast sensors are unknown, its alert counts wait as well, no projected-dip or runtime alert is raised or cleared, and the runway alarm acts only at its high and critical levels. With every Core read and recording there is no wait.
+- **A Core that comes back does not by itself shorten the runway.** Until most of the daylight hours in the 30-day window are its own, its slot stays on the panel's readings, under the same checks. One check is new for it: a day on which the Core made at least 10 kWh and the panel read more than 2 % above it drops the panel's solar for every slot, until most of that slot's daylight hours are the Core's own. With every Core read, and recording for most of the last 30 days, the runway is computed as before.
+- **The cards say whose solar they show:** the panel's readings, how many of its connected slots are counted and why one is left out, and, once it is not today's, the day of the newest check that passed. While the runway counts the panel's solar they ask again every minute. With no solar on any basis they still say why the panel's readings are not counted.
+- **After a start there is a short wait** while a Core is offline, or was offline for more than about a quarter of the last 30 days. The readings have to be checked again, which takes up to about four minutes from the panel's first fresh reading. During the check Home Assistant's runway and forecast sensors are unknown, its alert counts wait as well, no projected-dip or runtime alert is raised or cleared, and the runway alarm acts only at its high and critical levels. Without a fresh reading there is no such wait: the runway counts no panel solar, and the alerts act on that, until one comes. Nor is there one with every Core read, and recording for most of the last 30 days.
 - **Console.** The plant's PV page keeps no figures from that wait over checked ones, and shows a dash, not 0.00 kWh/day, for a typical solar it does not have.
 - **What stays as it was:** the night plan, the dispatch plan, the probabilistic and the multi-day forecasts read the same data as before. Nothing the add-on writes to a device depends on this change.
 - **Limits.** The checks pass readings up to about 2 kWh a day too high in a winter week, and up to 5 % too high in a brighter one: an hour or so of runway. A solar input that stops today leaves the forecast gradually, over about 7 days.
@@ -24,10 +24,10 @@
 
 ### Verification
 
-8,244 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+8,246 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
 
 - The golden capture of 1.216.7 still matches: the planning reports, and the runway computed on the Cores' own series, are unchanged to ten digits.
-- `scripts/mutate-alarm-solar-basis.mjs` (102 mutants) breaks each rule in turn; each is killed by a named test.
+- `scripts/mutate-alarm-solar-basis.mjs` (104 mutants) breaks each rule in turn; each is killed by a named test.
 
 ## 1.219.1
 

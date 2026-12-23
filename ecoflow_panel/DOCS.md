@@ -224,11 +224,12 @@ the panel's readings were not used.
 
 The runway, its alarm, the projected low and Home Assistant's forecast sensors count the same readings,
 for a Core the add-on has not read since it started, or one just back (until most of the last 30 days'
-daylight is its own), while the same checks accept them (the newest check at most two days old). A slot is left out when the panel's battery pool has no room for its
-Core, which is how a Core that has dropped out of the pool shows, and none is counted while the panel gives
-no capacity for its pool. After a refusal only a later check that passes counts them again. When the readings are not counted, the
-runway assumes no solar from that Core, and the runway card, the forecast card and the projected-dip alert
-say why. The checks pass readings up to about 2 kWh a day too high in a winter week, and up to 5 % too high
+daylight is its own), while the same checks accept them (the newest check at most two days old). A slot is
+left out when the panel's battery pool has no room for its Core, which is how a Core that has dropped out of
+the pool shows, and none is counted while the panel gives no capacity for its pool. After a refusal only a
+later check that passes counts them again. When the readings are not counted, the runway goes back to the
+solar the Cores themselves recorded, which is none for a Core not read since the start. While a Core is not
+read, the runway card, the forecast card and the projected-dip alert say why. The checks pass readings up to about 2 kWh a day too high in a winter week, and up to 5 % too high
 in a brighter one: an hour or so of runway.
 
 While the solar basis is refused (for example while the Cores are dark on the vendor cloud and no
@@ -452,9 +453,9 @@ panel reading; without one, the badge adds "as of" its day once that is an earli
 it is no longer counted. While the checks refuse the readings and none of the Cores' own solar is on record,
 the forecast cards can still show the days that passed, with the runway alarm's own figures beside them.
 After a restart while a Core is offline, or was for more than about a quarter of the last 30 days, the panel's
-solar is counted again once a fresh panel reading has been checked. That takes up to about four minutes, and
-Home Assistant's forecast and runway sensors and its alert counts are unknown meanwhile. With no fresh reading
-the runway counts no panel solar until one comes.
+readings are checked again. That takes up to about four minutes from the first fresh panel reading, and Home
+Assistant's forecast and runway sensors and its alert counts are unknown meanwhile. With no fresh reading there
+is no such wait: the runway counts no panel solar, and the alerts act on that, until one comes.
 
 A panel card whose reading the add-on does not count as fresh (the panel last known offline in
 the EcoFlow cloud, a replayed cloud copy, or no new reading for 5 minutes) carries a **stale**

@@ -195,7 +195,7 @@ test('★★★ the cards ask again in a minute while the forecast waits for a b
 test('★★ orientation and soiling under the panel\'s solar, none of the Cores\' own in the window: they name whose PV they read', () => {
   const panel = { anyModelled: true, hasWeather: true, coreRecords: false };
   assert.equal(orientationNotInferredText(null, panel), 'Not inferred — array orientation is inferred from PV recorded by the Cores the add-on has read since it started.');
-  assert.equal(soilingNotAssessedText(null, panel), 'Not assessed — soiling needs at least 6 clear-sky days of PV recorded by the Cores the add-on has read since it started.');
+  assert.equal(soilingNotAssessedText(null, panel), 'Not assessed — soiling needs at least 6 clear-sky days of PV from each of two or more Cores the add-on has read since it started.');
   assert.equal(orientationNotInferredText(null), 'Not enough recorded PV yet to infer array orientation.');
   assert.equal(soilingNotAssessedText(null), 'Needs at least 6 clear-sky days of recorded history to assess panel soiling.');
 });

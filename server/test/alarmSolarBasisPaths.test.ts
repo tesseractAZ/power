@@ -13,18 +13,18 @@ import { readFileSync } from 'node:fs';
 import { buildPanelWorld, worldDevices, WORLD_CAP, WORLD_CORES, WORLD_PANEL } from './helpers/panelBasisWorld.js';
 import {
   resetForecastCachesForTesting, resetWorkerReportCaches, resetWorkerSampleCaches, resetRunwayCache, resetForecastAlertsCache,
-  panelSolarRefreshForTesting, alarmDayForecast, getDayForecast, computeForecastAlerts,
+  panelSolarRefreshForTesting, alarmDayForecast, getDayForecast, computeForecastAlerts, panelSolarWalkForTesting,
   type AlarmSolar, type DayForecast, type RunwayProjection,
 } from '../src/analytics.js';
 import {
   setPanelBasisConstantsPathForTesting, setPanelBasisMembershipForTesting, setPanelBasisSunForTesting,
-  setPanelBasisVendorForTesting, resetPanelBasisMemos, panelBasisInputs,
+  setPanelBasisVendorForTesting, resetPanelBasisMemos, panelBasisInputs, panelBasisForSlots,
 } from '../src/analytics/panelBasisInputs.js';
 import { panelSlotsAccepted, upperCheck, type UcTable, type UcDay, type SlotDay } from '../src/panelPvBasis.js';
 import { setWeatherCacheForTesting } from '../src/weather.js';
 import { buildReport, resetReportBasisForTesting } from '../src/reports.js';
 import { advanceBasisGeneration } from '../src/analytics/flightBasis.js';
-import { addDaysYmd, siteDayStartMs } from '../src/siteTime.js';
+import { addDaysYmd, siteDayStartMs, siteYmd } from '../src/siteTime.js';
 import type { Recorder } from '../src/recorder.js';
 
 type Any = any;
@@ -235,24 +235,35 @@ test('★★★ the forecast alerts\' cache is keyed on the series: a switch rec
 
 /* ── which slots a short pool leaves out ───────────────────────────────────────────────────────────────────────────────── */
 
-/** Slot `read`'s Core read and recording all window, the two others dark and on the panel's readings; the pool one slot short. */
-async function oneRead(read: 1 | 3, missingDaysBack: number[]) {
+/** Slot `read`'s Core read and recording all window, the two others dark and on the panel's readings; the pool holds `poolSlots`.
+ *  `week`: that Core's feed off on the days E-7..E-3 and its solar scaled, the sunlight data of the last 7 days scaled. */
+async function oneRead(read: 1 | 3, missingDaysBack: number[], poolSlots = 2, week: { core: number; ghi: number } | null = null) {
   const dark: Array<number | null> = [31, 31, 31];
   dark[read - 1] = null;
   const mixed = buildPanelWorld({ now: Date.now(), startDays: 60, darkFromDays: dark });
   const own = WORLD_CORES[read - 1];
+  const back = (ms: number): number => Math.round((siteDayStartMs(mixed.E) - siteDayStartMs(siteYmd(ms))) / (24 * H));
+  const inWeek = (ms: number): boolean => back(ms) >= 1 && back(ms) <= 7;
   const s = setup({
     devices: { projected: [1, 2, 3].map((x) => x === read) },
-    recorder: (r) => ({
-      ...r,
-      query: (sn: string, m: string, a: number, b: number, sec?: number) => (sn === own ? mixed.recorder : r).query(sn, m, a, b, sec),
-      queryMulti: (sn: string, ms: string[], a: number, b: number, sec?: number) => (sn === own ? mixed.recorder : r).queryMulti(sn, ms, a, b, sec),
-    }) as Recorder,
+    recorder: (r) => {
+      const query = (sn: string, m: string, a: number, b: number, sec?: number) => {
+        const rows = (sn === own ? mixed.recorder : r).query(sn, m, a, b, sec);
+        if (week && sn === 'weather' && m === 'ghi_wm2') return rows.map((x) => (inWeek(x.ts) ? { ...x, value: x.value * week.ghi } : x));
+        if (week && sn === own && m === 'pv_total') return rows.filter((x) => back(x.ts) < 3 || back(x.ts) > 7).map((x) => ({ ...x, value: x.value * week.core }));
+        return rows;
+      };
+      return { ...r, query, queryMulti: (sn: string, ms: string[], a: number, b: number, sec?: number) => new Map(ms.map((m) => [m, query(sn, m, a, b, sec)])) } as Recorder;
+    },
   });
+  if (week) {
+    const wx = s.world.weather(s.now) as Any;
+    setWeatherCacheForTesting({ ...wx, hours: wx.hours.map((h: Any) => (inWeek(h.ts) ? { ...h, radiationWm2: h.radiationWm2 * week.ghi } : h)) } as Any);
+  }
   const vendor = new Map(s.world.vendor);
   for (const k of missingDaysBack) vendor.delete(addDaysYmd(s.world.E, -k));
   setPanelBasisVendorForTesting(vendor);
-  s.panel.projection.backupFullCapWh = 2 * WORLD_CAP;
+  s.panel.projection.backupFullCapWh = poolSlots * WORLD_CAP;
   return { f: await settled(s.ctx), s };
 }
 
@@ -271,6 +282,23 @@ test('★★★ a pool one slot short, the slot with the most sun on its own Cor
   assert.deepEqual([f.alarmSolar!.basis, f.alarmSolar!.slots], ['panel', [1, 2]]);
 });
 
+test('★★★ a pool two slots short, one Core read: the one slot with the least sun is counted, a read Core\'s slot compared like the others', async () => {
+  const { f } = await oneRead(3, [], 1);
+  assert.deepEqual([f.alarmSolar!.basis, f.alarmSolar!.slots], ['panel', [1]]);
+});
+
+test('★★★ a pool one slot short, one Core\'s feed off for most of the last week: the slots counted are the pair that gives the least together', async () => {
+  // The last week made less than its sunlight says, so the 7-day correction lowers each dark slot's figure. A pair with slot 1
+  // gets no correction (its days are not whole), so slots 1 and 2 give more together than 2 and 3, though less one by one.
+  const { f, s } = await oneRead(1, [], 2, { core: 0.83, ghi: 1 / 0.75 });
+  assert.equal(f.alarmSolar!.basis, 'panel', JSON.stringify(f.alarmSolar));
+  const raw = await getDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, () => {});
+  const b = panelBasisInputs(s.ctx.snapshot.devices, s.ctx.recorder, s.world.E, { keepConstants: false })!;
+  const wh = (slots: number[]): number => panelSolarWalkForTesting(raw, panelBasisForSlots(b, slots), { asOfDay: s.world.E, builtAt: 1 })!.pvWhNext24;
+  assert.ok(wh([2, 3]) < 0.95 * wh([1, 2]) && wh([2, 3]) < 0.95 * wh([1, 3]), JSON.stringify([wh([1, 2]), wh([1, 3]), wh([2, 3])]));
+  assert.deepEqual([f.alarmSolar!.slots, f.forecastPvWhNext24], [[2, 3], wh([2, 3])]);
+});
+
 test('★★★ a slot whose capacity the panel stops reporting is not counted, a Core out of the pool', async () => {
   const s = setup();
   s.panel.projection.backupFullCapWh = 2 * WORLD_CAP;
@@ -281,6 +309,10 @@ test('★★★ a slot whose capacity the panel stops reporting is not counted, 
   const g = alarmDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, raw, {});
   assert.deepEqual(g.alarmSolar!.slots, [2]);
   assert.ok(g.forecastPvWhNext24 < f.forecastPvWhNext24);
+  // Two small Cores and slot 1's capacity unreported: it takes a full Core's place, so a pool of 43,008 Wh has one small one out.
+  s.panel.projection.sources = s.panel.projection.sources.map((x: Any) => ({ ...x, fullCap: x.slot === 1 ? null : 12_288 }));
+  s.panel.projection.backupFullCapWh = WORLD_CAP + 12_288;
+  assert.deepEqual(alarmDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, raw, {}).alarmSolar!.slots, [2]);
 });
 
 /* ── Cores coming back one by one ──────────────────────────────────────────────────────────────────────────────────────── */

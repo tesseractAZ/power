@@ -471,7 +471,7 @@ export function orientationNotInferredText(reason: SolarNotForecastReason | null
 }
 
 export function soilingNotAssessedText(reason: SolarNotForecastReason | null, panel: PanelShown | null = null): string {
-  if (!reason && panel) return 'Not assessed — soiling needs at least 6 clear-sky days of PV recorded by the Cores the add-on has read since it started.';
+  if (!reason && panel) return 'Not assessed — soiling needs at least 6 clear-sky days of PV from each of two or more Cores the add-on has read since it started.';
   if (reason && panel) return `${notEvaluatedLead(reason)} — soiling is assessed from the Cores' own recorded PV on clear-sky days.`;
   return reason
     ? `${notEvaluatedLead(reason)} — soiling is assessed from recorded PV on clear-sky days.`
