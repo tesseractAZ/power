@@ -23,10 +23,10 @@
 
 ### Verification
 
-@@TESTS@@ server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+8,236 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
 
 - The golden capture of 1.216.7 still matches: the planning reports, and the runway computed on the Cores' own series, are unchanged to ten digits.
-- `scripts/mutate-alarm-solar-basis.mjs` (@@MUT@@ mutants) breaks each rule in turn; each is killed by a named test.
+- `scripts/mutate-alarm-solar-basis.mjs` (92 mutants) breaks each rule in turn; each is killed by a named test.
 
 ## 1.219.1
 

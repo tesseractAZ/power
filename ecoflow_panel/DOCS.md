@@ -223,8 +223,8 @@ the card say which basis a night was planned on and, on a night they are refused
 the panel's readings were not used.
 
 The runway, its alarm, the projected low and Home Assistant's forecast sensors count the same readings,
-for a Core the add-on has not read since it started, while the same checks accept them (from v1.220.0; the
-newest check at most two days old). A slot is left out when the panel's battery pool has no room for its
+for a Core the add-on has not read since it started, while the same checks accept them (the newest check
+at most two days old). A slot is left out when the panel's battery pool has no room for its
 Core, which is how a Core that has dropped out of the pool shows, and none is counted while the panel gives
 no capacity for its pool. After a refusal only a later check that passes counts them again. When the readings are not counted, the
 runway assumes no solar from that Core, and the runway card, the forecast card and the projected-dip alert
