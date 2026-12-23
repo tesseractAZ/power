@@ -18,9 +18,10 @@
 - **What stays as it was:** the night plan, the dispatch plan, the probabilistic and the multi-day forecasts read the same data as before. Nothing the add-on writes to a device depends on this change.
 - **Limits.** The checks pass readings up to about 2 kWh a day too high in a winter week, and up to 5 % too high in a brighter one: an hour or so of runway. A solar input that stops today leaves the forecast gradually, over about 7 days.
 
-### Dependency update
+### Dependency updates
 
 - Server: semver 7.8.6, for a published advisory (GHSA-rfgr-cjwv-66j6). The add-on uses it only at start, on the version strings of its own web-server plugins; no outside input reaches it.
+- Dashboard: es-toolkit 1.54.0, for a published advisory (GHSA-mc5p-3gj7-h877). The chart library brings it in; the flaw is in a template function that neither the charts nor the dashboard call.
 
 ### Verification
 
