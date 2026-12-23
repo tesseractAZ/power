@@ -72,7 +72,7 @@ test('THE 52x TRUNCATION: duration comes from the durable onset, not in-memory f
   assert.match(AM, /const trueFirstSeen = getAlertOnset\(id\) \?\? t\.firstSeen;/);
   assert.match(AM, /const duration = nowMs - trueFirstSeen;/);
   assert.match(AM, /raisedAt: trueFirstSeen,/);
-  assert.match(AM, /overnightResolved\.set\(id, \{ raisedAt: trueFirstSeen/);
+  assert.match(AM, /noteOvernightEnd\(id, t\.alert, \{ raisedAt: trueFirstSeen, clearedAt: nowMs/); // v1.220.1: the one writer of overnightResolved
   assert.ok(!/const duration = nowMs - t\.firstSeen;/.test(AM), 'the in-memory source must be gone');
 });
 
@@ -94,7 +94,8 @@ test('a rehydrated id that is no longer active does NOT re-enter pending', () =>
 test('THE 16 STALE RECORDS: overnightResolved is cleared BEFORE it is persisted', () => {
   // Every one of 17 boots logged "16 resolved-overnight record(s)", including
   // boots after a digest had been sent, because persist ran before clear.
-  const branches = [...AM.matchAll(/overnightResolved\.clear\(\);\s*\n\s*persistDigestState\(\)/g)];
+  // v1.220.1: and the restored holds are forgotten with them, before the same write.
+  const branches = [...AM.matchAll(/overnightResolved\.clear\(\);\s*\n\s*rehydratedHolds\.clear\(\);[^\n]*\n\s*persistDigestState\(\)/g)];
   assert.equal(branches.length, 3, `all three digest exit branches must clear-then-persist; found ${branches.length}`);
   assert.ok(!/persistDigestState\(\); \/\/ v1\.86\.0\s*\n\s*overnightResolved\.clear\(\);/.test(AM),
     'no branch may persist before clearing');

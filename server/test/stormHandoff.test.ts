@@ -135,6 +135,18 @@ test('★★ an overloaded circuit names its panel, so a panel that goes dark do
   assert.match(src, /id: `circuit-overload-\$\{pc\.primaryCh\}\$\{sfx\}`,[^\n]*sourceSn: panel\.sn,/);
 });
 
+test('★★ one low-battery level falling to the next is handed to it; a rise, and another panel, are not', () => {
+  const owner = (id: string, ...now: string[]) => resolveHandoffOwner(id, new Set(now));
+  assert.equal(owner('backup-soc-60', 'backup-soc-40'), 'backup-soc-40');
+  assert.equal(owner('backup-soc-60-PANEXXX00XXX0002', 'backup-soc-40-PANEXXX00XXX0002'), 'backup-soc-40-PANEXXX00XXX0002');
+  assert.equal(owner('backup-soc-60', 'backup-soc-50', 'backup-soc-8'), 'backup-soc-8', 'the lowest, by number');
+  assert.equal(owner('backup-soc-40', 'backup-soc-60'), null, 'a recovery');
+  assert.equal(owner('backup-soc-60', 'backup-soc-40-PANEXXX00XXX0002'), null, 'the other panel');
+  assert.equal(owner('backup-soc-60-PANEXXX00XXX0002', 'backup-soc-40'), null);
+  assert.equal(owner('backup-soc-60', 'backup-soc-40', 'shp2-near-reserve'), 'shp2-near-reserve', 'the reserve pair first');
+  assert.equal(owner('forecast-runtime-PANEXXX00XXX0001', 'backup-soc-40'), null, 'a level is no projection of the runtime');
+});
+
 const sweep = (ids: string[], currentIds: string[], over: Partial<Parameters<typeof orphanedNotifiedIds>[0]> = {}) => orphanedNotifiedIds({
   persisted: new Map<string, NotifyRecord>(ids.map((id) => [id, { ts: 1, sent: true, sev: 'warning' }])),
   currentIds: new Set(currentIds), trackedIds: new Set(currentIds), notifyResolved: true, minSeverity: 'warning',

@@ -805,7 +805,9 @@ identical polls and four minutes (*Cloud shadows and the sticky clocks* in [chap
 of those polls had counted as a success: a frozen feed was called blind nine minutes after its last new reading, rebuilt
 only then, and its alarm was due at fourteen. A failed panel verdict now hands `notePollFailed` the time the standing body
 was first seen (`SnapshotStore.panelContentSinceMs`), and the clock goes back to it, never forward: blind and rebuilt at
-5 minutes, the alarm at 10, with "Since" and the minutes in its text counted from the last new reading.
+5 minutes, the alarm at 10 (at 5 when no rebuild is available, below), with "Since" and the minutes in its text counted
+from when the body stopped changing. Two limits: a single new body during a freeze does not release the latch, so the
+count runs on from the first one; and after a restart during a freeze it starts at the first poll after the start.
 `classifyPollError` splits `auth` (8521 / "signature is wrong" — on this
 hardware, clock skew, not credentials) from `network` from `other`; sustained
 auth-shaped failure recommends a client rebuild, cooldown-limited.

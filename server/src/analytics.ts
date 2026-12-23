@@ -928,7 +928,7 @@ export function evLoadByHour(
   return byHour;
 }
 
-let forecastCache: { ts: number; alerts: Alert[]; depletionGate: boolean; basisId: string } | null = null;
+let forecastCache: { ts: number; alerts: Alert[]; depletionGate: boolean; basisId: string; poolRead: boolean } | null = null;
 /** Test seam — clear the forecast-alert cache so successive scenarios recompute. */
 export function resetForecastAlertsCache(): void { forecastCache = null; }
 
@@ -976,8 +976,12 @@ export function computeForecastAlerts(devices: Record<string, DeviceSnapshot>, r
     forecast.minProjectedSoc < (forecast.reserveSoc ?? reserveForGate);
   // v1.220.0 — and on the series the forecast counts: the texts quote its figures.
   const basisId = alarmBasisId(forecast);
+  // v1.220.1 — and on a readable pool percent: a list made without one has no runtime alert, and served from here once the
+  // percent was back it read as that alert having ended.
+  const poolRead = shp2?.projection.backupBatPercent != null;
   if (
     forecastCache &&
+    forecastCache.poolRead === poolRead &&
     forecastCache.depletionGate === diurnalConfirmsDepletion &&
     forecastCache.basisId === basisId &&
     Date.now() - forecastCache.ts < FORECAST_TTL_MS
@@ -1173,7 +1177,7 @@ export function computeForecastAlerts(devices: Record<string, DeviceSnapshot>, r
     }
   }
 
-  if (Object.values(devices).some((d) => d.projection) && cacheWritable()) forecastCache = { ts: now, alerts: out, depletionGate: diurnalConfirmsDepletion, basisId };
+  if (Object.values(devices).some((d) => d.projection) && cacheWritable()) forecastCache = { ts: now, alerts: out, depletionGate: diurnalConfirmsDepletion, basisId, poolRead };
   return out;
 }
 

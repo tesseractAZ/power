@@ -2871,7 +2871,7 @@ const MUTANTS = [
   {
     id: "PO-Z-lxviii. ★★ the card the earlier alarm put on the phone loses its dismissal",
     file: AM, tests: [T_MONITOR],
-    find: "      packReplaced.set(a.id, { pushSent: rec?.sent === true || t?.pushSent === true });",
+    find: "      packReplaced.set(a.id, { pushSent: recordDelivered(rec) || t?.pushSent === true });",
     to: "      packReplaced.set(a.id, { pushSent: false }); /* MUTANT */",
     why: "The second alarm is never delivered and ends: the first one's card stands.",
   },

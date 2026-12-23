@@ -70,8 +70,13 @@ function house(name: string) {
     standing: [] as Alert[],
     pushes: [] as Array<{ title: string; body: string }>,
     logs: [] as string[],
-    /** While true every send fails, as when Home Assistant is restarting. */
-    failing: false,
+    /** While true every send fails, as when Home Assistant is restarting; a text fails only the sends with it in their title. */
+    failing: false as boolean | string,
+    /** The analytics worker's reports that fail, as they do while it is still building them after a start. */
+    cold: [] as string[],
+    /** Whether the first poll of the devices has answered at the next start; `settle` lets it answer later. */
+    polled: true,
+    settle: () => {},
     files,
     passes: async (_n: number) => {},
     /** Go to a time, with these alerts standing, and let the monitor evaluate it several times. */
@@ -82,14 +87,16 @@ function house(name: string) {
       setClock(ms);
       process.env.NOTIFY_STATE_PATH = files.notify; process.env.DIGEST_STATE_PATH = files.digest; process.env.CLEARED_LOG_PATH = files.cleared;
       const store = new SnapshotStore();
-      store.markFirstPollSettled();
+      if (h.polled) store.markFirstPollSettled();
+      h.settle = () => store.markFirstPollSettled();
       const isStorm = (a: Alert) => a.id.startsWith('storm-');
       const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => h.logs.push(m), (m) => h.logs.push(m), {
-        analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : n === 'curtailmentAlerts' ? h.standing.filter((a) => !isStorm(a)) : []) } as any,
+        analytics: { report: async (n: string) => h.cold.includes(n) ? Promise.reject(new Error('the worker is busy')) : (n === 'alarmForecast' ? null : n === 'curtailmentAlerts' ? h.standing.filter((a) => !isStorm(a)) : []) } as any,
         stormPrep: async () => h.standing.filter(isStorm),
+        ...(h.polled ? {} : { bootHydrationMaxMs: 0 }),
         captureLrFeatures: (async () => null) as any,
         send: (async (_cfg: unknown, m: { title: string; body: string }) => {
-          if (h.failing) throw new Error('the channel is down');
+          if (h.failing === true || (h.failing && m.title.includes(h.failing))) throw new Error('the channel is down');
           h.pushes.push({ title: m.title, body: m.body });
         }) as any,
       });
@@ -107,7 +114,7 @@ function house(name: string) {
     titles: () => h.pushes.map((p) => p.title.replace(/^Power · /, '')),
     resolved: () => h.titles().filter((t) => t.startsWith('Resolved:')),
     digest: () => h.pushes.find((p) => p.title.startsWith('Power · Morning digest')),
-    record: (id: string) => (JSON.parse(readFileSync(files.notify, 'utf8')) as Record<string, { sent: boolean } | undefined>)[id],
+    record: (id: string) => (JSON.parse(readFileSync(files.notify, 'utf8')) as Record<string, { sent: boolean; owed?: boolean } | undefined>)[id],
   };
   return h;
 }
@@ -260,12 +267,72 @@ test('★★ back at its own level it is not pushed again, and is closed once; a
   await g.start(at(12));
   await g.go(at(13), NEAR);
   await g.go(at(13, 15), FLOOR);
-  g.failing = true;
+  g.failing = 'approaching';
   await g.go(at(14));
-  assert.deepEqual(g.resolved(), []);
-  g.failing = false;
   await g.go(at(14, 5));
-  assert.deepEqual(g.resolved().sort(), ['Resolved: Backup approaching reserve', 'Resolved: Backup at reserve']);
+  assert.deepEqual(g.resolved(), ['Resolved: Backup at reserve'], 'the worse alert is closed, the owed send fails');
+  g.failing = false;
+  await g.go(at(14, 10));
+  await g.go(at(14, 15));
+  assert.deepEqual(g.resolved(), ['Resolved: Backup at reserve', 'Resolved: Backup approaching reserve'], '★ and is tried again until it goes out, once');
+});
+
+test('★★★ a new watch issued while the warning still stands is pushed: the record of the first is not its own', { timeout: 60_000 }, async () => {
+  const W = storm('Freeze Watch'), WARN = storm('Freeze Warning');
+  const pushed = ['[High] Freeze Watch — pre-charge recommended', '[High] Freeze Warning — pre-charge recommended', '[High] Freeze Watch — pre-charge recommended'];
+  for (const restart of [false, true]) {
+    const h = house(`second-watch-${restart}`);
+    await h.start(at(10));
+    await h.go(at(11), W);
+    await h.go(at(12), WARN);
+    assert.deepEqual({ sent: h.record(W.id)?.sent, owed: h.record(W.id)?.owed }, { sent: false, owed: true }, 'v1.220.0 drops such a record; on "sent" it would send the false "Resolved"');
+    if (restart) { await h.start(at(12, 30), WARN); await h.go(at(12, 45), WARN); }
+    await h.go(at(14), WARN, W);
+    assert.deepEqual(h.titles(), pushed, `★ tomorrow's watch under tonight's warning (restart: ${restart})`);
+    await h.go(at(15), WARN, W);
+    await h.go(at(16));
+    await h.go(at(16, 5));
+    assert.deepEqual(h.resolved().sort(), ['Resolved: Freeze Warning — pre-charge recommended', 'Resolved: Freeze Watch — pre-charge recommended'], 'one end each');
+  }
+});
+
+test('★★★ and the same when the first was handed over while the add-on was down', { timeout: 60_000 }, async () => {
+  const W = storm('Freeze Watch'), WARN = storm('Freeze Warning');
+  const h = house('second-watch-sweep');
+  await h.start(at(10));
+  await h.go(at(11), W);
+  await h.start(at(12), WARN);
+  await h.go(at(12, 12), WARN);
+  assert.deepEqual({ sent: h.record(W.id)?.sent, owed: h.record(W.id)?.owed }, { sent: false, owed: true }, 'on file, not only in memory');
+  await h.go(at(14), WARN, W);
+  await h.go(at(14, 5), WARN, W);
+  assert.deepEqual(h.titles(), ['[High] Freeze Watch — pre-charge recommended', '[High] Freeze Warning — pre-charge recommended', '[High] Freeze Watch — pre-charge recommended']);
+});
+
+test('★★★ an owed resolve outlives the 24 h of a notify record: the worse alert can stand for days', { timeout: 60_000 }, async () => {
+  const h = house('owed-days');
+  await h.start(at(13));
+  await h.go(at(14), storm('Freeze Watch'));
+  await h.go(at(15), storm('Freeze Warning'));
+  await h.go(at(9, 0, 1), storm('Freeze Warning'));
+  await h.start(at(16, 0, 1), storm('Freeze Warning'));
+  await h.go(at(16, 12, 1), storm('Freeze Warning'));
+  assert.deepEqual(h.resolved(), []);
+  await h.go(at(18, 0, 1));
+  assert.deepEqual(h.resolved().sort(), ['Resolved: Freeze Warning — pre-charge recommended', 'Resolved: Freeze Watch — pre-charge recommended']);
+});
+
+test('★★ back at its own level, its record is an ordinary one again', { timeout: 60_000 }, async () => {
+  const h = house('owed-back-record');
+  const NEAR = alert('shp2-near-reserve', 'Backup approaching reserve');
+  await h.start(at(12));
+  await h.go(at(13), NEAR);
+  await h.go(at(13, 15), alert('shp2-below-reserve', 'Backup at reserve', 'critical'));
+  await h.go(at(14), NEAR);
+  assert.deepEqual({ sent: h.record(NEAR.id)?.sent, owed: h.record(NEAR.id)?.owed }, { sent: true, owed: undefined });
+  await h.start(at(14, 10), NEAR);
+  await h.go(at(14, 25));
+  assert.deepEqual(h.resolved(), ['Resolved: Backup at reserve', 'Resolved: Backup approaching reserve']);
 });
 
 test('★★ a rate collapse handed to "offline" owes nothing: a device that is back has shown nothing about its rate', { timeout: 60_000 }, async () => {
@@ -430,9 +497,77 @@ test('★★★ a hold carried over a restart is never lost: one that ends later
   await h.go(at(4, 0, 1));
   await h.go(at(6, 0, 1));
   const d = h.digest()!;
-  assert.equal(d?.title, 'Power · Morning digest (0 alerts + 1 resolved overnight + 1 changed or ended overnight)');
+  assert.equal(d?.title, 'Power · Morning digest (0 alerts + 1 resolved overnight + 1 not seen since a restart)');
   assert.ok(d.body.includes('• [High] Plain 6 — fired 01:00, self-resolved 04:00 (3h00m)'), d.body);
-  assert.ok(d.body.includes('• [Critical] Plain 9 — held before the add-on restarted and not seen since, so its end is not on record'), d.body);
+  assert.ok(d.body.includes('\nHeld before the add-on restarted and not seen since, so whether they ended is not on record:\n\n• [Critical] Plain 9\n'), d.body);
+  assert.ok(!d.body.includes('Fired overnight and then replaced or ended'), 'and under no heading that says it ended');
+});
+
+test('★★★ just after a restart the digest waits for an alert nobody has computed yet, and still goes out in its hour', { timeout: 60_000 }, async () => {
+  const RUNTIME = alert('forecast-runtime-PANEXXX00XXX0001', 'Projected runtime 3h to reserve');
+  const h = house('digest-waits');
+  await h.start(at(22));
+  await h.go(at(2, 0, 1), RUNTIME);
+  h.cold = ['forecastAlerts'];
+  await h.start(at(5, 58, 1));
+  await h.go(at(6, 0, 1));
+  await h.go(at(6, 1, 1));
+  assert.equal(h.digest(), undefined, '★ it stands: only its feed has not answered');
+  assert.equal(h.logs.filter((l) => l.startsWith('notify: morning digest waits')).length, 1, 'said once');
+  h.cold = [];
+  await h.go(at(6, 2, 1), RUNTIME);
+  assert.equal(h.digest()?.title, 'Power · Morning digest (1 alert)');
+  assert.ok(h.digest()!.body.includes('• [High] Projected runtime 3h to reserve'), h.digest()!.body);
+
+  // The feed stays silent: no longer than the ten minutes after a start.
+  const g = house('digest-waits-10');
+  await g.start(at(22));
+  await g.go(at(2, 0, 1), RUNTIME);
+  g.cold = ['forecastAlerts'];
+  await g.start(at(5, 58, 1));
+  await g.go(at(6, 5, 1));
+  assert.equal(g.digest(), undefined);
+  await g.go(at(6, 9, 1));
+  assert.equal(g.digest()?.title, 'Power · Morning digest (0 alerts + 1 not seen since a restart)');
+
+  // The same for an alert read off a device, while the first poll has not answered.
+  const p = house('digest-waits-poll');
+  const OFFLINE = alert('offline-PANEXXX00XXX0001', 'Device offline');
+  await p.start(at(22));
+  await p.go(at(2, 0, 1), OFFLINE);
+  p.polled = false;
+  await p.start(at(5, 58, 1));
+  await p.go(at(6, 0, 1));
+  assert.equal(p.digest(), undefined, '★ no device has been read yet');
+  p.settle();
+  await p.go(at(6, 2, 1), OFFLINE);
+  assert.equal(p.digest()?.title, 'Power · Morning digest (1 alert)');
+
+  // Late in the hour it does not wait: the next digest is tomorrow's.
+  const late = house('digest-late');
+  await late.start(at(22));
+  await late.go(at(2, 0, 1), RUNTIME);
+  late.cold = ['forecastAlerts'];
+  await late.start(at(6, 56, 1));
+  assert.equal(late.digest()?.title, 'Power · Morning digest (0 alerts + 1 not seen since a restart)');
+});
+
+test('★★★ a critical held overnight is still named after it eased and the add-on restarted', { timeout: 60_000 }, async () => {
+  const LOW = alert('backup-soc-20', 'Backup pool low — 20%');
+  const FLOOR = alert('shp2-below-reserve', 'Backup at or below reserve', 'critical');
+  const EASED = alert('shp2-below-reserve', 'Backup at reserve — on grid');
+  for (const [name, restart] of [['eased-0200', at(2, 0, 1)], ['eased-0510', at(5, 10, 1)]] as const) {
+    const h = house(name);
+    await h.start(at(20));
+    await h.go(at(21), LOW);
+    await h.go(at(0, 40, 1), FLOOR);
+    await h.go(at(1, 40, 1), EASED);
+    await h.start(restart, EASED);
+    await h.go(restart + 5 * 60_000, EASED);
+    await h.go(at(6, 0, 1), EASED);
+    assert.deepEqual(h.titles(), ['[High] Backup pool low — 20%', 'Morning digest (1 alert)'], name);
+    assert.ok(h.digest()!.body.includes('• [Critical] Backup at or below reserve'), `★ ${name}: ${h.digest()!.body}`);
+  }
 });
 
 test('★★ one that came back in the night and was pushed as a critical after 05:00 is not listed as held; its first episode is', { timeout: 60_000 }, async () => {

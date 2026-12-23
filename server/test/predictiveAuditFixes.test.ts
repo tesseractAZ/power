@@ -70,6 +70,14 @@ test('forecast-runtime gate is STRICTLY below reserve — touching the floor exa
   assert.equal(hasRuntimeAlert(alerts), false, 'minProjectedSoc == reserve → not strictly below → suppressed');
 });
 
+test('★★★ v1.220.1: a list made while the pool percent could not be read is not served once it can be: the runtime alert has not ended', () => {
+  resetForecastAlertsCache();
+  const unread = shp2Draining();
+  (unread['SN-SHP2'].projection as any).backupBatPercent = null;
+  assert.equal(hasRuntimeAlert(computeForecastAlerts(unread, decliningRecorder(), fc(4))), false, 'control: no percent, no projection');
+  assert.equal(hasRuntimeAlert(computeForecastAlerts(shp2Draining(), decliningRecorder(), fc(4))), true, '★ inside the ten minutes a list is kept for');
+});
+
 test('forecast-runtime cache keys on the depletion verdict — a warm suppress-cache must not block a real fire (v0.41.0 Copilot)', () => {
   // The ~10-min cache is time-based; the runtime alert now depends on `forecast`. Without
   // keying the cache on the depletion gate, a call carrying a suppressing forecast caches

@@ -2,29 +2,30 @@
 
 ### Alerts that change overnight are reported as what they are
 
-- **An alert that gets worse is no longer announced as "Resolved".** On 2026-12-22 at 05:00 the phone read "Resolved: Freeze Watch" with a Freeze Warning in force since the night; the warning itself arrived with the 06:00 digest. A weather alert raised to a more dangerous one for the same hazard is now handed over to it. The same holds for the battery alerts ("Backup approaching reserve" when the pool reaches its reserve), the add-on host's temperature and load, a Core's temperatures, cell spread and pack health, and a device that barely reports and then goes offline.
+- **An alert that gets worse is no longer announced as "Resolved".** On 2026-12-22 at 05:00 the phone read "Resolved: Freeze Watch" with a Freeze Warning in force since the night; the warning itself arrived with the 06:00 digest. A weather alert raised to a more dangerous one for the same hazard is now handed over to it. The same holds for the battery alerts (from one low-battery level to the next, and "Backup approaching reserve" when the pool reaches its reserve), the add-on host's temperature and load, a Core's temperatures, cell spread and pack health, and a device that barely reports and then goes offline.
 - **Nor after a restart.** The check that closes alerts which ended while the add-on was restarting did not ask whether a worse one had replaced them: a low-battery alert could be closed with the battery at its reserve. The worse alert is now also pushed when it first appears during the restart; it used to be taken as already announced.
-- **The "Resolved" that was held back is sent when it is true.** Once the worse alert has ended as well, each alert that was pushed gets its own end, which also removes its card. Until now a low-battery card that had been handed over stayed until it was dismissed by hand. Expect two "Resolved" messages where an alert and its worse successor were both pushed.
-- **A battery percent that cannot be read ends no battery alert.** When the panel answered without a readable percent, "Resolved: Backup at reserve" could be sent up to 15 minutes before the alarm that says the percent is unknown.
+- **The "Resolved" that was held back is sent when it is true.** Once the worse alert has ended as well, each alert that was pushed gets its own end, which also removes its card. Until now a low-battery card that had been handed over stayed until it was dismissed by hand. Expect two "Resolved" messages where an alert and its worse successor were both pushed. The exception is "Device barely reporting" handed to "Device offline": a device that is back online has not yet shown how often it reports, so that alert gets no "Resolved".
+- **A battery percent that cannot be read no longer ends a battery alert.** When the panel answered without a readable percent, "Resolved: Backup at reserve" could be sent up to 15 minutes before the alarm that says the percent is unknown. The projected-runtime alert could also end just after the percent came back, on a result computed without it.
 - **An overloaded circuit is no longer "resolved" by its panel going offline.**
 
 ### The morning digest
 
 - **It holds only what the day would push.** Alerts that the auto-tune keeps on screen by day, or whose priority is switched off, were still sent at 06:00 when they rose at night. After a night restart those were the data-gap warnings of every offline Core. A critical alert is never held back by the auto-tune.
 - **"Self-resolved" is said only of an alert that simply ended.** One replaced by a worse alert names it, and one that ended and is active again says so.
-- **Nothing held is lost.** An alert held before a restart that ended after it is listed with its end, or as not seen since; it used to be left out. A critical alert that ended in the night keeps its line when a milder one of the same kind follows.
+- **Nothing held is lost.** An alert held before a restart that ended after it is listed with its end; it used to be left out. One not seen since the restart is listed under its own heading, which does not say that it ended. A critical alert that ended in the night keeps its line when a milder one of the same kind follows.
+- **Just after a restart the digest waits,** for up to ten minutes, for a held alert that has not been worked out yet. It still goes out within its hour.
 - An alert pushed after 05:00 is not listed again at 06:00, and one the auto-tune shows as "[Low]" reads "[Low]" in the digest too.
 
-### A frozen panel feed is acted on five minutes sooner
+### A frozen panel feed is acted on about four minutes sooner
 
-- **The "cannot see the panel" clock starts at the last new reading.** EcoFlow's cloud can go on repeating an old panel reading. That is recognised after four minutes, and the clock started only then: the reconnect that ends most such freezes ran after about nine minutes, and the alarm was due after about fourteen. The reconnect now runs after five minutes and the alarm sounds after ten. The minutes in its text count from the last new reading.
+- **The "cannot see the panel" clock starts at the last new reading.** EcoFlow's cloud can go on repeating an old panel reading. That is recognised after four minutes, and the clock started only then: the reconnect that ends most such freezes ran after about nine minutes, and the alarm was due after about fourteen. The reconnect now runs after five minutes and the alarm sounds after ten (after five, as before, when no reconnect is available because one has just run or the day's are used up). The minutes in its text count from when the reading stopped changing, or from the add-on's start if that was later.
 
 ### Verification
 
-@@TESTS@@ server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+8,297 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
 
-- The overnight cases run through the real alert monitor on a clock the test sets, and the frozen feed through the real poll loop. Against 1.220.0 the same tests fail.
-- `scripts/mutate-night-alerts.mjs` (@@MUT@@ mutants) breaks each rule in turn; each is killed by a named test.
+- The overnight cases run through the real alert monitor on a clock the test sets, and the frozen feed through the real poll loop. Against 1.220.0 the tests of these faults fail.
+- `scripts/mutate-night-alerts.mjs` (80 mutants) breaks each rule in turn; each is killed by a named test.
 - Known limit: an energy-source error whose code changes is still closed, and raised again three minutes later.
 
 ## 1.220.0

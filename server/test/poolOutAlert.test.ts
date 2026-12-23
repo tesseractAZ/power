@@ -414,8 +414,9 @@ test('★★★ in quiet hours the flag dispatches where every other warning —
   assert.equal(monitor.includes('        alreadyQueued: existing.queued === true && (a.pushInQuietHours !== true || waitingToRetry),'), true, 'the hold after a failed send, and the wait before the next try');
   assert.equal(monitor.includes('        escalated: escalated && !waitingToRetry,'), true, 'the same wait for an escalation whose send failed');
   // The other reads follow from that one and decide nothing about WHETHER it is pushed: the hold for the digest said
-  // once, the wait set at a failure, the digest leaving its push owed, and the failure line's wording. (v1.220.1: the
-  // queue entry is dropped at any alert's delivery, so that is no longer a read of the flag.)
+  // once, the wait set at a failure, the digest leaving its push owed, the failure line's wording, and (v1.220.1) the
+  // digest line of a push that failed: dropped once the alert is handled, sent or kept on screen, because this alert's
+  // hold means only that failure. Any other alert that is kept on screen after a hold is still owed its line.
   assert.equal(monitor.includes('        const heldBefore = existing.queued === true && a.pushInQuietHours === true;'), true);
   assert.deepEqual(monitor.split('\n').filter((l) => /\b(a|qa|alert)\.pushInQuietHours\b/.test(l) && !/^\s*(\/\/|\*)/.test(l)).map((l) => l.trim()), [
     ": alert.pushInQuietHours === true ? `it will be tried again, after ${PUSH_RETRY_FIRST_MS / 1000} s and then at doubling waits up to ${PUSH_RETRY_MAX_MS / 60_000} min`",
@@ -426,6 +427,7 @@ test('★★★ in quiet hours the flag dispatches where every other warning —
     'alreadyQueued: existing.queued === true && (a.pushInQuietHours !== true || waitingToRetry),',
     'const heldBefore = existing.queued === true && a.pushInQuietHours === true;',
     'if (a.pushInQuietHours === true) { existing.failedSends = (existing.failedSends ?? 0) + 1; existing.retryAtMs = now + pushRetryDelayMs(existing.failedSends); }',
+    "if (outcome === 'sent' || a.pushInQuietHours === true) dropDeliveredHold(existing, a.id);",
   ], 'and no other read');
   // A failed send leaves the alert held for the digest (`queued`); for every other alert that hold ends its retries.
   const held = { qualifies: true, alreadyNotified: false, escalated: false, debounceElapsed: true, inQuiet: true, breaksThrough: true };
