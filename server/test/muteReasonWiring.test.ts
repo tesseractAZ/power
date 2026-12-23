@@ -190,7 +190,7 @@ test('★★★ end to end: each silent critical is logged with the policy that 
     title: 'Wire check', detail: 'test', source: 'threshold',
   });
   const { mon, logs } = startMonitor(store, async (n) => {
-    if (n === 'forecast') return null;
+    if (n === 'alarmForecast') return null;
     if (n !== 'curtailmentAlerts') return [];
     return [feedCrit(OFF, 3), feedCrit(SPARE, 9)];
   });
@@ -226,7 +226,7 @@ test('★★★ end to end: a STUCK worker feed\'s WARNING reaches the warn sink
   const { mon, logs, warns } = startMonitor(store, (n) => {
     if (answered.has(n)) return never();   // answers once, then hangs for good
     answered.add(n);
-    return Promise.resolve(n === 'forecast' ? null : []);
+    return Promise.resolve(n === 'alarmForecast' ? null : []);
   });
   const names = ['forecast', 'curtailmentAlerts', 'baselineAlerts', 'forecastAlerts'];
   const stuck = (lines: string[], name: string) => lines.filter((l) => l.startsWith(`alert-feed: WARNING — ${name} has carried its last good value for ${ALERT_FEED_STUCK_WARN_PASSES} passes`));

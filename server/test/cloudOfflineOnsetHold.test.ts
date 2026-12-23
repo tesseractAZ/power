@@ -196,7 +196,7 @@ test('★★★ end to end: held while the data arrives (on screen, not pushed, 
   const sent: string[] = [];
   const logs: string[] = [];
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), (m) => logs.push(m), {
-    analytics: { report: async (n: string) => (n === 'forecast' ? null : []) } as any,
+    analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : []) } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,
     send: (async (_cfg: unknown, msg: { title: string }) => { sent.push(msg.title); }) as any,

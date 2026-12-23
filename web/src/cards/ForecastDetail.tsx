@@ -10,8 +10,8 @@ import {
   fmtHour, tsHourIn, socShiftMs, projectedLowAtMs, lowAtLabel, fmtProjectedSoc,
   projectedLowTiming, projectedLowSub, forecastRuntimeNote, projectedSocHeader,
   solarNotForecastReason, solarBadge, modelFallbackText, forecastTakeaway, hourSourceBadge,
-  learnedModelNotFittedText, orientationNotInferredText, soilingNotAssessedText,
-  displaySolarReason, panelSolarBadge, panelWords, type PanelShown,
+  learnedModelNotFittedText, orientationNotInferredText, soilingNotAssessedText, forecastRecheckSoon,
+  displaySolarReason, type PanelShown,
 } from './forecastText';
 import { forecastView, restoredSolarBadge, alarmBasisLine, forecastInfoText } from './cardText';
 import { anyModelledHour } from './forecastChart';
@@ -69,16 +69,25 @@ export function ForecastDetail() {
 
   useEffect(() => {
     let live = true;
+    let soon = 0;
+    let recheck = false;
     const load = async () => {
       try {
         const r = await fetch(apiUrl('api/forecast'));
         if (!live) return;
         if (r.ok) {
-          setFc(await r.json());
+          const next: DayForecast = await r.json();
+          if (!live) return;
+          setFc(next);
           setErr(false);
+          recheck = forecastRecheckSoon(next);
         } else setErr(true);
       } catch {
         if (live) setErr(true);
+      } finally {
+        // v1.220.0 — as the dashboard card (ForecastCard).
+        window.clearTimeout(soon);
+        if (live && recheck) soon = window.setTimeout(load, 60_000);
       }
     };
     load();
@@ -86,6 +95,7 @@ export function ForecastDetail() {
     return () => {
       live = false;
       window.clearInterval(t);
+      window.clearTimeout(soon);
     };
   }, []);
 
@@ -144,7 +154,7 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
   // no PV forecast (cardText.forecastInfoText).
   const infoText = forecastInfoText({
     reason: solarReason, hasWeather: fc.hasWeather, anyModelled: anyModelledHour(view.hours), restored: view.restored,
-    panel: panelWords(view.panel),
+    panel: view.solarWords,
   });
   const pvText = view.pvWh != null ? kwh(view.pvWh) : '—';
   return (
@@ -163,8 +173,8 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
           <span className="flex items-center gap-1.5 flex-wrap">
             <span className={`badge ${badge.tone === 'ok' ? 'badge-ok' : 'badge-muted'}`}>{badge.label}</span>
             {view.restored && <span className="badge badge-muted">{restoredSolarBadge(view.restoredCores, view.pending)}</span>}
-            {/* v1.218.0 — on the panel display basis, what it is built from (forecastText.panelSolarBadge). */}
-            {view.panel && <span className="badge badge-muted">{panelSolarBadge(view.panel)}</span>}
+            {/* v1.218.0 — on the panel's readings, what they are (ForecastView.solarBadgeText). */}
+            {view.solarBadgeText && <span className="badge badge-muted">{view.solarBadgeText}</span>}
           </span>
         }
         takeaway={forecastTakeaway(view.pvWh, loadWh, solarReason)}
@@ -190,7 +200,8 @@ function ForecastCard({ fc }: { fc: DayForecast }) {
         {runtimeNote}
         {/* v1.195.0 — on the restored basis, the runway alarm's own figures beside it. v1.218.0 — and on the panel
             display basis. */}
-        {view.alarmBeside && <div className="text-xs text-muted mt-1">{alarmBasisLine(view.alarm)}.</div>}
+        {view.alarmBeside && <div className="text-xs text-muted mt-1">{alarmBasisLine(view.alarm, fc.alarmSolar)}.</div>}
+        {view.notCountedText && <div className="text-xs text-muted mt-1">{view.notCountedText}.</div>}
       </div>
       {/* Purely-predictive per-hour projection — collapsed so the summary tiles +
           runtime note lead. Safe to collapse per readability rules (day-ahead
@@ -251,7 +262,7 @@ function ModelCard({ fc }: { fc: DayForecast }) {
   // v1.218.0 — this card is the Cores' own fit. While the forecast above shows the panel display basis, its
   // not-fitted lines say so and name what that forecast uses instead (forecastText.panelForecastSentence).
   const shownView = forecastView(fc);
-  const words = panelWords(shownView.panel);
+  const words = shownView.solarWords;
   const panel: PanelShown | null = words
     ? { anyModelled: anyModelledHour(shownView.hours), hasWeather: fc.hasWeather, coreRecords: words.coreRecords }
     : null;

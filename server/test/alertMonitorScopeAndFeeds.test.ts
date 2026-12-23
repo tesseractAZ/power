@@ -417,7 +417,7 @@ test('★★★ a worker feed first delivering AFTER tick 1 re-tracks a pre-rest
     store: new SnapshotStore(),
     sent,
     report: async (n) => {
-      if (n !== 'curtailmentAlerts') return n === 'forecast' ? null : [];
+      if (n !== 'curtailmentAlerts') return n === 'alarmForecast' ? null : [];
       calls++;
       // The first request outlives tick 1's budget (a cold worker at boot).
       if (calls === 1) await sleep(ALERT_FEED_BUDGET_MS + 200);
@@ -474,7 +474,7 @@ test('★★★ a worker that answers once and then hangs: its alert is CARRIED,
     store: st,
     sent,
     report: async (n) => {
-      if (n === 'forecast') return null;
+      if (n === 'alarmForecast') return null;
       if (n !== 'curtailmentAlerts') return [];
       curtailCalls++;
       if (curtailCalls === 1) return [alert(carryId, 'warning')];
@@ -496,6 +496,70 @@ test('★★★ a worker that answers once and then hangs: its alert is CARRIED,
     await stopAndSettle(mon);
   }
 });
+test('★★★ v1.220.0: a forecast still waiting for the panel\'s solar is a failed read: the last good one stands, and its alert with it', { timeout: MONITOR_TEST_TIMEOUT_MS }, async () => {
+  const day = (soc: number, why: string | null) => ({
+    generatedAt: Date.now(), hasWeather: true, historyDays: 30, reserveSoc: 16, minProjectedSoc: soc, minProjectedSocTs: Date.now() + 9 * 3_600_000,
+    hours: Array.from({ length: 24 }, (_, h) => ({ ts: Date.now() + h * 3_600_000, forecastPvW: 0, forecastLoadW: 2000, cloudCoverPct: 20, ghiWm2: 0, projectedSocPct: soc, modelled: true })),
+    forecastPvWhNext24: 0, typicalPvWhPerDay: 0, solarModelSns: [], alarmSolar: { basis: 'cores', why, whyText: null },
+  });
+  let asks = 0;
+  const { mon, logs } = startMonitor('pending', {
+    store: new SnapshotStore(),
+    report: async (n) => {
+      if (n !== 'alarmForecast') return [];
+      asks++;
+      // One judged forecast with a dip, then the figures that only stand in (their low is above the reserve here, so taking
+      // them would clear the alert).
+      return asks === 1 ? day(3, 'refused') : day(80, 'pending');
+    },
+  });
+  try {
+    await until(() => mon.activeAlertIds().includes('forecast-soc-dip'), 5000, 'the dip of the judged forecast');
+    await until(() => asks >= 3 && mon.stats().evalPasses >= 3, 10_000, 'two passes on a pending forecast');
+    assert.ok(mon.activeAlertIds().includes('forecast-soc-dip'), 'the pending figures did not replace the judged ones');
+    assert.ok(mon.history().every((c) => c.alert.id !== 'forecast-soc-dip'), 'no cleared record');
+    assert.equal(mon.stats().alertFeeds.find((f) => f.name === 'forecast')!.carrying, true);
+    assert.ok(logs.some((l) => l.includes('the panel solar basis is not built yet')));
+  } finally {
+    await stopAndSettle(mon);
+  }
+});
+
+test('★★★ v1.220.0: the alert counts wait out the panel basis wait: a feed refused as pending holds them past 90 s, any other failure does not', { timeout: MONITOR_TEST_TIMEOUT_MS }, async () => {
+  const { PANEL_BASIS_PENDING_MESSAGE, PANEL_BASIS_WAIT_MAX_MS } = await import('../src/analytics.js');
+  const { ALERT_COUNTS_READY_MAX_MS } = await import('../src/alertMonitor.js');
+  const real = Date.now;
+  let offset = 0;
+  const run = async (name: string, message: string): Promise<boolean[]> => {
+    offset = 0;
+    const store = new SnapshotStore();
+    const { mon } = startMonitor(name, {
+      store, report: async (n) => { if (n === 'forecastAlerts') throw new Error(message); return n === 'alarmForecast' ? null : []; },
+    });
+    const complete = () => (store.get() as any).alertsComplete === true;
+    const twoPasses = async () => {
+      const p = mon.stats().evalPasses; const deadline = real() + 10_000;
+      while (mon.stats().evalPasses < p + 2) { if (real() > deadline) throw new Error('no evaluation pass'); await sleep(20); }
+    };
+    try {
+      await twoPasses(); const atStart = complete();
+      offset = ALERT_COUNTS_READY_MAX_MS + 5_000; await twoPasses(); const past90 = complete();
+      offset = PANEL_BASIS_WAIT_MAX_MS + 35_000; await twoPasses(); const inMargin = complete();
+      offset = PANEL_BASIS_WAIT_MAX_MS + 65_000; await twoPasses(); const pastWait = complete();
+      return [atStart, past90, inMargin, pastWait];
+    } finally {
+      await stopAndSettle(mon);
+    }
+  };
+  Date.now = () => real() + offset;
+  try {
+    assert.deepEqual(await run('counts-pending', PANEL_BASIS_PENDING_MESSAGE), [false, false, false, true]);
+    assert.deepEqual(await run('counts-failed', 'the worker is busy'), [false, true, true, true]);
+  } finally {
+    Date.now = real;
+  }
+});
+
 test('★★ the feature snapshot runs off the dispatch path: a hung capture blocks nothing', { timeout: MONITOR_TEST_TIMEOUT_MS }, async () => {
   const ids = ['cap-a-SYSTEST0003', 'cap-b-SYSTEST0003'];
   let calls = 0;
@@ -506,7 +570,7 @@ test('★★ the feature snapshot runs off the dispatch path: a hung capture blo
     sent,
     captureLrFeatures: () => { captureCalls++; return never(); },
     report: async (n) => {
-      if (n === 'forecast') return null;
+      if (n === 'alarmForecast') return null;
       if (n !== 'curtailmentAlerts') return [];
       calls++;
       return calls === 1 ? [] : ids.map((id) => alert(id, 'warning'));
@@ -528,7 +592,7 @@ test('★★ end to end: a muted alert feeds no rollup; an annunciating one feed
   const { mon } = startMonitor('scope', {
     store: new SnapshotStore(),
     report: async (n) => {
-      if (n === 'forecast') return null;
+      if (n === 'alarmForecast') return null;
       if (n !== 'curtailmentAlerts') return [];
       calls++;
       if (calls === 2) return [alert(liveId, 'warning'), alert(mutedId, 'warning', { annunciate: false })];
@@ -574,7 +638,7 @@ test('★★ end to end: a demoted push names its rule and counts; a suppressed 
     store: new SnapshotStore(),
     sent,
     report: async (n) => {
-      if (n === 'forecast') return null;
+      if (n === 'alarmForecast') return null;
       if (n !== 'curtailmentAlerts') return [];
       calls++;
       if (calls === 1) return [];

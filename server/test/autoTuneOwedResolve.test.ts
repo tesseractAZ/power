@@ -142,7 +142,7 @@ test('★★★ end to end: three pushed alerts of a Rule-3-latched family all g
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), (m) => logs.push(m), {
     analytics: {
       report: async (n: string) => {
-        if (n === 'forecast') return null;
+        if (n === 'alarmForecast') return null;
         if (n !== 'curtailmentAlerts') return [];
         calls++;
         if (calls === 1) return ids.map((id) => alert(id));  // standing across the restart

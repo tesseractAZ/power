@@ -61,7 +61,7 @@ function devices(at: number, coresOnline: boolean): Any {
 }
 
 const REPORTS: Record<string, unknown> = {
-  forecast: { forecastPvWhNext24: 12_000, forecastPvWhNext24Display: 12_000, minProjectedSoc: 42, structurallyIncomplete: false, pvForecastUnavailable: false, soiling: null },
+  alarmForecast: { forecastPvWhNext24: 12_000, forecastPvWhNext24Display: 12_000, minProjectedSoc: 42, structurallyIncomplete: false, pvForecastUnavailable: false, soiling: null },
   degradation: { generatedAt: 1, eolSoh: 70, packs: [] },
   runway: { hoursToReserve: 7.5, hoursToEmpty: 12, unavailable: null },
   roundTripEfficiency: { efficiencyPct: 91 },

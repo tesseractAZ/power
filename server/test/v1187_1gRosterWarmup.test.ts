@@ -108,7 +108,7 @@ test('★★★ end to end: an off-panel Core alert standing across a boot that 
   let feed: Alert[] = [feedAlert(`warm-a-${OFF}`, 3)];
   const logs: string[] = [];
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), () => {}, {
-    analytics: { report: async (n: string) => (n === 'forecast' ? null : n === 'curtailmentAlerts' ? feed : []) } as any,
+    analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : n === 'curtailmentAlerts' ? feed : []) } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,
     // b's and c's pushes fail: they annunciate, but are never pushed (a push is recorded as `pushed`,

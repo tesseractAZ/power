@@ -333,7 +333,8 @@ re-clamp as the alarm series, so `forecastPvWhNext24Display` equals `forecastPvW
 exactly when no Core is missing (before v1.177.0 it stayed raw and differed by the bias
 factor). `typicalPvWhPerDayDisplay` / `typicalPvCurveWhPerHourDisplay` stay raw, like their
 reporting-basis counterparts. These NEVER feed the
-runway alarm.
+runway alarm. (v1.220.0: on the alarm basis below, which counts the panel's readings, both sets hold the one series
+that the alarm counts.)
 
 **Per hour, with a SoC walk (v1.195.0).** The same loop keeps each hour's restored PV
 (`hoursDisplay[k].forecastPvW`, the hour's term of `forecastPvWhNext24Display`) and walks a second
@@ -358,12 +359,54 @@ forecasts, the dispatch plan or the night-charge planner reads them, and Home As
 `projected_low_soc_percent` / `projected_low_soc_at` and the calendar's battery-dip event stay on the
 alarm basis (`forecastDisplayBasis.test.ts` pins this by behaviour and by source).
 
+**The alarm basis (v1.220.0).** What the alarms and the publishers read is the `alarmForecast` report: the day
+forecast, its alarm-facing series replaced by the solar the panel measured where the night plan's checks accept it
+(`alarmForecastParts`, `alarmDayForecast`). Until v1.220.0 that series held only the panel-wired Cores read since the
+start, so with every Core dark on the vendor cloud the runway counted no sun, day after day, while the panel measured
+each slot's solar. The replaced series is the panel walk described next, on the slots that may be counted; the display
+fields hold it too (`restoredCoreCount` 0, `pvForecastUnavailable` false), so every card, sensor, alert and calendar
+event shows the one series the alarm counts. More solar is a longer runway, so each rule errs to less:
+
+| Rule | What it asks |
+|---|---|
+| Need | A connected slot whose Core is not in `solarModelSns` (missing), or one whose daylight hours in the window came more from the panel than from its Core (thin: a Core just back). With neither, the forecast is returned as built: every Core read and recording is the plant as before. With every Core read, no basis is built while each Core's own PV pairs with at least `THIN_HISTORY_SHARE` (0.75) of the window's daylight hours with sunlight data (read off the forecast's own build), so such a plant builds none at a start or a midnight; the share is above the basis's own line (a half). An hour with any reading of the Core counts here, and the basis asks for nearly the whole hour, so a Core whose records cover its hours in part can be passed over; its own series then stands |
+| One panel | No other panel lists a connected source (`other-panel`): the basis reads the house panel alone |
+| Accepted | `panelSlotsAccepted` (`panelPvBasis.ts`): each missing slot is a field slot of a `pass` verdict as of the basis's day; a thin slot too, or the newest earlier evening of 30 on which it was one passed and no day of the 30 is an overlap day. `not-needed` is no pass. A refusal drops the panel at once, and ends the last accepted basis: the check tests the count and age of its days before the balance, so a softer reason later can hide a refusal, and only a new pass brings the panel back (as after a restart) |
+| Standing in | After a refusal for want of evidence alone (`too-few-field-days`, `stale`) the last accepted basis, judged again on the current map, while it is recent. Days the energy bridge's distrust of a slot's field leaves out are such a want: it withdraws its trust only from a field reading below the plant's own energy, never above |
+| Recent | As of at most `ALARM_BASIS_MAX_AGE_DAYS` (2) site days before today, the check's own allowance for its newest day |
+| The slot | Listed connected now with the Core the basis has there |
+| The pool | The pool is short of what every connected slot holds by Σ `fullCap` − the panel's pool capacity − 1,024 Wh (a slot listed with another Core still holds its place; one reading 0 is out of the pool as the panel reports it; one not reported counts as a full Core, 30,720 Wh, or as the largest reported if that is more); which Cores are out is not known, so of the sets of slots that could be (they cover the shortfall, and would not without any one of them) the one whose absence leaves the least solar over the forecast is left out, the remaining slots walked together as they would be counted; a slot with no capacity is never counted. With the live capacity null, the one the forecast was built on; with neither, no slot (`pool-unknown`). The panel goes on listing a Core that left its pool as connected ([chapter 8.1](08-1-alerts.md), pool-out), and the balance check cannot see it: that Core's battery takes its own solar. The rule limits this basis alone: the Cores' own series, which every refusal goes back to, has none |
+
+It is the point forecast, with no further deduction: the check passes a panel that reads up to about 2 kWh a day high on a
+winter week and up to 5 % high on a brighter one, an hour or so of runway on the reference plant. A solar input that trips today leaves the series only through the
+7-day bias correction. `alarmSolar` (`AlarmSolar`, on the forecast and on the runway) says which series is counted
+(`basis`), why not (`why`, `code`, `days`, and `whyText`, the clause every text prints), the slots connected, read and
+counted, why a connected one is left out (`leftOutText`), and what is in the basis; it carries counts and days, no serial.
+
+*The first basis.* The basis is built in the background and held in memory, so after a start there is none for a
+while. From the first ask on a fresh panel reading until that build has settled, whatever it found, and at most
+`PANEL_BASIS_WAIT_MAX_MS` (4 min), `why` is `pending` (with a slot missing, or with every Core read and one under the share
+above: the Cores' few own hours are not served as final): the figures count no panel solar and carry `homeBasisPending`, so the
+publishers withhold them, the runway is not cached and leaves the to-empty hysteresis alone; `forecastAlerts` and the
+monitor's forecast feed reject, so the monitor keeps what it had, and its alert counts wait out the 4 minutes and one more
+instead of their 90 s bound while a feed is refused so; the calendar shows no dip, the load-shed advice waits, and
+the runway alarm acts on such a projection only at high or critical ([chapter 5](05-runway-and-soc-alarms.md)). A build that
+throws is not tried again for 2 minutes.
+
+*Who reads which.* `alarmForecast`: the alert monitor, `/api/ha-state`, MQTT, the calendar and the console (which keeps no
+pending forecast over a judged one and asks again after 30 s); `runway`,
+`forecastAlerts` and `forecastCards` are built on it. `forecast`, the Cores' own series: the night-charge planner, the dispatch
+plan, MPC, the archive, the skill report, the backtest, clipping, the probabilistic and multi-day forecasts. The object
+`forecast` returns is never changed (`planningGoldenIdentity.test.ts`), and no device write reads the overlay.
+`alarmSolarBasis.test.ts` drives each rule; `alarmSolarText.test.ts` the cards' words.
+
 **The panel display basis (v1.218.0, the forecast cards only).** With no home Core PV in the window
 (`pvForecastUnavailable`) and no Core in the alarm series (`solarModelSns` empty: no panel-wired Core read
 since the add-on started), the cards had only "Solar not forecast" to show, while the house panel still reads
 each slot's solar and the night plan derives a solar basis from those readings
 ([chapter 15.5](15-5-night-charge-panel-solar-basis.md)). `panelSolarForCards` reads the same derivation as of
-today for `GET /api/forecast` alone, through the `forecastCards` report, as `panelSolar`
+today for `GET /api/forecast` alone, through the `forecastCards` report, as `panelSolar`; since v1.220.0 only while the
+alarm basis above does not count these readings (they are then the forecast's own figures)
 (`PanelSolarDisplay`): for each of the forecast's own hours, the PV from a response fitted on each slot's
 resolved readings (`panelBasisInputs`: a slot's Core's own `pv_total` where it covers the hour, else the panel's
 reading on a day the night plan's checks admitted, else a gap) against the forecast's own GHI, bias-corrected over
@@ -388,12 +431,14 @@ own fit is memoised apart from the night plan's. A fresh reading rebuilds it onc
 (`PANEL_SOLAR_BASIS_TTL_MS`), for another site day or for another slot listing (a fresh listing of other
 slots is not served the old basis); a reading that is not fresh (replayed, offline, old) builds nothing, and the
 last basis, while it is held, is served with its own `basisBuiltAt`, the cards naming its day once `basisDaysOld` is
-above 0. It is held in memory only: a restart, or a reset of the worker's report caches (a new device basis, rows
-moved out of or back into `samples`), drops it, and until a fresh reading has rebuilt it `panelSolar` is null. An error
-yields null and one throttled log line naming no serial. `panelSolar` is not a `DayForecast` field: `hours[]`,
-`pvForecastUnavailable`, the runway, every alert, Home Assistant, the calendar and the night plan read what they
-read before (`planningGoldenIdentity.test.ts` holds the `forecast`, `runway` and `forecastAlerts` reports and the
-planning layer to those of v1.216.7, every figure to ten digits, with it built; `panelSolarDisplay.test.ts`). Its two caches (`panelSolarBasisCache`,
+above 0. It is held in memory only: a restart, or rows moved out of or back into `samples` (`resetWorkerSampleCaches`),
+drops it, and until a fresh reading has rebuilt it `panelSolar` is null. A new device basis (`resetWorkerReportCaches`, a Core
+arriving) drops only the walk and marks the basis due (v1.220.0; it dropped both, which would have taken the runway to no
+solar and back). An error
+yields null and one throttled log line naming no serial. `panelSolar` is not a `DayForecast` field, and nothing but the
+cards reads it: the runway, the alerts, Home Assistant and the calendar read the alarm basis above, the night plan the
+`forecast` report (`planningGoldenIdentity.test.ts` holds that report, the planning layer, and the runway and the
+forecast alerts computed on it, to those of v1.216.7, every figure to ten digits, with it built; `panelSolarDisplay.test.ts`). Its two caches (`panelSolarBasisCache`,
 `panelSolarCache`) are reset with the worker's report caches and written only under `cacheWritable()`.
 
 #### Structural-incompleteness gate
@@ -433,6 +478,7 @@ negative-cache TTL.
 | `structurallyIncomplete` | basis incomplete (gate below); selects the short negative-cache TTL |
 | `homeBasisPending` | v1.187.10: built while a connected home Core's first reading was pending; publishers send the PV pair and Projected Low SoC as null while it is set |
 | `pvForecastUnavailable` | v1.178.0: the display basis has no PV history at all (`restoredPvSpan === 0`); publishers send null (HA "unknown") instead of a model-less 0 |
+| `alarmSolar` | v1.220.0: whose solar the alarm-facing fields count and why the panel's readings are not counted (the alarm basis, above); absent on the `forecast` report |
 | `solarModelSns` | v1.186.5: sorted SNs of the home Cores the solar model was fitted on; gates cache reuse and forecast-skill scoring |
 | `poolFullWh` | v1.187.18: the backup pool's full capacity (Wh) the SoC trajectory was integrated against; null with no SHP2 or an untrusted pool; read by the probabilistic band. v1.187.19: `backupFullCapWh × poolCapacityScale`, the packs' measured capacity (was the nameplate sum) |
 | `poolCapacityScale` / `poolCapacityBasis` / `poolOverheadW` | v1.187.19 — the measured basis and the drain overhead the trajectory used (§5.1.3a); the probabilistic band reads `poolOverheadW` |
@@ -440,7 +486,7 @@ negative-cache TTL.
 
 #### Endpoint
 
-`GET /api/forecast` → `analytics.report('forecastCards')` (v1.218.0: the `forecast` report's day forecast plus `panelSolar`, above; it was `report('forecast')`), HTTP cache 60 s. It is the only reader of `forecastCards`; every other reader of the day forecast reads `forecast`. The route adds `siteTimeZone` (v1.191.1), the zone the hours were computed in; the web labels each hour in it, never in the browser's zone.
+`GET /api/forecast` → `analytics.report('forecastCards')` (v1.218.0; v1.220.0: the `alarmForecast` report's day forecast plus `panelSolar`, above), HTTP cache 60 s. It is the only reader of `forecastCards`; the alarms, the publishers and the console read `alarmForecast`, the planning readers `forecast`. The route adds `siteTimeZone` (v1.191.1), the zone the hours were computed in; the web labels each hour in it, never in the browser's zone.
 
 ---
 

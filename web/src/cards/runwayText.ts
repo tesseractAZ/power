@@ -1,6 +1,6 @@
-import type { RunwayProjection } from '../types';
+import type { AlarmSolar, RunwayProjection } from '../types';
 import { NOT_EVALUATED_VALUE, notEvaluatedCaption } from '../notEvaluated';
-import { coresNotReporting, displaySolarReason, type SolarBasisInput, type SolarNotForecastReason } from './forecastText';
+import { coresNotReporting, countedPanelWords, displaySolarReason, type SolarBasisInput, type SolarNotForecastReason } from './forecastText';
 import { pollStale } from '../freshness';
 
 /**
@@ -136,12 +136,20 @@ export type RunwaySolarReason = SolarNotForecastReason | 'not-counted';
  *  - a runway that counted solar (forecastPvUsedKwh > 0) is never labelled "no solar", whatever the basis says
  *    (after a restart, or a Core's return, the basis can still list no Core while the runway already counts one);
  *  - a basis whose poll is stale (pollStale, the rule the card applies to the runway itself) is not known, null.
+ * v1.220.0 — a runway that carries its own `alarmSolar` answers for itself, and the forecast is not asked: on the panel's
+ * readings solar is counted (0 kWh included: a forecast of none); on the Cores' own it is 'not-counted' with no panel-wired
+ * Core read since the add-on started, and 'no-data' where the Cores read have no PV history.
  */
 export function runwayPvNotEvaluated(
   fc: SolarBasisInput | null | undefined,
-  r: Pick<RunwayProjection, 'forecastPvUsedKwh'>,
+  r: Pick<RunwayProjection, 'forecastPvUsedKwh' | 'alarmSolar'>,
   fcPoll: { lastOkAt: number | null; nowMs: number; pollMs: number },
 ): RunwaySolarReason | null {
+  if (r.alarmSolar) {
+    if (r.forecastPvUsedKwh > 0 || r.alarmSolar.basis === 'panel') return null;
+    if (r.alarmSolar.slotsRead === 0) return 'not-counted';
+    return r.alarmSolar.coresPvUnavailable ? 'no-data' : null;
+  }
   if (fc == null || pollStale(fcPoll.lastOkAt, fcPoll.nowMs, fcPoll.pollMs)) return null;
   if (r.forecastPvUsedKwh > 0) return null;
   const notForecast = displaySolarReason(fc);
@@ -164,17 +172,34 @@ export function runwayPvStat(
 
 /** v1.216.7 — the basis line in the card header: "+ next-24h forecast PV" only while solar is counted. */
 export function runwayBasisHeader(
-  r: Pick<RunwayProjection, 'horizonHours'> & { loadModelDegraded?: boolean },
+  r: Pick<RunwayProjection, 'horizonHours' | 'alarmSolar'> & { loadModelDegraded?: boolean },
   reason: RunwaySolarReason | null,
 ): string {
   const load = r.loadModelDegraded ? 'last-hour load' : 'typical load';
   if (reason === 'not-counted') return `${load}, no solar counted (no panel-wired Core read since the add-on started)`;
-  return reason ? `${load}, no solar (not forecast)` : `${load} + next-${r.horizonHours}h forecast PV`;
+  if (reason) return `${load}, no solar (not forecast)`;
+  return `${load} + next-${r.horizonHours}h forecast PV${r.alarmSolar?.basis !== 'panel' ? '' : ` from the panel's readings${countedPanelWords(r.alarmSolar)?.coreRecords ? " and the Cores' records" : ''}`}`;
+}
+
+/** v1.220.0 — why no solar is counted, with no panel-wired Core read since the add-on started (a clause). */
+function notCountedText(a: AlarmSolar): string {
+  const none = 'the add-on has read no panel-wired Core since it started';
+  return a.whyText ? `${none}, and the panel's own solar readings are not counted (${a.whyText})` : none;
+}
+
+/** v1.220.0 — "the panel's own solar readings", with the Cores' own records in them, the slots counted and the day named
+ *  where they differ from all of it, today. */
+function countedFromText(a: AlarmSolar): string {
+  const w = countedPanelWords(a);
+  const slots = a.slotsCounted < a.slotsConnected ? ` on ${a.slotsCounted} of its ${a.slotsConnected} connected slots${a.leftOutText ? ` (${a.leftOutText})` : ''}` : '';
+  return `the panel's own solar readings${w?.coreRecords ? " and the Cores' own records" : ''}${slots}${w?.asOf ? `, as of ${w.asOf}` : ''}`;
 }
 
 /** v1.216.7 — the header's tooltip. */
-export function runwayBasisTitle(reason: RunwaySolarReason | null): string {
-  const pv = reason === 'not-counted'
+export function runwayBasisTitle(reason: RunwaySolarReason | null, a?: AlarmSolar): string {
+  const pv = a != null && reason === 'not-counted' ? `PV: none counted — ${notCountedText(a)}; the projection assumes no solar.`
+    : a?.basis === 'panel' ? `PV: the next-24 h forecast, from ${countedFromText(a)}.`
+    : reason === 'not-counted'
     ? 'PV: none counted — the runway counts only the panel-wired Cores the add-on has read since it started, and there are none; the projection assumes no solar.'
     : reason ? 'PV: not forecast — the projection assumes no solar.' : 'PV: the next-24 h forecast.';
   return `Load: the day-of-week load curve without predicted EV charging, with the last hour's load blended into the first 4 hours. ${pv} Islanded: as if the grid vanished now.`;
@@ -190,7 +215,7 @@ export function runwayBasisTitle(reason: RunwaySolarReason | null): string {
  * the loss is named, not quantified). With no solar counted it says why, and that the projection assumes none.
  */
 export function runwayDrainCaption(
-  r: Pick<RunwayProjection, 'loadHorizonKwh' | 'horizonHours'> & { overheadW?: number | null; drainEfficiency?: number | null },
+  r: Pick<RunwayProjection, 'loadHorizonKwh' | 'horizonHours' | 'alarmSolar'> & { overheadW?: number | null; drainEfficiency?: number | null },
   reason: RunwaySolarReason | null,
 ): string {
   const eff = r.drainEfficiency;
@@ -201,10 +226,14 @@ export function runwayDrainCaption(
   const ohText = oh != null && Number.isFinite(oh) && oh > 0
     ? `, plus a fixed ${Math.round(oh)} W Core overhead (${((oh * r.horizonHours) / 1000).toFixed(1)} kWh) that the panel's load does not include`
     : '';
-  const solar = reason === 'not-counted'
+  const a = r.alarmSolar;
+  const solar = a?.basis === 'panel' ? ` The solar counted comes from ${countedFromText(a)}.`
+    : a != null && reason === 'not-counted' ? ` No solar counted: ${notCountedText(a)}. The projection assumes no solar.`
+    : a?.whyText && reason == null ? ` The solar counted is the Cores' own; the panel's own solar readings are not counted (${a.whyText}).`
+    : reason === 'not-counted'
     ? ' No solar counted (the runway counts only the panel-wired Cores the add-on has read since it started, and there are none); the projection assumes no solar.'
     : reason
-      ? ` Solar is not forecast (${reason === 'cores' ? 'Cores not reporting' : 'no PV history'}); the projection assumes no solar.`
+      ? ` Solar is not forecast (${reason === 'cores' ? 'Cores not reporting' : 'no PV history'}); the projection assumes no solar.${a?.whyText ? ` The panel's own solar readings are not counted (${a.whyText}).` : ''}`
       : '';
   return `Drain over the ${r.horizonHours} h: ${r.loadHorizonKwh.toFixed(1)} kWh load (no predicted EV)${effText}${ohText}.${solar}`;
 }

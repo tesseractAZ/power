@@ -142,6 +142,7 @@ import {
   runwayPoolOverheadW,
   // v1.216.6 — the band's exact share of covered days, the basis gate's input.
   bandCoverageFracOf,
+  alarmSolarPending,
 } from './analytics.js';
 import type {
   ProbabilisticForecast, MultiDayForecast, DayForecast, EvWindowPrediction, ForecastHour,
@@ -1203,9 +1204,10 @@ app.get<{ Querystring: { sn?: string } }>('/api/metrics', async (req, reply) => 
 // from the same browser tab.
 // v1.191.1 — `siteTimeZone`: the zone the forecast's hours were computed in; the cards label an hour
 // in it, never in the browser's zone (as /api/night-charge/status does, T16).
-// v1.218.0 — the 'forecastCards' report: the 'forecast' report's day forecast plus `panelSolar`, the cards' solar on
-// the panel's own per-slot readings while no Core PV is in the window (null otherwise). The ONLY reader of that
-// report; every other reader of the day forecast (alerts, runway, Home Assistant, calendar, night plan) reads
+// v1.218.0 — the 'forecastCards' report: the day forecast plus `panelSolar`, the cards' solar on the panel's own per-slot
+// readings while no Core PV is in the window (null otherwise). The ONLY reader of that report. v1.220.0: its day forecast
+// is the 'alarmForecast' series (panelSolar null when that series already counts the panel), which the alerts, the
+// runway, Home Assistant, MQTT, the calendar and the TUI read too; the night plan and the other planners read
 // 'forecast'. Its builder never waits for the panel basis (built in the background), so no fallback is needed.
 app.get('/api/forecast', async (req, reply) => {
   const fc = await analytics.report<Record<string, unknown> | null>('forecastCards');
@@ -1717,7 +1719,7 @@ app.get('/api/root-cause', async (req) => {
 
 app.get('/api/calendar.ics', async (req, reply) => {
   const [fc, ev] = await Promise.all([
-    analytics.report('forecast'),
+    analytics.report('alarmForecast'), // v1.220.0 — the dip event is the runway's projection
     analytics.report('evWindowPrediction'),
   ]);
   const nws = await getActiveNwsAlerts();
@@ -1806,7 +1808,7 @@ app.get('/api/ha-state', async (req, reply) => {
 
   // Cached projections (internally cached ~30min — cheap to call per-request).
   const [fc, deg, runway, rte, clipping, curtailment, selfCons, carbon, tariff] = await Promise.all([
-    analytics.report('forecast'),
+    analytics.report('alarmForecast'), // v1.220.0 — the forecast as the runway counts it (analytics.ts alarmDayForecast)
     analytics.report('degradation'),
     analytics.report('runway'),
     analytics.report('roundTripEfficiency'),
@@ -1911,9 +1913,10 @@ app.get('/api/ha-state', async (req, reply) => {
     // Forecast (cached ~30min)
     // v0.78.0 — publish the RESTORED display basis (all SHP2-connected Cores, wedged
     // included) so the tile shows true full-fleet PV rather than deflating to the
-    // reporting Cores while a home Core is cloud-wedged. The alarm-facing basis stays
-    // reporting-only (see getDayForecast + the computeRunway invariant). `?? …` keeps
+    // reporting Cores while a home Core is cloud-wedged. `?? …` keeps
     // pre-v0.78 cached forecast shapes working (Display == reporting there).
+    // v1.220.0 — while the runway counts the panel's readings the two are one series
+    // (alarmDayForecast), so these sensors publish it instead of "unknown".
     forecast_pv_next_24h_kwh: Math.round((fc.forecastPvWhNext24Display ?? fc.forecastPvWhNext24) / 100) / 10,
     typical_pv_per_day_kwh: Math.round((fc.typicalPvWhPerDayDisplay ?? fc.typicalPvWhPerDay) / 100) / 10,
     projected_low_soc_percent: fc.minProjectedSoc,
@@ -3055,6 +3058,8 @@ if (loadShedAdvisoryEnabled) {
         if (getShedCandidates().length === 0) return;
         await haStateCache.refreshIfStale();
         const r = await analytics.report('runway');
+        // v1.220.0 — no advice from a runway that still waits for the panel's solar (no solar counted): the next tick has it.
+        if (alarmSolarPending(r)) return;
         // v0.92.0 — pass the live grid backstop so the advisor is grid-AWARE
         // (mirrors runwayAlarm.update above): while the grid carries the load at
         // the floor, classifyRunway returns null → no shed recommended, matching

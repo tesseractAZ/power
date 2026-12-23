@@ -100,8 +100,9 @@ export interface CalendarSources {
 export function buildCalendarIcs(src: CalendarSources): string {
   const events: CalEvent[] = [];
 
-  // SoC dip below reserve — single event at the projected dip time.
-  if (src.forecast?.minProjectedSoc != null && src.forecast.minProjectedSocTs != null &&
+  // SoC dip below reserve — single event at the projected dip time. v1.220.0 — none from a forecast still missing a basis (a home
+  // Core's first reading, or the panel's solar): its low is projected without that solar, and the publishers withhold it too.
+  if (src.forecast?.homeBasisPending !== true && src.forecast?.minProjectedSoc != null && src.forecast.minProjectedSocTs != null &&
       src.forecast.minProjectedSoc < src.forecast.reserveSoc) {
     const start = src.forecast.minProjectedSocTs;
     const end = start + 3600 * 1000;

@@ -765,9 +765,10 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
   panel listing a connected Core), once the night plan's checks admit days of the panel's own
   per-slot readings and while the add-on holds a basis built on a fresh panel reading (a restart drops
   it), the forecast cards show the solar
-  from those readings instead ("Solar from N days of the panel's readings", the runway alarm's own
-  figures beside it); the learned response model, the runway, every alert and Home Assistant's
-  forecast sensors do not read them.
+  from those readings instead ("Solar from N days of the panel's readings"). Since v1.220.0 the runway,
+  its alerts and Home Assistant's forecast sensors count that solar too, while the checks accept the
+  readings; while they do not, the runway alarm's own figures stand beside it with the reason. The
+  learned response model does not read them.
 - **AppArmor profile change → container won't start / alarm dark.** There are two causes. A bad
   mask (e.g. `wal`) fails the profile compile, so the container cannot start. A wrong deny in the s6
   init trees compiles but makes init crash-loop. Validate with a fresh, cache-skipping

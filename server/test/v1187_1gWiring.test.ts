@@ -121,7 +121,7 @@ test('★★★ end to end: cleared rows carry pushed / rosterMuted, a full ledg
   const warns: string[] = [];
   const sent: string[] = [];
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), (m) => warns.push(m), {
-    analytics: { report: async (n: string) => (n === 'forecast' ? null : n === 'curtailmentAlerts' ? feed : []) } as any,
+    analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : n === 'curtailmentAlerts' ? feed : []) } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,
     // c's push fails: it annunciates on screen and in the condition, but is never pushed.

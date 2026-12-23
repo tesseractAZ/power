@@ -115,7 +115,7 @@ async function afternoon(dayUtc: number, served: unknown): Promise<string> {
   const realGet = store.get.bind(store);
   store.get = (() => ({ ...realGet(), devices: devices() })) as unknown as typeof store.get;
   const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m) => logs.push(m), (m) => logs.push(m), {
-    analytics: { report: async (n: string) => (n === 'forecast' ? served : []) } as any,
+    analytics: { report: async (n: string) => (n === 'alarmForecast' ? served : []) } as any,
     stormPrep: async () => [],
     captureLrFeatures: (async () => null) as any,
     send: (async (_cfg: unknown, msg: { title: string; body: string; severity: string }) => {

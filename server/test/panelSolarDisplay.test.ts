@@ -71,12 +71,19 @@ function setup(o: {
   return { world, ctx, logs };
 }
 
-/** The 'forecastCards' report twice: the first asks for the basis in the background, the second (after the
- *  background build) serves it. */
+/** The day forecast with the panel display basis beside it, as the 'forecastCards' report adds it. v1.220.0 — the report does
+ *  so only while the alarm series does not count these readings itself (alarmSolarBasis.test.ts); the display's own rules hold
+ *  either way, and are driven here on the 'forecast' report. */
+async function cards(ctx: Any): Promise<Any> {
+  const fc = await buildReport('forecast', ctx) as DayForecast;
+  return { ...fc, panelSolar: panelSolarForCards(ctx.snapshot.devices, ctx.recorder, fc, { log: ctx.log, afterAlarmReports }) };
+}
+
+/** That twice: the first asks for the basis in the background, the second (after the background build) serves it. */
 async function cardsAfterBuild(ctx: Any): Promise<{ first: Any; second: Any }> {
-  const first = await buildReport('forecastCards', ctx);
+  const first = await cards(ctx);
   await panelSolarRefreshForTesting();
-  const second = await buildReport('forecastCards', ctx);
+  const second = await cards(ctx);
   return { first, second };
 }
 
@@ -141,7 +148,7 @@ test('★★★ the real state: the cards get the panel basis, built in the back
   assert.ok(ps.basisBuiltAt <= Date.now() && ps.basisBuiltAt > Date.now() - 600_000);
   // The forecast fields are the 'forecast' report's, and pvForecastUnavailable keeps its meaning.
   const { panelSolar: _ps, ...rest } = second;
-  assert.deepEqual(rest, fc, "forecastCards is the 'forecast' report plus panelSolar");
+  assert.deepEqual(rest, fc, 'the forecast is not changed by it');
   assert.equal(rest.pvForecastUnavailable, true);
   assert.ok(!('panelSolar' in fc), "the 'forecast' report carries no panelSolar");
   // Home Assistant's forecast pair and the forecast archive stay withheld while the cards show the basis.
@@ -490,25 +497,25 @@ test('★★★ a built basis is served while the panel is not fresh, with its o
     // the last basis served on the new forecast.
     const stale = { ...ctx, snapshot: { generatedAt: later, devices: worldDevices({ now: later, panel: { lastQuotaAtMs: later - 3_600_000 } }) } };
     setWeatherCacheForTesting(buildPanelWorld({ now: later, startDays: 60, darkFromDays: [31, 31, 31] }).weather(later) as Any);
-    const s1 = await buildReport('forecastCards', stale) as Any;
+    const s1 = await cards(stale) as Any;
     assert.equal(panelSolarRefreshForTesting(), null, 'no build on a stale reading');
     assert.ok(s1.panelSolar, 'the last basis is served');
     assert.equal(s1.panelSolar.basisBuiltAt, built, 'with its own build time');
     assert.equal(s1.panelSolar.forecastTs, s1.generatedAt, 'walked on the new forecast');
     // Fresh and past the age: rebuilt behind the answer.
     const fresh = { ...ctx, snapshot: { generatedAt: later, devices: worldDevices({ now: later }) } };
-    const f1 = await buildReport('forecastCards', fresh) as Any;
+    const f1 = await cards(fresh) as Any;
     assert.equal(f1.panelSolar.basisBuiltAt, built, 'served the last until the new one lands');
     assert.ok(panelSolarRefreshForTesting(), 'a build was asked for');
     await panelSolarRefreshForTesting();
-    const f2 = await buildReport('forecastCards', fresh) as Any;
+    const f2 = await cards(fresh) as Any;
     assert.equal(f2.panelSolar.basisBuiltAt, later, 'the new basis');
     assert.equal(f2.panelSolar.basisDaysOld, 0);
     // Two days on with the panel offline since: the last basis, and the cards are told how old its day is.
     const days2 = later + 2 * 86_400_000;
     Date.now = () => days2;
     const gone = { ...ctx, snapshot: { generatedAt: days2, devices: worldDevices({ now: days2, panel: { online: false } }) } };
-    const g = await buildReport('forecastCards', gone) as Any;
+    const g = await cards(gone) as Any;
     assert.equal(g.panelSolar.forecastTs, days2, 'a new forecast');
     assert.equal(g.panelSolar.basisBuiltAt, later);
     assert.equal(g.panelSolar.asOfDay, f2.panelSolar.asOfDay);
@@ -529,7 +536,7 @@ test('★★ a new site day rebuilds the basis on a fresh reading, even within i
     assert.equal(panelSolarRefreshForTesting(), null);
     Date.now = () => midnight + 600_000;
     const next = { ...ctx, snapshot: { generatedAt: Date.now(), devices: worldDevices({ now: Date.now() }) } };
-    await buildReport('forecastCards', next);
+    await cards(next);
     assert.ok(panelSolarRefreshForTesting(), 'a build for the new day');
   } finally {
     Date.now = realNow;
@@ -577,14 +584,14 @@ test('★★★ the background build reads nothing until the alarm-path reports 
   assert.ok(panelSolarForCards(ctx.snapshot.devices, recorder, fc), 'and built');
   // The report passes the worker's own wait (reports.ts afterAlarmReports).
   assert.match(readFileSync(resolve(SRC, 'reports.ts'), 'utf8'),
-    /panelSolar: panelSolarForCards\(devicesOf\(ctx\), ctx\.recorder, fc, \{ log: ctx\.log, afterAlarmReports \}\)/);
+    /const panelSolar = alarm\.panel \? null : panelSolarForCards\(devicesOf\(ctx\), ctx\.recorder, fc, \{ log: ctx\.log, afterAlarmReports \}\);/);
 });
 
 test('★★ within its age, a fresh panel does not rebuild the basis', async () => {
   assert.equal(PANEL_SOLAR_BASIS_TTL_MS, 30 * 60_000, 'the age the reference docs give');
   const { ctx } = setup();
   await cardsAfterBuild(ctx);
-  await buildReport('forecastCards', ctx);
+  await cards(ctx);
   assert.equal(panelSolarRefreshForTesting(), null);
 });
 
@@ -602,12 +609,12 @@ test('★★★ a fresh listing of other slots is not served the old basis, and 
   const built = second.panelSolar.basisBuiltAt;
   // Not fresh: the listing is not trusted, and the last basis is served.
   const stale = { ...ctx, snapshot: { ...ctx.snapshot, devices: core3OnSlot4(Date.now(), { online: false }) } };
-  const s = await buildReport('forecastCards', stale) as Any;
+  const s = await cards(stale) as Any;
   assert.equal(s.panelSolar?.basisBuiltAt, built, 'a stale listing: the last basis');
   assert.equal(panelSolarRefreshForTesting(), null);
   // Fresh: the basis lists slots 1–3 as they were, so it is not served.
   const moved = { ...ctx, snapshot: { ...ctx.snapshot, devices: core3OnSlot4(Date.now()) } };
-  const a = await buildReport('forecastCards', moved) as Any;
+  const a = await cards(moved) as Any;
   assert.equal(a.panelSolar, null, 'the old basis describes slot 3');
   assert.ok(panelSolarRefreshForTesting(), 'a build for the new listing');
 });
@@ -676,10 +683,10 @@ test('★★★ the build waits for the alarm-path reports in flight', async () 
 test('★★★ the cards answer before the basis is built (the build is behind the answer)', async () => {
   const { ctx } = setup();
   let built = false;
-  const first = await buildReport('forecastCards', ctx) as Any;
+  const first = await cards(ctx) as Any;
   const p = panelSolarRefreshForTesting();
   assert.ok(p, 'a build was asked for');
-  await buildReport('forecastCards', ctx);
+  await cards(ctx);
   assert.equal(panelSolarRefreshForTesting(), p, 'one build at a time: a second ask joins it');
   void p!.then(() => { built = true; });
   assert.equal(built, false, 'answered while the build runs');
@@ -747,7 +754,7 @@ function srcFiles(dir: string): string[] {
   return out;
 }
 
-test("★★★ only GET /api/forecast reads 'forecastCards'; every other reader of the day forecast reads 'forecast'", () => {
+test("★★★ only GET /api/forecast reads 'forecastCards'; the alarms and the publishers read 'alarmForecast', the planning readers 'forecast'", () => {
   const hits: string[] = [];
   for (const f of srcFiles(SRC)) {
     const t = readFileSync(f, 'utf8');
@@ -761,12 +768,26 @@ test("★★★ only GET /api/forecast reads 'forecastCards'; every other reader
   const handler = idx.slice(at, idx.indexOf('\n});', at));
   assert.match(handler, /report<.*>\('forecastCards'\)/, 'the route reads forecastCards');
   assert.doesNotMatch(handler, /'forecast'\)/, 'with no fallback to the forecast report (no second wait)');
-  // The alarm monitor, the runway and the publishers read 'forecast'.
-  assert.match(read('alertMonitor.ts'), /report\('forecast'\)/);
+  // v1.220.0 — the alarm monitor and the publishers read 'alarmForecast' (alarmSolarBasis.test.ts drives what it holds): a
+  // read left on 'forecast' would alarm on one series and publish the other. The night plan, the archive, the backtest and
+  // the debug page keep 'forecast'.
+  const code = (rel: string): string => read(rel).replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
+  for (const [rel, n] of [['alertMonitor.ts', 1], ['mqttDiscovery.ts', 1], ['console/dataProvider.ts', 1], ['index.ts', 2]] as Array<[string, number]>) {
+    assert.equal([...code(rel).matchAll(/'alarmForecast'/g)].length, n, rel);
+  }
+  assert.doesNotMatch(code('alertMonitor.ts'), /report\('forecast'\)/);
+  assert.doesNotMatch(code('mqttDiscovery.ts'), /'forecast'/);
+  assert.doesNotMatch(code('console/dataProvider.ts'), /report\('forecast'\)/);
+  for (const route of ["app.get('/api/calendar.ics'", "app.get('/api/ha-state'"]) {
+    const i = idx.indexOf(route);
+    assert.ok(i >= 0, route);
+    assert.match(idx.slice(i, idx.indexOf('\n});', i)), /analytics\.report\('alarmForecast'\)/, route);
+  }
 });
 
 test('★★★ no alarm, alert, publisher or night-plan path names the panel display basis', () => {
-  const allowed = new Set(['analytics.ts', 'reports.ts', 'index.ts']);
+  // panelBasisInputs.ts builds the basis; what it hands out is the same for every reader.
+  const allowed = new Set(['analytics.ts', 'analytics/panelBasisInputs.ts', 'reports.ts', 'index.ts']);
   const offenders: string[] = [];
   for (const f of srcFiles(SRC)) {
     const rel = f.slice(SRC.length + 1);

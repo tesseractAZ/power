@@ -29,6 +29,10 @@ import {
   computeMultiDayForecast,
   getPlanningForecast,
   panelSolarForCards,
+  alarmForecastParts,
+  alarmSolarPending,
+  PANEL_BASIS_PENDING_MESSAGE,
+  type DayForecast,
   unfittedDaylightHourTs,
   computeBayesianSolarModel,
   diurnalBaselinePredictor,
@@ -161,21 +165,32 @@ const shimStore = (ctx: ReportCtx): SnapshotStore =>
 
 type Builder = (ctx: ReportCtx, args: ReportArgs) => unknown | Promise<unknown>;
 
+/** v1.220.0 — the day forecast, and the same as the alarm path reads it (analytics.ts alarmForecastParts). A new panel basis is
+ *  only asked for here, and built after the alarm-path reports in flight. */
+async function alarmForecastOf(ctx: ReportCtx): Promise<{ fc: DayForecast; alarm: ReturnType<typeof alarmForecastParts> }> {
+  const fc = await getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log);
+  return { fc, alarm: alarmForecastParts(devicesOf(ctx), ctx.recorder, fc, { log: ctx.log, afterAlarmReports }) };
+}
+
 const BUILDERS: Record<string, Builder> = {
+  // The day forecast on the Cores' own series. v1.220.0 — the PLANNING readers' report (the night plan, the dispatch plan, the
+  // archive, the backtest): what the alarms, the publishers and the console read is 'alarmForecast'.
   forecast: (ctx, a) => getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log, weatherAgeOpts(a)),
-  // v1.218.0 — GET /api/forecast alone: the day forecast as the 'forecast' report serves it, plus `panelSolar`, the
-  // forecast cards' solar on the panel's own per-slot readings while no Core PV is in the window (analytics.ts
-  // panelSolarForCards; null otherwise). Its slot readings basis is built in the background after the alarm-path
-  // reports in flight (afterAlarmReports) and never on this request; no alarm, alert or publisher reads this report.
+  // v1.220.0 — the day forecast as the runway counts it: the alert monitor's forecast feed, Home Assistant's forecast
+  // sensors (both publishers), the calendar's dip event and the console (analytics.ts alarmDayForecast).
+  alarmForecast: async (ctx) => (await alarmForecastOf(ctx)).alarm.forecast,
+  // v1.218.0 — GET /api/forecast alone. v1.220.0 — 'alarmForecast', plus `panelSolar`: the forecast cards' solar on the panel's
+  // own per-slot readings while no Core PV is in the window and the alarm series does not count those readings itself
+  // (analytics.ts panelSolarForCards; null otherwise). When it does, the figures above ARE that solar and `panelSolar` is null:
+  // a page loaded before v1.220.0 draws them as any forecast, without its line that the runway alarm counts none of it.
+  // No basis is built on this request (afterAlarmReports).
   forecastCards: async (ctx) => {
-    const fc = await getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log);
-    return { ...fc, panelSolar: panelSolarForCards(devicesOf(ctx), ctx.recorder, fc, { log: ctx.log, afterAlarmReports }) };
+    const { fc, alarm } = await alarmForecastOf(ctx);
+    const panelSolar = alarm.panel ? null : panelSolarForCards(devicesOf(ctx), ctx.recorder, fc, { log: ctx.log, afterAlarmReports });
+    return { ...alarm.forecast, panelSolar };
   },
   degradation: (ctx) => computeDegradation(devicesOf(ctx), ctx.recorder),
-  runway: async (ctx) => {
-    const fc = await getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log);
-    return computeRunway(devicesOf(ctx), ctx.recorder, fc);
-  },
+  runway: async (ctx) => computeRunway(devicesOf(ctx), ctx.recorder, (await alarmForecastOf(ctx)).alarm.forecast),
   roundTripEfficiency: (ctx, a) => computeRoundTripEfficiency(devicesOf(ctx), ctx.recorder, a.days ?? 7),
   clipping: async (ctx) => {
     const fc = await getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log);
@@ -187,8 +202,12 @@ const BUILDERS: Record<string, Builder> = {
   forecastAlerts: async (ctx) => {
     // v0.41.0 — pass the depletion-aware day forecast so computeForecastAlerts can gate
     // the trailing-3h runtime alert on it (suppresses the false overnight depletion).
-    const fc = await getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log);
-    return computeForecastAlerts(devicesOf(ctx), ctx.recorder, fc);
+    // v1.220.0 — on the series the runway counts. While that waits for this worker's first panel basis the report REJECTS:
+    // an alert list computed with no solar would raise and then clear an alert that neither basis calls for, and
+    // the monitor keeps what it had on a failed read (alertMonitor.ts createLastGoodFeed).
+    const { forecast } = (await alarmForecastOf(ctx)).alarm;
+    if (alarmSolarPending(forecast)) throw new Error(PANEL_BASIS_PENDING_MESSAGE);
+    return computeForecastAlerts(devicesOf(ctx), ctx.recorder, forecast);
   },
   selfConsumption: (ctx, a) => computeSelfConsumption(devicesOf(ctx), ctx.recorder, a.days ?? 7),
   carbon: (ctx, a) => computeCarbonReport(devicesOf(ctx), ctx.recorder, a.days ?? 7),
@@ -297,8 +316,9 @@ const BUILDERS: Record<string, Builder> = {
           ? diurnalBaselinePredictor(a.typicalPvCurveWhPerHour)
           : () => a.typicalWhPerHour ?? 0,
     });
-    // v1.11.0 (review F24) — ALSO score the real alarm-facing model, so the
-    // reported skill reflects what computeRunway actually consumes.
+    // v1.11.0 (review F24) — ALSO score the Cores' own fitted model, the one computeRunway consumes while the alarm basis
+    // is 'cores'. v1.220.0 — under the panel basis the runway counts the panel's walk instead (analytics.ts THE ALARM
+    // BASIS), which this score does not cover.
     let alarmModel: unknown = null;
     try {
       const fc: any = await getDayForecast(devicesOf(ctx), ctx.recorder, ctx.log);
@@ -391,9 +411,10 @@ export function reportFlightsForTesting(): KeyedFlights { return reportFlights; 
 
 /**
  * v1.218.0 — the reports the alarm path asks the worker for: the alert monitor's feeds (forecast, curtailmentAlerts,
- * baselineAlerts, forecastAlerts; alertMonitor.ts DEVICE_MAP_ALERT_FEEDS) and the runway.
+ * baselineAlerts, forecastAlerts; alertMonitor.ts DEVICE_MAP_ALERT_FEEDS) and the runway. v1.220.0 — its forecast feed asks for
+ * 'alarmForecast'; 'forecast' stays (the day forecast all of them are built on).
  */
-export const ALARM_PATH_REPORTS: readonly string[] = ['forecast', 'runway', 'curtailmentAlerts', 'baselineAlerts', 'forecastAlerts'];
+export const ALARM_PATH_REPORTS: readonly string[] = ['forecast', 'alarmForecast', 'runway', 'curtailmentAlerts', 'baselineAlerts', 'forecastAlerts'];
 
 /** v1.218.0 — the report name of a flight key (`name`, `name {args}`, then ` @basis #gen`). */
 export const flightReportName = (key: string): string => key.split(' ')[0];
@@ -573,6 +594,7 @@ export async function warmReports(
  */
 export const WARM_REPORTS: ReportName[] = [
   'forecast',
+  'alarmForecast', // v1.220.0 — the walk over 'forecast'; it asks for its slot readings basis in the background
   'degradation',
   'runway',
   'roundTripEfficiency',

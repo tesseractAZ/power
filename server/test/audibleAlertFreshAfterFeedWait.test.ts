@@ -78,7 +78,7 @@ test('★★★ a channel restored during the worker wait is not pushed as unrea
           await sleep(40); // the worker answers well inside its budget…
           H.setBroadcastHealth(HEALTHY); // …and a probe restores the channel meanwhile
         }
-        return n === 'forecast' ? null : [];
+        return n === 'alarmForecast' ? null : [];
       },
     } as any,
     stormPrep: async () => [],

@@ -108,7 +108,7 @@ for (const variant of ['fast', 'slow'] as const) {
     let hydratedCalls = 0;
     const a = rig(store, {
       report: async (n: string) => {
-        if (n === 'forecast') return null;
+        if (n === 'alarmForecast') return null;
         if (n !== 'baselineAlerts') return [];
         if (store.firstPollSettledAt === 0) return []; // the worker on an empty map
         hydratedCalls++;
@@ -151,7 +151,7 @@ test('★★★ (a/real client) a report computed before the worker holds the hy
       if (msg.kind === 'snapshot') { workerSnap = structuredClone(msg.snapshot); return; }
       if (msg.kind !== 'report') return;
       const has = Object.keys(workerSnap.devices ?? {}).length > 0;
-      const result = msg.name === 'forecast' ? null : (msg.name === 'baselineAlerts' && has ? [baseline(sn)] : []);
+      const result = msg.name === 'alarmForecast' ? null : (msg.name === 'baselineAlerts' && has ? [baseline(sn)] : []);
       setTimeout(() => listeners.message?.forEach((l) => l({ kind: 'result', id: msg.id, ok: true, result })), 5);
     },
     terminate() {},
@@ -255,7 +255,7 @@ test('★★★ (b) a cloud outage past the warm-up window: a live-snapshot orph
   const sn = 'COREXXX00XXX0025';
   const store = new SnapshotStore();
   store.markDeviceListAttempt();
-  const a = rig(store, { report: async (n: string) => (n === 'forecast' ? null : []) }, {
+  const a = rig(store, { report: async (n: string) => (n === 'alarmForecast' ? null : []) }, {
     [`offline-${sn}`]: { ts: Date.now() - HOUR, sent: true, sev: 'warning', title: 'Core 2 offline', sourceSn: sn },
   });
   await until(() => a.mon.stats().evalPasses >= 1, 'the bound-opened first pass', a.logs);
@@ -272,7 +272,7 @@ test('★★★ (b) a cloud outage past the warm-up window: a live-snapshot orph
 
 /* ══ (c) only DEVICE-derived ids wait for hydration ═══════════════════════════════════════════ */
 
-const noReports = { report: async (n: string) => (n === 'forecast' ? null : []) };
+const noReports = { report: async (n: string) => (n === 'alarmForecast' ? null : []) };
 
 test('★★★ (c) storm-prep reads only NWS: during an unhydrated outage an ended storm resolves and a NEW one pushes', async () => {
   const id = 'storm-Severe_Thunderstorm_Warning';

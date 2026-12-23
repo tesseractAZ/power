@@ -202,9 +202,12 @@ test('★★★ (e) source pins: no alarm input reads the display fields', () =>
     const body = fnBody(analytics, name);
     assert.ok(!DISPLAY.test(body), `${name} reads ${body.match(DISPLAY)?.[0]}`);
   }
-  // The builder writes them; nothing else in analytics.ts reads them.
+  // The builder writes them, and v1.220.0's alarm basis writes its own figures over them (one series, so what is shown is what
+  // the alarm counts); nothing else in analytics.ts reads them.
   const uses = strip(analytics).split('\n').filter((l) => DISPLAY.test(l));
-  const builder = fnBody(analytics, 'computeDayForecastUncached');
+  const overlay = fnBody(analytics, 'alarmForecastParts');
+  assert.ok(!new RegExp(`fc\\.(${DISPLAY.source.slice(3, -3)})`).test(overlay), 'the alarm basis never reads a display figure of the forecast it is given');
+  const builder = fnBody(analytics, 'computeDayForecastUncached') + overlay;
   for (const l of uses) assert.ok(builder.includes(l.trim()) || /^\s*(hoursDisplay|minProjectedSocDisplay|minProjectedSocTsDisplay|restoredCoreCount)\?:/.test(l), `outside the builder: ${l.trim()}`);
   // The night-charge planner, the HA/MQTT publishers, the calendar and the alarms: never.
   for (const f of ['nightChargeAdvisor.ts', 'index.ts', 'mqttDiscovery.ts', 'calendar.ts', 'alerts.ts', 'runwayAlarm.ts', 'loadShedAdvisor.ts']) {
@@ -304,7 +307,7 @@ test('★★ (h) source pins (a last resort: no React render here): every figure
   for (const [name, src] of [['ForecastCard', card], ['ForecastDetail', detail]] as const) {
     assert.ok(!DIRECT.test(src), `${name} reads ${src.match(DIRECT)?.[0]} directly, not through forecastView`);
     assert.match(src, /restoredSolarBadge\(view!?\.restoredCores, view!?\.pending\)/, `${name}: the restored badge, worded for a first reading pending (j)`);
-    assert.match(src, /alarmBasisLine\(view!?\.alarm\)/, `${name}: the alarm-basis line`);
+    assert.match(src, /alarmBasisLine\(view!?\.alarm, fc!?\.alarmSolar\)/, `${name}: the alarm-basis line`);
   }
   // The card: its tiles and its chart.
   assert.match(card, /const view = fc \? forecastView\(fc\) : null;/);

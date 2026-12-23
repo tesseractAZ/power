@@ -208,7 +208,7 @@ test('★★★ withheld while pending: the PV pair and Projected Low SoC (forec
 /* ── the MQTT publisher ────────────────────────────────────────────────── */
 
 const REPORTS = (pending: boolean): Record<string, unknown> => ({
-  forecast: { forecastPvWhNext24: 49_500, forecastPvWhNext24Display: 49_500, minProjectedSoc: pending ? 0 : 12, structurallyIncomplete: pending, homeBasisPending: pending, pvForecastUnavailable: false, soiling: null },
+  alarmForecast: { forecastPvWhNext24: 49_500, forecastPvWhNext24Display: 49_500, minProjectedSoc: pending ? 0 : 12, structurallyIncomplete: pending, homeBasisPending: pending, pvForecastUnavailable: false, soiling: null },
   degradation: { generatedAt: 1, eolSoh: 70, packs: [] },
   runway: pending
     ? { hoursToReserve: 10.7, hoursToEmpty: 15.9, unavailable: null, basisPending: true, backupRemainingKwh: 65.4, backupReserveKwh: 14.7 }

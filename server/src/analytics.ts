@@ -38,8 +38,9 @@ import {
 // v1.196.0 — the forecast-skill hindcast measures each past day on that day's recorded Cores.
 import { membershipsDuring, membershipConfirmedDuring, latestSlotOf, standInCores, type MembershipHistory } from './membershipHistory.js';
 // v1.204.0 — the panel-measured solar basis (the planning layer, getPlanningForecast).
-import { PLANNING_WINDOW_DAYS, type HourSource, type UcVerdict } from './panelPvBasis.js';
-import { panelBasisInputs, prewarmPanelBasisMemos, slotMapPoints, resetPanelBasisMemos, type PanelBasisInputs } from './analytics/panelBasisInputs.js';
+import { PLANNING_WINDOW_DAYS, panelSlotsAccepted, type HourSource, type UcReason, type UcVerdict } from './panelPvBasis.js';
+import { POOL_OUT_CAP_TOLERANCE_WH } from './poolOut.js';
+import { panelBasisInputs, panelBasisForSlots, prewarmPanelBasisMemos, slotMapPoints, resetPanelBasisMemos, type PanelBasisInputs } from './analytics/panelBasisInputs.js';
 
 /**
  * Learned alerting — phase 1: peer-comparison anomaly detection.
@@ -926,7 +927,7 @@ export function evLoadByHour(
   return byHour;
 }
 
-let forecastCache: { ts: number; alerts: Alert[]; depletionGate: boolean } | null = null;
+let forecastCache: { ts: number; alerts: Alert[]; depletionGate: boolean; basisId: string } | null = null;
 /** Test seam — clear the forecast-alert cache so successive scenarios recompute. */
 export function resetForecastAlertsCache(): void { forecastCache = null; }
 
@@ -972,9 +973,12 @@ export function computeForecastAlerts(devices: Record<string, DeviceSnapshot>, r
     forecast != null &&
     forecast.minProjectedSoc != null &&
     forecast.minProjectedSoc < (forecast.reserveSoc ?? reserveForGate);
+  // v1.220.0 — and on the series the forecast counts: the texts quote its figures.
+  const basisId = alarmBasisId(forecast);
   if (
     forecastCache &&
     forecastCache.depletionGate === diurnalConfirmsDepletion &&
+    forecastCache.basisId === basisId &&
     Date.now() - forecastCache.ts < FORECAST_TTL_MS
   ) {
     return forecastCache.alerts;
@@ -1168,7 +1172,7 @@ export function computeForecastAlerts(devices: Record<string, DeviceSnapshot>, r
     }
   }
 
-  if (Object.values(devices).some((d) => d.projection) && cacheWritable()) forecastCache = { ts: now, alerts: out, depletionGate: diurnalConfirmsDepletion };
+  if (Object.values(devices).some((d) => d.projection) && cacheWritable()) forecastCache = { ts: now, alerts: out, depletionGate: diurnalConfirmsDepletion, basisId };
   return out;
 }
 
@@ -1379,6 +1383,10 @@ export interface DayForecast {
    *  the restored PV is no forecast (pvForecastUnavailable) or there is no SoC basis. */
   minProjectedSocDisplay?: number | null;
   minProjectedSocTsDisplay?: number | null;
+  /** v1.220.0 — whose solar the alarm-facing fields above count, and why the panel's readings are not counted for a Core
+   *  they miss. Set by alarmDayForecast alone (the 'alarmForecast' report and what the 'runway', 'forecastAlerts' and
+   *  'forecastCards' reports are built on); absent on the 'forecast' report, which every planning reader keeps. */
+  alarmSolar?: AlarmSolar;
   /** v1.195.0 — how many connected home Cores the display basis restored from their own recorded
    *  PV: listed connected by the panel, not projected, and with a recorded PV history in the window
    *  (more than one reading, the test pvForecastUnavailable applies). An offline Core with none adds
@@ -1939,6 +1947,10 @@ interface ForecastBuildInputs {
   socWhStart: number | null;
   fullWh: number | null;
   overheadW: number;
+  /** v1.220.0 — the hours of the PV history window with sunlight data in daylight, and the panel's pool capacity (nameplate, Wh)
+   *  the build read (the alarm basis's pool rule while the live figure is null). */
+  windowDaylightHours: number;
+  poolNameplateWh: number | null;
 }
 const forecastBuildInputs = new WeakMap<DayForecast, ForecastBuildInputs>();
 // v0.60.0 — throttle the "structurally incomplete" rebuild log. A cold post-boot
@@ -2812,7 +2824,11 @@ async function computeDayForecastUncached(
   value.pvForecastUnavailable = restoredPvSpan === 0;
   // v1.204.0 — what the planning layer (getPlanningForecast) walks the same hours with: the weather
   // maps, the loads and the SoC basis of this build. Kept beside the value in the worker, never on it.
-  forecastBuildInputs.set(value, { ghiByEpoch, wxByHour, clearnessHist, loadWs, socWhStart, fullWh, overheadW: poolBasis.overheadW });
+  let windowDaylightHours = 0;
+  for (const [he, g] of ghiByEpoch) if (he * 3_600_000 >= since && he * 3_600_000 < now && g > DAYLIGHT_GHI) windowDaylightHours++;
+  forecastBuildInputs.set(value, {
+    ghiByEpoch, wxByHour, clearnessHist, loadWs, socWhStart, fullWh, overheadW: poolBasis.overheadW, windowDaylightHours, poolNameplateWh: nameplateFullWh,
+  });
   // Cache whenever ≥1 DPU is present (so a totally-empty fleet still doesn't latch),
   // tagging the entry incomplete so the TTL fast-path uses the short negative-cache
   // window. A complete forecast overwrites it with incomplete:false + full TTL.
@@ -3041,12 +3057,15 @@ export function planningDayForecast(fc: DayForecast, p: PlanningForecast): DayFo
  *  - HOW: the slot readings basis (panelBasisInputs, `keepConstants: false`: it never writes panel-pv-constants.json)
  *    is built in the BACKGROUND, only on a fresh house-panel reading, after the alarm-path reports in flight have
  *    settled, with a macrotask yield after each slot-day read; the last basis is served (its own build time,
- *    `basisBuiltAt`) until a new one lands. It is held in memory only: a restart, or a reset of the report caches
- *    (resetWorkerReportCaches), drops it. The walk on a forecast is cheap and memoised per forecast. Any error:
- *    null, and a log line naming no slot key.
- *  - WHERE: only on GET /api/forecast, through the 'forecastCards' report, as `panelSolar`. It is NOT a DayForecast
- *    field: the 'forecast' report, the runway alarm, the alerts, Home Assistant / MQTT, the calendar, the archive and
- *    the night plan never read it, and pvForecastUnavailable keeps its meaning.
+ *    `basisBuiltAt`) until a new one lands. It is held in memory only: a restart, or rows that moved
+ *    (resetWorkerSampleCaches), drops it; since v1.220.0 a device arrival (resetWorkerReportCaches) keeps it and asks for
+ *    a new one. The walk on a forecast is cheap and memoised per forecast. Any error: null, and a log line naming no
+ *    slot key.
+ *  - WHERE (v1.218.0): GET /api/forecast, through the 'forecastCards' report, as `panelSolar`, while the alarm series
+ *    does not count these readings itself. Since v1.220.0 the same walk IS the alarm series when the alarm basis is
+ *    'panel' (THE ALARM BASIS, below): the 'alarmForecast' report (the runway alarm, the alerts, Home Assistant / MQTT,
+ *    the calendar, the console) then counts it, and its pvForecastUnavailable reads false. The 'forecast' report (the
+ *    night plan, the archive, the backtest) never counts it.
  * =================================================================== */
 
 /** v1.218.0 — one hour of the panel display basis, aligned to the forecast's own hours. */
@@ -3073,6 +3092,10 @@ export interface PanelSolarDisplay {
   pvWhNext24: number;
   typicalPvWhPerDay: number;
   typicalPvCurveWhPerHour: number[];
+  /** v1.220.0 — the walk's own bias correction and ceiling (W; absent with no fitted hour), as DayForecast's pvBiasFactor and
+   *  pvCeilingW: the alarm basis carries them with the series they shaped. */
+  pvBiasFactor: number;
+  pvCeilingW?: number;
   hours: PanelSolarHour[];
   minProjectedSoc: number | null;
   /** The hour row of the first of equal lows (as the alarm walk's minProjectedSocTs). */
@@ -3100,7 +3123,20 @@ export const PANEL_SOLAR_BASIS_TTL_MS = FORECAST_DAY_TTL_MS;
 interface PanelSolarBasis { asOfDay: string; keys: string; builtAt: number; inputs: PanelBasisInputs | null }
 // v1.218.0 — the slot readings basis (built in the background, on a fresh panel), and the walk on one forecast.
 let panelSolarBasisCache: PanelSolarBasis | null = null;
-let panelSolarCache: { forecastTs: number; basisBuiltAt: number; value: PanelSolarDisplay | null } | null = null;
+let panelSolarCache: { forecastTs: number; basisBuiltAt: number; slots: string; value: PanelSolarDisplay | null } | null = null;
+/** v1.220.0 — a device arrival (resetWorkerReportCaches) leaves the basis standing and only asks for a new one: it is built on
+ *  rows from before its own day, which an arrival does not change, and dropping it took the runway to no solar and back
+ *  each time a Core returned. */
+let panelSolarBasisDue = false;
+/** v1.220.0 — the newest basis whose readings the alarm basis accepted (alarmDayForecast): it stands in while a later one is
+ *  refused for want of evidence alone, under the same age bound. */
+let panelSolarAccepted: PanelSolarBasis | null = null;
+/** v1.220.0 — the wait for this worker's first basis: from the first ask until that build has settled, whatever it found, at
+ *  most PANEL_BASIS_WAIT_MAX_MS. */
+let panelBasisWait: { since: number; done: boolean } | null = null;
+/** v1.220.0 — when a background build last threw (it is not tried again for PANEL_SOLAR_RETRY_MS). */
+let panelSolarFailedAt = -Infinity;
+const PANEL_SOLAR_RETRY_MS = 2 * 60_000;
 /** v1.218.0 — the one background build in flight and the basis generation it runs (and may write) in (as chargeCurve's). */
 let panelSolarRefresh: { gen: number; done: Promise<void> } | null = null;
 let lastPanelSolarErrorLogMs = 0;
@@ -3152,10 +3188,7 @@ export function panelSolarForCards(
     const fresh = shp2ReadbackFresh(house, now);
     const keysNow = connectedSlotKeys(house);
     const b = panelSolarBasisCache;
-    // Built only on a fresh panel reading; a basis for another day, other slots or past its age is rebuilt.
-    if (fresh && (b == null || b.asOfDay !== siteYmd(now) || b.keys !== keysNow || now - b.builtAt >= PANEL_SOLAR_BASIS_TTL_MS)) {
-      refreshPanelSolarBasis(devices, recorder, opts);
-    }
+    if (fresh && panelBasisDue(b, keysNow, now)) refreshPanelSolarBasis(devices, recorder, opts);
     if (b == null || b.inputs == null) return null;
     // A fresh listing of other slots: the last basis describes slots the panel no longer lists as they were.
     if (fresh && b.keys !== keysNow) return null;
@@ -3166,6 +3199,12 @@ export function panelSolarForCards(
   }
 }
 
+/** Is a new basis asked for (on a fresh panel reading only)? None yet, one for another day or other slots, past its age, or
+ *  v1.220.0 one that a device arrival marked. */
+function panelBasisDue(b: PanelSolarBasis | null, keysNow: string, now: number): boolean {
+  return b == null || panelSolarBasisDue || b.asOfDay !== siteYmd(now) || b.keys !== keysNow || now - b.builtAt >= PANEL_SOLAR_BASIS_TTL_MS;
+}
+
 function logPanelSolarError(log: ((m: string) => void) | undefined, line: string): void {
   const now = Date.now();
   if (now - lastPanelSolarErrorLogMs < FORECAST_INCOMPLETE_LOG_THROTTLE_MS) return;
@@ -3173,13 +3212,16 @@ function logPanelSolarError(log: ((m: string) => void) | undefined, line: string
   log?.(line);
 }
 
-/** The walk of `fc` on basis `b`, memoised per (forecast, basis). */
-function panelSolarWalkFor(fc: DayForecast, b: PanelSolarBasis): PanelSolarDisplay | null {
+/** The walk of `fc` on basis `b`, memoised per (forecast, basis, slots). v1.220.0 — `slots`: the slots counted (default every
+ *  slot of the basis). */
+function panelSolarWalkFor(fc: DayForecast, b: PanelSolarBasis, slots: readonly number[] | null = null): PanelSolarDisplay | null {
   const hit = panelSolarCache;
-  if (hit && hit.forecastTs === fc.generatedAt && hit.basisBuiltAt === b.builtAt) return hit.value;
+  const inputs = b.inputs && slots ? panelBasisForSlots(b.inputs, slots) : b.inputs;
+  const which = (inputs?.slots ?? []).join(',');
+  if (hit && hit.forecastTs === fc.generatedAt && hit.basisBuiltAt === b.builtAt && hit.slots === which) return hit.value;
   const built = forecastBuildInputs.get(fc);
-  const value = built && b.inputs ? panelSolarWalk(fc, built, b.inputs, b) : null;
-  if (cacheWritable()) panelSolarCache = { forecastTs: fc.generatedAt, basisBuiltAt: b.builtAt, value };
+  const value = built && inputs ? panelSolarWalk(fc, built, inputs, b) : null;
+  if (cacheWritable()) panelSolarCache = { forecastTs: fc.generatedAt, basisBuiltAt: b.builtAt, slots: which, value };
   return value;
 }
 
@@ -3206,6 +3248,8 @@ function refreshPanelSolarBasis(
   if (!cacheWritable()) return;
   const gen = basisGeneration();
   if (panelSolarRefresh && panelSolarRefresh.gen === gen) return; // one build at a time
+  // v1.220.0 — the alarm path asks on every one of its reads: a build that failed is not started again at once.
+  if (Date.now() - panelSolarFailedAt < PANEL_SOLAR_RETRY_MS) return;
   const slot = { gen, done: Promise.resolve() };
   slot.done = runInBasisGeneration(gen, async () => {
     if (opts.afterAlarmReports) await opts.afterAlarmReports();
@@ -3216,23 +3260,36 @@ function refreshPanelSolarBasis(
     const now = Date.now();
     if (!house || !shp2ReadbackFresh(house, now)) return;
     const inputs = panelBasisInputs(devices, recorder, siteYmd(now), { keepConstants: false });
-    if (cacheWritable()) panelSolarBasisCache = { asOfDay: siteYmd(now), keys: connectedSlotKeys(house), builtAt: now, inputs };
+    if (cacheWritable()) {
+      panelSolarBasisCache = { asOfDay: siteYmd(now), keys: connectedSlotKeys(house), builtAt: now, inputs };
+      panelSolarBasisDue = false;
+    }
   }).then(
     () => undefined,
-    (e: any) => { logPanelSolarError(opts.log, `analytics: the panel solar display basis was not rebuilt (${e?.name ?? 'Error'})`); },
-  ).finally(() => { if (panelSolarRefresh === slot) panelSolarRefresh = null; });
+    (e: any) => {
+      // Only of this generation: a superseded build that fails late must not hold back the build of the new one.
+      if (gen === basisGeneration()) panelSolarFailedAt = Date.now();
+      logPanelSolarError(opts.log, `analytics: the panel solar display basis was not rebuilt (${e?.name ?? 'Error'})`);
+    },
+  ).finally(() => {
+    if (panelSolarRefresh === slot) panelSolarRefresh = null;
+    // v1.220.0 — settled, whatever it found (a basis, none, an error, a panel no longer fresh). A build that a basis reset
+    // superseded wrote nothing, and the next ask starts another: the wait goes on, under its bound.
+    if (panelBasisWait && gen === basisGeneration()) panelBasisWait.done = true;
+  });
   panelSolarRefresh = slot;
 }
 
 /**
  * v1.218.0 — the forecast's own hours walked on the slot readings basis: the same steps as the planning layer's
  * non-identity walk (getPlanningForecast, left untouched), as of `basis.asOfDay`. Null with no daylight hour that
- * resolved to the panel's reading, or no (GHI, PV) pair fitted. No log: a slot key carries the panel's serial.
+ * resolved to the panel's reading (v1.220.0 — unless `needPanelHours` is false: slotSetSolarWh compares sets of read Cores' slots too), or
+ * no (GHI, PV) pair fitted. No log: a slot key carries the panel's serial.
  */
-function panelSolarWalk(fc: DayForecast, built: ForecastBuildInputs, inputs: PanelBasisInputs, basis: { asOfDay: string; builtAt: number }): PanelSolarDisplay | null {
+function panelSolarWalk(fc: DayForecast, built: ForecastBuildInputs, inputs: PanelBasisInputs, basis: { asOfDay: string; builtAt: number }, needPanelHours = true): PanelSolarDisplay | null {
   let panelHours = 0;
   for (const n of inputs.fieldDaylightHoursBySlot.values()) panelHours += n;
-  if (inputs.fieldDaylightDays.length === 0 || panelHours <= 0) return null;
+  if (needPanelHours && (inputs.fieldDaylightDays.length === 0 || panelHours <= 0)) return null;
   const startE = siteDayStartMs(basis.asOfDay);
   const ghiByEpoch = built.ghiByEpoch;
   const maps = [...inputs.slotMaps.values()];
@@ -3251,6 +3308,7 @@ function panelSolarWalk(fc: DayForecast, built: ForecastBuildInputs, inputs: Pan
   let minSoc: number | null = null;
   let minSocTs: number | null = null;
   let pvSum = 0;
+  let ceiling = 0;
   fc.hours.forEach((fh, k) => {
     const clock = siteHour(fh.ts);
     const wx = built.wxByHour.get(Math.floor(fh.ts / 3_600_000)) ?? null;
@@ -3260,6 +3318,7 @@ function panelSolarWalk(fc: DayForecast, built: ForecastBuildInputs, inputs: Pan
     const { pv, modelled } = forecastHourPvW(resp, ghi, cloud, curve[clock], built.clearnessHist);
     const hourCeil = modelled ? resp.observedMaxPvW * 1.05 : null;
     const pvW = hourCeil != null ? Math.min(pv * bias, hourCeil) : pv * bias;
+    if (hourCeil != null && hourCeil > ceiling) ceiling = hourCeil;
     pvSum += pvW;
     const load = built.loadWs[k] ?? fh.forecastLoadW;
     let socPct: number | null = null;
@@ -3280,6 +3339,8 @@ function panelSolarWalk(fc: DayForecast, built: ForecastBuildInputs, inputs: Pan
     pvWhNext24: Math.round(pvSum),
     typicalPvWhPerDay: Math.round(curve.reduce((a, b) => a + b, 0)),
     typicalPvCurveWhPerHour: curve.map((w) => Math.round(w)),
+    pvBiasFactor: bias,
+    ...(ceiling > 0 ? { pvCeilingW: Math.round(ceiling) } : {}),
     hours,
     minProjectedSoc: minSoc == null ? null : Math.round(minSoc * 10) / 10,
     minProjectedSocTs: minSoc == null ? null : minSocTs,
@@ -3291,6 +3352,373 @@ function panelSolarWalk(fc: DayForecast, built: ForecastBuildInputs, inputs: Pan
     slotsWithReadings,
     fit: { usedFullCoverageOnly: fit.usedFullCoverageOnly, fullHours: fit.fullHours, unionHours: fit.unionHours },
   };
+}
+
+/* ===================================================================
+ * v1.220.0 — THE ALARM BASIS: the off-grid runway, the projected low, the alerts read off them and Home Assistant's
+ * forecast sensors count the solar the panel measures, for a Core the add-on cannot read.
+ *
+ * Until v1.220.0 the alarm-facing series counted only the panel-wired Cores read since the add-on started. With every Core
+ * dark on the vendor cloud it counted no sun at all, day after day, while the panel measured each slot's solar and the
+ * night plan's checks (panelPvBasis.ts) accepted those readings. alarmDayForecast returns the day forecast with that
+ * series replaced by the panel basis (the display basis above, on the slots it may count) when, and only when, the
+ * checks accept it; otherwise the day forecast's own series, exactly as before, with the reason.
+ *
+ * ALARM SAFETY. More solar means a longer runway, so each rule below errs to less:
+ *  - NEED: only for a slot whose Core is not read (missing), or one read again whose daylight hours in the window are still
+ *    mostly the panel's (thin). With every Core read and recording, nothing here applies and the series is the Cores' own.
+ *  - ACCEPTED: each such slot stands on a check that passed (panelSlotsAccepted); 'not needed' is not a pass. A refusal drops the
+ *    panel at once, except one for want of evidence alone (too few whole days, or the panel's daily total not in yet), under which
+ *    the last accepted basis stands in while it is at most ALARM_BASIS_MAX_AGE_DAYS old.
+ *  - IN THE POOL: the panel goes on listing a Core that has left its backup pool as connected (poolOut.ts: 44.5 h on
+ *    2026-11-14), and the check cannot see it (its battery takes its own solar). So while the pool is short of what the
+ *    connected slots hold, as many are left out as it is short of, and of the slots that could be the ones out of it, those
+ *    whose absence leaves the least solar (slotsInPool). This limits the panel basis alone: the Cores' own series, which every refusal goes back to ('pool-short' and
+ *    'pool-unknown' included), is the series of before v1.220.0 and has no pool rule.
+ *  - A slot the panel no longer lists connected, or lists with another Core, is not counted.
+ *  - PENDING: the basis lives in this worker's memory and takes a while to build after a start. Until the first build has
+ *    settled (at most PANEL_BASIS_WAIT_MAX_MS) the figures count no panel solar and say so (why 'pending', homeBasisPending):
+ *    publishers withhold them, the alert monitor keeps what it had, and the runway alarm acts on them only at 'high' or above.
+ * It is the point forecast, with no further deduction: the check passes a panel that reads up to about 2 kWh a day high on a
+ * winter week and up to 5 % high on a brighter one (panelPvBasis.ts windowBalance), an hour or so of runway on this plant.
+ *
+ * The DayForecast it is given is never changed (the night plan's reports hold the same object): the result is a new object with
+ * new hours. No planning reader, and so no device write, reads it.
+ * =================================================================== */
+
+/** v1.220.0 — why the panel's readings are not counted for a Core the alarm series misses. */
+export type AlarmSolarWhy =
+  | 'pending'           // this worker's first basis is being built
+  | 'no-fresh-reading'  // no basis yet, and the panel's reading is not fresh, so none can be built
+  | 'not-built'         // no basis: the build found none, or failed
+  | 'old'               // the newest basis is more than ALARM_BASIS_MAX_AGE_DAYS old
+  | 'other-panel'       // another panel lists a connected source: the basis reads the house panel alone
+  | 'few-days'          // the checks have too few whole days (or the newest is too old) to judge
+  | 'slots-changed'     // a Core changed slot, or the slots changed: whole days count again from then
+  | 'refused'           // the checks refuse the readings, or cannot be made (no capacity, no fitted constants)
+  | 'not-judged'        // the slot's Core covered yesterday itself, so its panel readings have not been judged
+  | 'pool-short'        // the panel's pool capacity leaves no room for the slot
+  | 'pool-unknown'      // neither the panel's reading nor the forecast's build gives the pool's capacity
+  | 'no-readings';      // no daylight hour of the panel's, or no hour paired with sunlight data
+
+/** v1.220.0 — whose solar the alarm-facing series counts (DayForecast.alarmSolar, RunwayProjection.alarmSolar). Counts and
+ *  days only: no serial, no slot key. */
+export interface AlarmSolar {
+  /** 'panel': the panel basis. 'cores': the panel-wired Cores the add-on has read since it started, alone. */
+  basis: 'cores' | 'panel';
+  /** Null on 'panel', and on 'cores' when no slot needs the panel. */
+  why: AlarmSolarWhy | null;
+  /** The check's own reason code behind 'few-days', 'slots-changed' and 'refused' (panelPvBasis.ts UcReason); else null. */
+  code: UcReason['code'] | null;
+  /** 'few-days': the whole days counted and needed. */
+  days: { n: number; need: number } | null;
+  /** v1.220.0 — `why` in words, the one wording of the alert and the cards: the clause after "The panel's own solar readings are
+   *  not counted:". Null with `why`. */
+  whyText: string | null;
+  /** The panel's connected slots; how many of them a Core read since the start serves; how many the panel basis counts. */
+  slotsConnected: number;
+  slotsRead: number;
+  slotsCounted: number;
+  /** The slot numbers counted ([] on 'cores'). */
+  slots: number[];
+  /** On 'panel' with fewer slots counted than connected: why, as a clause (leftOutText); else null. */
+  leftOutText: string | null;
+  /** The day forecast's own pvForecastUnavailable and homeBasisPending (the overlay clears the one on a panel basis and sets
+   *  the other while `why` is 'pending'). */
+  coresPvUnavailable: boolean;
+  coresPending: boolean;
+  /** The panel basis counted (null otherwise): the site day it is as of and how many site days before the forecast's own that is,
+   *  when it was built, the window's counts, and whether its response is fitted in part on hours that miss a slot. */
+  asOfDay: string | null;
+  basisDaysOld: number | null;
+  partialFit: boolean | null;
+  basisBuiltAt: number | null;
+  panelDays: number | null;
+  coreHours: number | null;
+}
+
+/** v1.220.0 — the oldest site day a basis may be as of and still be counted, in days before today (the check's own allowance
+ *  for its newest day, UC_NEWEST_MAX_AGE_DAYS). */
+export const ALARM_BASIS_MAX_AGE_DAYS = 2;
+/** v1.220.0 — how long the figures may stay 'pending'. Under the alert monitor's five minutes to a stuck-feed warning and its ten
+ *  to pruning the onsets of a feed that has not delivered since boot. Over its 90 s bound on the alert counts
+ *  (ALERT_COUNTS_READY_MAX_MS), which waits this out instead while a feed is refused as pending. */
+export const PANEL_BASIS_WAIT_MAX_MS = 4 * 60_000;
+/** v1.220.0 — what the reads that carry no pending mark of their own reject with (the 'forecastAlerts' report, the alert monitor's
+ *  forecast feed). */
+export const PANEL_BASIS_PENDING_MESSAGE = 'the panel solar basis is not built yet';
+
+/** v1.220.0 — are these figures only standing in until this worker's first panel basis is built? */
+export function alarmSolarPending(x: { alarmSolar?: AlarmSolar } | null | undefined): boolean {
+  return x?.alarmSolar?.why === 'pending';
+}
+
+/** v1.220.0 — one name for the series a forecast's alarm fields count, for the caches built on it. */
+function alarmBasisId(fc: DayForecast | null | undefined): string {
+  const a = fc?.alarmSolar;
+  return a?.basis === 'panel' ? `panel ${a.asOfDay} ${a.basisBuiltAt} ${(a.slots ?? []).join(',')}` : 'cores';
+}
+
+type PanelSource = Shp2Projection['sources'][number];
+
+/** The site days from `day` to `today`. */
+const siteDaysBetween = (day: string, today: string): number => Math.round((siteDayStartMs(today) - siteDayStartMs(day)) / 86_400_000);
+
+// Too few whole days is a want of evidence whatever left the days out, the energy bridge's distrust of a slot's field included:
+// the bridge withdraws it only on a field reading BELOW the plant's own energy (energyBridge.ts), never above, so the last
+// accepted basis standing in for it overstates nothing.
+const whyOfReason = (r: UcReason | null): AlarmSolarWhy =>
+  r == null ? 'not-judged'
+    : r.code === 'too-few-field-days' || r.code === 'stale' ? 'few-days'
+      : r.code === 'restart' ? 'slots-changed'
+        : 'refused';
+
+const POOL_SHORT_TEXT = "the panel's battery pool is too small for every connected Core's battery, so one may be out of it";
+
+/** v1.220.0 — AlarmSolar.whyText. States what is, never when it ends. PURE. */
+export function alarmSolarWhyText(why: AlarmSolarWhy, reason: UcReason | null): string {
+  switch (why) {
+    case 'pending': return 'the add-on has not finished checking them since it started';
+    case 'no-fresh-reading': return 'the panel has no fresh reading to check them on';
+    case 'not-built': return 'the add-on has not worked them out from its records';
+    case 'old': return `the newest check of them is more than ${ALARM_BASIS_MAX_AGE_DAYS} days old`;
+    case 'other-panel': return "Cores are connected to a second panel, and only the main panel's readings are checked";
+    case 'few-days': return reason?.code === 'too-few-field-days'
+      ? `they cover ${reason.n} of the ${reason.need} whole days the check needs`
+      : 'the newest whole day of them is too old for the check';
+    case 'slots-changed': return "the panel's slots, or the Cores on them, changed, and the check counts whole days from then on";
+    case 'not-judged': return "a Core reported its own solar until recently, so no check covers the panel's readings of its slot";
+    case 'pool-short': return POOL_SHORT_TEXT;
+    case 'pool-unknown': return "the panel gives no capacity for its battery pool, so a Core out of the pool cannot be left out";
+    case 'no-readings': return 'none of them falls in daylight hours with sunlight data';
+    case 'refused': switch (reason?.code) {
+      case 'balance': return "they read more solar than the plant's own energy flows account for";
+      case 'overlap-hold': return "on a recent day they read above a Core's own figure";
+      case 'night-reading': return 'on a recent night they read solar in the dark';
+      case 'vendor-mismatch': return "on a recent day they do not add up to the panel's own daily total";
+      default: return 'the check cannot be made on the records so far';
+    }
+  }
+}
+
+type AlarmPick =
+  | { basis: PanelSolarBasis; walk: PanelSolarDisplay; slots: number[]; leftOutText: string | null }
+  | { basis: null; why: AlarmSolarWhy | null; reason?: UcReason | null };
+
+/** The slots of basis `b` that the panel lists connected now with the Core the basis has there, and their capacity. */
+function standingSlots(b: PanelBasisInputs, connected: readonly PanelSource[]): PanelSource[] {
+  return connected.filter((s) => b.slots.includes(s.slot) && b.coreOfSlot.get(s.slot) === s.sn);
+}
+
+/** Of `slots`, those whose daylight hours in the window came more from the panel than from the slot's Core. */
+function thinSlots(b: PanelBasisInputs, slots: readonly number[]): number[] {
+  return slots.filter((s) => (b.fieldDaylightHoursBySlot.get(s) ?? 0) > (b.coreDaylightHoursBySlot.get(s) ?? 0));
+}
+
+/** v1.220.0 — the solar of a set of slots over the forecast's hours (Wh), per forecast and basis. */
+const slotSetSolar = new WeakMap<DayForecast, WeakMap<PanelBasisInputs, Map<string, number>>>();
+
+/** The solar basis `c` gives `slots` over the forecast's hours: the figure that is counted if they are (panelSolarWalkFor). The
+ *  slots are walked together because their own figures do not add up to it: the fit and the 7-day correction use the hours and
+ *  the days on which every slot of the set has a reading. 0 for no slot, or with no pair fitted. */
+function slotSetSolarWh(fc: DayForecast, c: PanelSolarBasis, inputs: PanelBasisInputs, slots: readonly number[]): number {
+  const built = forecastBuildInputs.get(fc);
+  if (!built || slots.length === 0) return 0;
+  let byBasis = slotSetSolar.get(fc);
+  if (!byBasis) slotSetSolar.set(fc, (byBasis = new WeakMap()));
+  let bySet = byBasis.get(inputs);
+  if (!bySet) byBasis.set(inputs, (bySet = new Map()));
+  const key = slots.join(',');
+  let wh = bySet.get(key);
+  if (wh == null) bySet.set(key, (wh = panelSolarWalk(fc, built, panelBasisForSlots(inputs, slots), c, false)?.pvWhNext24 ?? 0));
+  return wh;
+}
+
+/** Of the `standing` slots, those the panel's pool capacity leaves room for. The pool is short of what every CONNECTED slot holds
+ *  (a slot that is not the basis's still takes its place in the pool). Which Cores are out of it is not known, so each set of
+ *  standing slots that could be (their capacity covers the shortfall, and would not without any one of them) is tried, and the one
+ *  whose absence leaves the least solar is left out: what is counted is the least of what the pool could hold. A slot whose
+ *  capacity reads 0 is out of the pool as the panel reports it (no part of either sum); one whose capacity is not reported is not
+ *  counted, and takes the place of a full Core (or of the largest slot reported, if that is more). */
+function slotsInPool(standing: readonly PanelSource[], connected: readonly PanelSource[], poolWh: number, solarWh: (slots: readonly number[]) => number): number[] {
+  const kept = standing.filter((s) => (s.fullCap ?? 0) > 0).sort((x, y) => x.slot - y.slot);
+  const most = connected.reduce((m, s) => Math.max(m, s.fullCap ?? 0), DPU_MAX_PACKS * DPU_PACK_NAMEPLATE_WH);
+  const short = connected.reduce((n, s) => n + (s.fullCap == null ? most : Math.max(0, s.fullCap)), 0) - poolWh - POOL_OUT_CAP_TOLERANCE_WH;
+  if (short <= 0) return kept.map((s) => s.slot);
+  let left: number[] = []; // all of them together do not cover it: none is known to be in the pool
+  let least = Infinity;
+  for (let set = 1; set < 2 ** kept.length; set++) {
+    const out = kept.filter((_, i) => Math.floor(set / 2 ** i) % 2 === 1);
+    const cap = out.reduce((n, s) => n + (s.fullCap as number), 0);
+    if (cap < short || out.some((s) => cap - (s.fullCap as number) >= short)) continue;
+    const rest = kept.filter((s) => !out.includes(s)).map((s) => s.slot);
+    const wh = solarWh(rest);
+    if (wh <= least) { left = rest; least = wh; }
+  }
+  return left;
+}
+
+/** v1.220.0 — the share of the window's daylight hours a read Core's own PV must pair with for its slot to be taken as not thin
+ *  without a basis (its slot's daylight hours then come mostly from the Core). Above the basis's own line, a half; one the basis would
+ *  not find thin costs a build, and the figures wait for it. An hour with any reading of the Core counts here, and the basis asks for
+ *  nearly the whole hour, so a Core whose records cover its hours in part can be passed over: its own series then stands, as before
+ *  v1.220.0. */
+export const THIN_HISTORY_SHARE = 0.75;
+
+/** v1.220.0 — may a read Core's slot be thin? Read off the forecast's own build: each Core's daylight hours paired with sunlight
+ *  data against the window's. No sunlight data: no. */
+function coresLookThin(fc: DayForecast, connected: readonly PanelSource[]): boolean {
+  const hours = forecastBuildInputs.get(fc)?.windowDaylightHours ?? 0;
+  if (hours <= 0) return false;
+  return connected.some((s) => {
+    const m = fc.deviceModels.find((d) => d.sn === s.sn)?.model;
+    return (m?.hourly.reduce((n, h) => n + h.samples, 0) ?? 0) < THIN_HISTORY_SHARE * hours;
+  });
+}
+
+/** Which series the alarm fields count on this map: a panel basis with its slots and walk, or none with the reason. */
+function pickAlarmBasis(
+  devices: Record<string, DeviceSnapshot>, recorder: Recorder, fc: DayForecast, house: DeviceSnapshot & { projection: Shp2Projection },
+  connected: readonly PanelSource[], opts: { log?: (m: string) => void; afterAlarmReports?: () => Promise<void> },
+): AlarmPick {
+  const read = new Set(fc.solarModelSns ?? []);
+  const missing = connected.filter((s) => !read.has(s.sn as string)).map((s) => s.slot);
+  if (allShp2Projections(devices).some((p) => p.sn !== house.sn && (p.projection.sources ?? []).some((s) => s.isConnected && !!s.sn))) {
+    return { basis: null, why: missing.length > 0 ? 'other-panel' : null };
+  }
+  // Every Core read, each with most of the window's daylight of its own: a plant whose own series stands alone, as before.
+  if (missing.length === 0 && !coresLookThin(fc, connected)) return { basis: null, why: null };
+  const now = Date.now();
+  const today = siteYmd(now);
+  const keysNow = connectedSlotKeys(house);
+  const fresh = shp2ReadbackFresh(house, now);
+  const b = panelSolarBasisCache;
+  // With every Core read, one basis a site day tells whether a slot is thin; after that only a thin slot keeps it rebuilt.
+  const idle = missing.length === 0 && b != null && b.asOfDay === today && b.keys === keysNow
+    && (b.inputs == null || thinSlots(b.inputs, b.inputs.slots).length === 0);
+  if (fresh && !idle && panelBasisDue(b, keysNow, now)) refreshPanelSolarBasis(devices, recorder, opts);
+  if (b == null) {
+    // The wait starts at the first ask that could be answered, whoever started the build, so it is always under its bound.
+    if (panelBasisWait == null && fresh && cacheWritable()) panelBasisWait = { since: now, done: false };
+    const w = panelBasisWait;
+    if (w == null) return { basis: null, why: fresh ? 'pending' : 'no-fresh-reading' };
+    if (!w.done && now - w.since < PANEL_BASIS_WAIT_MAX_MS) return { basis: null, why: 'pending' };
+    return { basis: null, why: fresh ? 'not-built' : 'no-fresh-reading' };
+  }
+  const judge = (c: PanelSolarBasis): AlarmPick => {
+    if (c.inputs == null) return { basis: null, why: missing.length > 0 ? 'not-built' : null };
+    const standing = standingSlots(c.inputs, connected);
+    const thin = thinSlots(c.inputs, standing.map((s) => s.slot)).filter((s) => !missing.includes(s));
+    if (missing.length === 0 && thin.length === 0) return { basis: null, why: null };
+    if (siteDaysBetween(c.asOfDay, today) > ALARM_BASIS_MAX_AGE_DAYS) return { basis: null, why: 'old' };
+    const need = { missing: missing.filter((s) => standing.some((x) => x.slot === s)), thin };
+    if (need.missing.length === 0 && need.thin.length === 0) return { basis: null, why: 'slots-changed' };
+    const ok = panelSlotsAccepted(c.inputs.table, c.inputs.verdict, need);
+    if (!ok.ok) return { basis: null, why: whyOfReason(ok.reason), reason: ok.reason };
+    const pool = house.projection.backupFullCapWh ?? forecastBuildInputs.get(fc)?.poolNameplateWh ?? null;
+    if (pool == null) return { basis: null, why: 'pool-unknown' };
+    const inputs = c.inputs;
+    const slots = slotsInPool(standing, connected, pool, (set) => slotSetSolarWh(fc, c, inputs, set));
+    if (![...need.missing, ...need.thin].some((s) => slots.includes(s))) return { basis: null, why: 'pool-short' };
+    const walk = panelSolarWalkFor(fc, c, slots);
+    // A connected slot the figures leave out: it did not fit the pool, or it (or its Core) is not the one the basis was built on.
+    const leftOutText = slots.length < standing.length ? POOL_SHORT_TEXT
+      : standing.length < connected.length ? 'a slot, or the Core on it, changed since the readings were last checked' : null;
+    return walk ? { basis: c, walk, slots, leftOutText } : { basis: null, why: 'no-readings' };
+  };
+  const first = judge(b);
+  if (first.basis) {
+    if (cacheWritable()) panelSolarAccepted = b;
+    return first;
+  }
+  // A verdict on the readings (refused, or the count restarted) ends the last accepted basis: only a new pass brings the panel
+  // back. A softer reason later (too few days, the newest too old) may hide that refusal, as the check tests those first.
+  if ((first.why === 'refused' || first.reason?.code === 'restart') && cacheWritable()) panelSolarAccepted = null;
+  // Refused for want of evidence alone: the newest basis whose readings were accepted, judged again on this map.
+  if (first.why === 'few-days' && panelSolarAccepted != null && panelSolarAccepted !== b) {
+    const last = judge(panelSolarAccepted);
+    if (last.basis) return last;
+  }
+  return first;
+}
+
+/**
+ * v1.220.0 — the day forecast as the runway alarm, the alerts and the published sensors read it, and the panel walk it counts
+ * (null: none). Synchronous: the basis is never built here, only asked for in the background (`afterAlarmReports`, as
+ * panelSolarForCards). Never throws: an error counts no panel solar.
+ */
+export function alarmForecastParts(
+  devices: Record<string, DeviceSnapshot>, recorder: Recorder, fc: DayForecast,
+  opts: { log?: (m: string) => void; afterAlarmReports?: () => Promise<void> } = {},
+): { forecast: DayForecast; panel: PanelSolarDisplay | null } {
+  const house = findShp2(devices) as (DeviceSnapshot & { projection: Shp2Projection }) | undefined;
+  const connected = (house?.projection.sources ?? []).filter((s) => s.isConnected && !!s.sn && Number.isInteger(s.slot));
+  // No panel, no slot, or a forecast this worker did not build: nothing the panel's readings could stand in for.
+  if (!house || connected.length === 0 || !Array.isArray(fc.solarModelSns) || !forecastBuildInputs.has(fc)) return { forecast: fc, panel: null };
+  let pick: AlarmPick;
+  try {
+    pick = pickAlarmBasis(devices, recorder, fc, house, connected, opts);
+  } catch (e: any) {
+    logPanelSolarError(opts.log, `analytics: the panel solar was not counted in the alarm forecast (${e?.name ?? 'Error'})`);
+    pick = { basis: null, why: 'not-built' };
+  }
+  const read = new Set(fc.solarModelSns);
+  const common = {
+    slotsConnected: connected.length, slotsRead: connected.filter((s) => read.has(s.sn as string)).length,
+    coresPvUnavailable: fc.pvForecastUnavailable === true, coresPending: fc.homeBasisPending === true,
+  };
+  if (pick.basis == null) {
+    const reason = pick.reason ?? null;
+    const alarmSolar: AlarmSolar = {
+      basis: 'cores', why: pick.why, code: reason?.code ?? null,
+      days: reason?.code === 'too-few-field-days' ? { n: reason.n, need: reason.need } : null,
+      whyText: pick.why == null ? null : alarmSolarWhyText(pick.why, reason),
+      ...common, slotsCounted: 0, slots: [], leftOutText: null, asOfDay: null, basisDaysOld: null, basisBuiltAt: null, panelDays: null, coreHours: null, partialFit: null,
+    };
+    // Pending: the publishers' own mark (publishReadiness.ts) and the runway's (computeRunway neither caches it nor lets it
+    // touch the to-empty hysteresis).
+    return { forecast: { ...fc, alarmSolar, ...(pick.why === 'pending' ? { homeBasisPending: true, structurallyIncomplete: true } : {}) }, panel: null };
+  }
+  const p = pick.walk;
+  const forecast: DayForecast = {
+    ...fc,
+    hours: fc.hours.map((h, i) => ({ ...h, forecastPvW: p.hours[i].forecastPvW, projectedSocPct: p.hours[i].projectedSocPct, modelled: p.hours[i].modelled })),
+    forecastPvWhNext24: p.pvWhNext24,
+    typicalPvWhPerDay: p.typicalPvWhPerDay,
+    typicalPvCurveWhPerHour: p.typicalPvCurveWhPerHour,
+    pvBiasFactor: p.pvBiasFactor,
+    pvCeilingW: p.pvCeilingW,
+    minProjectedSoc: p.minProjectedSoc,
+    minProjectedSocTs: p.minProjectedSocTs,
+    // One series: what is shown and published is what the alarm counts, so no restored figure stands beside it.
+    forecastPvWhNext24Display: p.pvWhNext24,
+    typicalPvWhPerDayDisplay: p.typicalPvWhPerDay,
+    typicalPvCurveWhPerHourDisplay: p.typicalPvCurveWhPerHour,
+    hoursDisplay: p.hours.map((h) => ({ ...h })),
+    minProjectedSocDisplay: p.minProjectedSoc,
+    minProjectedSocTsDisplay: p.minProjectedSocTs,
+    restoredCoreCount: 0,
+    pvForecastUnavailable: false,
+    alarmSolar: {
+      basis: 'panel', why: null, code: null, days: null, whyText: null, ...common, slotsCounted: pick.slots.length, slots: pick.slots, leftOutText: pick.leftOutText,
+      asOfDay: p.asOfDay, basisDaysOld: p.basisDaysOld, basisBuiltAt: p.basisBuiltAt, panelDays: p.panelDays, coreHours: p.coreHours,
+      partialFit: p.fit.fullHours < p.fit.unionHours && !p.fit.usedFullCoverageOnly,
+    },
+  };
+  return { forecast, panel: p };
+}
+
+/** v1.220.0 — alarmForecastParts' forecast alone (the 'alarmForecast' report). */
+export function alarmDayForecast(...a: Parameters<typeof alarmForecastParts>): DayForecast {
+  return alarmForecastParts(...a).forecast;
+}
+
+/** v1.220.0 — whose solar a panel basis counts, in words (the dip alert). PURE. */
+export function alarmSolarSourceText(a: Pick<AlarmSolar, 'coreHours' | 'slotsCounted' | 'slotsConnected' | 'leftOutText' | 'asOfDay' | 'basisDaysOld'>): string {
+  const own = (a.coreHours ?? 0) > 0 ? " and the Cores' own records" : '';
+  const some = a.slotsCounted < a.slotsConnected ? ` on ${a.slotsCounted} of its ${a.slotsConnected} connected slots${a.leftOutText ? ` (${a.leftOutText})` : ''}` : '';
+  const day = (a.basisDaysOld ?? 0) > 0 ? `, as of ${a.asOfDay}` : '';
+  return `the panel's own solar readings${own}${some}${day}`;
 }
 
 /** Forecast-driven alerts derived from a DayForecast. */
@@ -3329,11 +3757,18 @@ export function forecastDayAlerts(df: DayForecast, grid?: { backstopping: boolea
     // another Core's own records are in the window.
     const noSolarCounted = df.typicalPvWhPerDay === 0 && df.forecastPvWhNext24 === 0;
     const solarCounted = `${(df.forecastPvWhNext24 / 1000).toFixed(1)} kWh`;
-    const why = noCoreCounted
+    // v1.220.0 — on the panel basis (alarmDayForecast) the solar is what the panel measured; on the Cores' own, a Core the
+    // series misses has its reason (AlarmSolar.whyText).
+    const alarmSolar = df.alarmSolar;
+    const skyNote = driverCloud == null ? '' : ` Forecast cloud cover averages ~${Math.round(driverCloud)}%.`;
+    const notCounted = alarmSolar?.whyText ? ` The panel's own solar readings are not counted: ${alarmSolar.whyText}.` : '';
+    const why = alarmSolar?.basis === 'panel'
+      ? `The projection counts ~${solarCounted} of solar over the next 24 h, from ${alarmSolarSourceText(alarmSolar)}.${skyNote}`
+      : `${noCoreCounted
       ? 'The projection counts no solar from Cores the add-on has not read since it started, and it has read no panel-wired Core: the dip follows from the projected load and the battery\'s starting point.'
       : noSolarCounted
         ? 'The projection counts no solar: the Cores it counts had no solar production on record in the 30 days before it was built. The dip follows from the projected load and the battery\'s starting point.'
-        : `The projection counts ~${solarCounted} of solar over the next 24 h, from the panel-wired Cores the add-on has read since it started.${driverCloud == null ? '' : ` Forecast cloud cover averages ~${Math.round(driverCloud)}%.`}`;
+        : `The projection counts ~${solarCounted} of solar over the next 24 h, from the panel-wired Cores the add-on has read since it started.${skyNote}`}${notCounted}`;
     // v0.59.0 — grid-aware. When the grid is actively backstopping the load, a
     // projected dip below reserve is informational ("if islanded"), not actionable —
     // the same downgrade the floor alarm (runwayAlarm.classifyRunway) already applies.
@@ -4590,9 +5025,14 @@ export interface RunwayProjection {
    *  "lowest" deducts beyond the load. Null where that form is not the drain (η_marginal above the discharge η, where the
    *  max() can take load/η_discharge instead) and on an empty runway. */
   drainEfficiency: number | null;
+  /** v1.220.0 — whose solar forecastPvUsedKwh counts (the forecast's own alarmSolar). Absent: a forecast that carries none, and an
+   *  unavailable projection. */
+  alarmSolar?: AlarmSolar;
 }
 
-let runwayCache: { ts: number; value: RunwayProjection } | null = null;
+let runwayCache: { ts: number; basisId: string; value: RunwayProjection } | null = null;
+/** v1.220.0 — the kind of series the last cached runway counted (computeRunway). */
+let runwayBasisKind: AlarmSolar['basis'] | null = null;
 /** v1.175.0 — when the runway's recent load was last backed by a REAL panel reading (a
  *  recorded panel_load row or a live channel sum). The last-resort fallback below re-uses the
  *  previous compute's recentLoadWatts, and each compute writes that value back, so without
@@ -4645,7 +5085,7 @@ export function applyEmptyHysteresis(
  *  production computeRunway runs in the analytics WORKER thread, which holds its own
  *  module copy of runwayEmptyState/runwayCache; this main-thread reset does not touch
  *  it (a worker respawn would reset the worker's copy, harmlessly releasing any hold). */
-export function resetRunwayCache(): void { runwayCache = null; runwayLoadMeasuredAtMs = null; runwayCarriedLoadW = null; runwayEmptyState.streak = 0; runwayEmptyState.lastFinite = null; }
+export function resetRunwayCache(): void { runwayCache = null; runwayBasisKind = null; runwayLoadMeasuredAtMs = null; runwayCarriedLoadW = null; runwayEmptyState.streak = 0; runwayEmptyState.lastFinite = null; }
 
 const emptyRunway = (now: number, reason: string, extra: Partial<RunwayProjection> = {}): RunwayProjection => ({
   generatedAt: now,
@@ -4697,7 +5137,9 @@ export function computeRunway(
   recorder: Recorder,
   forecast: DayForecast | null,
 ): RunwayProjection {
-  if (runwayCache && Date.now() - runwayCache.ts < RUNWAY_TTL_MS) return runwayCache.value;
+  // v1.220.0 — and on the same solar series: after a refusal the longer figure is not served for the rest of its minute.
+  const basisId = alarmBasisId(forecast);
+  if (runwayCache && runwayCache.basisId === basisId && Date.now() - runwayCache.ts < RUNWAY_TTL_MS) return runwayCache.value;
   const now = Date.now();
   const shp2 = findShp2(devices);
   if (!shp2 || shp2.projection.backupRemainWh == null || shp2.projection.backupFullCapWh == null) {
@@ -4774,17 +5216,18 @@ export function computeRunway(
     recentLoadBasis = liveLoadWatts > 0 ? 'live' : loadPts.length === 1 ? 'single-sample' : 'carried';
   }
 
-  // ★★ ALARM-SAFETY INVARIANT (v0.78.0) — DO NOT VIOLATE. The runway depletion sim
-  // (hoursToReserve / hoursToEmpty → runwayAlarm.classifyRunway) MUST be driven by the
-  // CONSERVATIVE reporting-only PV series ONLY. pvByHour reads exclusively
-  // forecast.hours[h].forecastPvW, which getDayForecast builds from the reporting-only
-  // solarModel (live-present home Cores). The RESTORED, higher display basis added in
-  // v0.78.0 (forecast.forecastPvWhNext24Display / typicalPvWhPerDayDisplay /
-  // restoredSolarModel) exists SOLELY for the ha-state / MQTT display tiles. A higher PV
-  // input lengthens runway (fewer deficit hours ⇒ later/never reserve+empty crossings),
-  // so wiring any restored / estimated / scaled PV in here would UNDER-ALARM during a
-  // wedge — exactly the failure this split prevents. NEVER read a *Display field or
-  // restoredSolarModel below. See runwayPvBasisGuard.test.ts, which pins that computeRunway
+  // ★★ ALARM-SAFETY INVARIANT (v0.78.0, v1.220.0) — DO NOT VIOLATE. The runway depletion sim
+  // (hoursToReserve / hoursToEmpty → runwayAlarm.classifyRunway) reads ONE solar series:
+  // pvByHour reads exclusively forecast.hours[h].forecastPvW. getDayForecast builds it from the
+  // panel-wired Cores the add-on has read since it started; since v1.220.0 the 'runway' report hands
+  // in alarmDayForecast's copy, whose hours are the panel's MEASURED readings of a dark Core's
+  // slot once the night plan's checks accept them (its safety rules are listed there), and the
+  // Cores' own series otherwise. The RESTORED display basis of v0.78.0
+  // (forecast.forecastPvWhNext24Display / typicalPvWhPerDayDisplay / restoredSolarModel) is a
+  // dark Core's OLD records with nothing measured since. A higher PV input lengthens runway
+  // (fewer deficit hours ⇒ later/never reserve+empty crossings), so wiring restored /
+  // estimated / scaled PV in here would UNDER-ALARM during a wedge — exactly the failure this
+  // split prevents. NEVER read a *Display field or restoredSolarModel below. See runwayPvBasisGuard.test.ts, which pins that computeRunway
   // is byte-identical before/after the display restore and monotonic in forecastPvW.
   // v1.195.0 — nor the per-hour restored series the forecast card shows (hoursDisplay,
   // minProjectedSocDisplay, restoredCoreCount): forecastDisplayBasis.test.ts pins that too.
@@ -4909,6 +5352,13 @@ export function computeRunway(
   // PV missing armed the latch, and coherentRunwayPair then clamped the next complete compute's
   // reserve crossing to it (2026-10-03 12:09:38: both read 15.9 h). Neither read nor written.
   const basisPending = homeBasisPending(devices, now) || forecast?.homeBasisPending === true;
+  // v1.220.0 — nor carried from the Cores' series to the panel's: a to-empty crossing computed with no solar would be held for
+  // the next computes and pull their reserve crossing down to it, a runway neither series projects. Not the other way round.
+  if (!basisPending) {
+    const kind = forecast?.alarmSolar?.basis ?? 'cores';
+    if (kind === 'panel' && runwayBasisKind === 'cores') { runwayEmptyState.streak = 0; runwayEmptyState.lastFinite = null; }
+    runwayBasisKind = kind;
+  }
   const pubHoursToEmpty = basisPending ? hoursToEmpty : applyEmptyHysteresis(hoursToEmpty, runwayEmptyState);
 
   // v1.129.0 — enforce the ordering invariant before publishing. The pool drains
@@ -4946,13 +5396,14 @@ export function computeRunway(
     recentLoadBasis,
     ...basisFields,
     ...(basisPending ? { basisPending: true } : {}),
+    ...(forecast?.alarmSolar ? { alarmSolar: forecast.alarmSolar } : {}),
   };
   // v1.187.18 — the load to carry, from every compute (a pending one too: the panel's load does
   // not depend on which Cores have projected). Never cleared by a basis reset.
   runwayCarriedLoadW = value.recentLoadWatts;
   // v1.187.10 — a pending-basis runway is not cached: the next request recomputes on the map
   // its Cores have since joined, instead of serving these figures for RUNWAY_TTL_MS.
-  if (!basisPending && cacheWritable()) runwayCache = { ts: now, value };
+  if (!basisPending && cacheWritable()) runwayCache = { ts: now, basisId, value };
   return value;
 }
 
@@ -11890,6 +12341,10 @@ export function resetForecastCachesForTesting(): void {
   planningMultiDayCache.clear();
   panelSolarBasisCache = null;
   panelSolarCache = null;
+  panelSolarBasisDue = false;
+  panelSolarAccepted = null;
+  panelBasisWait = null;
+  panelSolarFailedAt = -Infinity;
   lastPanelSolarErrorLogMs = 0;
   resetPanelBasisMemos();
   bayesCache = null;
@@ -11955,8 +12410,9 @@ export function resetWorkerReportCaches(): void {
   planningForecastCache.clear();
   planningProbabilisticCache.clear();
   planningMultiDayCache.clear();
-  // v1.218.0 — the forecast cards' panel display basis and its walk.
-  panelSolarBasisCache = null;
+  // v1.218.0 — the walk on the panel's readings. v1.220.0 — the basis itself stands (panelSolarBasisDue says why) and is
+  // rebuilt on the next fresh reading; resetWorkerSampleCaches drops it.
+  panelSolarBasisDue = true;
   panelSolarCache = null;
 }
 
@@ -11978,4 +12434,10 @@ export function resetWorkerSampleCaches(): void {
   eqSeriesCache.clear();
   // v1.204.0 — the panel basis's closed-day slot-hours and its fits (analytics/panelBasisInputs.ts).
   resetPanelBasisMemos();
+  // v1.220.0 — a basis built on the rows that moved counts readings that may have been withdrawn: it is dropped, with the last
+  // accepted one, and the next is waited for as after a start.
+  panelSolarBasisCache = null;
+  panelSolarAccepted = null;
+  panelBasisWait = null;
+  panelSolarFailedAt = -Infinity;
 }

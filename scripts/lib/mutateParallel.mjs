@@ -151,7 +151,7 @@ function failingTests(out) {
  *                                under load (its all-workers baseline fails); MUTATE_CONCURRENCY still wins.
  * @param {boolean} [o.nameEveryKiller] print every failing test of a mutant, not the first four (v1.206.0: a log that shows
  *                                what holds each behaviour). The verdicts are the same either way.
- * Argv `--only <id-prefix>` selects mutants (anchors are still checked for all of them).
+ * Argv `--only <id-prefix>[,<id-prefix>...]` selects mutants (anchors are still checked for all of them).
  * @returns {Promise<never>}      exits the process with the harness's usual codes (0 / 1 / 2)
  */
 export async function runMutantsParallel({ name, mutants, subset = [], root, perMutantTests = false, typecheck = false, knownSurvivor = null, fullSuite = true, concurrency = null, nameEveryKiller = false }) {
@@ -168,7 +168,8 @@ export async function runMutantsParallel({ name, mutants, subset = [], root, per
   }
   const onlyAt = process.argv.indexOf('--only');
   const only = onlyAt >= 0 ? process.argv[onlyAt + 1] : null;
-  const selected = only ? mutants.filter((m) => m.id.startsWith(only)) : mutants;
+  const prefixes = only ? only.split(',').filter(Boolean) : null;
+  const selected = prefixes ? mutants.filter((m) => prefixes.some((p) => m.id.startsWith(p))) : mutants;
   if (only && selected.length === 0) { console.error(`\nABORT: --only ${only} selects no mutant.`); process.exit(2); }
 
   const want = Number(process.env.MUTATE_CONCURRENCY);

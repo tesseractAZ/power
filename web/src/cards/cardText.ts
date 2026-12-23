@@ -4,7 +4,11 @@
  * server/test/dpuCardPanelFallback.test.ts).
  */
 import { fmtW } from '../format';
-import { fmtProjectedSoc, noSolarInfoText, panelSolarShown, type PanelSolarInput, type PanelWords, type SolarNotForecastReason } from './forecastText';
+import {
+  countedByAlarmText, countedPanelBadge, countedPanelWords, fmtProjectedSoc, noSolarInfoText, panelSolarBadge, panelSolarShown, panelWords,
+  type PanelSolarInput, type PanelWords, type SolarNotForecastReason,
+} from './forecastText';
+import type { AlarmSolar } from '../types';
 import type { DeviceSnapshot, Shp2EnergySource, Shp2Projection } from '../types';
 import { allPanels, connectedSourceListings } from '../shp2Membership';
 import { panelReadingFresh } from '../pages/batteryPanelModel';
@@ -121,6 +125,8 @@ export interface ForecastViewInput<H extends ForecastHourLike> {
   homeDpusConnected?: number;
   homeDpusReporting?: number;
   panelSolar?: PanelSolarViewInput | null;
+  /** v1.220.0 — whose solar the figures count (types.ts AlarmSolar; absent from an older server). */
+  alarmSolar?: AlarmSolar;
 }
 /** v1.218.0 — the `panelSolar` fields forecastView reads (types.ts PanelSolarDisplay). */
 export interface PanelSolarViewInput extends PanelSolarInput {
@@ -159,6 +165,13 @@ export interface ForecastView<H extends ForecastHourLike> {
   /** v1.218.0 — the alarm basis is shown beside the figures (its line, its dashed SoC path, its table column):
    *  `restored` or `panel`. */
   alarmBeside: boolean;
+  /** v1.220.0 — what the figures' panel readings are, for the caption, the info popover and the model card: the panel basis
+   *  the figures COUNT (alarmSolar 'panel': one series, `panel` null and nothing beside it) or the display basis
+   *  (`panel`); null on neither. And the badge that names them. */
+  solarWords: PanelWords | null;
+  solarBadgeText: string | null;
+  /** v1.220.0 — why the figures leave the panel's readings out, where no alarm line beside them says it (alarmBasisLine). */
+  notCountedText: string | null;
 }
 
 /**
@@ -183,16 +196,21 @@ export function forecastView<H extends ForecastHourLike>(fc: ForecastViewInput<H
     (restored ? fc.hoursDisplay! : panel ? panel.hours : []).map((d) => [d.ts, d] as const),
   );
   const noPv = fc.pvForecastUnavailable === true;
+  const counted = countedPanelWords(fc.alarmSolar);
   return {
     restored,
     restoredCores: restored ? fc.restoredCoreCount! : 0,
-    pending: restored && fc.homeBasisPending === true,
+    // v1.220.0 — the server also marks the forecast pending while its first panel basis is built: the Cores' own mark is apart.
+    pending: restored && (fc.alarmSolar?.coresPending ?? fc.homeBasisPending) === true,
     pvWh: panel ? panel.pvWhNext24 : noPv ? null : restored ? (fc.forecastPvWhNext24Display ?? fc.forecastPvWhNext24) : fc.forecastPvWhNext24,
     typicalWh: panel ? panel.typicalPvWhPerDay : noPv ? null : restored ? (fc.typicalPvWhPerDayDisplay ?? fc.typicalPvWhPerDay) : fc.typicalPvWhPerDay,
     minSoc: panel ? panel.minProjectedSoc : restored ? (fc.minProjectedSocDisplay ?? null) : fc.minProjectedSoc,
     minSocTs: panel ? panel.minProjectedSocTs : restored ? (fc.minProjectedSocTsDisplay ?? null) : fc.minProjectedSocTs,
     panel,
     alarmBeside: restored || panel != null,
+    notCountedText: !restored && !panel && fc.alarmSolar?.whyText ? panelNotCounted(fc.alarmSolar.whyText) : null,
+    solarWords: counted ?? panelWords(panel),
+    solarBadgeText: counted ? countedPanelBadge(fc.alarmSolar!) : panel ? panelSolarBadge(panel) : null,
     hours: fc.hours.map((h) => {
       const d = byTs.get(h.ts);
       return d
@@ -218,16 +236,20 @@ export function restoredSolarBadge(n: number, pending: boolean): string {
     : n === 1 ? "Solar restored from 1 offline Core's records" : `Solar restored from ${n} offline Cores' records`;
 }
 
+const panelNotCounted = (whyText: string): string => `The panel's own solar readings are not counted: ${whyText}`;
+
 /** v1.195.0 — the line under the tiles while the forecast is on the restored basis: the figures the
  *  runway alarm (and the projected-dip alert, the calendar's dip event and Home Assistant's
  *  projected-low sensors) uses. v1.216.7 (final review) — the low on the projected-SoC rule both cards use
  *  (forecastText.fmtProjectedSoc, one decimal): rounded to a whole percent, a 9.6% low beside a 10% reserve read
  *  "low 10%", at the floor rather than under it, beside a "Projected low SoC" tile printing one decimal. */
-export function alarmBasisLine(alarm: ForecastView<ForecastHourLike>['alarm']): string {
+export function alarmBasisLine(alarm: ForecastView<ForecastHourLike>['alarm'], a?: AlarmSolar): string {
   const low = fmtProjectedSoc(alarm.minSoc);
   // v1.218.0 — "reporting Cores only" said more than the alarm reads: its solar counts the panel-wired Cores the
   // add-on has read since it started (DayForecast.solarModelSns), reporting now or not.
-  return `Runway alarm basis (panel-wired Cores the add-on has read since it started): ${(alarm.pvWh / 1000).toFixed(1)} kWh solar, low ${low}`;
+  return `Runway alarm basis (panel-wired Cores the add-on has read since it started): ${(alarm.pvWh / 1000).toFixed(1)} kWh solar, low ${low}${
+    // v1.220.0 — and why the panel's readings are not in it, where a Core it misses would need them.
+    a?.whyText ? `. ${panelNotCounted(a.whyText)}` : ''}`;
 }
 
 /**
@@ -267,16 +289,22 @@ export function forecastInfoText(o: {
     // last 30 days, on the days the night plan's checks admitted; the response model below is the Cores' own. A basis
     // last built on an earlier day (no fresh panel reading since) names that day: its 30 days end there.
     const over = o.panel.asOf == null ? 'over the last 30 days'
-      : `over the 30 days before ${o.panel.asOf}, when this basis was last built (it is built only on a fresh panel reading)`;
+      : o.panel.counted ? `over the 30 days before ${o.panel.asOf}, the day of the newest check they passed`
+        : `over the 30 days before ${o.panel.asOf}, when this basis was last built (it is built only on a fresh panel reading)`;
     const core = o.panel.coreRecords ? ", and from a slot's Core's own records where they cover an hour" : '';
-    const source = `The solar here is rebuilt from the panel's own readings of each slot's solar ${over}, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total${core}. The response model below is fitted on the connected Cores' own PV alone, and none of it is in the forecast's window.`;
+    const source = `The solar here is rebuilt from the panel's own readings of each slot's solar ${over}, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total${core}. ${o.panel.counted?.coresPv === 'read'
+      ? 'The response model below is fitted only on PV recorded by the Cores the add-on has read since it started.'
+      : o.panel.counted?.coresPv === 'unread' ? 'The response model below uses only the Cores the add-on has read since it started, and it has read none.'
+      : "The response model below is fitted on the connected Cores' own PV alone, and none of it is in the forecast's window."}`;
     const pv = o.hasWeather && o.anyModelled
       ? `Each hour the Source column marks "model" has its GHI run through a response fitted on those readings, not the model below; every other hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour.${o.panel.partialFit
         ? ' The response is fitted in part on hours when not every slot had a reading, so its hours can read low.' : ''}`
       : o.hasWeather
         ? "No hour here was projected by a fitted response: each hour's PV is based on the typical-day production of those readings, scaled by the cloud forecast where it covers the hour."
         : "Each hour's PV is based on the typical-day production of those readings.";
-    return `${weather} ${source} ${pv} That PV is integrated against the typical-day load curve into a battery SoC track. The runway alarm counts none of it: its own SoC track is the Alarm-basis SoC column.`;
+    return `${weather} ${source} ${pv} That PV is integrated against the typical-day load curve into a battery SoC track. ${o.panel.counted
+      ? countedByAlarmText(o.panel.counted)
+      : 'The runway alarm counts none of it: its own SoC track is the Alarm-basis SoC column.'}`;
   }
   let pv: string;
   if (o.hasWeather && o.anyModelled) {

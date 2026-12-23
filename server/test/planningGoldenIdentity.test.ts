@@ -17,6 +17,9 @@
  * the field. The current tree must write the same reports, every figure to ten significant digits (the last binary digit
  * is the machine's own). With the panel display basis built first, in every world and in the variants (the panel's reading
  * replayed, offline or old, a Core returned, a second panel), it must write what it writes without it, to the byte.
+ * v1.220.0 — the runway and its alerts count the panel's readings where the night plan's checks accept them, so the alarm
+ * reports of a world with a dark Core moved on purpose: here they are computed on the Cores' own series (the 'forecast'
+ * report), which is still what the night plan, and a plant whose Cores are all read, stand on.
  * Test serials are placeholders.
  */
 import { test } from 'node:test';
@@ -106,8 +109,8 @@ test('★★ the golden holds what it claims: the real world is the not-forecast
   for (const w of ['dark', 'mixed', 'real']) assert.deepEqual(g[w].forecastDayAlerts.map((a: any) => a.id), ['forecast-soc-dip'], `${w}: the projected dip is on`);
 });
 
-test('★★★ with the forecast cards\' panel display basis built first, every alarm and night-plan report is the same to the byte as without it, and that of v1.216.7', async () => {
-  const out = JSON.parse(await capture(true)) as { reports: Worlds; display: Record<string, any>; variants: Record<string, any> };
+test('★★★ with the panel solar basis built and counted by the runway first, every night-plan report and every figure on the Cores\' own series is the same to the byte as without it, and that of v1.216.7', async () => {
+  const out = JSON.parse(await capture(true)) as { reports: Worlds; display: Record<string, any>; alarm: Record<string, any>; variants: Record<string, any> };
   assert.deepEqual(digestDiff(digestWorlds(await plainCapture(), true), digestWorlds(out.reports, true)), [], 'a report moved with the display basis built');
   assert.deepEqual(digestDiff(golden(), digestWorlds(out.reports)), [], 'a report differs from v1.216.7');
   // The display was built where it should be (the real state) and nowhere else.
@@ -115,6 +118,10 @@ test('★★★ with the forecast cards\' panel display basis built first, every
   assert.equal(out.display.real.forecastTs, out.reports.real.forecast.generatedAt);
   assert.ok(out.display.real.pvWhNext24 > 0);
   for (const w of ['dark', 'mixed', 'identity']) assert.equal(out.display[w], null, `${w}: no panel display basis`);
+  // v1.220.0 — and the alarm basis counted it, before the reports above were built, in the two worlds whose check passed (the
+  // mixed world has no panel reading of Core 1's slot, so no whole day to check).
+  assert.deepEqual(Object.fromEntries(Object.entries(out.alarm).map(([w, a]) => [w, [a.basis, a.why]])),
+    { dark: ['panel', null], mixed: ['cores', 'few-days'], identity: ['cores', null], real: ['panel', null] });
   // The variants: the basis built on the real state, then the device map moves on; nothing alarm-facing moves.
   assert.deepEqual(Object.keys(out.variants), ['replayed', 'offline', 'oldReading', 'coreReturned', 'secondPanel']);
   for (const [name, v] of Object.entries(out.variants)) {
@@ -124,4 +131,7 @@ test('★★★ with the forecast cards\' panel display basis built first, every
   // Not fresh: the last basis is still served beside the forecast; a Core back or a second panel: none.
   for (const name of ['replayed', 'offline', 'oldReading']) assert.equal(out.variants[name].served, true, name);
   for (const name of ['coreReturned', 'secondPanel']) assert.equal(out.variants[name].served, false, name);
+  // v1.220.0 — the alarm basis stands on all of them but the second panel, whose Cores its checks do not cover.
+  for (const name of ['replayed', 'offline', 'oldReading', 'coreReturned']) assert.equal(out.variants[name].alarm.basis, 'panel', name);
+  assert.equal(out.variants.secondPanel.alarm.why, 'other-panel');
 });

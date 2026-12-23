@@ -7,7 +7,8 @@
  * panel still measures each slot's solar. This module decides, from durable rows alone, when that
  * reading may stand in for the Cores' meter in the PLANNING model (the cost fill), and supplies the
  * per-slot hours the worker fits it on. The outage line never reads it (nightChargeAdvisor's line is
- * PV-independent), and the runway alarm never reads it (computeRunway reads hours[].forecastPvW).
+ * PV-independent). Since v1.220.0 the runway alarm's series does, for the slots panelSlotsAccepted passes and the
+ * pool has room for (analytics.ts, THE ALARM BASIS).
  *
  * WHAT IT IS, in five parts (each pure; the worker reads the recorder and hands the rows in):
  *
@@ -1531,6 +1532,44 @@ export function upperCheck(table: UcTable, asOfDay: string): UcVerdict {
 }
 
 /**
+ * v1.220.0 — may the panel's readings of `need` be counted by the runway alarm, as of the basis's evening E? Every slot must
+ * stand on a check that ACCEPTED its readings: 'not-needed' is no such check (it is returned before any is made), and a slot
+ * the verdict did not judge is not covered by its 'pass'.
+ *  - `need.missing` (the slot's Core is not read now): a field slot of E's own verdict, and that verdict 'pass'.
+ *  - `need.thin` (its Core is read again, and most of the window's daylight is still the panel's): the same, or, when it is
+ *    no field slot as of E, the newest earlier evening of the 30 on which it was one passed, and no day of the 30 has the
+ *    panel above the Core's own figure (the overlap rule, which a verdict applies to its field slots alone).
+ *  - a verdict refused as of E refuses every slot (the balance is the plant's).
+ * PURE; the earlier evenings are re-judged on the same table, as admittedSlotDays re-judges its windows.
+ */
+export function panelSlotsAccepted(
+  table: UcTable, verdict: UcVerdict, need: { missing: readonly number[]; thin: readonly number[] },
+): { ok: true } | { ok: false; reason: UcReason | null } {
+  const E = verdict.asOfDay;
+  if (verdict.state === 'refused') return { ok: false, reason: verdict.reason };
+  const judgedNow = (s: number): boolean => verdict.state === 'pass' && verdict.checks.fieldSlots.includes(s);
+  if (!need.missing.every(judgedNow)) return { ok: false, reason: null };
+  const earlier = need.thin.filter((s) => !judgedNow(s));
+  const evenings = new Map<number, UcVerdict>();
+  const asOf = (k: number): UcVerdict => {
+    let v = evenings.get(k);
+    if (v == null) evenings.set(k, (v = upperCheck(table, addDaysYmd(E, -k))));
+    return v;
+  };
+  for (const s of earlier) {
+    const over = overlapDays(table, s, addDaysYmd(E, -G10_HOLD_DAYS), addDaysYmd(E, -1));
+    if (over.length > 0) {
+      const b = over[over.length - 1];
+      return { ok: false, reason: { code: 'overlap-hold', slot: s, day: b.day, ratio: r4(b.ratio), lastHeldDay: addDaysYmd(b.day, G10_HOLD_DAYS) } };
+    }
+    let last: UcVerdict | null = null;
+    for (let k = 1; k <= PLANNING_WINDOW_DAYS && last == null; k++) if (asOf(k).checks.fieldSlots.includes(s)) last = asOf(k);
+    if (last == null || last.state !== 'pass') return { ok: false, reason: last?.reason ?? null };
+  }
+  return { ok: true };
+}
+
+/**
  * The field slot-days admitted to the planning model as of E (L8, per slot-day): for each end day e in
  * E−30..E−1, the window that closed on it as judged on evening e+1 (that evening's field slots and map
  * of record). A slot-day is admitted when at least one such window holding it was judged with that slot
@@ -1542,7 +1581,8 @@ export function upperCheck(table: UcTable, asOfDay: string): UcVerdict {
  * no capacity as of E, its trust revoked, the slot removed from the map, or its end day no longer a field
  * day) is skipped. So in a mixed state a window that failed is not remembered once one of its field slots
  * cannot be re-judged, and the days it held of its other slots can be admitted through later passing
- * windows: the planning fit, bias and skill and the ledger (the cost fill), never the outage line.
+ * windows: the planning fit, bias and skill and the ledger (the cost fill) and, since v1.220.0, the alarm basis
+ * (analytics.ts alarmDayForecast); never the outage line.
  */
 export function admittedSlotDays(table: UcTable, asOfDay: string): Map<number, Set<string>> {
   const E = asOfDay;

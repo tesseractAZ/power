@@ -170,7 +170,7 @@ function feed(name: string): Promise<any> {
   calls.set(name, (calls.get(name) ?? 0) + 1);
   const h = held.get(name);
   if (h) return h.promise;
-  return Promise.resolve(values.get(name) ?? (name === 'forecast' ? null : []));
+  return Promise.resolve(values.get(name) ?? (name === 'alarmForecast' ? null : []));
 }
 function hold(name: string): Deferred<any> {
   const d = deferred<any>();
@@ -250,7 +250,7 @@ beforeEach(() => {
   rmSync(STATUS_PATH, { force: true });
   rmSync(process.env.BROADCAST_RED_REPLAY_STATE_PATH!, { force: true });
   rmSync(process.env.ALERT_ONSET_PATH!, { force: true });
-  for (const n of [...held.keys()]) release(n, n === 'forecast' ? null : []);
+  for (const n of [...held.keys()]) release(n, n === 'alarmForecast' ? null : []);
   calls.clear();
   values.clear();
   announces = 0;

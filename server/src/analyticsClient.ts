@@ -110,6 +110,7 @@ export const REPORT_CACHE_TTL_OVERRIDES_MS: Record<string, number> = {
   // Alarm-path + fast-moving reads: tiny TTL so coalescing does the heavy lifting
   // and any TTL staleness stays well under one 20 s alert-eval interval.
   forecast: 5_000,
+  alarmForecast: 5_000, // v1.220.0 — the same forecast as the alarms read it
   runway: 5_000,
   curtailmentAlerts: 3_000,
   baselineAlerts: 3_000,

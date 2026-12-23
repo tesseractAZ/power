@@ -21,6 +21,7 @@ const NOT_RESET: Record<string, string> = {
   dailyEnergyWhCache: 'closed-day energy integrals keyed by (day, SN, metrics): immutable once the day has ended, unless rows leave samples (v1.188.1: resetWorkerSampleCaches clears it then)',
   eqSeriesCache: 'bucketed recorder series keyed by (SN, metrics), topped up by tail: raw history, not a result (cleared by resetWorkerSampleCaches when rows leave samples)',
   dispatchCache: 'main thread (index.ts /api/dispatch-plan): keyed on the forecast\'s generatedAt instead',
+  panelSolarBasisCache: 'v1.220.0 — the panel solar basis reads no Core record a device arrival changes, and dropping it took the runway to no solar and back: the reset marks it due instead (panelSolarBasisDue; resetWorkerSampleCaches drops it when rows leave samples)',
   riskCache: 'main thread (index.ts /api/pack-risk): keyed on the generatedAt of its four input reports instead',
 };
 
@@ -69,16 +70,22 @@ test('the reset names only caches that exist (a typo there resets nothing)', () 
 // planningMultiDayCache), keyed by the evening E and reset with the rest.
 // v1.218.0 — 29: the forecast cards' panel display basis (panelSolarBasisCache) and its walk on one forecast
 // (panelSolarCache), reset with the rest and written only under cacheWritable().
-test('the inventory as of v1.218.0: 29 reset, 5 exempt', () => {
+// v1.220.0 — 28 and 6: the basis stands through a device arrival, marked due; its walk is still reset.
+test('the inventory as of v1.220.0: 28 reset, 6 exempt', () => {
   const body = resetBody();
   const caches = moduleCaches();
-  assert.equal(caches.filter((c) => resetsIt(body, c)).length, 29);
-  // v1.218.0 — the two by name: the scan sees them (a `let …Cache` at the top level) and the reset names them.
-  for (const c of ['panelSolarBasisCache', 'panelSolarCache']) {
-    assert.ok(caches.includes(c), `${c} is a module cache the scan sees`);
-    assert.ok(resetsIt(body, c), `${c} is reset on a basis change`);
-  }
-  assert.equal(caches.filter((c) => c in NOT_RESET).length, 5);
+  assert.equal(caches.filter((c) => resetsIt(body, c)).length, 28);
+  // By name: the scan sees both (a `let …Cache` at the top level); the walk is reset, the basis marked due.
+  for (const c of ['panelSolarBasisCache', 'panelSolarCache']) assert.ok(caches.includes(c), `${c} is a module cache the scan sees`);
+  assert.ok(resetsIt(body, 'panelSolarCache'), 'the walk is reset on a basis change');
+  assert.match(body, /^\s*panelSolarBasisDue = true;/m, 'the basis is marked due on a basis change');
+  assert.equal(caches.filter((c) => c in NOT_RESET).length, 6);
+  // Dropped, with the last accepted one and the wait, when rows leave samples; and written only by a flight on the current basis.
+  const at = SRC.indexOf('export function resetWorkerSampleCaches(): void {');
+  const sample = SRC.slice(at, SRC.indexOf('\n}\n', at));
+  for (const v of ['panelSolarBasisCache', 'panelSolarAccepted', 'panelBasisWait']) assert.match(sample, new RegExp(`^\\s*${v} = null;`, 'm'), v);
+  assert.match(SRC, /if \(cacheWritable\(\)\) \{\n\s*panelSolarBasisCache = \{ asOfDay:/);
+  assert.equal([...SRC.matchAll(/panelSolarBasisCache = \{/g)].length, 1);
 });
 
 test('★★★ every write to a reset cache is gated on cacheWritable (a superseded flight writes none of them)', () => {
