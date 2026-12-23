@@ -393,6 +393,9 @@ test('★★ the digest records a new episode at its own severity, not at that o
   await h.go(at(0, 30, 1), storm('Severe Thunderstorm Warning'));
   await h.go(at(6, 0, 1), storm('Severe Thunderstorm Warning'));
   assert.equal(h.record(stormAlertId('Severe Thunderstorm Warning'))?.sev, 'warning', 'or, after a restart, its rise to critical is no escalation');
+  await h.go(at(9, 0, 1));
+  await h.go(at(9, 5, 1));
+  assert.equal(h.resolved().filter((t) => t.includes('Severe')).length, 1, '★ the digest line took the older card over: one end, not two');
 });
 
 test('★★★ a new episode the digest delivered is not taken for the older one: its rise to critical is still pushed', { timeout: 60_000 }, async () => {
