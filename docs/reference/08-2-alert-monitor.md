@@ -87,7 +87,7 @@ An alert absent this tick is a candidate for "Resolved:". Several family-specifi
 |------------------|-------|-----|
 | `learned` alert within post-boot window | `LEARNED_RESOLVE_GRACE_MS` (10 min) | — (warm-up guard) |
 | `isSustainGatedLoadAnomaly` | `BASELINE_LOAD_RESOLVE_DWELL_MS` (8 min) | `BASELINE_LOAD_RESOLVE_DWELL_MS` |
-| `isSocResolveDwellFamily` (`soc-low-`; `forecast-runtime-` since v1.220.1: one delivery of the worker without it is not an end) | `SOC_RESOLVE_DWELL_MS` (3 min) | `SOC_RESOLVE_DWELL_MS` |
+| `isSocResolveDwellFamily` (`soc-low-`; `forecast-runtime-` since v1.220.1: one delivery of the worker without it is not an end, and an end just before the quiet hours is still said) | `SOC_RESOLVE_DWELL_MS` (3 min) | `SOC_RESOLVE_DWELL_MS` |
 | `isCellImbalanceResolveDwellFamily` (`vdiff-(warn\|crit)-`, `peer-voldiff-`) | `VDIFF_RESOLVE_DWELL_MS` (3 min) | `VDIFF_RESOLVE_DWELL_MS` |
 | `isForecastDipResolveDwellFamily` (`forecast-soc-dip`) | `FORECAST_DIP_RESOLVE_DWELL_MS` (90 min) | `FORECAST_DIP_RESOLVE_DWELL_MS` |
 
@@ -369,11 +369,14 @@ data freshness (`deviceEvidencePositive` = fresh **and** not currently offline);
   record, where on `sent: true` its boot sweep would send the "Resolved:" while the successor stands. An owed record never
   suppresses a push: whatever rises under that id is announced, whether it is a step back down (as in v1.220.0) or a new
   episode, such as tomorrow's Freeze Watch under tonight's Freeze Warning, or a warning of 00:30 while two earlier ends
-  wait for the quiet hours. The two cannot be told apart, and its card then gets the one end, its own. The boot sweep applies the same rules, and restores the debt from the record. Not for `msg-rate-floor-*`, which is never resolved
+  wait for the quiet hours. The two cannot be told apart. The new entry starts clean, and the debt is kept apart from it
+  until it has been announced (a push, a digest line, or the auto-tune's decision to keep it on screen): from then on the
+  card is the new episode's, and its own end closes it (`takeOverCard`). One that ends unannounced leaves the older card's
+  end owed as before. The boot sweep applies the same rules, and restores the debt from the record. Not for `msg-rate-floor-*`, which is never resolved
   without a measured rate.
   **And the worse alert is announced (v1.220.1).** An alert standing at the first evaluation after a restart is taken as
-  announced before it, unless it took over from one that was pushed or held (`bootSeedNotified` `tookOver`): what the
-  phone had was the milder alert. One that is itself a restored hold is left to the digest, which has it at the most
+  announced before it, unless it took over from one that was pushed or held, or its own record is an owed one
+  (`bootSeedNotified` `tookOver`): what the phone had was the milder alert, or an episode that is over. One that is itself a restored hold is left to the digest, which has it at the most
   severe it was held at.
 - **Resolves respect quiet hours** — a resolve owed inside `NOTIFY_QUIET_HOURS`
   holds (the tracked entry retries each tick) and delivers when the window opens.

@@ -18,14 +18,14 @@
 
 ### A frozen panel feed is acted on about four minutes sooner
 
-- **The "cannot see the panel" clock starts at the last new reading.** EcoFlow's cloud can go on repeating an old panel reading. That is recognised after four minutes, and the clock started only then: the reconnect that ends most such freezes ran after about nine minutes, and the alarm was due after about fourteen. The reconnect now runs after five minutes and the alarm sounds after ten (after five, as before, when no reconnect is available because one has just run or the day's are used up). The minutes in its text count from when the reading stopped changing, or from the add-on's start if that was later.
+- **The "cannot see the panel" clock starts at the last new reading.** EcoFlow's cloud can go on repeating an old panel reading. That is recognised after four minutes, and the clock started only then: the reconnect that ends most such freezes ran after about nine minutes, and the alarm was due after about fourteen. The reconnect now runs after five minutes and the alarm sounds after ten (after five instead of about nine when no reconnect is available, because one has just run or the day's are used up). The minutes in its text count from when the reading stopped changing, or from the add-on's start if that was later.
 
 ### Verification
 
-8,301 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+8,306 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
 
 - The overnight cases run through the real alert monitor on a clock the test sets, and the frozen feed through the real poll loop. Against 1.220.0 the tests of these faults fail.
-- `scripts/mutate-night-alerts.mjs` (82 mutants) breaks each rule in turn; each is killed by a named test.
+- `scripts/mutate-night-alerts.mjs` (89 mutants) breaks each rule in turn; each is killed by a named test.
 - Known limit: an energy-source error whose code changes is still closed, and raised again three minutes later.
 
 ## 1.220.0

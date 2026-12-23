@@ -395,6 +395,78 @@ test('★★ the digest records a new episode at its own severity, not at that o
   assert.equal(h.record(stormAlertId('Severe Thunderstorm Warning'))?.sev, 'warning', 'or, after a restart, its rise to critical is no escalation');
 });
 
+test('★★★ a new episode the digest delivered is not taken for the older one: its rise to critical is still pushed', { timeout: 60_000 }, async () => {
+  const SVR = storm('Severe Thunderstorm Warning'), CRIT = { ...SVR, severity: 'critical' as const };
+  const g = house('owed-failed-digest'); // the send works again only for the digest
+  await g.start(at(12));
+  await g.go(at(14), CRIT);
+  await g.go(at(15), { ...storm('Tornado Warning'), severity: 'critical' });
+  g.failing = '[High] Severe';
+  await g.go(at(16), SVR);
+  await g.go(at(6, 0, 1), SVR);
+  assert.ok(g.digest()?.body.includes('• [High] Severe Thunderstorm Warning'), 'control: the digest delivered it');
+  g.failing = false;
+  await g.go(at(8, 0, 1), CRIT);
+  assert.equal(g.titles().at(-1), '[Critical] Severe Thunderstorm Warning — pre-charge recommended', '★');
+  await g.go(at(9, 0, 1));
+  assert.equal(g.resolved().filter((t) => t.includes('Severe')).length, 1, 'one card, one end');
+});
+
+test('★★★ the end owed outlives a day in which the alert stands at info, and a restart', { timeout: 60_000 }, async () => {
+  const h = house('owed-info-day');
+  const NEAR = alert('shp2-near-reserve', 'Backup approaching reserve'), INFO = { ...NEAR, severity: 'info' as const };
+  await h.start(at(12));
+  await h.go(at(14), NEAR);
+  await h.go(at(15), alert('shp2-below-reserve', 'Backup at reserve', 'critical'));
+  await h.go(at(16), INFO);
+  await h.go(at(5, 0, 1), INFO);
+  await h.go(at(14, 0, 1), INFO);
+  await h.start(at(15, 30, 1), INFO);
+  await h.go(at(15, 45, 1), INFO);
+  await h.go(at(17, 0, 1));
+  assert.deepEqual(h.resolved().filter((t) => t.includes('approaching')), ['Resolved: Backup approaching reserve']);
+});
+
+test('★★★ a night episode that ends keeps its own end in the digest, though the end of an earlier one waits for 05:00', { timeout: 60_000 }, async () => {
+  const h = house('owed-night-end');
+  const SVR = { ...storm('Severe Thunderstorm Warning'), severity: 'critical' as const };
+  await h.start(at(20));
+  await h.go(at(21), SVR);
+  await h.go(at(21, 30), { ...storm('Tornado Warning'), severity: 'critical' });
+  await h.go(at(23, 10));
+  await h.go(at(0, 30, 1), SVR);
+  await h.go(at(1, 0, 1));
+  assert.equal(h.record(SVR.id)?.owed, true, 'the older card is still on record as owed');
+  await h.go(at(5, 0, 1));
+  await h.go(at(6, 0, 1));
+  assert.match(h.digest()!.body, /Severe Thunderstorm Warning — pre-charge recommended — fired 00:30, self-resolved 01:00 \(30m\)/);
+  assert.equal(h.resolved().filter((t) => t.includes('Severe')).length, 1);
+});
+
+test('★★★ an end just before the quiet hours is said, and the next episode of that night reaches the digest', { timeout: 60_000 }, async () => {
+  const h = house('wait-into-quiet');
+  const RUN = alert('forecast-runtime-PANEXXX00XXX0001', 'Projected runtime 5h to reserve');
+  await h.start(at(20));
+  await h.go(at(22, 40), RUN);
+  await h.go(at(22, 58));
+  await h.go(at(23, 2));
+  assert.deepEqual(h.resolved(), ['Resolved: Projected runtime 5h to reserve']);
+  await h.go(at(0, 30, 1), RUN);
+  await h.go(at(4, 30, 1));
+  await h.go(at(4, 34, 1));
+  await h.go(at(6, 0, 1));
+  assert.match(h.digest()?.body ?? '', /Projected runtime 5h to reserve — fired 00:30, self-resolved 04:3/);
+
+  const g = house('wait-out-of-quiet'); // begun in the quiet hours, it waits for their end, and no longer
+  await g.start(at(20));
+  await g.go(at(22), RUN);
+  await g.go(at(4, 58, 1));
+  await g.go(at(4, 59, 1));
+  assert.deepEqual(g.resolved(), []);
+  await g.go(at(5, 2, 1));
+  assert.deepEqual(g.resolved(), ['Resolved: Projected runtime 5h to reserve']);
+});
+
 test('★★★ a projected runtime missing from one delivery of the worker has not ended', { timeout: 60_000 }, async () => {
   const h = house('one-delivery');
   const RUN = alert('forecast-runtime-PANEXXX00XXX0001', 'Projected runtime 3h to reserve');
@@ -478,6 +550,24 @@ const DEMOTED = 'churny-COREXXX00XXX0001';     // Rule 4: pushed as "[Low]" by d
 history(QUIETED, 20, 0, 12);
 history(DEMOTED, 265, 74, 9);
 history('carried-gap-COREXXX00XXX0001', 20, 0, 12); // its own family: the rises of one test move another's counts
+history('owed-gap-COREXXX00XXX0001', 20, 0, 12);
+
+test('★★ an episode the auto-tune keeps on screen takes the older card over: one end, also after a restart', { timeout: 60_000 }, async () => {
+  for (const [name, h1, m1] of [['day', 16, 0], ['night', 23, 30]] as const) {
+    const id = `owed-gap-COREXXX00XXX000${name === 'day' ? 1 : 2}`, A = alert(id, `Owed gap ${name}`);
+    const h = house(`owed-policy-${name}`);
+    await h.start(at(12));
+    writeFileSync(h.files.notify, JSON.stringify({ [id]: { ts: Date.now(), sent: false, owed: true, sev: 'warning', title: A.title } }));
+    await h.start(at(h1, m1), A);
+    assert.ok(h.logs.some((l) => l.startsWith(`notify: suppressed "${A.title}"`)), `control (${name}): kept on screen`);
+    assert.deepEqual([h.record(id)?.sent, h.record(id)?.owed], [true, undefined], `${name}: announced, and its card is up`);
+    await h.start(at(5, 0, 1), A);
+    await h.go(at(9, 0, 1), A);
+    await h.go(at(10, 0, 1));
+    await h.go(at(10, 5, 1));
+    assert.deepEqual(h.titles(), [`Resolved: ${A.title}`], name);
+  }
+});
 
 test('★★★ an alert the auto-tune keeps on screen by day is not pushed by the morning digest either', { timeout: 60_000 }, async () => {
   const h = house('policy');

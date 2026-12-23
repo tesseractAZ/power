@@ -2725,8 +2725,15 @@ export function startAlertMonitor(
   const overnightResolved = new Map<string, OvernightEnd>();
   /** v1.220.1 — pushed alerts that were handed off to a worse one (resolveHandoffOwner). Their "Resolved:" was withheld, not
    *  waived: it is the only thing that dismisses the card, so it goes out once the worse one has ended too. Each keeps its
-   *  notify-state record meanwhile, which is how the debt survives a restart (the boot sweep puts it back here). */
+   *  notify-state record meanwhile, which is how the debt survives a restart (the boot sweep puts it back here).
+   *  A new episode of the same id does not touch it until it has been announced: then its card has replaced the old one, and
+   *  its own end closes both (`takeOverCard`). Until then the two are kept apart. An entry that carried the debt from its
+   *  rise had the old episode's severity, and in the night an end that waited for 05:00. */
   const owedAfterHandoff = new Map<string, Alert>();
+  const owedFromRecord = (id: string, rec: NotifyRecord): Alert => ({
+    id, severity: rec.sev ?? 'warning', category: 'Connectivity', device: '', title: rec.title ?? id, detail: rec.title ?? id, sourceSn: rec.sourceSn,
+  });
+  const takeOverCard = (t: { pushSent?: boolean }, id: string): void => { if (owedAfterHandoff.delete(id)) t.pushSent = true; };
   let currentIncidents: Incident[] = [];
   let sentSinceStart = 0;
   let firstRun = true;
@@ -3419,6 +3426,7 @@ export function startAlertMonitor(
           qt.queued = false;
           qt.queuedRehydrated = undefined; // v1.220.1 — delivered: its end is not another night's
           qt.pushSent = true; // the digest line IS the delivered fire; its resolve is owed
+          takeOverCard(qt, qa.id);
         }
         const prior = persistedNotified.get(qa.id);
         const sev = prior?.sev && prior.owed !== true ? moreSevere(prior.sev, qa.severity) : qa.severity;
@@ -4176,7 +4184,7 @@ export function startAlertMonitor(
       const endedAt = poolOutEndedEpisodeAt(a, rec, (sn, pushedAtMs) => store.poolOutEndedSince(sn, pushedAtMs))
         ?? (t ? t.endedOnRecordMs : panelSlotTempEndedEpisodeAt(a, rec));
       if (endedAt == null) continue;
-      packReplaced.set(a.id, { pushSent: recordDelivered(rec) || t?.pushSent === true });
+      packReplaced.set(a.id, { pushSent: rec?.sent === true || t?.pushSent === true });
       if (t) retireTrackedAlert(a.id, t, endedAt); // reads the OLD onset — must precede the restamp
       persistedNotified.delete(a.id);
       persistNotified();
@@ -4234,6 +4242,7 @@ export function startAlertMonitor(
         // a new critical warning at 00:30 while the ends of two earlier ones wait for the quiet hours. A step back down is
         // pushed too. It cannot be told from a new episode, and a message too many is the safe side.
         const alreadyNotified = rec != null && rec.owed !== true;
+        if (rec?.owed === true && !owedAfterHandoff.has(a.id)) owedAfterHandoff.set(a.id, owedFromRecord(a.id, rec)); // after a restart, before the boot sweep
         if (alreadyNotified && !boot.seedAsBoot) {
           log(`notify: "${a.title}" already has a notification on record (notify-state) — suppressing duplicate push`);
         }
@@ -4268,9 +4277,7 @@ export function startAlertMonitor(
           // the alert has since downgraded below minSeverity; fall back to the
           // current severity for legacy/absent records. A not-seeded alert hasn't
           // been notified yet → undefined (so its next tick dispatches normally).
-          // v1.220.1 — of an owed record: the severity its card was pushed at, or an alert back at info (a projected runtime,
-          // once the grid has returned) would end without closing it.
-          notifiedSeverity: alreadyNotified ? (rec.sev ?? a.severity) : seeded ? a.severity : rec?.sev,
+          notifiedSeverity: alreadyNotified ? (rec.sev ?? a.severity) : seeded ? a.severity : undefined,
           // v0.80.0 — pushSent only when the record says the push was DELIVERED
           // (`sent`; a policy-suppressed dispatch also persists a record for
           // dedupe, but its rehydration must not owe a "Resolved:"). A
@@ -4278,7 +4285,7 @@ export function startAlertMonitor(
           // all-clear for a push that never went out.
           // v1.173.0 — a pack-replaced id owes the OLD card its dismissal even if the new
           // pack's episode never pushes (shouldSendResolve gates on pushSent, not notified).
-          pushSent: recordDelivered(rec) || packReplaced.get(a.id)?.pushSent === true,
+          pushSent: rec?.sent === true || packReplaced.get(a.id)?.pushSent === true,
         });
         continue;
       }
@@ -4388,6 +4395,7 @@ export function startAlertMonitor(
         // below, so neither the digest nor a restart pushes it later. A critical is never kept back by auto-tune.
         if (pushPolicy(a, 'new').suppressed) {
           existing.notified = true;
+          takeOverCard(existing, a.id);
           existing.notifiedSeverity = a.severity;
           persistedNotified.set(a.id, { ts: now, sent: existing.pushSent === true, sev: a.severity, title: a.title, sourceSn: a.sourceSn });
           persistNotified();
@@ -4444,6 +4452,7 @@ export function startAlertMonitor(
         }
         if (outcome !== 'failed') {
           existing.notified = true;
+          takeOverCard(existing, a.id);
           existing.notifiedSeverity = a.severity;
           if (outcome === 'sent') {
             existing.pushSent = true;
@@ -4620,7 +4629,10 @@ export function startAlertMonitor(
         handoffOwner == null &&
         holdResolveForQuietHours(
           shouldSendResolve(t, cfg.notifyResolved, cfg.minSeverity),
-          QUIET_WINDOW != null && inQuietWindow(nowDate, QUIET_WINDOW),
+          QUIET_WINDOW != null && inQuietWindow(nowDate, QUIET_WINDOW)
+            // v1.220.1 — an end of 22:58 whose three-minute wait ran into the quiet hours is said at 23:01. Held until 05:00,
+            // the entry passed the next episode of that night off as its own: neither pushed nor in the digest.
+            && !(isSocResolveDwellFamily(t.alert) && t.clearedSince != null && !inQuietWindow(new Date(t.clearedSince), QUIET_WINDOW)),
         )
       ) continue;
       // v1.220.1 — a withheld resolve is owed until the alert that took over has ended (owedAfterHandoff), and the record
@@ -4630,7 +4642,7 @@ export function startAlertMonitor(
         owedAfterHandoff.set(id, t.alert);
         persistedNotified.set(id, { ts: now, sent: false, owed: true, sev: t.notifiedSeverity ?? t.alert.severity, title: t.alert.title, sourceSn: t.alert.sourceSn });
         persistNotified();
-      } else if (persistedNotified.delete(id)) persistNotified();
+      } else if (!owedAfterHandoff.has(id) && persistedNotified.delete(id)) persistNotified(); // an owed record is the older card's
       if (handoffOwner != null) {
         log(`alerts: resolve push withheld — "${id}" handed off to active "${handoffOwner}" (condition continues, not recovered)`);
       } else if (shouldSendResolve(t, cfg.notifyResolved, cfg.minSeverity)) {
@@ -4654,12 +4666,11 @@ export function startAlertMonitor(
     // tick's set: an alert in its resolve dwell, or whose source cannot be read, has not ended.
     const standingIds = new Set(tracked.keys());
     for (const [id, a] of [...owedAfterHandoff]) {
-      if (standingIds.has(id)) { owedAfterHandoff.delete(id); continue; } // it stands again: its entry owes it (from the record)
       // Kept alive as a standing alert's record is (above): a worse alert can stand for days, and a record of 24 h is not
       // loaded at the next start.
       const rec = persistedNotified.get(id);
       if (rec && now - rec.ts > NOTIFY_STATE_REFRESH_MS) { persistedNotified.set(id, { ...rec, ts: now }); persistNotified(); }
-      if (resolveHandoffOwner(id, standingIds) != null) continue;
+      if (standingIds.has(id) || resolveHandoffOwner(id, standingIds) != null) continue; // it stands again, or the worse one does
       if (fallingEdgeFrozenByEvidence({ id, deviceSns: deviceSnRoster, devices: snap.devices, nowMs: now, sourceSn: a.sourceSn })) continue;
       if (holdResolveForQuietHours(true, QUIET_WINDOW != null && inQuietWindow(nowDate, QUIET_WINDOW))) continue;
       if (persistedNotified.delete(id)) persistNotified();
@@ -4760,9 +4771,7 @@ export function startAlertMonitor(
       for (const [id, owner] of handedOff) {
         heldOrphanLogged.delete(id); // its hold ended on evidence, not at the deadline
         const rec = persistedNotified.get(id)!;
-        owedAfterHandoff.set(id, {
-          id, severity: rec.sev ?? 'warning', category: 'Connectivity', device: '', title: rec.title ?? id, detail: rec.title ?? id, sourceSn: rec.sourceSn,
-        });
+        owedAfterHandoff.set(id, owedFromRecord(id, rec));
         persistedNotified.set(id, { ...rec, sent: false, owed: true });
         log(`alerts: resolve push withheld — "${id}" handed off to active "${owner}" across a restart (condition continues, not recovered)`);
       }
