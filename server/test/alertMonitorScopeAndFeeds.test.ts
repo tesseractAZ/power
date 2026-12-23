@@ -544,16 +544,17 @@ test('★★★ v1.220.0: the alert counts wait out the panel basis wait: a feed
     try {
       await twoPasses(); const atStart = complete();
       offset = ALERT_COUNTS_READY_MAX_MS + 5_000; await twoPasses(); const past90 = complete();
+      offset = PANEL_BASIS_WAIT_MAX_MS + 35_000; await twoPasses(); const inMargin = complete();
       offset = PANEL_BASIS_WAIT_MAX_MS + 65_000; await twoPasses(); const pastWait = complete();
-      return [atStart, past90, pastWait];
+      return [atStart, past90, inMargin, pastWait];
     } finally {
       await stopAndSettle(mon);
     }
   };
   Date.now = () => real() + offset;
   try {
-    assert.deepEqual(await run('counts-pending', PANEL_BASIS_PENDING_MESSAGE), [false, false, true]);
-    assert.deepEqual(await run('counts-failed', 'the worker is busy'), [false, true, true]);
+    assert.deepEqual(await run('counts-pending', PANEL_BASIS_PENDING_MESSAGE), [false, false, false, true]);
+    assert.deepEqual(await run('counts-failed', 'the worker is busy'), [false, true, true, true]);
   } finally {
     Date.now = real;
   }

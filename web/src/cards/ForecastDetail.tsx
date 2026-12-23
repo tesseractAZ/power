@@ -10,7 +10,7 @@ import {
   fmtHour, tsHourIn, socShiftMs, projectedLowAtMs, lowAtLabel, fmtProjectedSoc,
   projectedLowTiming, projectedLowSub, forecastRuntimeNote, projectedSocHeader,
   solarNotForecastReason, solarBadge, modelFallbackText, forecastTakeaway, hourSourceBadge,
-  learnedModelNotFittedText, orientationNotInferredText, soilingNotAssessedText,
+  learnedModelNotFittedText, orientationNotInferredText, soilingNotAssessedText, forecastRecheckSoon,
   displaySolarReason, type PanelShown,
 } from './forecastText';
 import { forecastView, restoredSolarBadge, alarmBasisLine, forecastInfoText } from './cardText';
@@ -69,16 +69,25 @@ export function ForecastDetail() {
 
   useEffect(() => {
     let live = true;
+    let soon = 0;
+    let recheck = false;
     const load = async () => {
       try {
         const r = await fetch(apiUrl('api/forecast'));
         if (!live) return;
         if (r.ok) {
-          setFc(await r.json());
+          const next: DayForecast = await r.json();
+          if (!live) return;
+          setFc(next);
           setErr(false);
+          recheck = forecastRecheckSoon(next);
         } else setErr(true);
       } catch {
         if (live) setErr(true);
+      } finally {
+        // v1.220.0 — as the dashboard card (ForecastCard).
+        window.clearTimeout(soon);
+        if (live && recheck) soon = window.setTimeout(load, 60_000);
       }
     };
     load();
@@ -86,6 +95,7 @@ export function ForecastDetail() {
     return () => {
       live = false;
       window.clearInterval(t);
+      window.clearTimeout(soon);
     };
   }, []);
 

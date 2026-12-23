@@ -289,7 +289,7 @@ export function forecastInfoText(o: {
     // last 30 days, on the days the night plan's checks admitted; the response model below is the Cores' own. A basis
     // last built on an earlier day (no fresh panel reading since) names that day: its 30 days end there.
     const over = o.panel.asOf == null ? 'over the last 30 days'
-      : o.panel.counted ? `over the 30 days before ${o.panel.asOf}, the day of the newest readings that passed those checks`
+      : o.panel.counted ? `over the 30 days before ${o.panel.asOf}, the day of the newest check they passed`
         : `over the 30 days before ${o.panel.asOf}, when this basis was last built (it is built only on a fresh panel reading)`;
     const core = o.panel.coreRecords ? ", and from a slot's Core's own records where they cover an hour" : '';
     const source = `The solar here is rebuilt from the panel's own readings of each slot's solar ${over}, on days that passed the add-on's checks, among them a 7-day energy balance and a daily solar total${core}. ${o.panel.counted?.coresPv === 'read'

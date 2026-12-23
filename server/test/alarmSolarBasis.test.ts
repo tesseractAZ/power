@@ -35,7 +35,7 @@ import { REPORT_CACHE_TTL_OVERRIDES_MS } from '../src/analyticsClient.js';
 import { publishReadiness, withholdUnready } from '../src/publishReadiness.js';
 import { buildCalendarIcs } from '../src/calendar.js';
 import { createRunwayAlarm } from '../src/runwayAlarm.js';
-import { addDaysYmd, siteYmd } from '../src/siteTime.js';
+import { addDaysYmd, siteDayStartMs, siteYmd } from '../src/siteTime.js';
 import type { Recorder } from '../src/recorder.js';
 
 type Any = any;
@@ -211,6 +211,13 @@ test('★★★ every Core read, each with most of the window\'s daylight of its
   assert.equal(box.reads, 0, 'none past a basis age either');
 });
 
+test('★★★ every Core read, dark for the last 6 days: enough of the window that has passed is their own, whatever the hour, and no basis is built', async () => {
+  // Their own daylight is 23 or 24 days of the 30 passed (over the share) and under it of the window and the forecast's days together.
+  const box = { reads: 0 };
+  const f = await settled(setup({ darkFromDays: [6, 6, 6], devices: { projected: [true, true, true] }, recorder: counting(box) }).ctx);
+  assert.deepEqual([f.alarmSolar!.basis, why(f), box.reads], ['cores', null, 0]);
+});
+
 test('★★★ a Core just back (read, with no solar of its own in the window): its slot is thin, and the panel still counts', async () => {
   const { ctx } = setup({ devices: { projected: [true, true, true] } });
   // A start with every Core read again: nothing is missing, but their own solar cannot stand alone, so the figures wait for the
@@ -225,7 +232,8 @@ test('★★★ a Core just back (read, with no solar of its own in the window):
   assert.ok(f.forecastPvWhNext24 > 10_000);
 });
 
-test('★★ thin ends on like daylight hours: a slot whose window is mostly its Core\'s own needs no panel', async () => {
+// At noon of the site day, whatever hour the tests run at: one step below moves the clock past a basis age within the day.
+test('★★ thin ends on like daylight hours: a slot whose window is mostly its Core\'s own needs no panel', () => at(siteDayStartMs(siteYmd(Date.now())) + 12 * H - Date.now(), async () => {
   // Dark for the last 10 days of 30: the Cores' own daylight hours are twice the panel's; read again now. Under the share a Core
   // must have to pass without a basis (THIN_HISTORY_SHARE), so one is built, and it finds no slot thin.
   const box = { reads: 0 };
@@ -237,15 +245,13 @@ test('★★ thin ends on like daylight hours: a slot whose window is mostly its
   // starts with the afterAlarmReports hook; the bridge days are memoised by then, so its reads would not show one).
   let builds = 0;
   const count = { afterAlarmReports: async () => { builds++; } };
-  const today = siteYmd(Date.now());
-  const sameDay = await at(PANEL_SOLAR_BASIS_TTL_MS + 60_000, async () => {
+  await at(PANEL_SOLAR_BASIS_TTL_MS + 60_000, async () => {
     ctx.snapshot.devices[WORLD_PANEL].lastQuotaAtMs = Date.now();
     const raw = await getDayForecast(ctx.snapshot.devices, ctx.recorder, () => {});
     assert.equal(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, count).alarmSolar!.why, null);
     await panelSolarRefreshForTesting();
-    return siteYmd(Date.now()) === today;
   });
-  if (sameDay) assert.equal(builds, 0, 'no rebuild');
+  assert.equal(builds, 0, 'no rebuild');
   // Dark for the last 5: over that share, so none is built.
   resetForecastCachesForTesting();
   const five = { reads: 0 };
@@ -257,7 +263,7 @@ test('★★ thin ends on like daylight hours: a slot whose window is mostly its
   assert.equal(g.alarmSolar!.basis, 'panel');
   assert.ok(g.alarmSolar!.coreHours! > 0);
   assert.equal(g.alarmSolar!.panelDays, 10);
-});
+}));
 
 test('★★★ one Core read and recording, two dark: the panel for their slots, the Core\'s own records for its own', async () => {
   // The panel reads every slot's solar, Core 1's too; Core 1 keeps metering its own.
@@ -298,7 +304,7 @@ test('★★★ a refused check counts nothing: the Cores\' own series, with the
   assert.equal(r.alarmSolar!.why, 'refused');
 });
 
-test('★★★ a refusal drops the panel at once: the runway and the runtime alert are not served from the longer series', async () => {
+test('★★★ a refusal drops the panel at once: the runway is not served from the longer series', async () => {
   const s = setup();
   await settled(s.ctx);
   assert.ok((await buildReport('runway', s.ctx) as RunwayProjection).forecastPvUsedKwh > 10);
@@ -370,6 +376,12 @@ test('★★★ too few whole days: not counted, with the count; the last basis 
   const f = await settled(s.ctx);
   assert.equal(f.alarmSolar!.basis, 'panel', 'the last accepted basis');
   assert.equal(f.alarmSolar!.basisBuiltAt, builtAt);
+  // Totals missing for the newest days alone (days enough, the newest too old): the same.
+  setPanelBasisVendorForTesting(new Map([...s.world.vendor].filter(([d]) => d < addDaysYmd(s.world.E, -2))));
+  resetPanelBasisMemos();
+  resetWorkerReportCaches();
+  const stale = await settled(s.ctx);
+  assert.deepEqual([stale.alarmSolar!.basis, stale.alarmSolar!.basisBuiltAt], ['panel', builtAt]);
   // Older than its bound it counts nothing.
   const raw = await getDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, () => {});
   const late = await at((ALARM_BASIS_MAX_AGE_DAYS + 1) * DAY, () => alarmDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, raw, {}));
@@ -739,7 +751,7 @@ test('★★ the TUI keeps no pending forecast over a judged one and asks again 
   assert.match(dp, /if \(alarmSolarPending\(f\)\) \{ if \(forecast == null\) forecast = f; return false; \}\n\s+if \(f\.historyDays > 0/);
   assert.match(dp, /scheduleForecast\(good \? 5 \* 60_000 : 30_000\)/);
   const pv = readFileSync(new URL('../src/console/plant/pv.ts', import.meta.url), 'utf8');
-  assert.match(pv, /'   TYPICAL '\) \+ c\.white\(fc\.pvForecastUnavailable \? '—'/);
+  assert.match(pv, /'   TYPICAL '\) \+ c\.white\(fc\.pvForecastUnavailable \? '—' : `\$\{\(\(fc\.typicalPvWhPerDayDisplay \?\? fc\.typicalPvWhPerDay\) \/ 1000\)/);
 });
 
 test('★★ the load-shed advisor is not given a pending runway (source pin: the tick is inline in index.ts)', () => {

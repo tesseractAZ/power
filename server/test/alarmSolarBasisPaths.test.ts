@@ -233,6 +233,78 @@ test('★★★ the forecast alerts\' cache is keyed on the series: a switch rec
   assert.equal(computeForecastAlerts(ctx.snapshot.devices, ctx.recorder, cores), a2, 'and cached on it');
 });
 
+/* ── which slots a short pool leaves out ───────────────────────────────────────────────────────────────────────────────── */
+
+/** Slot `read`'s Core read and recording all window, the two others dark and on the panel's readings; the pool one slot short. */
+async function oneRead(read: 1 | 3, missingDaysBack: number[]) {
+  const dark: Array<number | null> = [31, 31, 31];
+  dark[read - 1] = null;
+  const mixed = buildPanelWorld({ now: Date.now(), startDays: 60, darkFromDays: dark });
+  const own = WORLD_CORES[read - 1];
+  const s = setup({
+    devices: { projected: [1, 2, 3].map((x) => x === read) },
+    recorder: (r) => ({
+      ...r,
+      query: (sn: string, m: string, a: number, b: number, sec?: number) => (sn === own ? mixed.recorder : r).query(sn, m, a, b, sec),
+      queryMulti: (sn: string, ms: string[], a: number, b: number, sec?: number) => (sn === own ? mixed.recorder : r).queryMulti(sn, ms, a, b, sec),
+    }) as Recorder,
+  });
+  const vendor = new Map(s.world.vendor);
+  for (const k of missingDaysBack) vendor.delete(addDaysYmd(s.world.E, -k));
+  setPanelBasisVendorForTesting(vendor);
+  s.panel.projection.backupFullCapWh = 2 * WORLD_CAP;
+  return { f: await settled(s.ctx), s };
+}
+
+test('★★★ a pool one slot short, the dark slots with fewer days on record: the slot with the most sun goes, not the one with the most days', async () => {
+  // Slot 1 makes the least sun and has all 30 days; the panel's readings of slots 2 and 3 lack 4 of them, so over the window
+  // slot 1 sums to more than either.
+  const { f, s } = await oneRead(1, [30, 29, 28, 27]);
+  const b = panelBasisInputs(s.ctx.snapshot.devices, s.ctx.recorder, s.world.E, { keepConstants: false })!;
+  const total = (slot: number): number => [...b.slotMaps.get(`${WORLD_PANEL}#${slot}`)!.values()].reduce((x, w) => x + w, 0);
+  assert.ok(total(1) > total(3) && total(3) > total(2), JSON.stringify([1, 2, 3].map(total)));
+  assert.deepEqual([f.alarmSolar!.basis, f.alarmSolar!.slots], ['panel', [1, 2]]);
+});
+
+test('★★★ a pool one slot short, the slot with the most sun on its own Core\'s records: it is the one left out all the same', async () => {
+  const { f } = await oneRead(3, []);
+  assert.deepEqual([f.alarmSolar!.basis, f.alarmSolar!.slots], ['panel', [1, 2]]);
+});
+
+test('★★★ a slot whose capacity the panel stops reporting is not counted, a Core out of the pool', async () => {
+  const s = setup();
+  s.panel.projection.backupFullCapWh = 2 * WORLD_CAP;
+  const f = await settled(s.ctx);
+  assert.deepEqual(f.alarmSolar!.slots, [1, 2]);
+  const raw = await getDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, () => {});
+  s.panel.projection.sources = s.panel.projection.sources.map((x: Any) => (x.slot === 1 ? { ...x, fullCap: null } : x));
+  const g = alarmDayForecast(s.ctx.snapshot.devices, s.ctx.recorder, raw, {});
+  assert.deepEqual(g.alarmSolar!.slots, [2]);
+  assert.ok(g.forecastPvWhNext24 < f.forecastPvWhNext24);
+});
+
+/* ── Cores coming back one by one ──────────────────────────────────────────────────────────────────────────────────────── */
+
+test('★★★ two Cores recording all window, the third read again today: the figures wait for the basis, then count the panel for its slot', async () => {
+  const mixed = buildPanelWorld({ now: Date.now(), startDays: 60, darkFromDays: [null, null, 31] });
+  const two = new Set<string>([WORLD_CORES[0], WORLD_CORES[1]]);
+  const { ctx } = setup({
+    devices: { projected: [true, true, true] },
+    recorder: (r) => ({
+      ...r,
+      query: (sn: string, m: string, a: number, b: number, sec?: number) => (two.has(sn) ? mixed.recorder : r).query(sn, m, a, b, sec),
+      queryMulti: (sn: string, ms: string[], a: number, b: number, sec?: number) => (two.has(sn) ? mixed.recorder : r).queryMulti(sn, ms, a, b, sec),
+    }) as Recorder,
+  });
+  const first = await buildReport('alarmForecast', ctx) as DayForecast;
+  assert.deepEqual([why(first), first.homeBasisPending], ['pending', true], 'not served as final on two Cores\' solar');
+  const raw = await buildReport('forecast', ctx) as DayForecast;
+  assert.equal(raw.solarModelSns!.length, 3, 'all three read');
+  const f = await settled(ctx);
+  assert.deepEqual([f.alarmSolar!.basis, f.alarmSolar!.slotsRead], ['panel', 3]);
+  assert.ok(f.forecastPvWhNext24 > raw.forecastPvWhNext24 * 1.25, `${f.forecastPvWhNext24} against ${raw.forecastPvWhNext24}`);
+});
+
 /* ── a build superseded while the first basis is awaited ───────────────────────────────────────────────────────────────── */
 
 for (const [label, reset] of [
@@ -265,6 +337,31 @@ for (const [label, reset] of [
     }
   });
 }
+
+test('★★★ a superseded build that fails late does not hold back the build of the new basis', async () => {
+  const { ctx } = setup();
+  const raw = await getDayForecast(ctx.snapshot.devices, ctx.recorder, () => {});
+  let failing = false;
+  const failed = new Proxy(ctx.recorder, { get: (t: Any, k) => (typeof t[k] !== 'function' ? t[k]
+    : (...a: Any[]) => { if (failing) throw new Error('recorder error'); return t[k](...a); }) }) as Recorder;
+  let release = (): void => {};
+  try {
+    const held = { afterAlarmReports: () => new Promise<void>((r) => { release = r; }) };
+    assert.equal(why(alarmDayForecast(ctx.snapshot.devices, failed, raw, held)), 'pending');
+    const old = panelSolarRefreshForTesting()!;
+    advanceBasisGeneration();
+    resetWorkerSampleCaches();
+    failing = true;
+    release();
+    await old;
+    assert.equal(why(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, {})), 'pending');
+    assert.ok(panelSolarRefreshForTesting(), 'its build has started');
+    await panelSolarRefreshForTesting();
+    assert.equal(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, {}).alarmSolar!.basis, 'panel');
+  } finally {
+    release();
+  }
+});
 
 /* ── the overlay where the raw forecast restores Cores ─────────────────────────────────────────────────────────────────── */
 

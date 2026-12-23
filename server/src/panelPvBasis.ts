@@ -7,7 +7,8 @@
  * panel still measures each slot's solar. This module decides, from durable rows alone, when that
  * reading may stand in for the Cores' meter in the PLANNING model (the cost fill), and supplies the
  * per-slot hours the worker fits it on. The outage line never reads it (nightChargeAdvisor's line is
- * PV-independent), and the runway alarm never reads it (computeRunway reads hours[].forecastPvW).
+ * PV-independent). Since v1.220.0 the runway alarm's series does, for the slots panelSlotsAccepted passes and the
+ * pool has room for (analytics.ts, THE ALARM BASIS).
  *
  * WHAT IT IS, in five parts (each pure; the worker reads the recorder and hands the rows in):
  *
@@ -1580,7 +1581,8 @@ export function panelSlotsAccepted(
  * no capacity as of E, its trust revoked, the slot removed from the map, or its end day no longer a field
  * day) is skipped. So in a mixed state a window that failed is not remembered once one of its field slots
  * cannot be re-judged, and the days it held of its other slots can be admitted through later passing
- * windows: the planning fit, bias and skill and the ledger (the cost fill), never the outage line.
+ * windows: the planning fit, bias and skill and the ledger (the cost fill) and, since v1.220.0, the alarm basis
+ * (analytics.ts alarmDayForecast); never the outage line.
  */
 export function admittedSlotDays(table: UcTable, asOfDay: string): Map<number, Set<string>> {
   const E = asOfDay;

@@ -3267,7 +3267,8 @@ function refreshPanelSolarBasis(
   }).then(
     () => undefined,
     (e: any) => {
-      panelSolarFailedAt = Date.now();
+      // Only of this generation: a superseded build that fails late must not hold back the build of the new one.
+      if (gen === basisGeneration()) panelSolarFailedAt = Date.now();
       logPanelSolarError(opts.log, `analytics: the panel solar display basis was not rebuilt (${e?.name ?? 'Error'})`);
     },
   ).finally(() => {
@@ -3282,12 +3283,13 @@ function refreshPanelSolarBasis(
 /**
  * v1.218.0 — the forecast's own hours walked on the slot readings basis: the same steps as the planning layer's
  * non-identity walk (getPlanningForecast, left untouched), as of `basis.asOfDay`. Null with no daylight hour that
- * resolved to the panel's reading, or no (GHI, PV) pair fitted. No log: a slot key carries the panel's serial.
+ * resolved to the panel's reading (v1.220.0 — unless `needPanelHours` is false: slotSolarWh compares a read Core's slot too), or
+ * no (GHI, PV) pair fitted. No log: a slot key carries the panel's serial.
  */
-function panelSolarWalk(fc: DayForecast, built: ForecastBuildInputs, inputs: PanelBasisInputs, basis: { asOfDay: string; builtAt: number }): PanelSolarDisplay | null {
+function panelSolarWalk(fc: DayForecast, built: ForecastBuildInputs, inputs: PanelBasisInputs, basis: { asOfDay: string; builtAt: number }, needPanelHours = true): PanelSolarDisplay | null {
   let panelHours = 0;
   for (const n of inputs.fieldDaylightHoursBySlot.values()) panelHours += n;
-  if (inputs.fieldDaylightDays.length === 0 || panelHours <= 0) return null;
+  if (needPanelHours && (inputs.fieldDaylightDays.length === 0 || panelHours <= 0)) return null;
   const startE = siteDayStartMs(basis.asOfDay);
   const ghiByEpoch = built.ghiByEpoch;
   const maps = [...inputs.slotMaps.values()];
@@ -3369,14 +3371,16 @@ function panelSolarWalk(fc: DayForecast, built: ForecastBuildInputs, inputs: Pan
  *    panel at once, except one for want of evidence alone (too few whole days, or the panel's daily total not in yet), under which
  *    the last accepted basis stands in while it is at most ALARM_BASIS_MAX_AGE_DAYS old.
  *  - IN THE POOL: the panel goes on listing a Core that has left its backup pool as connected (poolOut.ts: 44.5 h on
- *    2026-11-14), and the check cannot see it (its battery takes its own solar). So the counted slots' capacity may not
- *    exceed the pool's: slots are dropped, the one with the most solar first, until it fits.
+ *    2026-11-14), and the check cannot see it (its battery takes its own solar). So while the pool is short of what the
+ *    connected slots hold, the slots that could be the ones out of it are left out, of those sets the one with the most solar
+ *    (slotsInPool). This limits the panel basis alone: the Cores' own series, which every refusal goes back to ('pool-short' and
+ *    'pool-unknown' included), is the series of before v1.220.0 and has no pool rule.
  *  - A slot the panel no longer lists connected, or lists with another Core, is not counted.
  *  - PENDING: the basis lives in this worker's memory and takes a while to build after a start. Until the first build has
  *    settled (at most PANEL_BASIS_WAIT_MAX_MS) the figures count no panel solar and say so (why 'pending', homeBasisPending):
  *    publishers withhold them, the alert monitor keeps what it had, and the runway alarm acts on them only at 'high' or above.
- * It is the point forecast, with no further deduction: the check passes a panel that reads at most about 2 kWh a day high
- * (panelPvBasis.ts windowBalance), an hour of runway at most on this plant.
+ * It is the point forecast, with no further deduction: the check passes a panel that reads up to about 2 kWh a day high on a
+ * winter week and up to 5 % high on a brighter one (panelPvBasis.ts windowBalance), an hour or so of runway on this plant.
  *
  * The DayForecast it is given is never changed (the night plan's reports hold the same object): the result is a new object with
  * new hours. No planning reader, and so no device write, reads it.
@@ -3511,22 +3515,51 @@ function thinSlots(b: PanelBasisInputs, slots: readonly number[]): number[] {
   return slots.filter((s) => (b.fieldDaylightHoursBySlot.get(s) ?? 0) > (b.coreDaylightHoursBySlot.get(s) ?? 0));
 }
 
+/** v1.220.0 — each slot's own solar over the forecast's hours (Wh), per forecast and basis. */
+const slotOwnSolar = new WeakMap<DayForecast, WeakMap<PanelBasisInputs, Map<number, number>>>();
+
+/** The solar basis `c` gives slot `slot` alone over the forecast's hours: its own readings fitted on the sunlight of their own
+ *  hours, so slots whose readings cover other days, or fewer, compare (a total, or a typical day, would not). 0 with none. */
+function slotSolarWh(fc: DayForecast, c: PanelSolarBasis, inputs: PanelBasisInputs, slot: number): number {
+  const built = forecastBuildInputs.get(fc);
+  if (!built) return 0;
+  let byBasis = slotOwnSolar.get(fc);
+  if (!byBasis) slotOwnSolar.set(fc, (byBasis = new WeakMap()));
+  let bySlot = byBasis.get(inputs);
+  if (!bySlot) byBasis.set(inputs, (bySlot = new Map()));
+  let wh = bySlot.get(slot);
+  if (wh == null) bySlot.set(slot, (wh = panelSolarWalk(fc, built, panelBasisForSlots(inputs, [slot]), c, false)?.pvWhNext24 ?? 0));
+  return wh;
+}
+
 /** Of the `standing` slots, those the panel's pool capacity leaves room for. The pool is short of what every CONNECTED slot holds
- *  (a slot that is not the basis's still takes its place in the pool); standing slots are dropped, the one with the most solar in
- *  the window first, until what they hold covers that shortfall. A slot whose capacity reads 0 is out of the pool as the panel
- *  reports it (no part of either sum); one whose capacity is not reported holds the largest a connected slot reports. */
-function slotsInPool(b: PanelBasisInputs, standing: readonly PanelSource[], connected: readonly PanelSource[], poolWh: number): number[] {
-  const solar = (s: PanelSource): number => { let w = 0; for (const v of b.slotMaps.get(`${b.panelSn}#${s.slot}`)?.values() ?? []) w += v; return w; };
-  const kept = standing.filter((s) => (s.fullCap ?? 0) > 0).sort((x, y) => solar(x) - solar(y) || x.slot - y.slot);
+ *  (a slot that is not the basis's still takes its place in the pool). Which Cores are out of it is not known, so of the sets of
+ *  standing slots that could be (their capacity covers the shortfall, and would not without any one of them) the one with the most
+ *  solar is left out, so that what is counted is the least of what the pool could hold. A slot whose capacity reads 0 is out of the
+ *  pool as the panel reports it (no part of either sum); one whose capacity is not reported holds the largest a connected slot
+ *  reports, and is not counted. */
+function slotsInPool(standing: readonly PanelSource[], connected: readonly PanelSource[], poolWh: number, solarWh: (slot: number) => number): number[] {
+  const kept = standing.filter((s) => (s.fullCap ?? 0) > 0).sort((x, y) => x.slot - y.slot);
   const most = connected.reduce((m, s) => Math.max(m, s.fullCap ?? 0), 0);
-  let short = connected.reduce((n, s) => n + (s.fullCap == null ? most : Math.max(0, s.fullCap)), 0) - poolWh - POOL_OUT_CAP_TOLERANCE_WH;
-  while (kept.length > 0 && short > 0) short -= kept.pop()!.fullCap as number;
-  return kept.map((s) => s.slot).sort((x, y) => x - y);
+  const short = connected.reduce((n, s) => n + (s.fullCap == null ? most : Math.max(0, s.fullCap)), 0) - poolWh - POOL_OUT_CAP_TOLERANCE_WH;
+  if (short <= 0) return kept.map((s) => s.slot);
+  let out: PanelSource[] = kept; // all of them together do not cover it: none is known to be in the pool
+  let outWh = -1;
+  for (let set = 1; set < 2 ** kept.length; set++) {
+    const some = kept.filter((_, i) => Math.floor(set / 2 ** i) % 2 === 1);
+    const cap = some.reduce((n, s) => n + (s.fullCap as number), 0);
+    if (cap < short || some.some((s) => cap - (s.fullCap as number) >= short)) continue;
+    const wh = some.reduce((n, s) => n + solarWh(s.slot), 0);
+    if (wh >= outWh) { out = some; outWh = wh; }
+  }
+  return kept.filter((s) => !out.includes(s)).map((s) => s.slot);
 }
 
 /** v1.220.0 — the share of the window's daylight hours a read Core's own PV must pair with for its slot to be taken as not thin
- *  without a basis (its slot's daylight hours then cannot come mostly from the panel). Above the basis's own line, a half, so a slot
- *  the basis would find thin is never passed over; one it would not costs a build, and the figures wait for it. */
+ *  without a basis (its slot's daylight hours then come mostly from the Core). Above the basis's own line, a half; one the basis would
+ *  not find thin costs a build, and the figures wait for it. An hour with any reading of the Core counts here, and the basis asks for
+ *  nearly the whole hour, so a Core whose records cover its hours in part can be passed over: its own series then stands, as before
+ *  v1.220.0. */
 export const THIN_HISTORY_SHARE = 0.75;
 
 /** v1.220.0 — may a read Core's slot be thin? Read off the forecast's own build: each Core's daylight hours paired with sunlight
@@ -3581,7 +3614,8 @@ function pickAlarmBasis(
     if (!ok.ok) return { basis: null, why: whyOfReason(ok.reason), reason: ok.reason };
     const pool = house.projection.backupFullCapWh ?? forecastBuildInputs.get(fc)?.poolNameplateWh ?? null;
     if (pool == null) return { basis: null, why: 'pool-unknown' };
-    const slots = slotsInPool(c.inputs, standing, connected, pool);
+    const inputs = c.inputs;
+    const slots = slotsInPool(standing, connected, pool, (slot) => slotSolarWh(fc, c, inputs, slot));
     if (![...need.missing, ...need.thin].some((s) => slots.includes(s))) return { basis: null, why: 'pool-short' };
     const walk = panelSolarWalkFor(fc, c, slots);
     // A connected slot the figures leave out: it did not fit the pool, or it (or its Core) is not the one the basis was built on.

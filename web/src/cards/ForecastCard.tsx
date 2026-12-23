@@ -4,6 +4,7 @@ import { kwTick, wholeHourTicks } from '../charts/axisFormat';
 import {
   socShiftMs, projectedLowAtMs, lowAtLabel, fmtProjectedSoc, displaySolarReason, solarBadge, forecastChartCaption,
   projectedLowTiming, projectedLowSub, typicalSolarSub, panelSolarCounted,
+  forecastRecheckSoon,
 } from './forecastText';
 import { forecastChartRows, anyModelledHour } from './forecastChart';
 import {
@@ -39,17 +40,21 @@ export const ForecastCard = memo(function ForecastCard() {
   useEffect(() => {
     let cancelled = false;
     let soon = 0;
+    let recheck = false;
     const load = async () => {
       try {
         const r = await fetch(apiUrl('api/forecast'));
         if (!r.ok || cancelled) return;
         const next: DayForecast = await r.json();
+        if (cancelled) return;
         setFc(next);
-        // v1.220.0 — after a start the server marks a forecast that still waits for a basis: asked again in a minute.
-        window.clearTimeout(soon);
-        if (!cancelled && next.homeBasisPending) soon = window.setTimeout(load, 60_000);
+        recheck = forecastRecheckSoon(next);
       } catch {
         /* ignore */
+      } finally {
+        // v1.220.0 — asked again in a minute while the forecast shown can change that fast, after a failed ask too.
+        window.clearTimeout(soon);
+        if (!cancelled && recheck) soon = window.setTimeout(load, 60_000);
       }
     };
     load();

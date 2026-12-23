@@ -12,7 +12,7 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  countedByAlarmText, countedPanelBadge, countedPanelWords, displaySolarReason, panelSolarCounted, solarNotForecastReason, solarBadge, forecastChartCaption, modelFallbackText, learnedModelNotFittedText,
+  countedByAlarmText, countedPanelBadge, countedPanelWords, displaySolarReason, forecastRecheckSoon, orientationNotInferredText, panelSolarCounted, soilingNotAssessedText, solarNotForecastReason, solarBadge, forecastChartCaption, modelFallbackText, learnedModelNotFittedText,
 } from '../../web/src/cards/forecastText.js';
 import { alarmBasisLine, forecastInfoText, forecastView } from '../../web/src/cards/cardText.js';
 import {
@@ -85,7 +85,7 @@ test('★★ slots left out, Core records, an earlier day, hours that miss a slo
   assert.ok(caption.includes(said), caption);
   assert.ok(info.endsWith(said), info);
   // The day is the last accepted basis's: a later one may have been built on a fresh reading and refused.
-  assert.match(info, /over the 30 days before Dec 19, the day of the newest readings that passed those checks, on days/);
+  assert.match(info, /over the 30 days before Dec 19, the day of the newest check they passed, on days/);
   assert.doesNotMatch(info, /when this basis was last built/);
   assert.match(info, /can read low/);
   assert.match(info, /The response model below is fitted only on PV recorded by the Cores the add-on has read since it started\./);
@@ -125,7 +125,7 @@ test('★★ no series beside the figures: the cards still say why the panel\'s 
   const card = readFileSync(new URL('../../web/src/cards/ForecastCard.tsx', import.meta.url), 'utf8');
   assert.match(card, /\{view!\.notCountedText && <div/);
   assert.match(card, /\{fc && !panelSolarCounted\(fc\) && fc\.homeDpusCoveragePartial/);
-  assert.match(card, /next\.homeBasisPending\) soon = window\.setTimeout\(load, 60_000\)/);
+  assert.match(card, /recheck = forecastRecheckSoon\(next\);/);
   assert.match(readFileSync(new URL('../../web/src/cards/ForecastDetail.tsx', import.meta.url), 'utf8'), /\{view\.notCountedText && <div/);
 });
 
@@ -179,8 +179,30 @@ const reset = (): void => {
   resetForecastCachesForTesting(); resetWorkerReportCaches(); resetWorkerSampleCaches(); resetPanelBasisMemos(); resetRunwayCache(); resetReportBasisForTesting();
 };
 beforeEach(() => { reset(); setPanelBasisConstantsPathForTesting(null); });
+test('★★★ the cards ask again in a minute while the forecast waits for a basis or says the alarm counts the panel\'s solar, and only then', () => {
+  assert.equal(forecastRecheckSoon({ homeBasisPending: true, alarmSolar: { basis: 'cores' } }), true);
+  assert.equal(forecastRecheckSoon({ alarmSolar: { basis: 'panel' } }), true, 'the alarm can stop counting it from one minute to the next');
+  assert.equal(forecastRecheckSoon({ homeBasisPending: false, alarmSolar: { basis: 'cores' } }), false);
+  assert.equal(forecastRecheckSoon({}), false, 'an older server');
+  for (const [card, alive] of [['ForecastCard', '!cancelled'], ['ForecastDetail', 'live']] as const) {
+    const src = readFileSync(new URL(`../../web/src/cards/${card}.tsx`, import.meta.url), 'utf8');
+    assert.ok(src.includes('recheck = forecastRecheckSoon(next);'), card);
+    assert.ok(src.includes(`window.clearTimeout(soon);\n        if (${alive} && recheck) soon = window.setTimeout(load, 60_000);`), card);
+    assert.ok(src.includes('window.clearInterval(t);\n      window.clearTimeout(soon);'), `${card} stops on unmount`);
+  }
+});
+
+test('★★ orientation and soiling under the panel\'s solar, none of the Cores\' own in the window: they name whose PV they read', () => {
+  const panel = { anyModelled: true, hasWeather: true, coreRecords: false };
+  assert.equal(orientationNotInferredText(null, panel), 'Not inferred — array orientation is inferred from PV recorded by the Cores the add-on has read since it started.');
+  assert.equal(soilingNotAssessedText(null, panel), 'Not assessed — soiling needs at least 6 clear-sky days of PV recorded by the Cores the add-on has read since it started.');
+  assert.equal(orientationNotInferredText(null), 'Not enough recorded PV yet to infer array orientation.');
+  assert.equal(soilingNotAssessedText(null), 'Needs at least 6 clear-sky days of recorded history to assess panel soiling.');
+});
+
 afterEach(async () => {
-  await panelSolarRefreshForTesting();
+  // Bounded: a test that failed while a build was held must fail, not hang the file.
+  await Promise.race([panelSolarRefreshForTesting(), new Promise<void>((r) => { setTimeout(r, 10_000).unref(); })]);
   setPanelBasisMembershipForTesting(undefined); setPanelBasisVendorForTesting(undefined); setPanelBasisSunForTesting(undefined); setPanelBasisConstantsPathForTesting(undefined);
   setWeatherCacheForTesting(null as Any);
 });

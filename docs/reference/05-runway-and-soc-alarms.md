@@ -14,7 +14,7 @@ This cluster is the life-safety heart of the add-on: the engines that decide **w
 
 Two overarching **safety invariants** govern the whole cluster and are repeated throughout the source:
 
-1. **Conservative PV basis, never optimistic.** The depletion sim reads *only* the alarm-facing forecast PV series: the home Cores read since the start and, since v1.220.0, the solar the panel *measured* on a dark Core's slot while the night plan's checks accept it ([chapter 3](03-solar-forecast.md), the alarm basis). A dark Core's own old records, or any restored, estimated or scaled PV, would lengthen runway and under-alarm during a wedge. This is pinned by `runwayPvBasisGuard.test.ts` and `alarmSolarBasis.test.ts`.
+1. **Conservative PV basis, never optimistic.** The depletion sim reads *only* the alarm-facing forecast PV series: the home Cores read since the start and, since v1.220.0, the solar the panel *measured* on the slot of a dark Core, or of one just back, while the night plan's checks accept it ([chapter 3](03-solar-forecast.md), the alarm basis). A dark Core's own old records, or any restored, estimated or scaled PV, would lengthen runway and under-alarm during a wedge. This is pinned by `runwayPvBasisGuard.test.ts` and `alarmSolarBasis.test.ts`.
 2. **Fail toward "off-grid / still an emergency."** Every grid-presence signal defaults to *not present / not backstopping* when missing, stale, or unknown. A false "grid is fine" that silences a real off-grid emergency is the one outcome the code refuses; an extra alert when the grid was actually fine is merely annoying.
 
 ---

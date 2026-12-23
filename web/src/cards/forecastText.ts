@@ -456,7 +456,14 @@ export function learnedModelNotFittedText(reason: SolarNotForecastReason | null,
   return `${notEvaluatedLead(reason)} — no hour of PV is paired with sunlight data, so no response is fitted.`;
 }
 
+/** v1.220.0 — ask for the forecast again in a minute (the runway card's own cadence): while it waits for a basis after a start, and
+ *  while its text says that the runway alarm counts the panel's solar, which the alarm can stop doing from one minute to the next. */
+export function forecastRecheckSoon(fc: { homeBasisPending?: boolean; alarmSolar?: { basis: string } | null }): boolean {
+  return fc.homeBasisPending === true || fc.alarmSolar?.basis === 'panel';
+}
+
 export function orientationNotInferredText(reason: SolarNotForecastReason | null, panel: PanelShown | null = null): string {
+  if (!reason && panel) return 'Not inferred — array orientation is inferred from PV recorded by the Cores the add-on has read since it started.';
   if (reason && panel) return `${notEvaluatedLead(reason)} — array orientation is inferred from the Cores' own recorded PV.`;
   return reason
     ? `${notEvaluatedLead(reason)} — array orientation is inferred from recorded PV.`
@@ -464,6 +471,7 @@ export function orientationNotInferredText(reason: SolarNotForecastReason | null
 }
 
 export function soilingNotAssessedText(reason: SolarNotForecastReason | null, panel: PanelShown | null = null): string {
+  if (!reason && panel) return 'Not assessed — soiling needs at least 6 clear-sky days of PV recorded by the Cores the add-on has read since it started.';
   if (reason && panel) return `${notEvaluatedLead(reason)} — soiling is assessed from the Cores' own recorded PV on clear-sky days.`;
   return reason
     ? `${notEvaluatedLead(reason)} — soiling is assessed from recorded PV on clear-sky days.`

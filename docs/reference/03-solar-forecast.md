@@ -369,16 +369,16 @@ event shows the one series the alarm counts. More solar is a longer runway, so e
 
 | Rule | What it asks |
 |---|---|
-| Need | A connected slot whose Core is not in `solarModelSns` (missing), or one whose daylight hours in the window came more from the panel than from its Core (thin: a Core just back). With neither, the forecast is returned as built: every Core read and recording is the plant as before. With every Core read, no basis is built while each Core's own PV pairs with at least `THIN_HISTORY_SHARE` (0.75) of the window's daylight hours with sunlight data (read off the forecast's own build), so such a plant builds none at a start or a midnight; the share is above the basis's own line (a half), so a slot the basis would find thin is never passed over |
+| Need | A connected slot whose Core is not in `solarModelSns` (missing), or one whose daylight hours in the window came more from the panel than from its Core (thin: a Core just back). With neither, the forecast is returned as built: every Core read and recording is the plant as before. With every Core read, no basis is built while each Core's own PV pairs with at least `THIN_HISTORY_SHARE` (0.75) of the window's daylight hours with sunlight data (read off the forecast's own build), so such a plant builds none at a start or a midnight; the share is above the basis's own line (a half). An hour with any reading of the Core counts here, and the basis asks for nearly the whole hour, so a Core whose records cover its hours in part can be passed over; its own series then stands |
 | One panel | No other panel lists a connected source (`other-panel`): the basis reads the house panel alone |
 | Accepted | `panelSlotsAccepted` (`panelPvBasis.ts`): each missing slot is a field slot of a `pass` verdict as of the basis's day; a thin slot too, or the newest earlier evening of 30 on which it was one passed and no day of the 30 is an overlap day. `not-needed` is no pass. A refusal drops the panel at once, and ends the last accepted basis: the check tests the count and age of its days before the balance, so a softer reason later can hide a refusal, and only a new pass brings the panel back (as after a restart) |
 | Standing in | After a refusal for want of evidence alone (`too-few-field-days`, `stale`) the last accepted basis, judged again on the current map, while it is recent. Days the energy bridge's distrust of a slot's field leaves out are such a want: it withdraws its trust only from a field reading below the plant's own energy, never above |
 | Recent | As of at most `ALARM_BASIS_MAX_AGE_DAYS` (2) site days before today, the check's own allowance for its newest day |
 | The slot | Listed connected now with the Core the basis has there |
-| The pool | The pool is short of what every connected slot holds by Σ `fullCap` − the panel's pool capacity − 1,024 Wh (a slot listed with another Core still holds its place; one reading 0 is out of the pool as the panel reports it; one not reported holds the largest reported); counted slots are dropped, the one with the most solar first, until what they hold covers that, and one with no capacity always. With the live capacity null, the one the forecast was built on; with neither, no slot (`pool-unknown`). The panel goes on listing a Core that left its pool as connected ([chapter 8.1](08-1-alerts.md), pool-out), and the balance check cannot see it: that Core's battery takes its own solar |
+| The pool | The pool is short of what every connected slot holds by Σ `fullCap` − the panel's pool capacity − 1,024 Wh (a slot listed with another Core still holds its place; one reading 0 is out of the pool as the panel reports it; one not reported holds the largest reported); which Cores are out is not known, so of the sets of slots that could be (they cover the shortfall, and would not without any one of them) the one with the most solar over the forecast is left out, each slot's solar fitted on its own readings and the sunlight of their hours, so slots with other days or fewer of them compare; a slot with no capacity is never counted. With the live capacity null, the one the forecast was built on; with neither, no slot (`pool-unknown`). The panel goes on listing a Core that left its pool as connected ([chapter 8.1](08-1-alerts.md), pool-out), and the balance check cannot see it: that Core's battery takes its own solar. The rule limits this basis alone: the Cores' own series, which every refusal goes back to, has none |
 
-It is the point forecast, with no further deduction: the check passes a panel that reads up to about 2 kWh a day high, at
-most about an hour of runway on the reference plant. A solar input that trips today leaves the series only through the
+It is the point forecast, with no further deduction: the check passes a panel that reads up to about 2 kWh a day high on a
+winter week and up to 5 % high on a brighter one, an hour or so of runway on the reference plant. A solar input that trips today leaves the series only through the
 7-day bias correction. `alarmSolar` (`AlarmSolar`, on the forecast and on the runway) says which series is counted
 (`basis`), why not (`why`, `code`, `days`, and `whyText`, the clause every text prints), the slots connected, read and
 counted, why a connected one is left out (`leftOutText`), and what is in the basis; it carries counts and days, no serial.
@@ -435,10 +435,10 @@ above 0. It is held in memory only: a restart, or rows moved out of or back into
 drops it, and until a fresh reading has rebuilt it `panelSolar` is null. A new device basis (`resetWorkerReportCaches`, a Core
 arriving) drops only the walk and marks the basis due (v1.220.0; it dropped both, which would have taken the runway to no
 solar and back). An error
-yields null and one throttled log line naming no serial. `panelSolar` is not a `DayForecast` field: `hours[]`,
-`pvForecastUnavailable`, the runway, every alert, Home Assistant, the calendar and the night plan read what they
-read before (`planningGoldenIdentity.test.ts` holds the `forecast`, `runway` and `forecastAlerts` reports and the
-planning layer to those of v1.216.7, every figure to ten digits, with it built; `panelSolarDisplay.test.ts`). Its two caches (`panelSolarBasisCache`,
+yields null and one throttled log line naming no serial. `panelSolar` is not a `DayForecast` field, and nothing but the
+cards reads it: the runway, the alerts, Home Assistant and the calendar read the alarm basis above, the night plan the
+`forecast` report (`planningGoldenIdentity.test.ts` holds that report, the planning layer, and the runway and the
+forecast alerts computed on it, to those of v1.216.7, every figure to ten digits, with it built; `panelSolarDisplay.test.ts`). Its two caches (`panelSolarBasisCache`,
 `panelSolarCache`) are reset with the worker's report caches and written only under `cacheWritable()`.
 
 #### Structural-incompleteness gate
