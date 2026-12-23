@@ -162,7 +162,7 @@ test('★ F3: the boot orphan sweep logs its outcome even when it retires nothin
   const mon = src('alertMonitor.ts');
   const i = mon.indexOf('orphanReconcileLogged');
   assert.ok(i > 0, 'the once-per-boot reconcile log flag exists');
-  const block = mon.slice(mon.indexOf('if (resolve.length || drop.length) persistNotified();'));
+  const block = mon.slice(mon.indexOf('if (resolve.length || drop.length || handedOff.size) persistNotified();'));
   assert.match(block.slice(0, 900), /if \(!orphanReconcileLogged\)/,
     'the log must NOT be conditional on there being something to retire');
   assert.match(block.slice(0, 900), /boot reconcile — \$\{persistedNotified\.size\}/,

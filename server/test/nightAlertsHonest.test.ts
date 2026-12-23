@@ -367,6 +367,23 @@ test('★★ an alert that comes back at info still closes the card it left', { 
   assert.deepEqual(h.resolved().sort(), ['Resolved: Backup approaching reserve', 'Resolved: Projected runtime 5h to reserve']);
 });
 
+test('★★ the same over a restart: at info its card is still closed, at warning it is announced', { timeout: 60_000 }, async () => {
+  const RUN = alert('forecast-runtime-PANEXXX00XXX0001', 'Projected runtime 5h to reserve'), NEAR = alert('shp2-near-reserve', 'Backup approaching reserve');
+  for (const severity of ['info', 'warning'] as const) {
+    const h = house(`owed-restart-${severity}`);
+    await h.start(at(12));
+    await h.go(at(13), RUN);
+    await h.go(at(14), NEAR);
+    await h.go(at(14, 5), NEAR);
+    await h.start(at(15), { ...RUN, severity });
+    await h.go(at(15, 30), { ...RUN, severity });
+    await h.go(at(16));
+    await h.go(at(16, 5));
+    assert.deepEqual(h.resolved().sort(), ['Resolved: Backup approaching reserve', 'Resolved: Projected runtime 5h to reserve'], severity);
+    assert.equal(h.titles().filter((t) => t === '[High] Projected runtime 5h to reserve').length, severity === 'info' ? 1 : 2, severity);
+  }
+});
+
 test('★★ the digest records a new episode at its own severity, not at that of the one whose end is owed', { timeout: 60_000 }, async () => {
   const h = house('owed-severity');
   await h.start(at(20));

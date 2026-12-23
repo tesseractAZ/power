@@ -50,7 +50,7 @@ test('★★★ a replaced pack\'s episode closes CLEAN: its notify record goes,
   assert.ok(retire > 0 && forget > retire && restamp > forget,
     'retire (reads the OLD onset) → forget the old push record → restart the onset, in that order');
   assert.ok(loop.includes('packReplaced.set(c.id, { pushSent: t.pushSent === true });'));
-  assert.ok(AM.includes('pushSent: rec?.sent === true || packReplaced.get(a.id)?.pushSent === true,'),
+  assert.ok(AM.includes('pushSent: recordDelivered(rec) || packReplaced.get(a.id)?.pushSent === true,'),
     'the old episode\'s delivered card is still owed a "Resolved"');
   assert.ok(!AM.includes('const before = t.alert.sourcePackSn;'), 'the inline check is replaced by the pure detector');
 });

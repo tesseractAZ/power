@@ -4247,7 +4247,9 @@ export function startAlertMonitor(
           alert: a, firstRun: boot.seedAsBoot, alreadyNotified,
           heldByMaintenance: boot.seedAsBoot && deps.maintenance?.heldUnpushed(a) === true,
           // Not one that is itself a restored hold: the digest has it, at the most severe it was held at.
-          tookOver: !rehydratedHolds.has(a.id) && announced.some((id) => !currentIds.has(id) && resolveHandoffOwner(id, new Set([a.id])) != null),
+          // An owed record counts too: the episode it announced is over (above), so this one has not been announced.
+          tookOver: !rehydratedHolds.has(a.id)
+            && (rec?.owed === true || announced.some((id) => !currentIds.has(id) && resolveHandoffOwner(id, new Set([a.id])) != null)),
         });
         tracked.set(a.id, {
           alert: a,
