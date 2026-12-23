@@ -27,7 +27,9 @@ function a(over: Partial<Alert> & Pick<Alert, 'id'>): Alert {
 
 /* ── item 1: resolve-side dwell family predicate ─────────────────────────── */
 
-test('isSocResolveDwellFamily — matches the soc-low pack family only', () => {
+test('isSocResolveDwellFamily — matches the soc-low pack family, and the projected runtime (v1.220.1)', () => {
+  assert.equal(isSocResolveDwellFamily({ id: 'forecast-runtime-PANEXXX00XXX0001' }), true);
+  assert.equal(isSocResolveDwellFamily({ id: 'forecast-soc-dip' }), false);
   assert.equal(isSocResolveDwellFamily({ id: 'soc-low-HD31ZAS-1' }), true);
   assert.equal(isSocResolveDwellFamily({ id: 'soc-low-R3PLUS123-2' }), true);
   // Other families keep immediate resolve — not in scope.

@@ -5,7 +5,7 @@
 - **An alert that gets worse is no longer announced as "Resolved".** On 2026-12-22 at 05:00 the phone read "Resolved: Freeze Watch" with a Freeze Warning in force since the night; the warning itself arrived with the 06:00 digest. A weather alert raised to a more dangerous one for the same hazard is now handed over to it. The same holds for the battery alerts (from one low-battery level to the next, and "Backup approaching reserve" when the pool reaches its reserve), the add-on host's temperature and load, a Core's temperatures, cell spread and pack health, and a device that barely reports and then goes offline.
 - **Nor after a restart.** The check that closes alerts which ended while the add-on was restarting did not ask whether a worse one had replaced them: a low-battery alert could be closed with the battery at its reserve. The worse alert is now also pushed when it first appears during the restart; it used to be taken as already announced.
 - **The "Resolved" that was held back is sent when it is true.** Once the worse alert has ended as well, each alert that was pushed gets its own end, which also removes its card. Until now a low-battery card that had been handed over stayed until it was dismissed by hand. Expect two "Resolved" messages where an alert and its worse successor were both pushed. The exception is "Device barely reporting" handed to "Device offline": a device that is back online has not yet shown how often it reports, so that alert gets no "Resolved".
-- **A battery percent that cannot be read no longer ends a battery alert.** When the panel answered without a readable percent, "Resolved: Backup at reserve" could be sent up to 15 minutes before the alarm that says the percent is unknown. The projected-runtime alert could also end just after the percent came back, on a result computed without it.
+- **A battery percent that cannot be read no longer ends a battery alert.** When the panel answered without a readable percent, "Resolved: Backup at reserve" could be sent up to 15 minutes before the alarm that says the percent is unknown. The projected-runtime alert could also end just after the percent came back, on a result computed without it; its "Resolved" now waits three minutes.
 - **An overloaded circuit is no longer "resolved" by its panel going offline.**
 
 ### The morning digest
@@ -22,10 +22,10 @@
 
 ### Verification
 
-8,297 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+8,300 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
 
 - The overnight cases run through the real alert monitor on a clock the test sets, and the frozen feed through the real poll loop. Against 1.220.0 the tests of these faults fail.
-- `scripts/mutate-night-alerts.mjs` (80 mutants) breaks each rule in turn; each is killed by a named test.
+- `scripts/mutate-night-alerts.mjs` (81 mutants) breaks each rule in turn; each is killed by a named test.
 - Known limit: an energy-source error whose code changes is still closed, and raised again three minutes later.
 
 ## 1.220.0

@@ -87,7 +87,7 @@ An alert absent this tick is a candidate for "Resolved:". Several family-specifi
 |------------------|-------|-----|
 | `learned` alert within post-boot window | `LEARNED_RESOLVE_GRACE_MS` (10 min) | — (warm-up guard) |
 | `isSustainGatedLoadAnomaly` | `BASELINE_LOAD_RESOLVE_DWELL_MS` (8 min) | `BASELINE_LOAD_RESOLVE_DWELL_MS` |
-| `isSocResolveDwellFamily` (`soc-low-`) | `SOC_RESOLVE_DWELL_MS` (3 min) | `SOC_RESOLVE_DWELL_MS` |
+| `isSocResolveDwellFamily` (`soc-low-`; `forecast-runtime-` since v1.220.1: one delivery of the worker without it is not an end) | `SOC_RESOLVE_DWELL_MS` (3 min) | `SOC_RESOLVE_DWELL_MS` |
 | `isCellImbalanceResolveDwellFamily` (`vdiff-(warn\|crit)-`, `peer-voldiff-`) | `VDIFF_RESOLVE_DWELL_MS` (3 min) | `VDIFF_RESOLVE_DWELL_MS` |
 | `isForecastDipResolveDwellFamily` (`forecast-soc-dip`) | `FORECAST_DIP_RESOLVE_DWELL_MS` (90 min) | `FORECAST_DIP_RESOLVE_DWELL_MS` |
 
@@ -366,10 +366,10 @@ data freshness (`deviceEvidencePositive` = fresh **and** not currently offline);
   a pushed alert that was handed off keeps its notify-state record and gets its "Resolved:" once no successor is tracked
   any more (`owedAfterHandoff`), under the usual rules (quiet hours, source evidence, retry on a failed send). The record
   is kept alive like a standing alert's (every 12 h) and is stored as `{sent: false, owed: true}`: v1.220.0 drops such a
-  record, where on `sent: true` its boot sweep would send the "Resolved:" while the successor stands. An alert back at its
-  own level, with no successor in force, is not pushed again (its card is still up) and its own end resolves it. One that
-  rises while its successor still stands is a new episode and is pushed: tomorrow's Freeze Watch under tonight's Freeze
-  Warning. The boot sweep applies the same rules, and restores the debt from the record. Not for `msg-rate-floor-*`, which is never resolved
+  record, where on `sent: true` its boot sweep would send the "Resolved:" while the successor stands. An owed record never
+  suppresses a push: whatever rises under that id is announced, whether it is a step back down (as in v1.220.0) or a new
+  episode, such as tomorrow's Freeze Watch under tonight's Freeze Warning, or a warning of 00:30 while two earlier ends
+  wait for the quiet hours. The two cannot be told apart, and its card then gets the one end, its own. The boot sweep applies the same rules, and restores the debt from the record. Not for `msg-rate-floor-*`, which is never resolved
   without a measured rate.
   **And the worse alert is announced (v1.220.1).** An alert standing at the first evaluation after a restart is taken as
   announced before it, unless it took over from one that was pushed or held (`bootSeedNotified` `tookOver`): what the

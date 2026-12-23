@@ -426,9 +426,12 @@ const SOC_RESOLVE_DWELL_MS = Number(process.env.SOC_RESOLVE_DWELL_MS ?? 3 * 60_0
  * v0.74.0 — does this alert belong to the per-pack low-SoC family that gets the
  * resolve-side dwell? Matches `soc-low-<sn>-<packNum>` only. Pure + exported for
  * tests.
+ * v1.220.1 — and `forecast-runtime-<sn>`. It comes from a worker list that is carried over a pass whenever the worker is
+ * late (createLastGoodFeed), so the pass after a panel dropout can still hold the list made without a pool percent: one
+ * absence is not an end, and "Resolved: Projected runtime" went out with the pool still draining.
  */
 export function isSocResolveDwellFamily(alert: Pick<Alert, 'id'>): boolean {
-  return /^soc-low-/.test(alert.id);
+  return /^(soc-low|forecast-runtime)-/.test(alert.id);
 }
 
 // v0.77.0 — resolve-side dwell for the per-pack cell-imbalance (vdiff) family. A
@@ -3418,7 +3421,7 @@ export function startAlertMonitor(
           qt.pushSent = true; // the digest line IS the delivered fire; its resolve is owed
         }
         const prior = persistedNotified.get(qa.id);
-        const sev = prior?.sev ? moreSevere(prior.sev, qa.severity) : qa.severity;
+        const sev = prior?.sev && prior.owed !== true ? moreSevere(prior.sev, qa.severity) : qa.severity;
         // v1.220.1 — with its source device, as a push records it: without one the boot sweep could not tell "the panel is
         // dark" from "the alert ended", and sent "Resolved: Energy source error" for a panel that was offline.
         persistedNotified.set(qa.id, { ts: digestSentMs, sent: true, sev, title: qa.title, sourceSn: qa.sourceSn ?? prior?.sourceSn });
@@ -4226,15 +4229,11 @@ export function startAlertMonitor(
         // keys purely on the persisted record, so it also fires in steady state
         // far from any restart. The suppression ACTION is unchanged.
         const rec = persistedNotified.get(a.id);
-        // v1.220.1 — but not on the record of an episode that was handed to a worse alert which still stands: this one stands
-        // beside it, so it is not that episode stepping back down. A second Freeze Watch, for tomorrow, is issued under
-        // tonight's Freeze Warning; a runtime projection returns at 40 min where the one on record said 5 h.
-        const besideWorse = rec?.owed === true && resolveHandoffOwner(a.id, currentIds) != null;
-        const alreadyNotified = rec != null && !besideWorse;
-        if (rec?.owed === true && !besideWorse) { // back at its own level: its card is still up, and its own end closes it
-          persistedNotified.set(a.id, { ...rec, sent: true, owed: undefined });
-          persistNotified();
-        }
+        // v1.220.1 — but never on an OWED record: that episode is over (a worse alert took it over), and only its "Resolved:"
+        // is outstanding. Whatever rises now is pushed, as it always was: a second Freeze Watch under tonight's warning, or
+        // a new critical warning at 00:30 while the ends of two earlier ones wait for the quiet hours. A step back down is
+        // pushed too. It cannot be told from a new episode, and a message too many is the safe side.
+        const alreadyNotified = rec != null && rec.owed !== true;
         if (alreadyNotified && !boot.seedAsBoot) {
           log(`notify: "${a.title}" already has a notification on record (notify-state) — suppressing duplicate push`);
         }
@@ -4267,7 +4266,9 @@ export function startAlertMonitor(
           // the alert has since downgraded below minSeverity; fall back to the
           // current severity for legacy/absent records. A not-seeded alert hasn't
           // been notified yet → undefined (so its next tick dispatches normally).
-          notifiedSeverity: alreadyNotified ? (rec.sev ?? a.severity) : seeded ? a.severity : undefined,
+          // v1.220.1 — of an owed record: the severity its card was pushed at, or an alert back at info (a projected runtime,
+          // once the grid has returned) would end without closing it.
+          notifiedSeverity: alreadyNotified ? (rec.sev ?? a.severity) : seeded ? a.severity : rec?.sev,
           // v0.80.0 — pushSent only when the record says the push was DELIVERED
           // (`sent`; a policy-suppressed dispatch also persists a record for
           // dedupe, but its rehydration must not owe a "Resolved:"). A

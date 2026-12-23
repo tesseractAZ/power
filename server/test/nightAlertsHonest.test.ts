@@ -114,7 +114,7 @@ function house(name: string) {
     titles: () => h.pushes.map((p) => p.title.replace(/^Power · /, '')),
     resolved: () => h.titles().filter((t) => t.startsWith('Resolved:')),
     digest: () => h.pushes.find((p) => p.title.startsWith('Power · Morning digest')),
-    record: (id: string) => (JSON.parse(readFileSync(files.notify, 'utf8')) as Record<string, { sent: boolean; owed?: boolean } | undefined>)[id],
+    record: (id: string) => (JSON.parse(readFileSync(files.notify, 'utf8')) as Record<string, { sent: boolean; owed?: boolean; sev?: string } | undefined>)[id],
   };
   return h;
 }
@@ -246,7 +246,7 @@ test('★★★ handed to a notice that is never pushed ("filling"), it is close
   assert.deepEqual(h.resolved(), ['Resolved: Backup approaching reserve']);
 });
 
-test('★★ back at its own level it is not pushed again, and is closed once; a failed send is tried again', { timeout: 60_000 }, async () => {
+test('★★ back at its own level it is pushed again, as before, and is closed once; a failed send is tried again', { timeout: 60_000 }, async () => {
   const h = house('owed-back');
   const NEAR = alert('shp2-near-reserve', 'Backup approaching reserve');
   const FLOOR = alert('shp2-below-reserve', 'Backup at reserve', 'critical');
@@ -255,7 +255,7 @@ test('★★ back at its own level it is not pushed again, and is closed once; a
   await h.go(at(13, 15), FLOOR);
   await h.go(at(14), NEAR);
   await h.go(at(14, 30), NEAR);
-  assert.deepEqual(h.titles(), ['[High] Backup approaching reserve', '[Critical] Backup at reserve', 'Resolved: Backup at reserve'], 'its card never left the phone');
+  assert.deepEqual(h.titles().sort(), ['Resolved: Backup at reserve', '[Critical] Backup at reserve', '[High] Backup approaching reserve', '[High] Backup approaching reserve']);
   h.failing = true;
   await h.go(at(15));
   assert.equal(h.resolved().length, 1);
@@ -322,17 +322,74 @@ test('★★★ an owed resolve outlives the 24 h of a notify record: the worse 
   assert.deepEqual(h.resolved().sort(), ['Resolved: Freeze Warning — pre-charge recommended', 'Resolved: Freeze Watch — pre-charge recommended']);
 });
 
-test('★★ back at its own level, its record is an ordinary one again', { timeout: 60_000 }, async () => {
-  const h = house('owed-back-record');
-  const NEAR = alert('shp2-near-reserve', 'Backup approaching reserve');
+test('★★★ a new warning is announced although the end of an earlier one is still owed: at night, in one weather poll, after a restart', { timeout: 60_000 }, async () => {
+  const SVR = { ...storm('Severe Thunderstorm Warning'), severity: 'critical' as const }, TOR = { ...storm('Tornado Warning'), severity: 'critical' as const };
+  const line = '• [Critical] Severe Thunderstorm Warning — pre-charge recommended';
+  const h = house('owed-night');
+  await h.start(at(20));
+  await h.go(at(21), SVR);
+  await h.go(at(21, 30), TOR);
+  await h.go(at(23, 10));
+  await h.go(at(0, 30, 1), SVR);
+  await h.go(at(6, 0, 1), SVR);
+  assert.ok(h.digest()?.body.includes(line), `★ the ends of the first two wait for 05:00: ${h.titles().join(' | ')}`);
+
+  const W = storm('Freeze Watch'), WARN = storm('Freeze Warning');
+  const g = house('owed-one-poll');
+  await g.start(at(12));
+  await g.go(at(13), W);
+  await g.go(at(14), WARN);
+  await g.go(at(16), W);
+  assert.deepEqual(g.titles().slice(2).sort(), ['Resolved: Freeze Warning — pre-charge recommended', '[High] Freeze Watch — pre-charge recommended'], '★ the warning ended and the next watch began in one poll');
+  await g.go(at(17));
+  assert.deepEqual(g.resolved(), ['Resolved: Freeze Warning — pre-charge recommended', 'Resolved: Freeze Watch — pre-charge recommended'], 'one card, one end');
+
+  const r = house('owed-gap');
+  await r.start(at(12));
+  await r.go(at(13), SVR);
+  await r.go(at(14), TOR);
+  await r.start(at(15));
+  await r.go(at(15, 5), SVR);
+  await r.go(at(15, 7), SVR);
+  assert.equal(r.titles().filter((t) => t.startsWith('[Critical] Severe Thunderstorm Warning')).length, 2, '★ the worse one ended while the add-on was down');
+});
+
+test('★★ an alert that comes back at info still closes the card it left', { timeout: 60_000 }, async () => {
+  const h = house('owed-info');
+  const RUN = alert('forecast-runtime-PANEXXX00XXX0001', 'Projected runtime 5h to reserve'), NEAR = alert('shp2-near-reserve', 'Backup approaching reserve');
   await h.start(at(12));
-  await h.go(at(13), NEAR);
-  await h.go(at(13, 15), alert('shp2-below-reserve', 'Backup at reserve', 'critical'));
+  await h.go(at(13), RUN);
   await h.go(at(14), NEAR);
-  assert.deepEqual({ sent: h.record(NEAR.id)?.sent, owed: h.record(NEAR.id)?.owed }, { sent: true, owed: undefined });
-  await h.start(at(14, 10), NEAR);
-  await h.go(at(14, 25));
-  assert.deepEqual(h.resolved(), ['Resolved: Backup at reserve', 'Resolved: Backup approaching reserve']);
+  await h.go(at(14, 5), NEAR);
+  await h.go(at(15), NEAR, { ...RUN, severity: 'info' });
+  await h.go(at(16));
+  await h.go(at(16, 5));
+  assert.deepEqual(h.resolved().sort(), ['Resolved: Backup approaching reserve', 'Resolved: Projected runtime 5h to reserve']);
+});
+
+test('★★ the digest records a new episode at its own severity, not at that of the one whose end is owed', { timeout: 60_000 }, async () => {
+  const h = house('owed-severity');
+  await h.start(at(20));
+  await h.go(at(21), { ...storm('Severe Thunderstorm Warning'), severity: 'critical' });
+  await h.go(at(21, 30), storm('Tornado Warning'));
+  await h.go(at(23, 10));
+  await h.go(at(0, 30, 1), storm('Severe Thunderstorm Warning'));
+  await h.go(at(6, 0, 1), storm('Severe Thunderstorm Warning'));
+  assert.equal(h.record(stormAlertId('Severe Thunderstorm Warning'))?.sev, 'warning', 'or, after a restart, its rise to critical is no escalation');
+});
+
+test('★★★ a projected runtime missing from one delivery of the worker has not ended', { timeout: 60_000 }, async () => {
+  const h = house('one-delivery');
+  const RUN = alert('forecast-runtime-PANEXXX00XXX0001', 'Projected runtime 3h to reserve');
+  await h.start(at(12));
+  await h.go(at(13), RUN);
+  await h.go(at(13, 30));
+  await h.go(at(13, 31), RUN);
+  await h.go(at(13, 40), RUN);
+  assert.deepEqual(h.titles(), ['[High] Projected runtime 3h to reserve'], '★ neither "Resolved" nor pushed again');
+  await h.go(at(14));
+  await h.go(at(14, 4));
+  assert.deepEqual(h.resolved(), ['Resolved: Projected runtime 3h to reserve'], 'a real end is said three minutes later');
 });
 
 test('★★ a rate collapse handed to "offline" owes nothing: a device that is back has shown nothing about its rate', { timeout: 60_000 }, async () => {
