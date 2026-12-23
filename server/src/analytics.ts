@@ -35,6 +35,7 @@ import {
   curtailmentDaySettled, frozenCurtailmentDay, freezeCurtailmentDay, pruneFrozenCurtailmentDays, persistFrozenCurtailmentDays,
   curtailmentMembershipSound, curtailmentMembershipHistory,
 } from './curtailmentFreeze.js';
+import { stormAlertId } from './stormHandoff.js';
 // v1.196.0 — the forecast-skill hindcast measures each past day on that day's recorded Cores.
 import { membershipsDuring, membershipConfirmedDuring, latestSlotOf, standInCores, type MembershipHistory } from './membershipHistory.js';
 // v1.204.0 — the panel-measured solar basis (the planning layer, getPlanningForecast).
@@ -10037,7 +10038,8 @@ export async function stormPrepAlerts(_devices: Record<string, DeviceSnapshot>):
       // clear + re-raise (or, pre-v1.40.0, just clear) on each message in a
       // product's lifecycle. One home ⇒ one alert per concurrent event type;
       // the message URN stays visible in the facts for traceability.
-      id: `storm-${a.event}`.replace(/[^a-zA-Z0-9-]/g, '_').slice(0, 96),
+      // v1.220.1 — built by stormHandoff.ts, which also knows which event is a worsening of which.
+      id: stormAlertId(a.event),
       severity: sev,
       category: 'Grid',
       source: 'learned',

@@ -164,7 +164,17 @@ export function notePollOk(nowMs: number): void {
   lastError = null;
   lastFailure = null;
 }
-export function notePollFailed(message: string, failure: PollFailure | null = null): void {
+/**
+ * v1.220.1 — `contentSinceMs`: when the panel body now standing was FIRST seen (SnapshotStore.panelContentSinceMs), for a
+ * poll that failed on a panel verdict. A replayed body is only recognised as a replay after about four minutes
+ * (shp2Shadow.ts: five identical polls and 4 min), and until then each of those polls is counted OK. The blind clock
+ * therefore started at the last of them, not at the last reading: a frozen feed was called blind nine minutes in, its
+ * rebuild ran then, and the alarm would have sounded at 14 minutes instead of 10, under a "for N minutes" and a "Since"
+ * that were four minutes short. The clock is moved back to that first sighting, never forward, and only once a poll has
+ * been OK: with none, the 'never' branch of assessBlind counts from boot.
+ */
+export function notePollFailed(message: string, failure: PollFailure | null = null, contentSinceMs: number | null = null): void {
+  if (contentSinceMs != null && lastPollOkMs != null) lastPollOkMs = Math.min(lastPollOkMs, contentSinceMs);
   consecutiveFailures += 1;
   lastError = message;
   // Bound to THIS failure, exactly like `lastError`. A thrown poll passes no

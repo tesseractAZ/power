@@ -150,7 +150,7 @@ test('★ BRIDGE: the poll loop hands its verdict to notePollFailed, and the ale
   const i = snap.indexOf("health.reason === 'shp2-fetch-failed'");
   assert.ok(i > 0, 'the poll-loop failure message must still be findable');
   const call = snap.slice(i, snap.indexOf(');', i));
-  assert.match(call, /\{ cause: health\.reason, sns: health\.sns \},\s*$/, 'the verdict must travel with the failure');
+  assert.match(call, /\{ cause: health\.reason, sns: health\.sns \},\s*store\.panelContentSinceMs\(health\.sns\),/, 'the verdict must travel with the failure, and with it when the content stopped moving (v1.220.1)');
 
   const mon = readFileSync(resolve(__dir, '../src/alertMonitor.ts'), 'utf8');
   // v1.166.0 — the render is now assigned so the remediation gate can hold it in the

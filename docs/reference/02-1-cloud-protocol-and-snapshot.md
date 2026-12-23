@@ -549,7 +549,7 @@ not recovered.**
 |---|---|---|
 | `alarmPathShp2Sns()` | roster filtered on `projection.kind === 'shp2'` — a projection only exists after a SUCCESSFUL fetch, so a restart while the panel was dark left it `[]` for the whole window | resolved by IDENTITY via `shp2Panels` (`productName`), which `setDeviceList` keeps for offline devices |
 | `shp2ReadbackFresh()` | the actuator compared a FROZEN projection to its target by strict equality | a control readback requires `online === true` and a sample newer than `SHP2_READBACK_STALE_MS` |
-| `orphanedNotifiedIds()` | any persisted id absent from (current ∪ tracked) was resolve-pushed at boot | ids whose source device is absent/stale are **held**; the hold has a deadline and expiry **drops**, never resolves |
+| `orphanedNotifiedIds()` | any persisted id absent from (current ∪ tracked) was resolve-pushed at boot | ids whose source device is absent/stale are **held**; the hold has a deadline and expiry **drops**, never resolves. An id replaced by a worse alert while the add-on was down is not resolved until that alert ends (v1.220.1) |
 | `retireAbsentPacks()` | deleted a confirmed record after 48 h of absence, however that absence arose | retirement requires the pack's LAST SEEN chassis to be online and reporting; a `DEFECTIVE_PACK_ABSOLUTE_RETIRE_MS` backstop bounds the hold |
 
 Two properties are load-bearing and easy to lose:

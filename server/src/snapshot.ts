@@ -1785,6 +1785,15 @@ export class SnapshotStore extends EventEmitter {
    * restart already re-arms the latch side from scratch (see the note below).
    */
   private shadowLatch = new Map<string, import('./shp2Shadow.js').ShadowLatch>();
+  /** v1.220.1 — when the panel content now standing was first seen: the earliest over `sns`. A latched replay answers with
+   *  the latch's own start, which its two-reading release does not move; any other body with its first sighting. Null when
+   *  none of them has a measurable body. Read by the telemetry-blind clock (telemetryBlind.ts notePollFailed). */
+  panelContentSinceMs(sns: readonly string[]): number | null {
+    const since = sns
+      .map((sn) => this.shadowLatch.get(sn)?.sinceMs ?? this.contentFreshness.get(sn)?.firstSeenMs)
+      .filter((ms): ms is number => ms != null);
+    return since.length > 0 ? Math.min(...since) : null;
+  }
   /** v1.188.1 — each panel's previous body and the bodies since its content froze (advanceBodySeen),
    *  for `contentNewAtMs`. In memory only, like the latch. */
   private bodySeen = new Map<string, import('./shp2Shadow.js').BodySeen>();
@@ -2722,6 +2731,7 @@ export function startPollLoop(
           // v1.154.0 — carry the verdict itself, so the telemetry-blind alert can say
           // WHICH blind this is rather than "no telemetry" while the Cores stream.
           { cause: health.reason, sns: health.sns },
+          store.panelContentSinceMs(health.sns), // v1.220.1 — the blind clock runs from the last NEW reading
         );
       } else {
         notePollOk(Date.now()); // v1.69.0 — feeds the telemetry-blind detector

@@ -800,6 +800,12 @@ alert when there is no usable device telemetry past the boot grace
 (`TELEMETRY_BLIND_BOOT_GRACE_MS`, 3 min) or freshness bound
 (`TELEMETRY_BLIND_STALE_MS`, 5 min). Health requires devices **and** a fresh
 successful poll — a device map left over from before an outage is not sight.
+**The clock starts at the last new reading (v1.220.1).** A replayed panel body is recognised as a replay only after five
+identical polls and four minutes (*Cloud shadows and the sticky clocks* in [chapter 2](02-1-cloud-protocol-and-snapshot.md)), and each
+of those polls had counted as a success: a frozen feed was called blind nine minutes after its last new reading, rebuilt
+only then, and its alarm was due at fourteen. A failed panel verdict now hands `notePollFailed` the time the standing body
+was first seen (`SnapshotStore.panelContentSinceMs`), and the clock goes back to it, never forward: blind and rebuilt at
+5 minutes, the alarm at 10, with "Since" and the minutes in its text counted from the last new reading.
 `classifyPollError` splits `auth` (8521 / "signature is wrong" — on this
 hardware, clock skew, not credentials) from `network` from `other`; sustained
 auth-shaped failure recommends a client rebuild, cooldown-limited.

@@ -64,26 +64,26 @@ test('v1.75.0 — a msg-rate-floor orphan is DROPPED at boot, never resolve-push
 test('a STILL-ACTIVE alert is left completely alone', () => {
   const persisted = new Map([['soc-low-A', rec()]]);
   // Present in the live alert set...
-  assert.deepEqual(sweep({ persisted, currentIds: ['soc-low-A'] }), { hold: [], resolve: [], drop: [] });
+  assert.deepEqual(sweep({ persisted, currentIds: ['soc-low-A'] }), { hold: [], resolve: [], drop: [], handedOff: new Map() });
   // ...or already re-tracked by the rising-edge loop.
-  assert.deepEqual(sweep({ persisted, trackedIds: ['soc-low-A'] }), { hold: [], resolve: [], drop: [] });
+  assert.deepEqual(sweep({ persisted, trackedIds: ['soc-low-A'] }), { hold: [], resolve: [], drop: [], handedOff: new Map() });
 });
 
 test('a record whose push was SUPPRESSED owes no resolve — it is merely dropped', () => {
   // sent:false means policy suppressed the fire (silenced family, priority off). No card
   // exists to dismiss, but the record must still go so it cannot eat a future fire.
   const persisted = new Map([['x', rec({ sent: false })]]);
-  assert.deepEqual(sweep({ persisted }), { hold: [], resolve: [], drop: ['x'] });
+  assert.deepEqual(sweep({ persisted }), { hold: [], resolve: [], drop: ['x'], handedOff: new Map() });
 });
 
 test('a record below minSeverity owes no resolve, and is dropped', () => {
   const persisted = new Map([['x', rec({ sev: 'info' })]]);
-  assert.deepEqual(sweep({ persisted, minSeverity: 'warning' }), { hold: [], resolve: [], drop: ['x'] });
+  assert.deepEqual(sweep({ persisted, minSeverity: 'warning' }), { hold: [], resolve: [], drop: ['x'], handedOff: new Map() });
 });
 
 test('notifyResolved=false suppresses the resolve but still frees the id', () => {
   const persisted = new Map([['x', rec()]]);
-  assert.deepEqual(sweep({ persisted, notifyResolved: false }), { hold: [], resolve: [], drop: ['x'] });
+  assert.deepEqual(sweep({ persisted, notifyResolved: false }), { hold: [], resolve: [], drop: ['x'], handedOff: new Map() });
 });
 
 test('a system-outage EVENT never emits a resolve — it is dropped', () => {

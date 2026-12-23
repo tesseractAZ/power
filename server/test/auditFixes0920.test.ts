@@ -76,7 +76,9 @@ test('★★★ a failed push is held for the morning digest, not dropped', () =
   const block = AM.slice(i, i + 2600);
   assert.ok(block.includes("if (outcome === 'failed') {"), 'the failure has its own branch');
   assert.ok(block.includes('existing.queued = true;'), 'held for the digest');
-  assert.ok(block.includes('quietQueue.push(a)') && block.includes('persistDigestState();'), 'and it survives a restart');
+  // v1.220.1 — the queue is written by one helper for both holds (quiet hours, a failed send).
+  assert.ok(block.includes('holdForDigest(a);') && block.includes('persistDigestState();'), 'and it survives a restart');
+  assert.ok(AM.includes('    if (queuedAt >= 0) quietQueue[queuedAt] = a;\n    else quietQueue.push(a);\n'), 'one entry per id');
   assert.ok(block.indexOf("if (outcome === 'failed') {") < block.indexOf("if (outcome !== 'failed') {"),
     'the hold runs before the success bookkeeping');
   // The retry contract is unchanged: nothing advances on failure.

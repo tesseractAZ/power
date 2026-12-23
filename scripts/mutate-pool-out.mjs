@@ -2836,8 +2836,8 @@ const MUTANTS = [
   {
     id: "PO-Z-lxiii. ★★★ a delivered push stays in the digest's queue",
     file: AM, tests: [T_MONITOR, T_ALERT],
-    find: "          if (a.pushInQuietHours === true) dropDeliveredHold(existing, a.id);",
-    to: "          /* MUTANT */",
+    find: "          if (outcome === 'sent' || a.pushInQuietHours === true) dropDeliveredHold(existing, a.id);\n          else existing.queued = wasQueued;\n",
+    to: "          if (outcome !== 'sent') existing.queued = wasQueued; /* MUTANT */\n",
     why: "After a restart the 07:00 digest lists a delivered alarm as held overnight.",
   },
   {

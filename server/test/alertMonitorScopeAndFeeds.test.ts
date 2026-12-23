@@ -357,7 +357,7 @@ test('the pure sweep, fed "cold" as unevaluable: an owed orphan is held, never r
     persisted, currentIds: new Set<string>(), trackedIds: new Set<string>(),
     notifyResolved: true, minSeverity: 'warning' as const, nowMs: 1_000, holdUntilMs: 2_000,
   };
-  assert.deepEqual(orphanedNotifiedIds({ ...base, unevaluable: () => true }), { resolve: [], drop: [], hold: ['curtail-orphan-SYS'] });
+  assert.deepEqual(orphanedNotifiedIds({ ...base, unevaluable: () => true }), { resolve: [], drop: [], hold: ['curtail-orphan-SYS'], handedOff: new Map() });
   assert.deepEqual(orphanedNotifiedIds({ ...base, nowMs: 3_000, unevaluable: () => true }).drop, ['curtail-orphan-SYS'], 'past the deadline: dropped, not resolved');
   assert.deepEqual(orphanedNotifiedIds({ ...base, unevaluable: () => false }).resolve, ['curtail-orphan-SYS'], 'warm: resolved as before');
 });
