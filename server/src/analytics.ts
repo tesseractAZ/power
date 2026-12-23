@@ -35,6 +35,7 @@ import {
   curtailmentDaySettled, frozenCurtailmentDay, freezeCurtailmentDay, pruneFrozenCurtailmentDays, persistFrozenCurtailmentDays,
   curtailmentMembershipSound, curtailmentMembershipHistory,
 } from './curtailmentFreeze.js';
+import { stormAlertId } from './stormHandoff.js';
 // v1.196.0 — the forecast-skill hindcast measures each past day on that day's recorded Cores.
 import { membershipsDuring, membershipConfirmedDuring, latestSlotOf, standInCores, type MembershipHistory } from './membershipHistory.js';
 // v1.204.0 — the panel-measured solar basis (the planning layer, getPlanningForecast).
@@ -927,7 +928,7 @@ export function evLoadByHour(
   return byHour;
 }
 
-let forecastCache: { ts: number; alerts: Alert[]; depletionGate: boolean; basisId: string } | null = null;
+let forecastCache: { ts: number; alerts: Alert[]; depletionGate: boolean; basisId: string; poolRead: boolean } | null = null;
 /** Test seam — clear the forecast-alert cache so successive scenarios recompute. */
 export function resetForecastAlertsCache(): void { forecastCache = null; }
 
@@ -975,8 +976,12 @@ export function computeForecastAlerts(devices: Record<string, DeviceSnapshot>, r
     forecast.minProjectedSoc < (forecast.reserveSoc ?? reserveForGate);
   // v1.220.0 — and on the series the forecast counts: the texts quote its figures.
   const basisId = alarmBasisId(forecast);
+  // v1.220.1 — and on a readable pool percent: a list made without one has no runtime alert, and served from here once the
+  // percent was back it read as that alert having ended.
+  const poolRead = shp2?.projection.backupBatPercent != null;
   if (
     forecastCache &&
+    forecastCache.poolRead === poolRead &&
     forecastCache.depletionGate === diurnalConfirmsDepletion &&
     forecastCache.basisId === basisId &&
     Date.now() - forecastCache.ts < FORECAST_TTL_MS
@@ -1172,7 +1177,7 @@ export function computeForecastAlerts(devices: Record<string, DeviceSnapshot>, r
     }
   }
 
-  if (Object.values(devices).some((d) => d.projection) && cacheWritable()) forecastCache = { ts: now, alerts: out, depletionGate: diurnalConfirmsDepletion, basisId };
+  if (Object.values(devices).some((d) => d.projection) && cacheWritable()) forecastCache = { ts: now, alerts: out, depletionGate: diurnalConfirmsDepletion, basisId, poolRead };
   return out;
 }
 
@@ -10037,7 +10042,8 @@ export async function stormPrepAlerts(_devices: Record<string, DeviceSnapshot>):
       // clear + re-raise (or, pre-v1.40.0, just clear) on each message in a
       // product's lifecycle. One home ⇒ one alert per concurrent event type;
       // the message URN stays visible in the facts for traceability.
-      id: `storm-${a.event}`.replace(/[^a-zA-Z0-9-]/g, '_').slice(0, 96),
+      // v1.220.1 — built by stormHandoff.ts, which also knows which event is a worsening of which.
+      id: stormAlertId(a.event),
       severity: sev,
       category: 'Grid',
       source: 'learned',

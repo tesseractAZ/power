@@ -118,8 +118,8 @@ const MUTANTS = [
   {
     id: 'xi. R2: sourceSn stops being persisted',
     file: MON,
-    find: "          persistedNotified.set(a.id, { ts: now, sent: outcome === 'sent', sev: a.severity, title: a.title, sourceSn: a.sourceSn });",
-    to: "          persistedNotified.set(a.id, { ts: now, sent: outcome === 'sent', sev: a.severity, title: a.title }); /* MUTANT */",
+    find: "whose escalation is kept on screen.\n          persistedNotified.set(a.id, { ts: now, sent: existing.pushSent === true, sev: a.severity, title: a.title, sourceSn: a.sourceSn });",
+    to: "whose escalation is kept on screen.\n          persistedNotified.set(a.id, { ts: now, sent: existing.pushSent === true, sev: a.severity, title: a.title }); /* MUTANT */",
     why: 'The id-scan fallback returns null for shp2-src-err-* and friends, so the alarm data source’s own alerts lose their gate — the SN-less hole v1.78.0 closed once already.',
   },
   {

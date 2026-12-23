@@ -2781,7 +2781,8 @@ export function computeAlerts(
       const v = pc.isSplitPhase ? MAINS_V.split : MAINS_V.line;
       const capacity = pc.breakerAmps * v;
       if (pc.watts >= capacity * CIRCUIT_BREAKER_WARN_FRAC) {
-        out.push({ id: `circuit-overload-${pc.primaryCh}`, severity: 'warning', category: 'SHP2', device: shp2.deviceName, title: 'Circuit near breaker limit', detail: `${pc.name} drawing ${Math.round(pc.watts)} W — over ${Math.round(CIRCUIT_BREAKER_WARN_FRAC * 100)}% of its ${pc.breakerAmps} A breaker.` });
+        // v1.220.1 — sourceSn: a panel that goes dark hides the load, it does not end it (fallingEdgeFrozenByEvidence).
+        out.push({ id: `circuit-overload-${pc.primaryCh}`, severity: 'warning', category: 'SHP2', device: shp2.deviceName, sourceSn: shp2.sn, title: 'Circuit near breaker limit', detail: `${pc.name} drawing ${Math.round(pc.watts)} W — over ${Math.round(CIRCUIT_BREAKER_WARN_FRAC * 100)}% of its ${pc.breakerAmps} A breaker.` });
       }
     }
   }
@@ -3071,7 +3072,7 @@ function secondaryPanelAlerts(
       if (pc.watts == null || pc.breakerAmps == null) continue;
       const capacity = pc.breakerAmps * (pc.isSplitPhase ? MAINS_V.split : MAINS_V.line);
       if (pc.watts >= capacity * CIRCUIT_BREAKER_WARN_FRAC) {
-        out.push({ id: `circuit-overload-${pc.primaryCh}${sfx}`, severity: 'warning', category: 'SHP2', device: name, title: 'Circuit near breaker limit', detail: `${name}: ${pc.name} drawing ${Math.round(pc.watts)} W — over ${Math.round(CIRCUIT_BREAKER_WARN_FRAC * 100)}% of its ${pc.breakerAmps} A breaker.` });
+        out.push({ id: `circuit-overload-${pc.primaryCh}${sfx}`, severity: 'warning', category: 'SHP2', device: name, sourceSn: panel.sn, title: 'Circuit near breaker limit', detail: `${name}: ${pc.name} drawing ${Math.round(pc.watts)} W — over ${Math.round(CIRCUIT_BREAKER_WARN_FRAC * 100)}% of its ${pc.breakerAmps} A breaker.` });
       }
     }
   }

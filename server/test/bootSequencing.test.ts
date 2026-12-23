@@ -54,6 +54,7 @@ const { makeRecorderStub } = await import('./helpers/recorderStub.js');
 const { startAlertMonitor, alertFeedOwning, ALERT_FEED_ID_PREFIXES } = await import('../src/alertMonitor.js');
 const { SnapshotStore } = await import('../src/snapshot.js');
 const { restampAlertOnset, getAlertOnset } = await import('../src/alertOnset.js');
+const { STORM_ID_PREFIX } = await import('../src/stormHandoff.js');
 const B = await import('../src/broadcast.js');
 const H = await import('../src/broadcastHealth.js');
 const { generateAudioAssets } = await import('../src/audioAssets.js');
@@ -271,6 +272,8 @@ test('★★ every id a feed producer emits is owned by that feed; no live-snaps
     const end = a.indexOf('\nexport ', at + sig.length);
     const body = a.slice(at, end > 0 ? end : undefined);
     const ids = [...body.matchAll(/\bid: [`'"]([^`'"$]*)/g)].map((m) => m[1]);
+    // v1.220.1 — the storm producer builds its id with stormHandoff.ts stormAlertId.
+    if (/\bid: stormAlertId\(/.test(body)) ids.push(STORM_ID_PREFIX);
     assert.ok(ids.length > 0, `${feed}: ids found`);
     for (const stem of ids) {
       assert.equal(alertFeedOwning(`${stem}X`), feed, `${feed} emits "${stem}…"`);

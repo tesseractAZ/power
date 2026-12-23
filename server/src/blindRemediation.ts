@@ -34,8 +34,9 @@
  *  - ★ THE COST, STATED PLAINLY: the hold does NOT look at the cause. A genuine blind
  *    condition an MQTT rebuild cannot fix (the internet down, a clock-skew auth failure,
  *    the panel offline) alarms up to the verify window LATER than before — about 10 min
- *    after the last good poll instead of about 5 (TELEMETRY_BLIND_STALE_MS 5 min + this
- *    5 min). That is within the policy (alarm only after the immediate remediation has
+ *    after the last good reading instead of about 5 (TELEMETRY_BLIND_STALE_MS 5 min + this
+ *    5 min). (v1.220.1: a replayed panel body too; its clock used to start only once the
+ *    replay was recognised, some 4 min in, so its alarm was due at about 14 min.) That is within the policy (alarm only after the immediate remediation has
  *    failed), and it is also a debounce for a blip that clears in the window. Scoping
  *    the hold to rebuild-fixable causes is a possible refinement, not done here.
  *  - The all-clear SPEECH gate (broadcast.ts allClearSpeechBlocked) still counts the

@@ -63,6 +63,7 @@ import { priorityOf, priorityMeta, notifyBracketPriority } from './alertPriority
 import * as haStateCache from './haStateCache.js';
 import { liveGridBackstop, livePoolGridBackstop, gridPresenceEntityId } from './gridState.js';
 import { POOL_OUT_ALERT_ID, type PoolObservation } from './poolOut.js';
+import { STORM_ID_PREFIX, stormSuccessor } from './stormHandoff.js';
 import { restorePanelSlotTemp, persistPanelSlotTemp, isPanelSlotTempId, panelSlotTempLeftOnRecord, panelSlotTempNotice, panelSlotTempOrphanHeld, panelSlotTempEndedEpisodeAt } from './panelSlotTemp.js';
 // v1.x — restart-persistent per-alert onset (first-seen) timestamps for the
 // ALM screen; see alertOnset.ts.
@@ -425,9 +426,12 @@ const SOC_RESOLVE_DWELL_MS = Number(process.env.SOC_RESOLVE_DWELL_MS ?? 3 * 60_0
  * v0.74.0 — does this alert belong to the per-pack low-SoC family that gets the
  * resolve-side dwell? Matches `soc-low-<sn>-<packNum>` only. Pure + exported for
  * tests.
+ * v1.220.1 — and `forecast-runtime-<sn>`. It comes from a worker list that is carried over a pass whenever the worker is
+ * late (createLastGoodFeed), so the pass after a panel dropout can still hold the list made without a pool percent: one
+ * absence is not an end, and "Resolved: Projected runtime" went out with the pool still draining.
  */
 export function isSocResolveDwellFamily(alert: Pick<Alert, 'id'>): boolean {
-  return /^soc-low-/.test(alert.id);
+  return /^(soc-low|forecast-runtime)-/.test(alert.id);
 }
 
 // v0.77.0 — resolve-side dwell for the per-pack cell-imbalance (vdiff) family. A
@@ -575,6 +579,11 @@ export function classifyClearDuration(durationMs: number): { shortClear: boolean
   };
 }
 
+/** v1.75.0 — an alert held for the morning digest whose episode ended before it (`overnightResolved`, by id).
+ *  v1.220.1 — `alert`: a copy, as it was held, so the digest's queue holds only alerts that still stand. `replacedBy`: it
+ *  ended because the condition got worse and this alert (its title) took over. */
+interface OvernightEnd { alert: Alert; raisedAt: number; clearedAt: number; replacedBy?: string }
+
 interface TrackedAlert {
   alert: Alert;
   /** v1.123.0 — an IMMUTABLE copy of the alert as first seen. `alert` above is
@@ -593,6 +602,9 @@ interface TrackedAlert {
   notifiedSeverity?: Severity;
   /** v1.130.0 — this hold was restored from disk, not queued by this process. */
   queuedRehydrated?: boolean;
+  /** v1.220.1 — the restored hold of this id is an EARLIER episode's: over by the restart, and this one rose after it. A push
+   *  of this one does not settle it, so the digest still lists it. */
+  earlierHold?: boolean;
   /** v1.186.0 — how this episode sits in the auto-tune rollup (autoTuneClearCounts):
    *  'rise' = its rise was counted; 'retrack' = re-tracked at boot while annunciating;
    *  undefined = muted as it rose, so neither end is counted. */
@@ -1810,6 +1822,8 @@ export function bootSeedNotified(p: {
   alreadyNotified: boolean;
   /** v1.197.0 (review) — a maintenance window held it (maintenanceWindow.heldUnpushed). */
   heldByMaintenance?: boolean;
+  /** v1.220.1 — it took over from an alert that was pushed or held before the restart (resolveHandoffOwner). */
+  tookOver?: boolean;
 }): boolean {
   if (isOutageEventFamily(p.alert)) return p.alreadyNotified;
   if (p.alert.severity === 'critical') return p.alreadyNotified;
@@ -1818,6 +1832,9 @@ export function bootSeedNotified(p: {
   // seeded "already notified", and when the window ended it was never pushed, though the end push
   // said it would be. Seeded only on a delivery record, like a critical.
   if (p.heldByMaintenance === true) return p.alreadyNotified;
+  // v1.220.1 — NOR THE WORSE ALERT THAT TOOK OVER WHILE THE ADD-ON WAS DOWN. What was announced is the alert it replaced:
+  // seeded, "Backup at reserve" was never pushed, and the phone kept "Backup pool low — 20%" with nothing after it.
+  if (p.tookOver === true) return p.alreadyNotified;
   // v1.208.0 — NOR "CORE OUT OF THE BACKUP POOL". The store restores a standing episode from its own state file, so
   // this alarm standing at the first pass does not mean it was announced before the restart: a restart between the
   // raise and its push (the episode is saved at the raise; the push goes at the monitor's next evaluation, or later
@@ -1910,7 +1927,8 @@ export function orphanedNotifiedIds(p: {
    * inherit the old unguarded behaviour.
    */
   unevaluable: (id: string, rec: NotifyRecord) => boolean;
-}): { resolve: string[]; drop: string[]; hold: string[] } {
+}): { resolve: string[]; drop: string[]; hold: string[]; handedOff: Map<string, string> } {
+  const handedOff = new Map<string, string>();
   const resolve: string[] = [];
   const drop: string[] = [];
   const hold: string[] = [];
@@ -1933,7 +1951,7 @@ export function orphanedNotifiedIds(p: {
     // Dropped without a resolve; a pushed card stands until the next day's notice replaces it.
     if (id.startsWith(PEAK_IDLE_POOL_ALERT_ID)) { drop.push(id); continue; }
     const owed = shouldSendResolve(
-      { pushSent: rec.sent, notifiedSeverity: rec.sev, alert: { id, severity: rec.sev ?? 'warning' } },
+      { pushSent: recordDelivered(rec), notifiedSeverity: rec.sev, alert: { id, severity: rec.sev ?? 'warning' } },
       p.notifyResolved,
       p.minSeverity,
     );
@@ -1946,9 +1964,15 @@ export function orphanedNotifiedIds(p: {
       (p.nowMs >= p.holdUntilMs ? drop : hold).push(id);
       continue;
     }
+    // v1.220.1 — it left the set because the condition got WORSE while the add-on was down, and another alert stands for
+    // it now: the falling edge's rule (resolveHandoffOwner), which this sweep never asked. A pool that ran from its 20%
+    // band to the reserve across a restart was answered with "Resolved: Backup pool low — 20%". Neither resolved nor
+    // dropped: `handedOff` names the alert that took over, and the resolve is owed until that one has ended too.
+    const owner = resolveHandoffOwner(id, p.currentIds);
+    if (owner != null) { handedOff.set(id, owner); continue; }
     resolve.push(id);
   }
-  return { resolve, drop, hold };
+  return { resolve, drop, hold, handedOff };
 }
 
 /**
@@ -2213,7 +2237,7 @@ export function poolOutGridVerdict(g: { present: boolean; presenceUnknown: boole
 export function fallingEdgeFrozenByEvidence(p: {
   id: string;
   deviceSns: readonly string[];
-  devices: Record<string, { lastUpdated?: number; online?: boolean }>;
+  devices: Record<string, { lastUpdated?: number; online?: boolean; projection?: unknown }>;
   nowMs: number;
   /** v1.78.0 — the alert's own declared source device (Alert.sourceSn). The id
    *  search below misses every SN-less id (`shp2-src-err-<slot>` — the very
@@ -2223,7 +2247,18 @@ export function fallingEdgeFrozenByEvidence(p: {
   if (isEvidenceExemptFamily(p.id)) return false;
   const sn = p.sourceSn ?? alertSourceSn(p.id, p.deviceSns);
   if (sn == null) return false;
+  if (POOL_PERCENT_ID.test(p.id) && poolPercentUnread(p.devices[sn])) return true;
   return !deviceEvidencePositive(p.devices[sn], p.nowMs);
+}
+
+/** v1.220.1 — the ids whose condition is read off a panel's pool percent. When the panel answers and that percent is
+ *  unreadable (its pool figures missing or in disagreement past the grace hold), these alerts are not computed at all, and
+ *  the same answer renews `lastUpdated`: the freshness test passed, and "Resolved: Backup at reserve" was owed with nobody
+ *  knowing the pool. `reserve-alarm-blind` says so, but only 15 minutes later. */
+const POOL_PERCENT_ID = /^(?:shp2-(?:below|near)-reserve|backup-soc-\d+|forecast-runtime)(?:-|$)/;
+function poolPercentUnread(dev: { projection?: unknown } | undefined): boolean {
+  const p = dev?.projection as { kind?: string; backupBatPercent?: number | null } | undefined;
+  return p?.kind === 'shp2' && p.backupBatPercent == null;
 }
 
 /**
@@ -2243,6 +2278,21 @@ export function fallingEdgeFrozenByEvidence(p: {
  * no resolve push. A genuine recovery (soc back above the band with the pair
  * gone) still resolves — the successor is absent then, so this returns null.
  */
+/* v1.220.1 — THE OTHER IDS THAT LEAVE THE SET BY GETTING WORSE. Each names one level of a condition, and its producer
+ * raises exactly one level at a time, so the step to the next one read as an end: "Resolved: Backup approaching reserve" as
+ * the pool reached its reserve, "Resolved: … running hot" as the cells passed the critical line, with the alarm for the
+ * worse level only after its own debounce. [the id, the ids that take over, the worst first]; whatever follows the level in
+ * the id (device, pack, panel) must be the same. A step DOWN is not here: that alert did end. */
+const WORSENED_AS: ReadonlyArray<readonly [RegExp, readonly string[]]> = [
+  [/^shp2-near-reserve(-.+)?$/, ['shp2-below-reserve$1']],
+  [/^host-(temp|pressure)-warn$/, ['host-$1-crit']],
+  [/^(temp-(?:cell|mos|board)|mppt-(?:hv|lv)-temp)-(.+)-warning$/, ['$1-$2-critical']],
+  [/^(vdiff|soh)-warn-(.+)$/, ['$1-crit-$2']],
+  // Withdrawn when the spread reaches the line it was projected to reach (analytics.ts: only below 50 mV).
+  [/^forecast-imbalance-(.+)$/, ['vdiff-crit-$1', 'vdiff-warn-$1']],
+  // A device that barely reported and then dropped off the cloud leaves the rate alert's set (index.ts).
+  [/^msg-rate-floor-(.+)$/, ['offline-$1', 'offline-spare-$1']],
+];
 /* v1.158.0 — `forecast-runtime-<SN>` belongs here too. Its producer stops at the floor by
  * construction: analytics.ts gates the projection on `cur > reserve`, while alerts.ts raises
  * shp2-below-reserve on `backupBatPercent <= reserve` — complements on the same field, so the
@@ -2258,6 +2308,13 @@ export function resolveHandoffOwner(id: string, currentIds: ReadonlySet<string>)
   if (id === 'system-audible-degraded') {
     return currentIds.has('system-audible-unreachable') ? 'system-audible-unreachable' : null;
   }
+  // v1.220.1 — a weather product raised to a more dangerous one for the same hazard. The ids carry the product's name, so
+  // the watch left the set as the warning entered it, and "Resolved: Freeze Watch" was pushed on 2026-12-22 at 05:00 with
+  // the Freeze Warning in force. Which product is a worsening of which: stormHandoff.ts.
+  if (id.startsWith(STORM_ID_PREFIX)) return stormSuccessor(id, currentIds);
+  for (const [worse, successors] of WORSENED_AS) {
+    if (worse.test(id)) return successors.map((s) => id.replace(worse, s)).find((s) => s !== id && currentIds.has(s)) ?? null;
+  }
   if (!id.startsWith('backup-soc-') && !id.startsWith('forecast-runtime-')) return null;
   // v1.185.0 — a SECONDARY panel's band (`backup-soc-<pct>-<serial>`) hands off to that panel's
   // own pair (`shp2-below-reserve-<serial>`), never to the house panel's.
@@ -2265,7 +2322,12 @@ export function resolveHandoffOwner(id: string, currentIds: ReadonlySet<string>)
   const sfx = m ? m[1] : '';
   if (currentIds.has(`shp2-below-reserve${sfx}`)) return `shp2-below-reserve${sfx}`;
   if (currentIds.has(`shp2-near-reserve${sfx}`)) return `shp2-near-reserve${sfx}`;
-  return null;
+  // v1.220.1 — a lower level of the same panel. Only one level is raised at a time, so with two pushed levels above the
+  // reserve pair (BATTERY_SOC_LADDER) the step from 60 % to 40 % read "Resolved: Backup pool low — 60%".
+  const level = (x: string) => { const l = /^backup-soc-(\d+)(-.+)?$/.exec(x); return l && (l[2] ?? '') === sfx ? Number(l[1]) : null; };
+  const from = level(id);
+  if (from == null) return null;
+  return [...currentIds].filter((x) => (level(x) ?? Infinity) < from).sort((a, b) => level(a)! - level(b)!)[0] ?? null;
 }
 
 /** v1.185.0 — two or more panels, and the union roster cannot yet be trusted (see the disarm in
@@ -2470,6 +2532,9 @@ export const NOTIFY_STATE_REFRESH_MS = NOTIFY_STATE_MAX_AGE_MS / 2;
  *  recovery — hold their falling edge so a restart can't emit a premature
  *  "Resolved" (observed 25 s after a boot, before analytics had warmed). */
 export const LEARNED_RESOLVE_GRACE_MS = 10 * 60 * 1000;
+/** v1.220.1 — the morning digest waits for an alert not evaluated since a restart only while this much of its hour is left:
+ *  one that misses its hour is a day late. */
+const DIGEST_LATEST_WAIT_MS = 5 * 60 * 1000;
 
 /** v0.80.0 — persisted notify-state record. Legacy files stored a bare
  *  epoch-ms number; the record now also carries whether the push was actually
@@ -2497,7 +2562,16 @@ export interface NotifyRecord {
    * SN-less hole v1.78.0 closed once for the live path. Absent on older records.
    */
   sourceSn?: string;
+  /**
+   * v1.220.1 — it was pushed, a worse alert took over (resolveHandoffOwner), and its "Resolved:" is owed once that one has
+   * ended too. Written with `sent: false`: v1.220.0 does not know this field, and on `sent: true` its boot sweep would send
+   * the "Resolved:" while the worse alert stands. Read through `recordDelivered`.
+   */
+  owed?: boolean;
 }
+
+/** v1.220.1 — PURE. The alert of this record reached the phone: its card may be up, and its end is owed. */
+export const recordDelivered = (r: NotifyRecord | undefined): boolean => r != null && (r.sent || r.owed === true);
 
 export function loadNotifiedState(path: string, nowMs = Date.now()): Map<string, NotifyRecord> {
   const out = new Map<string, NotifyRecord>();
@@ -2509,7 +2583,7 @@ export function loadNotifiedState(path: string, nowMs = Date.now()): Map<string,
       if (typeof v === 'number' && v > cutoff) {
         out.set(id, { ts: v, sent: true }); // legacy shape (pre-v0.80)
       } else if (v !== null && typeof v === 'object') {
-        const r = v as { ts?: unknown; sent?: unknown; sev?: unknown; title?: unknown; sourceSn?: unknown };
+        const r = v as { ts?: unknown; sent?: unknown; sev?: unknown; title?: unknown; sourceSn?: unknown; owed?: unknown };
         if (typeof r.ts === 'number' && r.ts > cutoff) {
           out.set(id, {
             ts: r.ts,
@@ -2517,6 +2591,7 @@ export function loadNotifiedState(path: string, nowMs = Date.now()): Map<string,
             sev: r.sev === 'critical' || r.sev === 'warning' || r.sev === 'info' ? r.sev : undefined,
             ...(typeof r.title === 'string' ? { title: r.title } : {}),
             ...(typeof r.sourceSn === 'string' ? { sourceSn: r.sourceSn } : {}),
+            ...(r.owed === true ? { owed: true } : {}),
           });
         }
       }
@@ -2647,7 +2722,21 @@ export function startAlertMonitor(
   // operator never saw. Visibility must survive self-resolution; dedup must not
   // (these entries are informational and stamp NO notified-record, preserving the
   // v0.97.0 re-fire-suppression fix this section coexists with).
-  const overnightResolved = new Map<string, { raisedAt: number; clearedAt: number }>();
+  // v1.220.1 — the ended episodes, apart from the queue, which holds only alerts that stand. One slot carried both, and a
+  // critical that ended at 01:30 was overwritten by a warning of the same id at 03:00. One per id: the most severe, and of
+  // equals the latest (noteOvernightEnd).
+  const overnightResolved = new Map<string, OvernightEnd>();
+  /** v1.220.1 — pushed alerts that were handed off to a worse one (resolveHandoffOwner). Their "Resolved:" was withheld, not
+   *  waived: it is the only thing that dismisses the card, so it goes out once the worse one has ended too. Each keeps its
+   *  notify-state record meanwhile, which is how the debt survives a restart (the boot sweep puts it back here).
+   *  A new episode of the same id does not touch it until it has been announced: then its card has replaced the old one, and
+   *  its own end closes both (`takeOverCard`). Until then the two are kept apart. An entry that carried the debt from its
+   *  rise had the old episode's severity, and in the night an end that waited for 05:00. */
+  const owedAfterHandoff = new Map<string, Alert>();
+  const owedFromRecord = (id: string, rec: NotifyRecord): Alert => ({
+    id, severity: rec.sev ?? 'warning', category: 'Connectivity', device: '', title: rec.title ?? id, detail: rec.title ?? id, sourceSn: rec.sourceSn,
+  });
+  const takeOverCard = (t: { pushSent?: boolean }, id: string): void => { if (owedAfterHandoff.delete(id)) t.pushSent = true; };
   let currentIncidents: Incident[] = [];
   let sentSinceStart = 0;
   let firstRun = true;
@@ -2663,6 +2752,7 @@ export function startAlertMonitor(
   /** heldByChargeWrite — whether the money detectors last measured past a held write (logged on change). */
   let moneyHeldLogged = false;
   let lastDigestHour = -1;
+  let digestWaitLogged = false; // v1.220.1
   /** v1.95.0 — consecutive ticks a DPU has been absent from a non-empty SHP2 roster. */
   const offPanelStreak = new Map<string, number>();
   /** v1.187.1 (review) — a non-empty panel roster has been read in this process (rosterMuteUnsettledSns). */
@@ -2731,8 +2821,14 @@ export function startAlertMonitor(
         }
       }
       if (Array.isArray(raw?.resolved)) {
-        for (const [id, rec] of raw.resolved as Array<[string, { raisedAt: number; clearedAt: number }]>) {
-          if (typeof id === 'string' && rec && typeof rec.clearedAt === 'number') overnightResolved.set(id, rec);
+        for (const [id, rec] of raw.resolved as Array<[string, OvernightEnd]>) {
+          if (typeof id !== 'string' || !rec || typeof rec.clearedAt !== 'number') continue;
+          // v1.220.1 — a file written before then keeps the ended alert in its queue: it moves to its record.
+          const heldAt = rec.alert == null ? quietQueue.findIndex((q) => q.id === id) : -1;
+          const alert = rec.alert ?? quietQueue[heldAt];
+          if (alert == null) continue;
+          if (heldAt >= 0) { quietQueue.splice(heldAt, 1); rehydratedHolds.delete(id); }
+          overnightResolved.set(id, { ...rec, alert });
         }
       }
       if (quietQueue.length || overnightResolved.size) {
@@ -2741,13 +2837,30 @@ export function startAlertMonitor(
     } catch { /* corrupt sidecar = start empty, exactly pre-v1.86 behavior */ }
   };
   rehydrateDigestState();
-  /** v1.208.0 — an alert that is pushed at any hour (Alert.pushInQuietHours) whose push went out after a send that
-   *  failed: its retry clock is cleared and it leaves the digest's queue, in memory and on file. Left in the queue file,
-   *  a restart before the digest restored it as a hold, and the 07:00 digest listed it as "held overnight" though it
-   *  had been delivered. */
+  /** v1.220.1 — put the episode standing now in the digest's queue: one entry per id. */
+  const holdForDigest = (a: Alert): void => {
+    const queuedAt = quietQueue.findIndex((q) => q.id === a.id);
+    if (queuedAt >= 0) quietQueue[queuedAt] = a;
+    else quietQueue.push(a);
+  };
+  /** v1.220.1 — a held episode ended: out of the queue, onto the record the digest reports it from. */
+  const noteOvernightEnd = (id: string, live: Alert, end: Omit<OvernightEnd, 'alert'>): void => {
+    const heldAt = quietQueue.findIndex((q) => q.id === id);
+    const alert = heldAt >= 0 ? quietQueue.splice(heldAt, 1)[0] : live;
+    const earlier = overnightResolved.get(id);
+    if (earlier == null || sevRank[alert.severity] <= sevRank[earlier.alert.severity]) overnightResolved.set(id, { alert, ...end });
+    rehydratedHolds.delete(id);
+    persistDigestState(); // v1.86.0
+  };
+  /** v1.208.0 — an alert whose push has been settled (sent, or kept on screen by policy) after it was held: its retry
+   *  clock is cleared and it leaves the digest's queue, in memory and on file. Left in the queue file, a restart before
+   *  the digest restored it as a hold, and the 07:00 digest listed it as "held overnight" though it had been delivered.
+   *  v1.220.1 — for every alert that was sent, not only one pushed at any hour: a hold restored after a night restart was
+   *  pushed after 05:00 and listed as held at 06:00. */
   const dropDeliveredHold = (t: TrackedAlert, id: string): void => {
     t.failedSends = undefined;
     t.retryAtMs = undefined;
+    if (t.earlierHold === true && t.alert.pushInQuietHours !== true) return; // the hold is not this episode's: the digest owes it
     t.queuedRehydrated = undefined;
     const heldAt = quietQueue.findIndex((q) => q.id === id);
     if (heldAt >= 0) quietQueue.splice(heldAt, 1);
@@ -2976,14 +3089,11 @@ export function startAlertMonitor(
    *  one push after restart — the right direction for the sole alarm channel. */
   /** v1.186.0 — the no-channel suppression is logged once per process, not per alert. */
   let noChannelLogged = false;
-  const dispatch = async (alert: Alert, kind: 'new' | 'resolved'): Promise<'sent' | 'suppressed' | 'failed'> => {
-    if (!channelConfigured()) {
-      if (!noChannelLogged) {
-        noChannelLogged = true;
-        log(`notify: no push channel is configured (NOTIFY_CHANNEL=${cfg.channel}) — every dispatch is suppressed; alerts stay on-screen`);
-      }
-      return 'suppressed';
-    }
+  /** v1.220.1 — what policy says of a push: the auto-tune verdict, then the operator's priority switch, with the log line
+   *  of a push that is not made. One function for both places a push is decided: where it is sent (dispatch), and where
+   *  quiet hours hold it for the morning digest. The digest asked neither, so an alert these rules keep on screen by day
+   *  was pushed at 06:00 if it rose at night: the four data-gap warnings of dark Cores, after each night restart. */
+  const pushPolicy = (alert: Alert, kind: 'new' | 'resolved'): { suppressed: boolean; verdict: AutoTuneVerdict; t: AlertActionStats | undefined } => {
     // v0.9.59 — silencing is now family-keyed so a single noisy condition
     // spread across multiple packs aggregates correctly. The decision
     // still operates per-alert (we silence THIS alert's notification),
@@ -3002,7 +3112,7 @@ export function startAlertMonitor(
     const subject = (() => { const l = notifyLocator(alert); return l ? `${alert.title} — ${l}` : alert.title; })();
     if (verdict.action === 'suppress') {
       log(`notify: ${kind === 'resolved' ? 'resolve ' : ''}suppressed "${subject}" (${alert.severity}) — auto-tune ${verdict.rule} on family "${t?.familyKey}" rated at ${verdict.ratedAt}: ${verdict.basis}; on-screen only, not pushed`);
-      return 'suppressed';
+      return { suppressed: true, verdict, t };
     }
     // v0.11.0 — ISA priority annunciation gate. When the operator has turned
     // off this alarm's priority on the Alert Settings page, suppress the push
@@ -3010,8 +3120,20 @@ export function startAlertMonitor(
     // UI — we silence the annunciation, never hide an active alarm).
     if (!isPriorityEnabled(priorityOf(alert))) {
       log(`notify: ${kind === 'resolved' ? 'resolve ' : ''}suppressed "${subject}" (${alert.severity}) — its priority (${priorityMeta(priorityOf(alert)).label}) is turned off in Alert Settings; on-screen only, not pushed`);
+      return { suppressed: true, verdict, t };
+    }
+    return { suppressed: false, verdict, t };
+  };
+  const dispatch = async (alert: Alert, kind: 'new' | 'resolved'): Promise<'sent' | 'suppressed' | 'failed'> => {
+    if (!channelConfigured()) {
+      if (!noChannelLogged) {
+        noChannelLogged = true;
+        log(`notify: no push channel is configured (NOTIFY_CHANNEL=${cfg.channel}) — every dispatch is suppressed; alerts stay on-screen`);
+      }
       return 'suppressed';
     }
+    const { suppressed, verdict, t } = pushPolicy(alert, kind);
+    if (suppressed) return 'suppressed';
     // v0.9.3 warning→info demotion — alert still notifies but at info priority
     // (no [CRITICAL] prefix, no DND-bypass payload). The decision applies only
     // to new alerts, not resolved-cleared notifications.
@@ -3079,7 +3201,8 @@ export function startAlertMonitor(
    *  on every tick within the digest hour instead of silently waiting 24 h
    *  (the one delivery path the at-least-once rework had left fire-and-forget). */
   const dispatchDigest = async (): Promise<boolean> => {
-    if (quietQueue.length === 0) {
+    const heldTotal = quietQueue.length + overnightResolved.size; // v1.220.1 — the ended are kept apart, and reported too
+    if (heldTotal === 0) {
       // v1.86.0 — this return was SILENT, and on 2026-08-17 it made "the digest
       // never fired" indistinguishable from "the digest ran on an empty queue".
       log(`notify: morning digest — queue empty, nothing held overnight; no digest sent`);
@@ -3090,7 +3213,7 @@ export function startAlertMonitor(
     // 50 h with nothing in the log. Now it says so, loudly, once per digest.
     if (!channelConfigured()) {
       warn(
-        `notify: WARNING — morning digest has ${quietQueue.length} queued alert(s) but no notify ` +
+        `notify: WARNING — morning digest has ${heldTotal} queued alert(s) but no notify ` +
           `channel is configured (NOTIFY_CHANNEL=${cfg.channel}). Set NOTIFY_CHANNEL to ` +
           `"ha" and add at least one HA notify target (e.g. notify.mobile_app_iphone) to receive them. Dropping queue.`,
       );
@@ -3104,12 +3227,13 @@ export function startAlertMonitor(
       // the digest twice — once as held, once as "fired overnight and
       // self-resolved" — stamped with clock times from a previous night.
       overnightResolved.clear();
+      rehydratedHolds.clear(); // v1.220.1 — or a later night's episode of one of these ids passes for held
       persistDigestState(); // v1.86.0
       return true;
     }
     // v0.97.0 (re-audit #3) — only digest alerts that are STILL legitimately held.
-    // quietQueue is never pruned when an alert self-resolves (the falling-edge loop
-    // deletes the `tracked` entry but leaves the stale queue entry), and the persist
+    // quietQueue was never pruned when an alert self-resolved (v1.220.1: noteOvernightEnd now takes the ended out; an
+    // entry restored after a restart and not seen since can still be here), and the persist
     // loop below stamps `persistedNotified` for EVERY queued id — so a warning that
     // rose at 22:15 and cleared by 22:40 would get a fresh "notified" record at 07:00,
     // silently suppressing a genuine NEW rise of the same single-severity id later that
@@ -3138,15 +3262,24 @@ export function startAlertMonitor(
       return t.queued === true || t.queuedRehydrated === true;
     });
     // v1.75.0 — the self-resolved are REPORTED, not dropped (see overnightResolved).
-    const seenResolved = new Set<string>();
-    const resolvedList = quietQueue.filter((a) => {
-      const r = overnightResolved.get(a.id);
-      if (!r || seenResolved.has(a.id)) return false;
-      seenResolved.add(a.id);
-      return true;
+    // v1.220.1 — not beside a standing hold of the same id, unless the episode that ended was the more severe.
+    const resolvedList = [...overnightResolved.values()].filter((r) => {
+      const held = pending.find((a) => a.id === r.alert.id);
+      return held == null || sevRank[r.alert.severity] < sevRank[held.severity];
     });
-    if (pending.length === 0 && resolvedList.length === 0) {
-      log(`notify: morning digest — ${quietQueue.length} queued alert(s), none pending or resolved-trackable; nothing to send`);
+    // v1.220.1 — held before a restart and never seen again after it: on neither list above, so it was reported nowhere.
+    const unseenList = quietQueue.filter((a) => !tracked.has(a.id));
+    // Just after a start an alert can be missing because nobody has computed it yet: the digest waits for that, while the
+    // start is recent and enough of the hour is left to send it in.
+    if (unseenList.some((a) => coldFeedOwns(a.id) || heldForHydration(a.id))
+      && Date.now() - bootMs < LEARNED_RESOLVE_GRACE_MS && siteHour(Date.now() + DIGEST_LATEST_WAIT_MS) === DIGEST_HOUR) {
+      if (!digestWaitLogged) log('notify: morning digest waits — an alert held before the restart has not been evaluated since');
+      digestWaitLogged = true;
+      return false;
+    }
+    digestWaitLogged = false;
+    if (pending.length === 0 && resolvedList.length === 0 && unseenList.length === 0) {
+      log(`notify: morning digest — ${heldTotal} queued alert(s), none pending or resolved-trackable; nothing to send`);
       quietQueue.length = 0;
       // v1.130.0 — CLEAR BEFORE PERSIST. Every exit branch persisted the digest
       // state and THEN cleared overnightResolved in memory, so the cleared map was
@@ -3157,6 +3290,7 @@ export function startAlertMonitor(
       // the digest twice — once as held, once as "fired overnight and
       // self-resolved" — stamped with clock times from a previous night.
       overnightResolved.clear();
+      rehydratedHolds.clear(); // v1.220.1 — or a later night's episode of one of these ids passes for held
       persistDigestState(); // v1.86.0
       return true;
     }
@@ -3166,7 +3300,15 @@ export function startAlertMonitor(
     // buried among routine warnings. Every other alert-ordering surface in this codebase
     // sorts by SEVERITY_ORDER first; the digest was the lone exception. Sort is stable, so
     // equal-severity items keep their arrival order.
-    const ordered = [...pending].sort((a, b) => sevRank[a.severity] - sevRank[b.severity]);
+    // v1.220.1 — at the tier the alert's own push would carry by day: one the auto-tune demotes reads "[Low]" there.
+    const shownTier = (a: Alert): Severity =>
+      autoTuneDispatchVerdict(telemetry.get(familyOf(a.id)), a, 'new').action === 'demote' ? 'info' : a.severity;
+    const bySeverity = (a: Alert, b: Alert) => sevRank[shownTier(a)] - sevRank[shownTier(b)];
+    const labelled = (a: Alert) => {
+      const loc = notifyLocator(a);
+      return `• [${priorityMeta(notifyBracketPriority(a, shownTier(a))).label}] ${a.title}${loc ? ` (${loc})` : ''}`;
+    };
+    const ordered = [...pending].sort(bySeverity);
     // v0.15.18 — include device identity so a digest line is actionable on its own
     // ("Cell imbalance" alone can't say WHICH of 15 packs).
     // v1.3.0 (audit rank 9) — use the shared notifyLocator: the old coreNum-only branch
@@ -3174,11 +3316,7 @@ export function startAlertMonitor(
     // anomaly), which is exactly where the identity is needed most.
     // v1.3.0 (audit rank 45) — label each line with the ISA priority shown everywhere else
     // in the UI and in single-alert pushes, not the raw internal severity literal.
-    const lines = ordered.map((a) => {
-      const loc = notifyLocator(a);
-      const label = priorityMeta(notifyBracketPriority(a, a.severity)).label;
-      return `• [${label}] ${a.title}${loc ? ` (${loc})` : ''}`;
-    });
+    const lines = ordered.map(labelled);
     // v1.75.0 — the informational resolved-overnight section.
     const fmtClock = (ms: number) =>
       new Date(ms).toLocaleTimeString('en-US', { timeZone: siteTimeZone(), hour: '2-digit', minute: '2-digit', hour12: false });
@@ -3190,21 +3328,35 @@ export function startAlertMonitor(
     // level (the id carries the level) or an end that says nothing of a cooling is not "self-resolved". Those are listed
     // apart, each with the transition's own word and title (panelSlotTempNotice).
     const slotNotice = (a: Alert) => (isPanelSlotTempId(a.id) ? panelSlotTempNotice(a.id, Date.now()) : null);
-    const digestLine = (a: Alert, how: string) => {
-      const r = overnightResolved.get(a.id)!;
-      const loc = notifyLocator(a);
-      const label = priorityMeta(notifyBracketPriority(a, a.severity)).label;
-      return `• [${label}] ${a.title}${loc ? ` (${loc})` : ''} — fired ${fmtClock(r.raisedAt)}, ${how} (${fmtDur(r.clearedAt - r.raisedAt)})`;
+    // v1.220.1 — nor is one that ended by getting worse (`replacedBy`), or one that is active again: "self-resolved" on
+    // either is a false all-clear. What each is said to have done instead; null for a plain end. An alert that is back at
+    // another level is named as it stands: "active again" of a critical that is now an advisory would be a false alarm.
+    const changedHow = (r: OvernightEnd): string | null => {
+      const at = fmtClock(r.clearedAt);
+      const n = slotNotice(r.alert);
+      const then = n != null ? `then at ${at} ${n.prefix}: ${n.title}` : r.replacedBy != null ? `then at ${at} Replaced: ${r.replacedBy}` : null;
+      const again = tracked.get(r.alert.id);
+      if (again == null) return then;
+      const as = again.alert.title === r.alert.title && again.alert.severity === r.alert.severity ? '' : ` as ${labelled(again.alert).slice(2)}`;
+      return `${then ?? `ended ${at}`}, and active again since ${fmtClock(getAlertOnset(r.alert.id) ?? again.firstSeen)}${as}`;
     };
-    const resolvedLines = [...resolvedList]
-      .filter((a) => slotNotice(a) == null)
-      .sort((a, b) => sevRank[a.severity] - sevRank[b.severity])
-      .map((a) => digestLine(a, `self-resolved ${fmtClock(overnightResolved.get(a.id)!.clearedAt)}`));
-    const slotLines = [...resolvedList]
-      .filter((a) => slotNotice(a) != null)
-      .sort((a, b) => sevRank[a.severity] - sevRank[b.severity])
-      .map((a) => { const n = slotNotice(a)!; return digestLine(a, `then at ${fmtClock(overnightResolved.get(a.id)!.clearedAt)} ${n.prefix}: ${n.title}`); });
-    const slotCount = slotLines.length ? ` + ${slotLines.length} changed or ended overnight` : '';
+    const digestLine = (r: OvernightEnd, how: string) =>
+      `${labelled(r.alert)} — fired ${fmtClock(r.raisedAt)}, ${how} (${fmtDur(r.clearedAt - r.raisedAt)})`;
+    const endedBySeverity = (a: OvernightEnd, b: OvernightEnd) => bySeverity(a.alert, b.alert);
+    const resolvedLines = resolvedList
+      .filter((r) => changedHow(r) == null)
+      .sort(endedBySeverity)
+      .map((r) => digestLine(r, `self-resolved ${fmtClock(r.clearedAt)}`));
+    // One held before a restart and not seen since may have been replaced while the add-on was down: say by what.
+    const standing = new Set(tracked.keys());
+    const unseen = [...unseenList].sort(bySeverity).map((a) => ({ a, owner: resolveHandoffOwner(a.id, standing) }));
+    const changedLines = [
+      ...resolvedList.filter((r) => changedHow(r) != null).sort(endedBySeverity).map((r) => digestLine(r, changedHow(r)!)),
+      ...unseen.filter((u) => u.owner != null).map((u) => `${labelled(u.a)} — held before the add-on restarted, since then Replaced: ${tracked.get(u.owner!)!.alert.title}`),
+    ];
+    // The rest are under no heading that says "ended": the device may be offline, or the reading missing.
+    const unseenLines = unseen.filter((u) => u.owner == null).map((u) => labelled(u.a));
+    const changedCount = `${changedLines.length ? ` + ${changedLines.length} changed or ended overnight` : ''}${unseenLines.length ? ` + ${unseenLines.length} not seen since a restart` : ''}`;
     try {
       // v1.90.0 (B7) — yesterday's vendor-ledger line, when a record exists.
       // v1.191.0 (T14) — the site day, the same key the vendor ledger job stores its days under.
@@ -3221,16 +3373,20 @@ export function startAlertMonitor(
         catch { return null; }
       })();
       await send(cfg, {
-        title: `Power · Morning digest (${pending.length} alert${pending.length === 1 ? '' : 's'}${resolvedLines.length ? ` + ${resolvedLines.length} resolved overnight` : ''}${slotCount})`,
-        body: `Held during overnight quiet hours:\n\n${lines.length ? lines.join('\n') : '(none still active)'}\n${
+        title: `Power · Morning digest (${pending.length} alert${pending.length === 1 ? '' : 's'}${resolvedLines.length ? ` + ${resolvedLines.length} resolved overnight` : ''}${changedCount})`,
+        body: `Held during overnight quiet hours:\n\n${lines.length ? lines.join('\n') : '(none)'}\n${
           digestLedgerLine ? `\n${digestLedgerLine}\n` : ''
         }${
           resolvedLines.length
             ? `\nFired overnight and self-resolved (informational):\n\n${resolvedLines.join('\n')}\n`
             : ''
         }${
-          slotLines.length
-            ? `\nFired overnight and then replaced or ended (informational):\n\n${slotLines.join('\n')}\n`
+          changedLines.length
+            ? `\nFired overnight and then replaced or ended (informational):\n\n${changedLines.join('\n')}\n`
+            : ''
+        }${
+          unseenLines.length
+            ? `\nHeld before the add-on restarted and not seen since, so whether they ended is not on record:\n\n${unseenLines.join('\n')}\n`
             : ''
         }\n${
           CRITICAL_BREAKS_QUIET
@@ -3248,7 +3404,7 @@ export function startAlertMonitor(
       // v1.78.0 — the line now mirrors the delivered title: a digest that was
       // wholly resolved-overnight items logged "(0 alerts)" and read like a
       // lost queue in three separate audits.
-      log(`notify: morning digest sent (${pending.length} alerts${resolvedLines.length ? ` + ${resolvedLines.length} resolved overnight` : ''}${slotCount}) via ${cfg.channel}`);
+      log(`notify: morning digest sent (${pending.length} alerts${resolvedLines.length ? ` + ${resolvedLines.length} resolved overnight` : ''}${changedCount}) via ${cfg.channel}`);
       // v0.76.0 — the held alerts have now ACTUALLY been delivered, so mark them
       // notified + persisted (deferred from queue-time so a pre-digest restart
       // couldn't silently drop them). Keyed by id; the tracked entry may already
@@ -3272,11 +3428,15 @@ export function startAlertMonitor(
           qt.notified = true;
           qt.notifiedSeverity = qt.notifiedSeverity ? moreSevere(qt.notifiedSeverity, qa.severity) : qa.severity;
           qt.queued = false;
+          qt.queuedRehydrated = undefined; // v1.220.1 — delivered: its end is not another night's
           qt.pushSent = true; // the digest line IS the delivered fire; its resolve is owed
+          takeOverCard(qt, qa.id);
         }
         const prior = persistedNotified.get(qa.id);
-        const sev = prior?.sev ? moreSevere(prior.sev, qa.severity) : qa.severity;
-        persistedNotified.set(qa.id, { ts: digestSentMs, sent: true, sev, title: qa.title });
+        const sev = prior?.sev && prior.owed !== true ? moreSevere(prior.sev, qa.severity) : qa.severity;
+        // v1.220.1 — with its source device, as a push records it: without one the boot sweep could not tell "the panel is
+        // dark" from "the alert ended", and sent "Resolved: Energy source error" for a panel that was offline.
+        persistedNotified.set(qa.id, { ts: digestSentMs, sent: true, sev, title: qa.title, sourceSn: qa.sourceSn ?? prior?.sourceSn });
       }
       persistNotified();
       quietQueue.length = 0;
@@ -3289,6 +3449,7 @@ export function startAlertMonitor(
       // the digest twice — once as held, once as "fired overnight and
       // self-resolved" — stamped with clock times from a previous night.
       overnightResolved.clear();
+      rehydratedHolds.clear(); // v1.220.1 — or a later night's episode of one of these ids passes for held
       persistDigestState(); // v1.86.0
       return true;
     } catch (e: any) {
@@ -3903,7 +4064,7 @@ export function startAlertMonitor(
      * is the point: a residency change must produce an honest closed record,
      * not a silently-dropped entry.
      */
-    const retireTrackedAlert = (id: string, t: TrackedAlert, nowMs: number): void => {
+    const retireTrackedAlert = (id: string, t: TrackedAlert, nowMs: number, replacedBy?: string): void => {
       // v1.130.0 — the TRUE onset, not the in-memory one.
       //
       // `t.firstSeen` is re-stamped by the firstRun re-track on every boot, so any
@@ -3957,9 +4118,10 @@ export function startAlertMonitor(
       // and appends them to the persisted telemetry log.
       // v1.75.0 — a digest-held alert that self-resolves must stay VISIBLE in the
       // morning digest (with its true duration), not silently vanish.
-      if (t.queued) {
-        overnightResolved.set(id, { raisedAt: trueFirstSeen, clearedAt: nowMs });
-        persistDigestState(); // v1.86.0
+      // v1.220.1 — a hold restored after a restart too (queuedRehydrated): it was neither pending nor on this list, so an
+      // alert held at 02:00, carried over a restart and cleared at 04:00 was reported nowhere.
+      if (t.queued || t.queuedRehydrated) {
+        noteOvernightEnd(id, t.alert, { raisedAt: trueFirstSeen, clearedAt: nowMs, ...(replacedBy != null ? { replacedBy } : {}) });
       }
       // v1.186.0 — only an episode that is in the rollup lands its clear there.
       if (autoTuneClearCounts(t)) recordClear(t.alert, duration, nowMs);
@@ -3993,7 +4155,7 @@ export function startAlertMonitor(
       const t = tracked.get(c.id)!;
       packReplaced.set(c.id, { pushSent: t.pushSent === true });
       retireTrackedAlert(c.id, t, now); // reads the OLD onset — must precede the restamp
-      if (persistedNotified.delete(c.id)) persistNotified();
+      if (!owedAfterHandoff.has(c.id) && persistedNotified.delete(c.id)) persistNotified(); // v1.220.1 — an owed record is an older card's
       restampAlertOnset(c.id, now);
     }
     // v1.x (r25) — the restart-persistent onset sidecar is synced AFTER the
@@ -4079,7 +4241,12 @@ export function startAlertMonitor(
         // keys purely on the persisted record, so it also fires in steady state
         // far from any restart. The suppression ACTION is unchanged.
         const rec = persistedNotified.get(a.id);
-        const alreadyNotified = rec != null;
+        // v1.220.1 — but never on an OWED record: that episode is over (a worse alert took it over), and only its "Resolved:"
+        // is outstanding. Whatever rises now is pushed, as it always was: a second Freeze Watch under tonight's warning, or
+        // a new critical warning at 00:30 while the ends of two earlier ones wait for the quiet hours. A step back down is
+        // pushed too. It cannot be told from a new episode, and a message too many is the safe side.
+        const alreadyNotified = rec != null && rec.owed !== true;
+        if (rec?.owed === true && !owedAfterHandoff.has(a.id)) owedAfterHandoff.set(a.id, owedFromRecord(a.id, rec)); // after a restart, before the boot sweep
         if (alreadyNotified && !boot.seedAsBoot) {
           log(`notify: "${a.title}" already has a notification on record (notify-state) — suppressing duplicate push`);
         }
@@ -4087,9 +4254,15 @@ export function startAlertMonitor(
         // so a restart-spanning outage recorded before the monitor starts still
         // fires its push on the boot that follows it, instead of being swallowed.
         // v1.197.0 (review) — nor an alert a maintenance window held: it was never pushed.
+        // v1.220.1 — what was announced before the restart (pushed, or held for the digest) and has left the set since.
+        const announced = boot.seedAsBoot ? [...[...persistedNotified].filter(([, r]) => recordDelivered(r)).map(([id]) => id), ...rehydratedHolds] : [];
         const seeded = bootSeedNotified({
           alert: a, firstRun: boot.seedAsBoot, alreadyNotified,
           heldByMaintenance: boot.seedAsBoot && deps.maintenance?.heldUnpushed(a) === true,
+          // Not one that is itself a restored hold: the digest has it, at the most severe it was held at.
+          // An owed record counts too: the episode it announced is over (above), so this one has not been announced.
+          tookOver: !rehydratedHolds.has(a.id)
+            && (rec?.owed === true || announced.some((id) => !currentIds.has(id) && resolveHandoffOwner(id, new Set([a.id])) != null)),
         });
         tracked.set(a.id, {
           alert: a,
@@ -4100,6 +4273,7 @@ export function startAlertMonitor(
           // though THIS process never queued it. Without it a quiet-hours hold
           // spanning a restart was silently dropped.
           queuedRehydrated: rehydratedHolds.has(a.id) || undefined,
+          earlierHold: (!boot.seedAsBoot && rehydratedHolds.has(a.id)) || undefined,
           firstSeen: now,
           peakSeverity: a.severity,
           notified: seeded,
@@ -4221,6 +4395,17 @@ export function startAlertMonitor(
         // marking notified at queue-time, as the pre-v0.76 code did, let the daily
         // clock-jump restart permanently swallow a held overnight alert). The
         // digest marks it notified + persisted when it actually sends.
+        // v1.220.1 — but only what the day path would push. Judged here, when the alert rises or escalates, as by day; one
+        // the policy keeps on screen is recorded as handled, not pushed, exactly as dispatch's 'suppressed' outcome is
+        // below, so neither the digest nor a restart pushes it later. A critical is never kept back by auto-tune.
+        if (pushPolicy(a, 'new').suppressed) {
+          existing.notified = true;
+          takeOverCard(existing, a.id);
+          existing.notifiedSeverity = a.severity;
+          persistedNotified.set(a.id, { ts: now, sent: existing.pushSent === true, sev: a.severity, title: a.title, sourceSn: a.sourceSn });
+          persistNotified();
+          continue;
+        }
         existing.queued = true;
         // v0.76.0 — record the severity we queued AT (but NOT `notified`, and NOT
         // persisted) so a later escalation of a held alert is detected (the escalated
@@ -4232,9 +4417,7 @@ export function startAlertMonitor(
         // and used to be pushed a SECOND time, so the morning digest listed it twice — once
         // at the old severity, once at the new. Replace the held entry in place: one line
         // per subject, carrying the escalated severity.
-        const queuedAt = quietQueue.findIndex((q) => q.id === a.id);
-        if (queuedAt >= 0) quietQueue[queuedAt] = a;
-        else quietQueue.push(a);
+        holdForDigest(a);
         persistDigestState(); // v1.86.0 — held alerts survive restarts
         log(`notify: queued for morning digest — "${a.title}" (severity ${a.severity})`);
       } else if (action === 'dispatch') {
@@ -4253,6 +4436,7 @@ export function startAlertMonitor(
         // v1.208.0 — a retry of a push that failed: only an alert pushed at any hour is retried while held (above),
         // and its hold for the digest is said once, not at every failed retry.
         const heldBefore = existing.queued === true && a.pushInQuietHours === true;
+        const wasQueued = existing.queued;
         existing.queued = false;
         const outcome = await dispatch(a, 'new');
         if (outcome === 'failed') {
@@ -4266,13 +4450,14 @@ export function startAlertMonitor(
           const heldAt = quietQueue.findIndex((q) => q.id === a.id);
           // v1.208.0 — written when the hold is new or its digest line changed, not at every failed retry.
           const sameHold = heldBefore && heldAt >= 0 && quietQueue[heldAt].title === a.title && quietQueue[heldAt].severity === a.severity;
-          if (heldAt >= 0) quietQueue[heldAt] = a; else quietQueue.push(a);
+          holdForDigest(a);
           if (!sameHold) persistDigestState();
           if (!heldBefore) log(`notify: held "${a.title}" for the morning digest — its push failed and the condition may clear before a retry`);
           if (a.pushInQuietHours === true) { existing.failedSends = (existing.failedSends ?? 0) + 1; existing.retryAtMs = now + pushRetryDelayMs(existing.failedSends); }
         }
         if (outcome !== 'failed') {
           existing.notified = true;
+          takeOverCard(existing, a.id);
           existing.notifiedSeverity = a.severity;
           if (outcome === 'sent') {
             existing.pushSent = true;
@@ -4282,10 +4467,14 @@ export function startAlertMonitor(
           // v0.15.21 — record the push durably so a restart can't repeat it.
           // v0.80.0 — the record carries delivered-vs-suppressed + the severity,
           // so a restart rehydrates pushSent/notifiedSeverity faithfully.
-          persistedNotified.set(a.id, { ts: now, sent: outcome === 'sent', sev: a.severity, title: a.title, sourceSn: a.sourceSn });
+          // v1.220.1 — `sent` stays true of an alert whose first push went out and whose escalation is kept on screen.
+          persistedNotified.set(a.id, { ts: now, sent: existing.pushSent === true, sev: a.severity, title: a.title, sourceSn: a.sourceSn });
           persistNotified();
           // v1.208.0 — delivered (or handled) after a send that failed: no longer owed to the digest.
-          if (a.pushInQuietHours === true) dropDeliveredHold(existing, a.id);
+          // v1.220.1 — every alert that was sent, however its hold came about (a failed send, or one restored after a
+          // restart). One the policy keeps on screen now was held when it did not: the digest still owes that line.
+          if (outcome === 'sent' || a.pushInQuietHours === true) dropDeliveredHold(existing, a.id);
+          else existing.queued = wasQueued;
         }
       }
     }
@@ -4445,10 +4634,20 @@ export function startAlertMonitor(
         handoffOwner == null &&
         holdResolveForQuietHours(
           shouldSendResolve(t, cfg.notifyResolved, cfg.minSeverity),
-          QUIET_WINDOW != null && inQuietWindow(nowDate, QUIET_WINDOW),
+          QUIET_WINDOW != null && inQuietWindow(nowDate, QUIET_WINDOW)
+            // v1.220.1 — an end of 22:58 whose three-minute wait ran into the quiet hours is said at 23:01. Held until 05:00,
+            // the entry passed the next episode of that night off as its own: neither pushed nor in the digest.
+            && !(isSocResolveDwellFamily(t.alert) && t.clearedSince != null && !inQuietWindow(new Date(t.clearedSince), QUIET_WINDOW)),
         )
       ) continue;
-      if (persistedNotified.delete(id)) persistNotified();
+      // v1.220.1 — a withheld resolve is owed until the alert that took over has ended (owedAfterHandoff), and the record
+      // stays with it. Not for a rate collapse: a device back from offline has shown nothing about its rate, and the boot
+      // sweep never resolves that family either.
+      if (handoffOwner != null && shouldSendResolve(t, cfg.notifyResolved, cfg.minSeverity) && !id.startsWith('msg-rate-floor-')) {
+        owedAfterHandoff.set(id, t.alert);
+        persistedNotified.set(id, { ts: now, sent: false, owed: true, sev: t.notifiedSeverity ?? t.alert.severity, title: t.alert.title, sourceSn: t.alert.sourceSn });
+        persistNotified();
+      } else if (!owedAfterHandoff.has(id) && persistedNotified.delete(id)) persistNotified(); // an owed record is the older card's
       if (handoffOwner != null) {
         log(`alerts: resolve push withheld — "${id}" handed off to active "${handoffOwner}" (condition continues, not recovered)`);
       } else if (shouldSendResolve(t, cfg.notifyResolved, cfg.minSeverity)) {
@@ -4463,9 +4662,24 @@ export function startAlertMonitor(
       // MOST transient outcome and is exactly what shortClear should capture.
       // The visible-history push stays gated by duration (a 5s blip isn't worth
       // surfacing in the cleared-alert UI), but telemetry counts the clear.
-      retireTrackedAlert(id, t, now);
+      retireTrackedAlert(id, t, now, handoffOwner != null ? alerts.find((a) => a.id === handoffOwner)?.title ?? handoffOwner : undefined);
       // (v0.15.21's notified-state forget moved ABOVE the resolve attempt in
       // v0.80.0 — see the comment there.)
+    }
+
+    // v1.220.1 — the resolves withheld at a hand-off, once nothing that took over is tracked any more. `tracked`, not this
+    // tick's set: an alert in its resolve dwell, or whose source cannot be read, has not ended.
+    const standingIds = new Set(tracked.keys());
+    for (const [id, a] of [...owedAfterHandoff]) {
+      // Kept alive as a standing alert's record is (above): a worse alert can stand for days, and a record of 24 h is not
+      // loaded at the next start.
+      const rec = persistedNotified.get(id);
+      if (rec && now - rec.ts > NOTIFY_STATE_REFRESH_MS) { persistedNotified.set(id, { ...rec, ts: now }); persistNotified(); }
+      if (standingIds.has(id) || resolveHandoffOwner(id, standingIds) != null) continue; // it stands again, or the worse one does
+      if (fallingEdgeFrozenByEvidence({ id, deviceSns: deviceSnRoster, devices: snap.devices, nowMs: now, sourceSn: a.sourceSn })) continue;
+      if (holdResolveForQuietHours(true, QUIET_WINDOW != null && inQuietWindow(nowDate, QUIET_WINDOW))) continue;
+      if (persistedNotified.delete(id)) persistNotified();
+      if ((await dispatch(a, 'resolved')) !== 'failed') owedAfterHandoff.delete(id);
     }
 
     // v1.x (r25) — record each alarm's onset from the POST-dwell surviving roster.
@@ -4528,10 +4742,11 @@ export function startAlertMonitor(
         const cold = alertFeeds.filter((f) => !f.warm()).map((f) => f.name).join(', ');
         log(`notify: orphan resolves held — alert feed(s) ${cold} have not delivered since boot; an alert they own is unknown, not cleared`);
       }
-      const { resolve, drop, hold } = orphanedNotifiedIds({
+      const { resolve, drop, hold, handedOff } = orphanedNotifiedIds({
         persisted: persistedNotified,
         currentIds,
-        trackedIds: new Set(tracked.keys()),
+        // v1.220.1 — and those whose resolve is owed (owedAfterHandoff): the loop above sends it, with the alert's own text.
+        trackedIds: new Set([...tracked.keys(), ...owedAfterHandoff.keys()]),
         notifyResolved: cfg.notifyResolved,
         minSeverity: cfg.minSeverity,
         nowMs: now,
@@ -4558,6 +4773,13 @@ export function startAlertMonitor(
         log(`notify: orphan resolve HELD — "${r?.title ?? id}" (${coldFeedOwns(id) ? 'alert feeds not yet delivered' : isPanelSlotTempId(id) ? 'the panel-slot temperature alarm holds no end or change of level of this alarm on file since its push' : heldForHydration(id) ? 'no complete poll yet — the device list is empty' : poolOutOrphanHeld(id, r?.sourceSn, (sn) => store.poolOutOrphanReleased(sn, r?.ts)) ? 'the pool-out tracker has neither raised nor seen a full dwell of healthy capacity across every slot since the restart, and holds no end of this alarm on file' : `${r?.sourceSn ?? 'source'} offline/stale`}; not a recovery)`);
       }
       for (const id of resolve) heldOrphanLogged.delete(id);
+      for (const [id, owner] of handedOff) {
+        heldOrphanLogged.delete(id); // its hold ended on evidence, not at the deadline
+        const rec = persistedNotified.get(id)!;
+        owedAfterHandoff.set(id, owedFromRecord(id, rec));
+        persistedNotified.set(id, { ...rec, sent: false, owed: true });
+        log(`alerts: resolve push withheld — "${id}" handed off to active "${owner}" across a restart (condition continues, not recovered)`);
+      }
       for (const id of drop) {
         // v1.186.3 — a held orphan reaching the hold deadline is dropped, never resolved; say so.
         if (heldOrphanLogged.delete(id)) warn(`notify: WARNING — orphan resolve DROPPED at the hold deadline — "${persistedNotified.get(id)?.title ?? id}" was never observable; no "Resolved:" sent, its card stands`);
@@ -4595,7 +4817,7 @@ export function startAlertMonitor(
         }
       }
       for (const id of drop) persistedNotified.delete(id);
-      if (resolve.length || drop.length) persistNotified();
+      if (resolve.length || drop.length || handedOff.size) persistNotified();
       // v1.143.0 — log the outcome UNCONDITIONALLY, once. Previously this line
       // was guarded on there being something to retire, so a clean sweep and a
       // sweep that never ran were byte-identical in the log: zero occurrences of
