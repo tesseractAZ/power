@@ -233,17 +233,19 @@ test('★★ thin ends on like daylight hours: a slot whose window is mostly its
   const f = await settled(ctx);
   assert.deepEqual([f.alarmSolar!.basis, f.alarmSolar!.why], ['cores', null]);
   assert.ok(box.reads > 0, 'a build');
-  // That basis settles that no slot is thin: past its age, on a fresh reading the same site day, none is built again.
-  box.reads = 0;
+  // That basis settles that no slot is thin: past its age, on a fresh reading the same site day, none is built again (a build
+  // starts with the afterAlarmReports hook; the bridge days are memoised by then, so its reads would not show one).
+  let builds = 0;
+  const count = { afterAlarmReports: async () => { builds++; } };
   const today = siteYmd(Date.now());
   const sameDay = await at(PANEL_SOLAR_BASIS_TTL_MS + 60_000, async () => {
     ctx.snapshot.devices[WORLD_PANEL].lastQuotaAtMs = Date.now();
     const raw = await getDayForecast(ctx.snapshot.devices, ctx.recorder, () => {});
-    assert.equal(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, {}).alarmSolar!.why, null);
+    assert.equal(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, count).alarmSolar!.why, null);
     await panelSolarRefreshForTesting();
     return siteYmd(Date.now()) === today;
   });
-  if (sameDay) assert.equal(box.reads, 0, 'no rebuild');
+  if (sameDay) assert.equal(builds, 0, 'no rebuild');
   // Dark for the last 5: over that share, so none is built.
   resetForecastCachesForTesting();
   const five = { reads: 0 };

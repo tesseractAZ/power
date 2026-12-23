@@ -243,20 +243,26 @@ for (const [label, reset] of [
     const { ctx } = setup();
     const raw = await getDayForecast(ctx.snapshot.devices, ctx.recorder, () => {});
     let rel1 = (): void => {};
-    const h1 = { afterAlarmReports: () => new Promise<void>((r) => { rel1 = r; }) };
-    assert.equal(why(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, h1)), 'pending');
-    const old = panelSolarRefreshForTesting()!;
-    advanceBasisGeneration(); // as noteReportBasis / noteSamplesGeneration do
-    reset();
     let rel2 = (): void => {};
-    const h2 = { afterAlarmReports: () => new Promise<void>((r) => { rel2 = r; }) };
-    assert.equal(why(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, h2)), 'pending');
-    rel1();
-    await old;
-    assert.equal(why(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, h2)), 'pending', 'the superseded build did not end the wait');
-    rel2();
-    await panelSolarRefreshForTesting();
-    assert.equal(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, {}).alarmSolar!.basis, 'panel');
+    try {
+      const h1 = { afterAlarmReports: () => new Promise<void>((r) => { rel1 = r; }) };
+      assert.equal(why(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, h1)), 'pending');
+      const old = panelSolarRefreshForTesting()!;
+      advanceBasisGeneration(); // as noteReportBasis / noteSamplesGeneration do
+      reset();
+      const h2 = { afterAlarmReports: () => new Promise<void>((r) => { rel2 = r; }) };
+      assert.equal(why(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, h2)), 'pending');
+      rel1();
+      await old;
+      assert.equal(why(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, h2)), 'pending', 'the superseded build did not end the wait');
+      rel2();
+      await panelSolarRefreshForTesting();
+      assert.equal(alarmDayForecast(ctx.snapshot.devices, ctx.recorder, raw, {}).alarmSolar!.basis, 'panel');
+    } finally {
+      // A held build left in flight would hold every later test's build ('one at a time').
+      rel1();
+      rel2();
+    }
   });
 }
 
