@@ -22,10 +22,10 @@
 
 ### Verification
 
-8,306 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+8,308 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
 
 - The overnight cases run through the real alert monitor on a clock the test sets, and the frozen feed through the real poll loop. Against 1.220.0 the tests of these faults fail.
-- `scripts/mutate-night-alerts.mjs` (89 mutants) breaks each rule in turn; each is killed by a named test.
+- `scripts/mutate-night-alerts.mjs` (91 mutants) breaks each rule in turn; each is killed by a named test.
 - Known limit: an energy-source error whose code changes is still closed, and raised again three minutes later.
 
 ## 1.220.0

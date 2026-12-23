@@ -45,7 +45,7 @@ test('★★★ a replaced pack\'s episode closes CLEAN: its notify record goes,
   assert.ok(i > 0);
   const loop = AM.slice(i, AM.indexOf('\n    }\n', i));
   const retire = loop.indexOf('retireTrackedAlert(c.id, t, now);');
-  const forget = loop.indexOf('if (persistedNotified.delete(c.id)) persistNotified();');
+  const forget = loop.indexOf('if (!owedAfterHandoff.has(c.id) && persistedNotified.delete(c.id)) persistNotified();');
   const restamp = loop.indexOf('restampAlertOnset(c.id, now);');
   assert.ok(retire > 0 && forget > retire && restamp > forget,
     'retire (reads the OLD onset) → forget the old push record → restart the onset, in that order');

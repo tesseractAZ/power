@@ -36,7 +36,7 @@ const MUTANTS = [
   {
     id: 'ii. ★★★ the old pack’s push record survives the replacement',
     file: AM,
-    find: '      if (persistedNotified.delete(c.id)) persistNotified();',
+    find: '      if (!owedAfterHandoff.has(c.id) && persistedNotified.delete(c.id)) persistNotified();',
     to: '      /* MUTANT */',
     why: 'The new pack’s alert re-tracks as already notified — its first push (critical included) is swallowed.',
   },

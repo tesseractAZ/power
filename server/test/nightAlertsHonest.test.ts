@@ -614,8 +614,7 @@ test('★★★ a hold carried over a restart: pushed after 05:00 it is not list
   ] as const) {
     const h = house(`carried-${name}`);
     writeFileSync(h.files.digest, JSON.stringify({ queue: [a], resolved: [] })); // held by the process before
-    await h.start(at(3, 0, 1));
-    await h.go(at(5, 12, 1), a);
+    await h.start(at(5, 12, 1), a);
     assert.deepEqual(h.titles(), pushed, `${name}: judged at 05:12`);
     await h.go(at(6, 0, 1), a);
     assert.deepEqual(h.titles(), [...pushed, ...digest], name);
@@ -762,6 +761,34 @@ test('★★★ one that ended before a restart and stands after it is listed on
   assert.match(h.digest()!.body, /^Held during overnight quiet hours:\n\n\(none\)\n/, 'not "none still active": it is');
   assert.ok(h.digest()!.body.includes('• [High] Plain 11 — fired 23:30, ended 23:50, and active again since 02:00 (20m)'), h.digest()!.body);
   assert.equal(h.digest()!.body.split('Plain 11').length - 1, 1);
+});
+
+test('★★★ a critical held before a restart that it did not outlast is still listed when a milder one of its id is pushed', { timeout: 60_000 }, async () => {
+  const h = house('earlier-hold');
+  const SVR = storm('Severe Thunderstorm Warning');
+  await h.start(at(20));
+  await h.go(at(2, 0, 1), { ...SVR, severity: 'critical' });
+  await h.start(at(3, 0, 1));
+  await h.go(at(3, 15, 1));
+  await h.go(at(5, 30, 1), SVR);
+  await h.go(at(6, 0, 1), SVR);
+  assert.deepEqual(h.titles().slice(0, 2), ['[High] Severe Thunderstorm Warning — pre-charge recommended', 'Morning digest (1 alert)']);
+  assert.ok(h.digest()!.body.includes('• [Critical] Severe Thunderstorm Warning'), '★ or the critical of the night reached nobody');
+});
+
+test('★★ a battery swapped under a returned alert does not take the end owed to the older card with it', { timeout: 60_000 }, async () => {
+  const h = house('owed-swap');
+  const W = (sn: string) => ({ ...alert('temp-cell-COREXXX00XXX0003-1-warning', 'Pack hot'), sourcePackSn: sn }), C = alert('temp-cell-COREXXX00XXX0003-1-critical', 'Pack critical', 'critical');
+  await h.start(at(12));
+  await h.go(at(14), W('PACK-A'));
+  await h.go(at(15), C);
+  await h.go(at(23, 30), W('PACK-A'));
+  await h.go(at(23, 50), W('PACK-B'));
+  await h.start(at(0, 30, 1), W('PACK-B'));
+  await h.go(at(1, 0, 1));
+  await h.go(at(5, 10, 1));
+  await h.go(at(9, 0, 1));
+  assert.deepEqual(h.resolved().sort(), ['Resolved: Pack critical', 'Resolved: Pack hot']);
 });
 
 test('★★★ a critical that ended overnight is not lost to a milder alert of the same id that rose after it', { timeout: 60_000 }, async () => {

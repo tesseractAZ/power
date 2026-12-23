@@ -602,6 +602,9 @@ interface TrackedAlert {
   notifiedSeverity?: Severity;
   /** v1.130.0 — this hold was restored from disk, not queued by this process. */
   queuedRehydrated?: boolean;
+  /** v1.220.1 — the restored hold of this id is an EARLIER episode's: over by the restart, and this one rose after it. A push
+   *  of this one does not settle it, so the digest still lists it. */
+  earlierHold?: boolean;
   /** v1.186.0 — how this episode sits in the auto-tune rollup (autoTuneClearCounts):
    *  'rise' = its rise was counted; 'retrack' = re-tracked at boot while annunciating;
    *  undefined = muted as it rose, so neither end is counted. */
@@ -2857,6 +2860,7 @@ export function startAlertMonitor(
   const dropDeliveredHold = (t: TrackedAlert, id: string): void => {
     t.failedSends = undefined;
     t.retryAtMs = undefined;
+    if (t.earlierHold === true && t.alert.pushInQuietHours !== true) return; // the hold is not this episode's: the digest owes it
     t.queuedRehydrated = undefined;
     const heldAt = quietQueue.findIndex((q) => q.id === id);
     if (heldAt >= 0) quietQueue.splice(heldAt, 1);
@@ -4151,7 +4155,7 @@ export function startAlertMonitor(
       const t = tracked.get(c.id)!;
       packReplaced.set(c.id, { pushSent: t.pushSent === true });
       retireTrackedAlert(c.id, t, now); // reads the OLD onset — must precede the restamp
-      if (persistedNotified.delete(c.id)) persistNotified();
+      if (!owedAfterHandoff.has(c.id) && persistedNotified.delete(c.id)) persistNotified(); // v1.220.1 — an owed record is an older card's
       restampAlertOnset(c.id, now);
     }
     // v1.x (r25) — the restart-persistent onset sidecar is synced AFTER the
@@ -4269,6 +4273,7 @@ export function startAlertMonitor(
           // though THIS process never queued it. Without it a quiet-hours hold
           // spanning a restart was silently dropped.
           queuedRehydrated: rehydratedHolds.has(a.id) || undefined,
+          earlierHold: (!boot.seedAsBoot && rehydratedHolds.has(a.id)) || undefined,
           firstSeen: now,
           peakSeverity: a.severity,
           notified: seeded,

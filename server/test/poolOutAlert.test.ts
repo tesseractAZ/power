@@ -417,8 +417,10 @@ test('★★★ in quiet hours the flag dispatches where every other warning —
   // once, the wait set at a failure, the digest leaving its push owed, the failure line's wording, and (v1.220.1) the
   // digest line of a push that failed: dropped once the alert is handled, sent or kept on screen, because this alert's
   // hold means only that failure. Any other alert that is kept on screen after a hold is still owed its line.
+  // The first line is the other side of it: another alert's restored hold of an earlier episode stays for the digest.
   assert.equal(monitor.includes('        const heldBefore = existing.queued === true && a.pushInQuietHours === true;'), true);
   assert.deepEqual(monitor.split('\n').filter((l) => /\b(a|qa|alert)\.pushInQuietHours\b/.test(l) && !/^\s*(\/\/|\*)/.test(l)).map((l) => l.trim()), [
+    "if (t.earlierHold === true && t.alert.pushInQuietHours !== true) return; // the hold is not this episode's: the digest owes it",
     ": alert.pushInQuietHours === true ? `it will be tried again, after ${PUSH_RETRY_FIRST_MS / 1000} s and then at doubling waits up to ${PUSH_RETRY_MAX_MS / 60_000} min`",
     'if (qa.pushInQuietHours === true) {',
     "const debounceMs = a.severity === 'critical' || a.pushInQuietHours === true ? 0 : notifyDebounceMsFor(a);",
