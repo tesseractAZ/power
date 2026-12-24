@@ -503,11 +503,13 @@ test('★★★ the worse alert that took over during a restart is announced, th
   await h.go(at(10, 12), storm('Freeze Watch'));
   await h.start(at(11), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
   await h.go(at(11, 5), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
-  assert.deepEqual(h.titles(), ['[High] Freeze Watch — pre-charge recommended', '[High] Freeze Warning — pre-charge recommended'],
-    '★ pushed; an alert that took over from nothing is taken as known, as before');
-  await h.start(at(11, 30), storm('Freeze Warning'));
-  await h.go(at(11, 45), storm('Freeze Warning'));
-  assert.equal(h.titles().length, 2, 'once: its own record is on file now');
+  // v1.220.2 — "Plain 15" is on no list of the process before this one and has no onset on file: it rose while the
+  // add-on was down, and is announced too. (Until then it was taken as known, and never pushed.)
+  assert.deepEqual(h.titles().sort(), ['[High] Freeze Warning — pre-charge recommended', '[High] Freeze Watch — pre-charge recommended', '[High] Plain 15'],
+    '★ pushed, and so is the alert that rose while the add-on was down');
+  await h.start(at(11, 30), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
+  await h.go(at(11, 45), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
+  assert.equal(h.titles().length, 3, 'once each: their own records are on file now');
 
   const g = house('took-over-held');
   await g.start(at(22));
@@ -712,13 +714,26 @@ test('★★★ just after a restart the digest waits for an alert nobody has co
   await p.go(at(6, 2, 1), OFFLINE);
   assert.equal(p.digest()?.title, 'Power · Morning digest (1 alert)');
 
-  // Late in the hour it does not wait: the next digest is tomorrow's.
+  // Late in its hour it waits all the same: since v1.220.2 the digest can still go out after its hour (outside the
+  // quiet hours), so 07:01 is not too late.
   const late = house('digest-late');
   await late.start(at(22));
   await late.go(at(2, 0, 1), RUNTIME);
   late.cold = ['forecastAlerts'];
   await late.start(at(6, 56, 1));
-  assert.equal(late.digest()?.title, 'Power · Morning digest (0 alerts + 1 not seen since a restart)');
+  assert.equal(late.digest(), undefined, '★ it waits: the feed has not answered, and a digest may still go out at 07:01');
+  late.cold = [];
+  await late.go(at(7, 1, 1), RUNTIME);
+  assert.equal(late.digest()?.title, 'Power · Morning digest (1 alert)');
+
+  // It does not wait where the wait would run into the quiet hours: a start at 22:57 that still owes the day's digest
+  // (the add-on was down through its hour) sends it at once, with the alert it has not seen since.
+  const night = house('digest-before-quiet');
+  await night.start(at(22));
+  await night.go(at(2, 0, 1), RUNTIME);
+  night.cold = ['forecastAlerts'];
+  await night.start(at(22, 57, 1));
+  assert.equal(night.digest()?.title, 'Power · Morning digest (0 alerts + 1 not seen since a restart)');
 });
 
 test('★★★ a critical held overnight is still named after it eased and the add-on restarted', { timeout: 60_000 }, async () => {
@@ -752,7 +767,7 @@ test('★★ one that came back in the night and was pushed as a critical after 
   assert.ok(h.digest()!.body.includes('• [High] Plain 12 — fired 23:30, ended 23:50, and active again since 01:00 as [Critical] Plain 12 (20m)'), h.digest()!.body);
 });
 
-test('★★★ one that ended before a restart and stands after it is listed once, as active again', { timeout: 60_000 }, async () => {
+test('★★★ one that ended before a restart and stands after it is listed once: held, as on a night with no restart', { timeout: 60_000 }, async () => {
   const h = house('stands');
   const a = alert('plain-COREXXX00XXX0011', 'Plain 11');
   await h.start(at(22));
@@ -760,10 +775,12 @@ test('★★★ one that ended before a restart and stands after it is listed on
   await h.go(at(23, 50));
   await h.start(at(2, 0, 1), a);
   await h.go(at(6, 0, 1), a);
-  assert.equal(h.digest()?.title, 'Power · Morning digest (0 alerts + 1 changed or ended overnight)');
-  assert.match(h.digest()!.body, /^Held during overnight quiet hours:\n\n\(none\)\n/, 'not "none still active": it is');
-  assert.ok(h.digest()!.body.includes('• [High] Plain 11 — fired 23:30, ended 23:50, and active again since 02:00 (20m)'), h.digest()!.body);
-  assert.equal(h.digest()!.body.split('Plain 11').length - 1, 1);
+  // v1.220.2 — the process before the restart had closed the episode of 23:30 and tracked nothing at its stop, and no
+  // onset is on file: the alert standing at 02:00 rose while the add-on was down. It is a new episode, held for the
+  // digest like any alert that rises in the quiet hours. (Until then it was taken as announced: on no list as held.)
+  assert.equal(h.digest()?.title, 'Power · Morning digest (1 alert)');
+  assert.match(h.digest()!.body, /^Held during overnight quiet hours:\n\n• \[High\] Plain 11\n/, h.digest()!.body);
+  assert.equal(h.digest()!.body.split('Plain 11').length - 1, 1, 'once: not also under "ended overnight"');
 });
 
 test('★★★ a critical held before a restart that it did not outlast is still listed when a milder one of its id is pushed', { timeout: 60_000 }, async () => {
@@ -879,5 +896,5 @@ test('★★ a delivered hold is not another night\'s: the digest after it says 
   assert.equal(h.digest()?.title, 'Power · Morning digest (1 alert)');
   await h.go(at(12, 0, 1));
   assert.deepEqual(h.resolved(), ['Resolved: Plain 10'], 'the digest line was its push: its end is owed');
-  assert.deepEqual(JSON.parse(readFileSync(h.files.digest, 'utf8')), { queue: [], resolved: [] });
+  assert.deepEqual(JSON.parse(readFileSync(h.files.digest, 'utf8')), { queue: [], resolved: [], digestDay: '2026-12-22' }, 'v1.220.2: and the day its digest went out');
 });

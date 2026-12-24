@@ -1,0 +1,429 @@
+/**
+ * v1.220.2 — AN ALERT WHOSE INPUT CANNOT BE READ IS NOT "RESOLVED". Four alerts through the REAL alert monitor, on a real
+ * SnapshotStore and a clock the test sets; Home Assistant mocked at the HTTP layer.
+ *
+ *  (a) reserve-alarm-blind: the panel's online flag comes back with no data (a bare /status flip), or the panel comes back
+ *      with a body that has no readable pool. Neither is a reading of the pool.
+ *  (b) shp2-src-hw-<slot>: a REST body that does not list the source slots.
+ *  (c) host-temp-crit / -warn: no thermal zone readable.
+ *  (d) host-power-undervoltage: the HA entity unavailable, or Home Assistant not answering.
+ * In each, the alert must stand (one push, no "Resolved"), and a READING that shows the condition gone must still end it.
+ */
+import { test, beforeEach, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve, join } from 'node:path';
+import { MockAgent, setGlobalDispatcher, getGlobalDispatcher } from 'undici';
+
+
+/* ── environment: BEFORE any src module is loaded ── */
+const ROOT = mkdtempSync(resolve(tmpdir(), 'ef-unread-input-'));
+Object.assign(process.env, {
+  DB_PATH: join(ROOT, 'ecoflow.db'), ALERT_EVAL_MS: '40', ALERT_FEED_BUDGET_MS: '300', ALERT_DEBOUNCE_MS: '0', NOTIFY_QUIET_HOURS: '',
+  SUPERVISOR_TOKEN: 'test-token', HOST_POWER_ENTITY: 'binary_sensor.host_power_test', HA_STATE_CACHE_TTL_MS: '0',
+  ALERT_ONSET_PATH: join(ROOT, 'alert-onset.json'), IDLE_POOL_STATE_PATH: join(ROOT, 'idle-pool.json'),
+  VDIFF_KNEE_STATE_PATH: join(ROOT, 'knee.json'), DEFECTIVE_PACK_LATCH_PATH: join(ROOT, 'latch.json'),
+});
+for (const k of ['NOTIFY_CHANNEL', 'NOTIFY_RESOLVED', 'NOTIFY_MIN_SEVERITY', 'GRID_PRESENCE_ENTITY']) delete process.env[k];
+
+const { makeRecorderStub } = await import('./helpers/recorderStub.js');
+const monitorMod = await import('../src/alertMonitor.js');
+const { startAlertMonitor } = monitorMod;
+const { SnapshotStore } = await import('../src/snapshot.js');
+const alertsMod = await import('../src/alerts.js');
+const { sampleHostTemp, _resetHostTempForTest } = await import('../src/hostThermal.js');
+const haStateCache = await import('../src/haStateCache.js');
+const { notePollOk } = await import('../src/telemetryBlind.js');
+
+const MIN = 60_000;
+const PANEL = 'PANEXXX00XXX0001';
+const CORE = 'COREXXX00XXX0001';
+const POOL = { 'backupIncreInfo.backupBatPer': 80, 'backupIncreInfo.backupFullCap': 61_440, 'backupIncreInfo.backupDischargeRmainBatCap': 49_152 };
+const NO_POOL = { 'backupIncreInfo.backupFullCap': 61_440 };
+const slot = (i: number, isConnect: number, hw: number) => {
+  const b = `pd303_mc.backupIncreInfo.Energy${i}Info.`;
+  return { [`${b}devInfo.modelInfo.sn`]: `COREXXX00XXX000${i}`, [`${b}devInfo.fullCap`]: 20_480, [`${b}batteryPercentage`]: 80, [`${b}isConnect`]: isConnect, [`${b}hwConnect`]: hw };
+};
+const SLOTS = (slot1: Record<string, unknown>) => ({ ...POOL, ...slot1, ...slot(2, 1, 1), ...slot(3, 1, 1) });
+const listed = (panelOnline: 0 | 1) => [
+  { sn: PANEL, deviceName: 'Smart Home Panel 2', productName: 'Smart Home Panel 2', online: panelOnline },
+  { sn: CORE, deviceName: 'Core 1', productName: 'DELTA Pro Ultra', online: 0 }, // the Cores are dark
+] as any[];
+
+/* ── clock ── */
+const realNow = Date.now.bind(Date);
+let offset = 0;
+Date.now = () => realNow() + offset;
+
+/* ── Home Assistant: the host-power entity's state, and whether HA answers at all ── */
+let haState: string | null = 'off';
+let haStatus = 200;
+const agent = new MockAgent();
+agent.disableNetConnect();
+const prevDispatcher = getGlobalDispatcher();
+setGlobalDispatcher(agent);
+const ha = agent.get('http://supervisor');
+ha.intercept({ path: '/core/api/states', method: 'GET' }).reply(() => ({
+  statusCode: haStatus,
+  data: JSON.stringify(haState == null ? [] : [{ entity_id: 'binary_sensor.host_power_test', state: haState, attributes: { device_class: 'problem' } }]),
+})).persist();
+ha.intercept({ path: (p: string) => p.startsWith('/'), method: () => true }).reply(200, '{}').persist();
+
+/* ── rig ── */
+type Store = InstanceType<typeof SnapshotStore>;
+const stops: Array<() => void> = [];
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+let seq = 0;
+function newStore(): Store {
+  process.env.HOUSE_PANEL_PATH = join(ROOT, `house-panel-${++seq}.json`);
+  writeFileSync(process.env.HOUSE_PANEL_PATH, JSON.stringify({ sn: PANEL, rosters: {} }));
+  process.env.POOL_UNKNOWN_PATH = join(ROOT, `pool-unknown-${seq}.json`);
+  try { return new SnapshotStore(); } finally { delete process.env.HOUSE_PANEL_PATH; delete process.env.POOL_UNKNOWN_PATH; }
+}
+function rig(store: Store, notifyState?: Record<string, unknown>) {
+  const name = `m${++seq}`;
+  process.env.NOTIFY_STATE_PATH = join(ROOT, `${name}-notify.json`);
+  if (notifyState) writeFileSync(process.env.NOTIFY_STATE_PATH, JSON.stringify(notifyState));
+  process.env.DIGEST_STATE_PATH = join(ROOT, `${name}-digest.json`);
+  process.env.CLEARED_LOG_PATH = join(ROOT, `${name}-cleared.json`);
+  const logs: string[] = [];
+  const pushes: string[] = [];
+  const bodies: string[] = [];
+  const channel = { failing: false };
+  const mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m: string) => logs.push(m), (m: string) => logs.push(m), {
+    analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : []) } as any,
+    stormPrep: async () => [],
+    captureLrFeatures: (async () => null) as any,
+    send: async (_cfg: unknown, msg: { title: string; body: string }) => {
+      if (channel.failing) throw new Error('HTTP 502');
+      pushes.push(msg.title.replace('Power · ', '')); bodies.push(msg.body);
+    },
+  });
+  stops.push(() => mon.stop());
+  /** `n` more full passes of the monitor (bounded). */
+  const passes = async (n = 3) => {
+    notePollOk(Date.now());
+    const from = mon.stats().evalPasses;
+    const start = realNow();
+    while (mon.stats().evalPasses < from + n) {
+      if (realNow() - start > 8000) throw new Error(`timed out waiting for ${n} passes\n${logs.slice(-20).join('\n')}`);
+      await sleep(5);
+    }
+  };
+  const set = (re: RegExp) => (store.get().alerts ?? []).filter((a: any) => re.test(a.id)).map((a: any) => `${a.id} ${a.severity}`);
+  const detail = (id: string) => (store.get().alerts ?? []).find((a: any) => a.id === id)?.detail ?? '';
+  return { mon, pushes, bodies, channel, logs, passes, set, detail, of: (re: RegExp) => pushes.filter((p) => re.test(p)) };
+}
+/** A store with the panel online and its pool read, hydrated. */
+function plant(body: Record<string, unknown> = POOL): Store {
+  const store = newStore();
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, body);
+  store.markFirstPollSettled();
+  return store;
+}
+
+beforeEach(async () => {
+  for (const s of stops.splice(0)) s();
+  offset = 0;
+  haState = 'off';
+  haStatus = 200;
+  _resetHostTempForTest();
+  alertsMod._resetHostHeldVerdictsForTest?.(); // the two host verdicts computeAlerts holds across evaluations
+  // Forced: the cache dates its last fetch on the test clock, and a test that moved the clock forward leaves that date in
+  // the future of the next one, where a plain refreshIfStale() takes the cache as fresh and keeps the old state.
+  await haStateCache.refreshIfStale(Infinity);
+});
+after(async () => {
+  for (const s of stops.splice(0)) s();
+  setGlobalDispatcher(prevDispatcher);
+  await agent.close();
+  rmSync(ROOT, { recursive: true, force: true });
+});
+
+/* ══ (a) reserve-alarm-blind ═══════════════════════════════════════════════════════════════════════════ */
+const BLIND = /^reserve-alarm-blind/;
+const BLIND_PUSH = /Reserve alarm blind/;
+
+/** The panel offline for `min` minutes with its last percent frozen: the blind alarm stands and was pushed. */
+async function blindFor(min: number) {
+  const store = plant();
+  const r = rig(store);
+  await r.passes();
+  store.setDeviceOnline(PANEL, false); // MQTT /status: offline
+  await r.passes();
+  offset += min * MIN;
+  store.setDeviceList(listed(0));
+  await r.passes(4);
+  return { store, r };
+}
+
+test('★★★ (a) a bare /status flip of the panel\'s online flag (no data) does not end a standing "Reserve alarm blind": no "Resolved", the alarm stays critical through the flip and after the flag drops again, and a READING of the pool ends it', async () => {
+  const { store, r } = await blindFor(61);
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical'], 'premise: blind for 61 min off-grid');
+  assert.deepEqual(r.of(BLIND_PUSH), ['[Critical] Reserve alarm blind — off-grid — Smart Home Panel 2'], 'premise: pushed once');
+
+  store.setDeviceOnline(PANEL, true); // the flag comes back; nothing was read (the projection is the one of 61 min ago)
+  assert.equal((store.get().devices[PANEL].projection as any).backupBatPercent, 80, 'premise: the frozen percent reads as a value');
+  await r.passes(4);
+  assert.deepEqual(r.of(/Resolved: Reserve alarm blind/), [], '★ no "Resolved": the pool has not been read');
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical'], '★ the alarm stands through the flip');
+
+  store.setDeviceOnline(PANEL, false); // …and drops again
+  await r.passes(4);
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical'], '★ still critical: the flip restarted no clock (it was absent 15 min, then a warning for 60)');
+  offset += 10 * MIN;
+  store.setDeviceList(listed(0));
+  await r.passes(4);
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical']);
+  assert.equal(r.of(BLIND_PUSH).length, 1, '★ one push for one episode');
+
+  offset += 1 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, POOL); // a body with the pool: a reading
+  await r.passes(4);
+  assert.deepEqual(r.set(BLIND), [], 'read: the alarm ends');
+  assert.deepEqual(r.of(/Resolved: Reserve alarm blind/), ['Resolved: Reserve alarm blind — off-grid — Smart Home Panel 2'], 'and "Resolved" is sent, once');
+});
+
+test('★★★ (a) the panel back online with a body that has NO readable pool does not end the alarm either (the store dates the pool unknown from that body): no "Resolved", still critical; the first readable body ends it', async () => {
+  const { store, r } = await blindFor(61);
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical']);
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, NO_POOL);
+  assert.equal((store.get().devices[PANEL].projection as any).backupBatPercent, null, 'premise: the pool is unknown (the grace hold expired long ago)');
+  await r.passes(4);
+  assert.deepEqual(r.of(/Resolved: Reserve alarm blind/), [], '★ no "Resolved" with the pool unknown');
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical'], '★ and no 15 minutes without the alarm');
+  offset += 14 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, NO_POOL);
+  await r.passes(4);
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical']);
+  assert.equal(r.of(BLIND_PUSH).length, 1);
+  offset += 1 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, POOL);
+  await r.passes(4);
+  assert.deepEqual(r.set(BLIND), []);
+  assert.equal(r.of(/Resolved: Reserve alarm blind/).length, 1, 'read: resolved once');
+});
+
+/* ══ (b) shp2-src-hw-<slot> ════════════════════════════════════════════════════════════════════════════ */
+const HW = /^shp2-src-hw/;
+
+/** Slot 1 connected with no hardware link, risen after the start (so it was pushed). */
+async function linkIssue() {
+  const store = plant(SLOTS(slot(1, 1, 1)));
+  const r = rig(store);
+  await r.passes();
+  offset += 1 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, SLOTS(slot(1, 1, 0)));
+  await r.passes(4);
+  assert.deepEqual(r.set(HW), ['shp2-src-hw-1 warning'], 'premise');
+  assert.deepEqual(r.of(/Source link issue/), ['[High] Source link issue — Smart Home Panel 2'], 'premise: pushed');
+  return { store, r };
+}
+
+test('★★★ (b) a REST body that does not list the source slots does not end "Source link issue": no "Resolved", no second push when the next full body lists the slot as before; a slot that reports its link ends it', async () => {
+  const { store, r } = await linkIssue();
+  offset += 1 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, POOL); // the pool figures, no pd303_mc source subtree
+  const s1 = (store.get().devices[PANEL].projection as any).sources[0];
+  assert.equal(s1.isConnected === false && s1.disconnectReported !== true, true, 'premise: slot 1 is not listed (neither connected nor reported disconnected)');
+  await r.passes(4);
+  assert.deepEqual(r.of(/Resolved: Source link issue/), [], '★ no "Resolved": nothing was read of the slot');
+  assert.deepEqual(r.set(HW), ['shp2-src-hw-1 warning'], '★ the alert stands on its last reading');
+  offset += 1 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, SLOTS(slot(1, 1, 0)));
+  await r.passes(4);
+  assert.equal(r.of(/Source link issue/).length, 1, '★ one push for one episode');
+  offset += 1 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, SLOTS(slot(1, 1, 1))); // the link is back: a reading
+  await r.passes(4);
+  assert.deepEqual(r.set(HW), []);
+  assert.deepEqual(r.of(/Resolved: Source link issue/), ['Resolved: Source link issue — Smart Home Panel 2']);
+});
+
+test('(b) control: a slot the panel REPORTS as disconnected (isConnect 0) is a reading, and ends the alert', async () => {
+  const { store, r } = await linkIssue();
+  offset += 1 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, SLOTS(slot(1, 0, 0)));
+  await r.passes(4);
+  assert.deepEqual(r.set(HW), []);
+  assert.equal(r.of(/Resolved: Source link issue/).length, 1);
+});
+
+/* ══ (c) host temperature ══════════════════════════════════════════════════════════════════════════════ */
+const HOT = /^host-temp/;
+
+test('★★★ (c) a thermal zone that cannot be read does not end "Alarm host overheating": no "Resolved" when the last sample goes stale, the text says the temperature cannot be read, no second push when it reads hot again; a cool READING ends it', async () => {
+  const store = plant();
+  sampleHostTemp(Date.now(), () => [55]);
+  const r = rig(store);
+  await r.passes();
+  const minute = async (read: () => number[]) => { offset += 1 * MIN; store.setDeviceList(listed(1)); store.setDeviceQuota(PANEL, POOL); sampleHostTemp(Date.now(), read); await r.passes(); };
+  await minute(() => [86]);
+  assert.deepEqual(r.set(HOT), ['host-temp-crit critical'], 'premise');
+  assert.deepEqual(r.of(/Alarm host/), ['[Critical] Alarm host overheating'], 'premise: pushed');
+  for (let i = 0; i < 7; i++) await minute(() => { throw new Error('EIO'); }); // past HOST_TEMP_MAX_AGE_MS (5 min)
+  assert.deepEqual(r.of(/Resolved: Alarm host/), [], '★ no "Resolved": nothing was read');
+  assert.deepEqual(r.set(HOT), ['host-temp-crit critical'], '★ the level last read stands');
+  assert.match(r.detail('host-temp-crit'), /cannot be read/, '★ and the text says the reading is lost');
+  assert.match(r.detail('host-temp-crit'), /86°C/, 'with the last reading');
+  await minute(() => [86]);
+  assert.equal(r.of(/Alarm host overheating/).length, 1, '★ one push for one episode (it was pushed again)');
+  assert.doesNotMatch(r.detail('host-temp-crit'), /cannot be read/, 'read again: the usual text');
+  await minute(() => [60]); // a cool reading
+  assert.deepEqual(r.set(HOT), []);
+  assert.deepEqual(r.of(/Resolved: Alarm host/), ['Resolved: Alarm host overheating']);
+});
+
+test('(c) control: a host whose zone was never readable raises nothing', async () => {
+  const store = plant();
+  const r = rig(store);
+  await r.passes();
+  offset += 10 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, POOL);
+  await r.passes();
+  assert.deepEqual(r.set(HOT), []);
+});
+
+/* ══ (d) host power ════════════════════════════════════════════════════════════════════════════════════ */
+const PWR = /^host-power/;
+
+test('★★★ (d) an under-voltage entity that reads unavailable, or a Home Assistant that stops answering, does not end "Alarm host power — under-voltage": no "Resolved", no second push; an OK reading ends it', async () => {
+  const store = plant();
+  const r = rig(store);
+  await r.passes();
+  // index.ts keeps the HA state cache warm from its own ticks when HOST_POWER_ENTITY is set; here the test does.
+  const minute = async () => { offset += 1 * MIN; store.setDeviceList(listed(1)); store.setDeviceQuota(PANEL, POOL); await haStateCache.refreshIfStale(); await r.passes(); };
+  haState = 'on';
+  await minute();
+  assert.deepEqual(r.set(PWR), ['host-power-undervoltage warning'], 'premise');
+  assert.deepEqual(r.of(/under-voltage/), ['[High] Alarm host power — under-voltage'], 'premise: pushed');
+
+  haState = 'unavailable';
+  await minute();
+  await minute();
+  assert.deepEqual(r.of(/Resolved: Alarm host power/), [], '★ unavailable is not OK: no "Resolved"');
+  assert.deepEqual(r.set(PWR), ['host-power-undervoltage warning'], '★ the verdict last read stands');
+  assert.match(r.detail('host-power-undervoltage'), /cannot be read/, '★ and the text says so');
+
+  haState = 'on';
+  haStatus = 502; // Home Assistant restarting: no answer for 3 min (the cache is stale past 2)
+  await minute(); await minute(); await minute();
+  assert.deepEqual(r.of(/Resolved: Alarm host power/), [], '★ no answer is not OK either');
+  assert.deepEqual(r.set(PWR), ['host-power-undervoltage warning']);
+  haStatus = 200;
+  await minute();
+  assert.equal(r.of(/\] Alarm host power/).length, 1, '★ one push for one episode');
+
+  haState = 'off'; // read: OK
+  await minute();
+  assert.deepEqual(r.set(PWR), []);
+  assert.deepEqual(r.of(/Resolved: Alarm host power/), ['Resolved: Alarm host power — under-voltage']);
+});
+
+test('(d) control: an entity that was never read as under-voltage raises nothing while unavailable', async () => {
+  const store = plant();
+  const r = rig(store);
+  await r.passes();
+  haState = 'unavailable';
+  offset += 1 * MIN; store.setDeviceList(listed(1)); store.setDeviceQuota(PANEL, POOL); await haStateCache.refreshIfStale(); await r.passes();
+  assert.deepEqual(r.set(PWR), []);
+  assert.deepEqual(r.of(/under-voltage/), []);
+});
+
+/* ══ (c)(d) across a restart: the boot sweep ═══════════════════════════════════════════════════════════ */
+
+test('★★ (c)(d) after a restart, a pushed host alert whose input cannot be read at the boot sweep is HELD, not "Resolved … cleared while the add-on was restarting"; the under-voltage one resolves once its entity reads OK', async () => {
+  haState = 'unavailable';
+  await haStateCache.refreshIfStale();
+  const store = plant();
+  const r = rig(store, {
+    'host-power-undervoltage': { ts: Date.now() - 30 * MIN, sent: true, sev: 'warning', title: 'Alarm host power — under-voltage' },
+    'host-temp-crit': { ts: Date.now() - 30 * MIN, sent: true, sev: 'critical', title: 'Alarm host overheating' },
+  });
+  await r.passes();
+  const minute = async () => { offset += 1 * MIN; store.setDeviceList(listed(1)); store.setDeviceQuota(PANEL, POOL); await haStateCache.refreshIfStale(); await r.passes(2); };
+  for (let i = 0; i < 12; i++) await minute(); // past the 10-minute warm-up: the sweep runs
+  assert.ok(r.logs.some((l) => l.includes('boot reconcile')), `the sweep ran\n${r.logs.slice(-8).join('\n')}`);
+  assert.deepEqual(r.of(/Resolved/), [], '★ nothing read since the start: no "Resolved"');
+  assert.ok(r.logs.some((l) => /orphan resolve HELD — "Alarm host power — under-voltage"/.test(l)), 'held, and logged');
+  assert.ok(r.logs.some((l) => /orphan resolve HELD — "Alarm host overheating"/.test(l)));
+  haState = 'off'; // the entity reads OK
+  await minute();
+  await minute();
+  assert.deepEqual(r.of(/Resolved/), ['Resolved: Alarm host power — under-voltage'], 'read: resolved; the temperature is still unread and still held');
+});
+
+test('★★★ (c)(d) unread through the WHOLE hold after a restart: the card is closed with "Ended: …" that says the reading was lost, never "Resolved"; any other held orphan is dropped as before', async () => {
+  haState = 'unavailable';
+  await haStateCache.refreshIfStale();
+  const store = plant();
+  const r = rig(store, {
+    'host-power-undervoltage': { ts: Date.now() - 30 * MIN, sent: true, sev: 'warning', title: 'Alarm host power — under-voltage' },
+    'host-temp-crit': { ts: Date.now() - 30 * MIN, sent: true, sev: 'critical', title: 'Alarm host overheating' },
+    // Control: an alert read off a Core that is dark. Unevaluable too, but not one of the kinds that say what was lost.
+    [`dpu-err-${CORE}`]: { ts: Date.now() - 30 * MIN, sent: true, sev: 'critical', title: 'Inverter error code', sourceSn: CORE },
+  });
+  await r.passes();
+  const step = async (ms: number) => { offset += ms; store.setDeviceList(listed(1)); store.setDeviceQuota(PANEL, POOL); await haStateCache.refreshIfStale(); await r.passes(2); };
+  for (let i = 0; i < 12; i++) await step(1 * MIN);
+  assert.equal(r.logs.filter((l) => l.includes('orphan resolve HELD')).length, 3, r.logs.slice(-8).join('\n'));
+  assert.deepEqual(r.pushes, [], 'control: held, nothing said yet');
+  await step(monitorMod.ORPHAN_HOLD_MAX_MS as number); // the hold deadline: 10 min warm-up + ORPHAN_HOLD_MAX_MS after the start
+  await step(1 * MIN);
+  assert.deepEqual([...r.pushes].sort(), ['Ended: Alarm host overheating', 'Ended: Alarm host power — under-voltage'], '★ the two cards are closed, and not as "Resolved"');
+  for (const b of r.bodies) assert.match(b, /has not been readable since the add-on restarted at \d{1,2}:\d\d [AP]M, so whether .* is unknown\. Not a recovery/, b);
+  assert.equal(r.logs.filter((l) => /retired orphaned "Alarm host .*" at the hold deadline — Ended: /.test(l)).length, 2);
+  assert.deepEqual(r.logs.filter((l) => l.includes('DROPPED at the hold deadline')).map((l) => /"([^"]+)"/.exec(l)![1]), ['Inverter error code'],
+    'control: the dark Core\'s record is dropped with its warning, as before');
+  await step(1 * MIN);
+  assert.equal(r.pushes.length, 2, 'once');
+});
+
+test('(c) a hold-deadline notice whose send fails is said in the log, with the card that stands', async () => {
+  const store = plant();
+  const r = rig(store, { 'host-temp-warn': { ts: Date.now() - 30 * MIN, sent: true, sev: 'warning', title: 'Alarm host running hot' } });
+  await r.passes();
+  const step = async (ms: number) => { offset += ms; store.setDeviceList(listed(1)); store.setDeviceQuota(PANEL, POOL); await haStateCache.refreshIfStale(); await r.passes(2); };
+  for (let i = 0; i < 12; i++) await step(1 * MIN);
+  r.channel.failing = true;
+  await step(monitorMod.ORPHAN_HOLD_MAX_MS as number);
+  await step(1 * MIN);
+  assert.deepEqual(r.pushes, []);
+  assert.ok(r.logs.some((l) => l.includes('the end notice of orphaned "Alarm host running hot" failed — HTTP 502')), r.logs.slice(-6).join('\n'));
+  assert.ok(r.logs.some((l) => l.includes('orphan resolve DROPPED at the hold deadline — "Alarm host running hot"')), 'and the line that says its card stands');
+});
+
+test('hostSelfAlertUnreadEnd (pure): what the notice says, and for which ids', () => {
+  const f = monitorMod.hostSelfAlertUnreadEnd as (id: string, clock: string) => string | null;
+  for (const id of ['host-temp-warn', 'host-temp-crit']) {
+    assert.equal(f(id, '2:05 PM'), 'The temperature of the host running this monitor has not been readable since the add-on restarted at 2:05 PM, so whether it cooled is unknown. Not a recovery: it was not read as cooled. It is reported again if a reading shows it.');
+  }
+  assert.match(f('host-power-undervoltage', '2:05 PM')!, /^The under-voltage sensor of the host running this monitor has not been readable since the add-on restarted at 2:05 PM, so whether its supply recovered is unknown\. Not a recovery: it was not read as OK\./);
+  assert.equal(f('host-pressure-crit', '2:05 PM'), null);
+  assert.equal(f(`dpu-err-${CORE}`, '2:05 PM'), null);
+});
+
+test('hostSelfAlertUnread (pure): the two host families, and an under-voltage entity that is not configured is not "unread"', () => {
+  const f = monitorMod.hostSelfAlertUnread as (id: string, t: boolean, p: { configured: boolean; underVoltage: boolean | null }) => boolean;
+  const read = { configured: true, underVoltage: false }, unread = { configured: true, underVoltage: null }, off = { configured: false, underVoltage: null };
+  assert.equal(f('host-temp-crit', false, read), true);
+  assert.equal(f('host-temp-warn', false, read), true);
+  assert.equal(f('host-temp-crit', true, unread), false);
+  assert.equal(f('host-power-undervoltage', true, unread), true);
+  assert.equal(f('host-power-undervoltage', false, read), false);
+  assert.equal(f('host-power-undervoltage', false, off), false, '★ not configured: nothing monitors it, the record resolves (test/bootHydrationEdges (c))');
+  assert.equal(f('host-pressure-crit', false, unread), false, 'its own episode logic covers it');
+  assert.equal(f('offline-COREXXX00XXX0001', false, unread), false);
+});
