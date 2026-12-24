@@ -147,17 +147,38 @@ test('control ★★★ no Core reporting and a frozen feed: a refreshed body is
   assert.deepEqual(r.announced.map((a) => [a.atMin, a.message]).slice(1), [[r.minute(), R40]], 'and the next, half an hour on');
 });
 
-test('★★ a restart during a frozen feed: the first body after it counts as new (the store keeps no body across a restart), so the kept figure is read ten more minutes', async (t) => {
+test('★★★ a restart during a frozen feed: the body of before the restart, replayed, is not new content in the new process (the store starts from the witness it saved), and the kept figure is read ten more minutes, not for the whole replay', async (t) => {
   const r = rig(t);
   await r.polls(6, LIVE);
   await r.polls(20, { panel: 'replay', cores: core(60) });
   assert.equal(r.logs.filter(fallbackLine).length, 1);
   r.restart();
   await r.polls(9, { panel: 'replay', cores: core(60) });
+  assert.equal((r.device(PANEL) as any).contentNewAtMs, undefined, 'the state under test: a body with its witness, and no new content in this process');
+  assert.equal((r.device(PANEL) as any).projection.backupBatPercent, 80, 'the replayed 80 % is what the store holds');
   assert.equal(r.logs.filter(fallbackLine).length, 1, 'the new process reads the replayed 80 %');
   await r.polls(2);
-  assert.equal(r.logs.filter(fallbackLine).length, 2, 'ten minutes after its first body: the Cores');
+  assert.equal(r.logs.filter(fallbackLine).length, 2, 'ten minutes after the ladder first saw it: the Cores (it was: never, for as long as the replay lasted)');
   assert.match(r.logs.at(-1)!, /its last figure \(80%\) is not fed to its SoC ladder; the ladder reads the mean of its Cores listed online \(60\.0%\)$/);
+  // And the alarm follows the Cores down from there, with the panel still replaying its 80 %.
+  const before = r.said().length;
+  for (let pct = 59; pct >= 49; pct -= 2) await r.poll({ panel: 'replay', cores: core(pct) });
+  assert.deepEqual(r.said().slice(before), [R50], 'the 50 % rung sounds on the Cores');
+});
+
+test('★★ a restart during a frozen feed, no Core listed online: after the ten minutes the ladder is fed nothing, and the first new body is read at once', async (t) => {
+  const r = rig(t);
+  await r.polls(6, { panel: 80, cores: core('offline') });
+  for (let pct = 79; pct >= 52; pct--) await r.poll({ panel: pct });
+  await r.polls(20, { panel: 'replay' });
+  r.restart();
+  await r.polls(12, { panel: 'replay' });
+  assert.equal((r.device(PANEL) as any).contentNewAtMs, undefined, 'no new content in this process');
+  assert.match(r.logs.filter(fallbackLine).at(-1)!, /its last figure \(52%\) is not fed to its SoC ladder/, 'the frozen figure is left after ten minutes in the new process too');
+  assert.deepEqual(r.said(), [], 'nothing was crossed on the panel, and nothing is spoken on a figure that is not a reading');
+  await r.poll({ panel: 50 });
+  assert.equal(typeof (r.device(PANEL) as any).contentNewAtMs, 'number', 'a new body: the clock is set');
+  assert.deepEqual(r.said(), [R50], 'the first reading after the outage is spoken at once');
 });
 
 test('★ a limit that is the store\'s, not the ladder\'s: after a frozen feed the store holds its last-good figure ten minutes against a first live body 25 points lower, and the ladder reads what the store shows', async (t) => {
@@ -428,4 +449,9 @@ test('panelPoolFigureStale: ten minutes from the last new body; a body with no w
   assert.equal(panelPoolFigureStale(p({ projection: withWitness }), now), false, 'no clock (a device object built by hand): read as before');
   assert.equal(panelPoolFigureStale(p({ projection: withWitness, contentNewAtMs: 0, lastQuotaAtMs: 0 }), now), false);
   assert.equal(panelPoolFigureStale(p({ projection: withWitness, contentNewAtMs: now - 3 * MIN }), now, 2 * MIN), true, 'the bound is a parameter');
+  // A body with its witness and no new-content clock (nothing new in this process): counted from when the ladder first saw it so.
+  assert.equal(panelPoolFigureStale(p({ projection: withWitness, lastQuotaAtMs: now }), now, LADDER_PANEL_STALE_MS, now - 10 * MIN), true, 'ten minutes with nothing new since the start: not a reading');
+  assert.equal(panelPoolFigureStale(p({ projection: withWitness, lastQuotaAtMs: now }), now, LADDER_PANEL_STALE_MS, now - 10 * MIN + 1), false);
+  assert.equal(panelPoolFigureStale(p({ projection: withWitness, contentNewAtMs: now - MIN }), now, LADDER_PANEL_STALE_MS, now - 60 * MIN), false, 'a new body since: its clock is the one read');
+  assert.equal(panelPoolFigureStale(p({ projection: noWitness, lastQuotaAtMs: now - MIN }), now, LADDER_PANEL_STALE_MS, now - 60 * MIN), false, 'no witness: the body is believed, whatever the start');
 });

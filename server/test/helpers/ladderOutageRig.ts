@@ -211,7 +211,8 @@ export function rig(t: TestContext, o: RigOptions = {}) {
       ladders.stop();
       store = new SnapshotStore();
       store.setClock(() => clock);
-      k.clear();
+      // The body counters are the CLOUD's, not the process's: a 'replay' after a restart is the body of before it, byte
+      // for byte (cleared here, the "replayed" body differed from the one the store had saved, and counted as new).
       held = newHeldVerdicts(); // the monitor's memory of standing verdicts is the process's
       ladders = start();
     },

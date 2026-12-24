@@ -56,13 +56,21 @@ export const LADDER_PANEL_STALE_MS = 10 * 60 * 1000;
  * not the cloud-shadow latch: a refreshed body inside a long replay is a reading, and is read on the poll that brings
  * it, as it always was (the latch holds until two, and a slow feed never releases it). An unknown clock is not stale:
  * the figure is read as before.
+ *
+ * `noNewContentSinceMs`: a body with a witness and NO new-content clock has brought nothing new in this process. The
+ * store starts its memory of bodies from the witness the process before it saved (snapshot.ts loadContentFreshness), so
+ * a panel whose cloud copy was frozen before a restart answers the new process with that same body, and its clock stays
+ * unset for as long as the replay lasts. Its age is then counted from when the ladder first saw it so (the caller's
+ * clock, liveFigure): the kept figure is fed ten minutes from the start, as it was when the first body of a process
+ * counted as new, and not for the whole replay.
  */
 export function panelPoolFigureStale(
   p: Pick<DeviceSnapshot, 'contentNewAtMs' | 'lastQuotaAtMs' | 'projection'>,
   nowMs: number,
   staleMs: number = LADDER_PANEL_STALE_MS,
+  noNewContentSinceMs?: number,
 ): boolean {
-  const atMs = shp2ContentWitness(p.projection) != null ? p.contentNewAtMs : p.lastQuotaAtMs;
+  const atMs = shp2ContentWitness(p.projection) != null ? (p.contentNewAtMs ?? noNewContentSinceMs) : p.lastQuotaAtMs;
   return typeof atMs === 'number' && Number.isFinite(atMs) && atMs > 0 && nowMs - atMs >= staleMs;
 }
 
@@ -290,9 +298,15 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
   // fed nothing: it keeps its armed rungs and its baseline, so a kept 80 % cannot re-arm rungs the Cores had crossed,
   // and the first reading after the outage is judged against a baseline as old as it is. One log line per change of
   // what a pool's ladder reads.
+  const noNewContentSince = new Map<string, number>(); // sn → when this process first saw its figure with no new-content clock
   const liveFigure = (p: DeviceSnapshot, held: number | null, fallback: () => number | null): number | null => {
     const was = stalePools.get(p.sn);
-    if (held == null || !panelPoolFigureStale(p, now())) {
+    let noNewSince: number | undefined;
+    if (held != null && p.contentNewAtMs == null) {
+      noNewSince = noNewContentSince.get(p.sn) ?? now();
+      noNewContentSince.set(p.sn, noNewSince);
+    } else noNewContentSince.delete(p.sn);
+    if (held == null || !panelPoolFigureStale(p, now(), LADDER_PANEL_STALE_MS, noNewSince)) {
       if (was != null) {
         stalePools.delete(p.sn);
         if (held != null) log(`soc-ladder: ${p.deviceName} has a new pool reading (${held}%) — its SoC ladder reads the panel again`);

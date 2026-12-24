@@ -331,6 +331,8 @@ test('★★★ (B) pushPendingState: a failed rise of an announced alert is a p
   assert.equal(pushPendingState(t({ queued: true, failedSends: 1, notifiedSeverity: 'warning', failedSeverity: 'critical', alert: { severity: 'warning' as const } }), 'warning'), 1, 'the rise has eased back since: its line in the digest still carries the note');
   assert.equal(pushPendingState(t({ queued: true, failedSends: 1, notifiedSeverity: 'critical', failedSeverity: 'critical' }), 'warning'), 0, '★ control: the retry was kept on screen by the settings, so the alert is announced at the level that failed: decided');
   assert.equal(pushPendingState(t({ queued: true, failedSends: 1 }), 'warning'), 0, 'control: no level on file above the announced one: decided');
+  assert.equal(pushPendingState(t({ queued: true, notifiedSeverity: 'warning' }), 'warning'), 0, '★ control: announced at warning, its rise to critical held for the quiet hours, no failed send: the digest has it');
+  assert.equal(pushPendingState(t({ queued: true, failedSends: 0, notifiedSeverity: 'warning' }), 'warning'), 0);
   assert.equal(pushPendingState(t({ queued: true }), 'warning'), 0, 'control: a rise held for the quiet hours, no failed send: the digest has it');
   assert.equal(pushPendingState(t({ queued: true, failedSends: 0 }), 'warning'), 0);
   assert.equal(pushPendingState(t({}), 'warning'), 0, 'control: announced, nothing held');
