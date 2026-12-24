@@ -5,7 +5,9 @@
  *   (a) a change of error code is not an end: no "Resolved", no second push, the alarm never leaves the screen;
  *   (b) a Core that leaves its slot (or a body without the slot's code) is not a repair: no "Resolved"; the entry ends
  *       after SRC_ERR_UNREAD_END_MS with a notice that says the reading was lost. The delivery record of that notice is
- *       on the file while it is being sent;
+ *       on the file while it is being sent. Across a restart the boot sweep closes the card with the same notice at its
+ *       hold deadline; one whose send fails there stays on file and is tried again: not on an evaluation in which the
+ *       panel says nothing, not in the quiet hours, and without rewriting the file;
  *   (c) an end that WAS read (connected, code 0) and whose "Resolved" is still owed (the quiet hours, a failed send) is
  *       said though the slot stops being read afterwards, unless the slot read a fault again in between.
  *
@@ -15,7 +17,8 @@
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs';
+import fs, { mkdtempSync, readFileSync, existsSync, type PathLike } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -137,6 +140,10 @@ function house(name: string, coresOnline = true) {
     },
     /** One poll at `ms`: the device list, one panel body, three evaluations. */
     go: async (ms: number, q: Record<string, unknown>) => { feed(ms, q); await passes(3); },
+    /** The clock moves to `ms` and NO poll lands (no device list, no body): three evaluations on what the store holds. */
+    noPoll: async (ms: number) => { offset = ms - realNow(); await passes(3); },
+    /** The evaluations this add-on has completed since its last start. */
+    evals: () => mon!.stats().evalPasses,
     /** A poll a minute from h:m0 to h:m1, each followed by `each` (if given). */
     hold: async (hh: number, m0: number, m1: number, q: () => Record<string, unknown>, each?: (m: number) => void) => {
       for (let m = m0; m <= m1; m++) { await h.go(at(hh, m), q()); each?.(m); }
@@ -502,6 +509,160 @@ test('★★★ (b) across a restart: the boot sweep does not say "Resolved" for
     assert.match(h.pushes.at(-1)!.body, /Since the add-on restarted at 2:07 PM this alarm has not been raised again, and the panel now answers without an error code for slot 3, or does not list the slot as connected\. This alarm ended on that, not on a reading that shows the fault cleared/);
     assert.equal(h.cards.size, 0);
     assert.equal(h.record(), undefined);
+  } finally { h.stop(); }
+});
+
+/* ── (b) across a restart: the hold-deadline notice whose send FAILS (it is kept on file and tried again) ── */
+
+/** The sweep's titles carry no device (its records hold the bare title). */
+const ENDED_BARE = 'Ended: Energy source error no longer read';
+const NOTICE_FAILED = 'notify: WARNING — the end notice of orphaned "Energy source error" failed — HTTP 502; it is tried again at each evaluation outside the quiet hours';
+const DROPPED = 'orphan resolve DROPPED at the hold deadline';
+/** The sends of the hold-deadline notice made so far, answered or not. */
+const noticeTries = (h: ReturnType<typeof house>) => h.tries.filter((t) => t.title === `Power · ${ENDED_BARE}`).length;
+const noticeFailedLines = (h: ReturnType<typeof house>) => h.logs.filter((l) => l.includes('the end notice of orphaned'));
+
+/** The alarm of `raised` (pushed 14:04); the add-on restarts at 14:07 with the Core out of its slot, and the boot sweep
+ *  holds the record to its deadline: 14:57 (14:07 + 10 min warm-up + the 40-minute hold of this file). The push channel is
+ *  down from there: the notice is tried at the polls of 14:58 and 14:59 and gets HTTP 502 each time. */
+async function deadlineNoticeFailing(h: ReturnType<typeof house>) {
+  await raised(h);
+  await h.start(at(14, 7), OUT());
+  for (const m of [8, 12, 16, 17, 18, 30, 45, 56]) await h.go(at(14, m), OUT());
+  assert.deepEqual(h.ours(), [RAISED], 'premise: held to the deadline, nothing said');
+  assert.equal(noticeTries(h), 0, 'premise: no notice before the deadline');
+  h.failing = true;
+  await h.go(at(14, 58), OUT());
+  await h.go(at(14, 59), OUT());
+  assert.ok(noticeTries(h) >= 2, `premise: the notice was tried at more than one evaluation (${noticeTries(h)})`);
+  assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED], 'premise: the failure is said once, with when the notice is tried again');
+  assert.ok(h.record(), 'premise: the record is on file while the notice is owed');
+  assert.equal(h.logs.some((l) => l.includes(DROPPED)), false, 'premise: not dropped');
+  assert.ok(h.cards.has('shp2-src-err-3'), 'premise: the card is open');
+}
+
+for (const [name, key, firstMin, silent] of [
+  ['is listed offline for a minute', 'offline', 0, (h: ReturnType<typeof house>, ms: number) => h.dark(ms)],
+  // Its last body is the one of 14:59: older than the five minutes of the evidence window from 15:04.
+  ['sends no body for seven minutes (still listed online)', 'stale', 6, (h: ReturnType<typeof house>, ms: number) => h.noPoll(ms)],
+] as const) {
+  test(`★★★ (b) the hold-deadline notice is owed (its send failed) and the panel ${name}: the record is not dropped on those evaluations, and the notice goes out, once, when the panel answers and the channel is back`, { timeout: 60_000 }, async () => {
+    const h = house(`deadline-notice-${key}`);
+    try {
+      await deadlineNoticeFailing(h);
+      await silent(h, at(15, firstMin));                    // three evaluations with nothing from the panel
+      assert.ok(h.record(), `★★★ the record is still on file after evaluations in which the panel said nothing\n${h.logs.slice(-6).join('\n')}`);
+      assert.deepEqual(h.logs.filter((l) => l.includes(DROPPED)), [], '★★★ and nothing was dropped: the notice is still owed');
+      // Every evaluation from here to the next poll began with the panel silent.
+      const tried = noticeTries(h);
+      await silent(h, at(15, firstMin) + 30_000);
+      assert.equal(noticeTries(h), tried, 'no notice is sent on an evaluation in which the panel says nothing: its words are of a panel that answers');
+      assert.ok(h.record(), '★★★ still on file');
+      assert.deepEqual(h.logs.filter((l) => l.includes(DROPPED)), []);
+      assert.deepEqual(h.ours(), [RAISED], 'nothing said meanwhile');
+      assert.ok(h.cards.has('shp2-src-err-3'), 'the card is still open: the notice has to close it');
+
+      await h.go(at(15, firstMin + 1), OUT());              // the panel answers again (the slot still unread); the channel still down
+      assert.ok(noticeTries(h) > tried, `★★★ the retries did not end with the panel's silence: the notice is tried again (${noticeTries(h) - tried})`);
+      assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED], 'its failure is still said once');
+      assert.ok(h.record());
+
+      h.failing = false;                                    // the channel is back
+      await h.go(at(15, firstMin + 2), OUT());
+      const sent = `15:${String(firstMin + 2).padStart(2, '0')} ${ENDED_BARE}`;
+      assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, sent], '★★★ the notice goes out, in its own words');
+      const end = h.pushes.find((p) => p.title === `Power · ${ENDED_BARE}`)!;
+      assert.equal(end.severity, 'resolved', 'it closes the card');
+      assert.equal(end.dedupId, 'shp2-src-err-3');
+      assert.match(end.body, /Since the add-on restarted at 2:07 PM this alarm has not been raised again/);
+      assert.equal(h.cards.has('shp2-src-err-3'), false, '★ the card is closed');
+      assert.equal(h.record(), undefined, '★ and the record leaves the file');
+      await h.go(at(15, firstMin + 10), OUT());
+      assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, sent], 'once');
+      assert.equal(h.logs.some((l) => l.includes(DROPPED)), false);
+    } finally { h.stop(); }
+  });
+}
+
+test('★★★ (b) while the hold-deadline notice keeps failing the delivery file is not rewritten: no write of it over fifteen evaluations with one send tried at each; delivered, the record leaves the file', { timeout: 60_000 }, async () => {
+  const h = house('deadline-notice-no-rewrite');
+  // Every atomic replace (write a temp, rename it over) of THIS add-on's notify-state file.
+  let writes = 0;
+  const realRename = fs.renameSync;
+  fs.renameSync = ((from: PathLike, to: PathLike) => { if (String(to) === h.files.notify) writes++; return realRename(from, to); }) as typeof fs.renameSync;
+  syncBuiltinESMExports();
+  try {
+    await raised(h);
+    assert.ok(writes >= 1, `control: the count sees the write that put the pushed alarm on file (${writes})`);
+    await h.start(at(14, 7), OUT());
+    for (const m of [8, 12, 16, 17, 18, 30, 45, 56]) await h.go(at(14, m), OUT());
+    assert.deepEqual(h.ours(), [RAISED], 'premise: held to the deadline (14:57), nothing said');
+    const onFile = readFileSync(h.files.notify, 'utf8');
+    h.failing = true;
+    const w0 = writes, e0 = h.evals(), t0 = noticeTries(h);
+    for (const [hh, m] of [[14, 58], [14, 59], [15, 0], [15, 1], [15, 2]] as const) await h.go(at(hh, m), OUT());
+    const evals = h.evals() - e0, sends = noticeTries(h) - t0;
+    assert.ok(evals >= 15, `premise: fifteen evaluations or more since the deadline (${evals})`);
+    // One send at each: the evaluation under way when either count was read may be in one count and not yet in the other.
+    assert.ok(Math.abs(sends - evals) <= 1, `★ the notice is tried at each evaluation, once (${sends} sends in ${evals} evaluations)`);
+    assert.equal(writes - w0, 0, `★★★ the delivery file was not written while the notice kept failing: nothing in it changed (${writes - w0} writes in ${evals} evaluations)`);
+    assert.equal(readFileSync(h.files.notify, 'utf8'), onFile, 'and it holds what it held: the record of the push');
+    assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED], 'the failure is said once');
+    assert.equal(h.logs.some((l) => l.includes(DROPPED)), false);
+
+    h.failing = false;                                      // the channel is back
+    const w1 = writes;
+    await h.go(at(15, 3), OUT());
+    assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `15:03 ${ENDED_BARE}`], '★ delivered once the channel is back');
+    assert.equal(h.record(), undefined, '★ and the record is off the file');
+    assert.ok(writes - w1 >= 1, `control: the count sees the write that took it off (${writes - w1})`);
+    assert.equal(h.cards.size, 0);
+  } finally {
+    fs.renameSync = realRename;
+    syncBuiltinESMExports();
+    h.stop();
+  }
+});
+
+test('★★ (b) a hold-deadline notice whose send failed is not tried inside the quiet hours (23:00 to 05:00), though the channel is back by then; it is tried again after 05:00', { timeout: 60_000 }, async () => {
+  const h = house('deadline-notice-night');
+  try {
+    await h.start(at(21), OK());
+    await h.hold(21, 1, 6, ERR(533));
+    assert.deepEqual(h.timed(), [`21:04 ${RAISED}`], 'premise: pushed in the evening');
+    await h.start(at(21, 40), OUT());                       // the add-on restarts; the Core has left its slot
+    for (const [hh, m] of [[21, 41], [21, 45], [21, 50], [21, 51], [21, 52], [22, 5], [22, 20], [22, 29]] as const) await h.go(at(hh, m), OUT());
+    assert.ok(h.logs.some((l) => l.startsWith('notify: orphan resolve HELD — "Energy source error"')), 'premise: held');
+    assert.equal(noticeTries(h), 0, 'premise: no notice before the deadline (22:30 = 21:40 + 10 min warm-up + the 40-minute hold of this file)');
+    h.failing = true;
+    for (const m of [31, 45, 59]) await h.go(at(22, m), OUT());
+    const evening = noticeTries(h);
+    assert.ok(evening >= 6, `premise: tried at each evaluation from the deadline to 22:59 (${evening})`);
+    assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED], 'premise: its failure is said once, with when it is tried again');
+    assert.ok(h.record(), 'premise: the record is on file');
+
+    await h.go(at(23, 1), OUT());                           // the quiet hours
+    const night = noticeTries(h);
+    assert.ok(night - evening <= 1, `★★ 23:01: no send of the notice in the quiet hours, but for the one evaluation that was under way at 22:59 (${night - evening})`);
+    await h.go(at(23, 30), OUT());
+    h.failing = false;                                      // the channel is back at 02:00
+    for (const [hh, m] of [[2, 0], [2, 1], [4, 58]] as const) await h.go(at(hh, m, 1), OUT());
+    assert.equal(noticeTries(h), night, '★★ no send of the notice is tried between 23:01 and 04:58');
+    assert.deepEqual(h.timed(), [`21:04 ${RAISED}`], '★★ and nothing is said at night, though the channel would have taken it');
+    assert.ok(h.record(), 'the record waits on file');
+    assert.ok(h.cards.has('shp2-src-err-3'));
+    assert.equal(h.logs.filter((l) => l.includes('orphan resolve sweep held — quiet hours')).length, 1, 'the sweep says once that it waits for the quiet hours to pass');
+
+    await h.go(at(5, 1, 1), OUT());
+    assert.deepEqual(h.timed(), [`21:04 ${RAISED}`, `05:01 ${ENDED_BARE}`], '★★ tried again after 05:00: the notice goes out');
+    assert.equal(noticeTries(h), night + 1, 'by the first send made after 05:00');
+    const end = h.pushes.find((p) => p.title === `Power · ${ENDED_BARE}`)!;
+    assert.equal(end.dedupId, 'shp2-src-err-3');
+    assert.match(end.body, /Since the add-on restarted at 9:40 PM this alarm has not been raised again/);
+    assert.equal(h.cards.has('shp2-src-err-3'), false);
+    assert.equal(h.record(), undefined);
+    assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED], 'said once in all');
+    assert.equal(h.logs.some((l) => l.includes(DROPPED)), false);
   } finally { h.stop(); }
 });
 

@@ -7,7 +7,11 @@
  *   - the digest lists a hold that is a push that failed but does not settle it: its own push follows at the next
  *     evaluation (e);
  *   - a digest whose hour passed with the add-on down, or with every send failing, goes out at the first evaluation after
- *     it outside the quiet hours, once a site day (the day is on file).
+ *     it outside the quiet hours, once a site day (the day is on file);
+ *   - a hold that is a push that failed is put back as one after a restart: a digest still due at the start lists it with
+ *     its note and leaves its own push owed, and the restart record says so until that push is delivered (f);
+ *   - a rise whose push failed and which eased back to what was announced is reported by the digest and owed nothing
+ *     more: its end by day is not the next morning's news (g).
  * Harness as in nightAlertsHonest.test.ts.
  */
 import { test, after, beforeEach } from 'node:test';
@@ -107,11 +111,19 @@ function house(name: string) {
     titles: () => h.pushes.map((p) => p.title.replace(/^Power · /, '')),
     digests: () => h.pushes.filter((p) => p.title.startsWith('Power · Morning digest')),
     queueOnFile: () => (existsSync(files.digest) ? (JSON.parse(readFileSync(files.digest, 'utf8')).queue as Alert[]).map((a) => `${a.id}/${a.severity}`) : []),
+    /** What the restart record (notify-state-pending.json, beside the notify-state file) says of one alert's push: 0 decided,
+     *  1 still to make, 2 below the push tier; undefined when the file, or the alert in it, is not there. */
+    pendingOnFile: (id: string): number | undefined => {
+      const path = files.notify.replace(/(\.json)?$/, '-pending.json');
+      return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')).tracked as Record<string, number>)[id] : undefined;
+    },
   };
   return h;
 }
 const hhmm = (ms: number) => new Date(ms - 7 * 3_600_000).toISOString().slice(11, 16);
 const hms = (ms: number) => new Date(ms - 7 * 3_600_000).toISOString().slice(11, 19);
+/** The site day and time, "MM-DD HH:MM". */
+const dhm = (ms: number) => new Date(ms - 7 * 3_600_000).toISOString().slice(5, 16).replace('T', ' ');
 /** The pushes as the phone shows them: "HH:MM severity title". */
 const shown = (h: ReturnType<typeof house>) => h.pushes.map((p) => `${hhmm(p.atMs)} ${p.severity} ${p.title}`);
 
@@ -277,6 +289,56 @@ test('★★★ (c) the add-on is down through the digest hour: the digest goes 
   assert.equal(h.digests().length, 1, '★ the day of the last digest is on file: one a day');
   assert.deepEqual(h.pushes.slice(1).map((p) => `${hhmm(p.atMs)} ${p.title}`), ['09:31 Power · [High] Other thing'],
     '★ and the push that failed before the second restart is made after it, once: it is not left to the next morning\'s digest');
+});
+
+/**
+ * The 06:00 digest of 12-22 is delivered with the alert held in the night in it. At 09:00 the push channel goes down and
+ * the push of another alert fails: its hold is on file, so a digest would have something to list.
+ */
+async function digestDeliveredThenAPushFails(h: ReturnType<typeof house>, other: Alert) {
+  await h.start(at(20));
+  await h.go(at(23, 30), ODD());
+  await h.go(at(6, 0, 1), ODD());
+  assert.deepEqual(shown(h), ['06:00 info Power · Morning digest (1 alert)'], 'control: the 06:00 digest is delivered, with the alert held in the night in it');
+  h.failing = true;
+  await h.go(at(9, 0, 1), ODD(), other);
+  assert.deepEqual(h.queueOnFile(), ['x-other/warning'], 'control: the push of another alert failed at 09:00 and its hold is on file: a digest would have something to list');
+}
+
+test('★★★ (c) the day of a delivered digest is on file: restarted with a failed push held and the channel still down, no digest is tried again that day', { timeout: 60_000 }, async () => {
+  const OTHER = alert('x-other', 'Other thing');
+  const h = house('c-day-down');
+  /** Every send of a digest that was tried, delivered or not. */
+  const digestTries = () => h.tries.filter((t) => t.title.includes('Morning digest')).map((t) => `${dhm(t.atMs)} ${t.title}`);
+  await digestDeliveredThenAPushFails(h, OTHER);
+  await h.start(at(9, 30, 1), ODD(), OTHER); // the add-on restarts at 09:30; the channel is down until 09:31
+  await h.go(at(9, 30, 1, 10), ODD(), OTHER);
+  assert.ok(h.tries.some((t) => t.atMs >= at(9, 30, 1) && t.title === 'Power · [High] Other thing'), 'control: the channel is tried after the restart (the push that failed, again), and is still down');
+  assert.equal(h.pushes.length, 1, 'control: nothing is delivered meanwhile');
+  assert.deepEqual(digestTries(), ['12-22 06:00 Power · Morning digest (1 alert)'],
+    '★ no digest is tried after the restart: this day\'s was delivered at 06:00, and the day is on file and read back');
+  h.failing = false;
+  await h.go(at(9, 31, 1, 30), ODD(), OTHER);
+  for (const hh of [12, 18, 22]) await h.go(at(hh, 30, 1), ODD(), OTHER);
+  assert.deepEqual(digestTries(), ['12-22 06:00 Power · Morning digest (1 alert)'], '★ nor later that day, through the evening');
+  assert.deepEqual(shown(h).slice(1), ['09:31 warning Power · [High] Other thing'], 'and the push that failed is made on its own, once, when the channel returns');
+  await h.go(at(6, 0, 2), ODD(), OTHER);
+  await h.go(at(6, 30, 2), ODD(), OTHER);
+  assert.deepEqual(digestTries(), ['12-22 06:00 Power · Morning digest (1 alert)'], 'the next morning has nothing to report: both alerts were delivered by day');
+});
+
+test('★★★ (c) the same restart with the channel back: the push that failed is made on its own, and no second digest reaches the phone that day', { timeout: 60_000 }, async () => {
+  const OTHER = alert('x-other', 'Other thing');
+  const h = house('c-day-back');
+  await digestDeliveredThenAPushFails(h, OTHER);
+  h.stop();
+  h.failing = false; // the add-on restarts at 09:30 with the channel back
+  await h.start(at(9, 30, 1), ODD(), OTHER);
+  await h.go(at(9, 31, 1), ODD(), OTHER);
+  assert.deepEqual(shown(h), ['06:00 info Power · Morning digest (1 alert)', '09:30 warning Power · [High] Other thing'],
+    '★ one digest a day: the hold on file at the restart is that alert\'s own push, made once, not the material of a second digest');
+  for (const [hh, day] of [[12, 1], [22, 1], [6, 2]]) await h.go(at(hh, 30, day), ODD(), OTHER);
+  assert.equal(h.pushes.length, 2, 'each once, through the evening and the next digest hour');
 });
 
 test('★★★ (c) no catch-up inside the quiet hours: down from 05:30 to 23:10, the digest is the next 06:00\'s', { timeout: 60_000 }, async () => {
@@ -446,7 +508,7 @@ test('★★★ (e) a critical whose push failed around the digest hour is liste
   assert.deepEqual(shown(h), ['06:20 info Power · Morning digest (1 alert)', '06:20 critical Power · [Critical] Other thing'],
     '★ the digest goes out, and the critical follows as its own push at the next evaluation: not as a digest line alone');
   assert.ok(h.pushes[0].body.includes('• [Critical] Other thing') && !h.pushes[0].body.includes(CRIT.detail), `the digest line is its title — ${h.pushes[0].body}`);
-  assert.ok(h.pushes[0].body.includes('• [Critical] Other thing (not held overnight: its own push failed)'), `★ and the line says it is not one of the night's holds — ${h.pushes[0].body}`);
+  assert.ok(h.pushes[0].body.includes('• [Critical] Other thing (its own push failed)'), `★ and the line says why it is here — ${h.pushes[0].body}`);
   assert.equal(h.pushes[1].body, CRIT.detail, 'its own push carries the detail');
   assert.deepEqual(h.queueOnFile(), [], 'and it is owed to no later digest');
   await h.go(at(6, 21, 1), CRIT);
@@ -465,7 +527,7 @@ test('★★★ (e) a warning whose push failed likewise: a digest that went out
   await h.go(at(6, 0, 1), ODD());
   assert.deepEqual(shown(h), ['06:00 info Power · Morning digest (1 alert)', '06:00 warning Power · [High] Odd thing'],
     '★ its own push follows the digest at the next evaluation, not at 06:09:40');
-  assert.ok(h.pushes[0].body.includes('• [High] Odd thing (not held overnight: its own push failed)'), h.pushes[0].body);
+  assert.ok(h.pushes[0].body.includes('• [High] Odd thing (its own push failed)'), h.pushes[0].body);
   assert.equal(h.pushes[1].body, 'Odd thing detail');
   assert.deepEqual(h.queueOnFile(), []);
   await h.go(at(6, 9, 1, 45), ODD());
@@ -483,5 +545,161 @@ test('guard (e): an alert held for the quiet hours is settled by the digest, as 
   await h.go(at(6, 10, 1), ODD());
   await h.go(at(9, 0, 1), ODD());
   assert.deepEqual(h.tries.map((t) => `${hhmm(t.atMs)} ${t.title}`), ['06:00 Power · Morning digest (1 alert)'], 'one send in all: the digest line is its delivery');
-  assert.ok(h.pushes[0].body.includes('• [High] Odd thing') && !h.pushes[0].body.includes('not held overnight'), `and its line carries no note: it was held overnight — ${h.pushes[0].body}`);
+  assert.ok(h.pushes[0].body.includes('• [High] Odd thing') && !h.pushes[0].body.includes('its own push failed'), `and its line carries no note: no push of it failed — ${h.pushes[0].body}`);
+});
+
+/* ══ (f) a push that failed, a restart, and a digest that is still due ═════════════════════════════ */
+
+/**
+ * The push channel is down from 05:50 of 12-22. `standing` rises at 05:52 and its push fails, again at each later try; the
+ * 06:00 digest fails at every evaluation too, so it is still due. Leaves the house running at 06:03:30, channel down.
+ */
+async function pushAndDigestFailFrom0552(h: ReturnType<typeof house>, standing: Alert) {
+  await h.start(at(20));
+  await h.go(at(5, 50, 1));
+  h.failing = true;
+  for (const [hh, m, s] of [[5, 52, 0], [5, 53, 0], [6, 0, 15], [6, 3, 30]]) await h.go(at(hh, m, 1, s), standing);
+  assert.equal(h.pushes.length, 0, 'control: nothing is delivered while the channel is down');
+  assert.ok(h.tries.some((t) => t.title === `Power · [${standing.severity === 'critical' ? 'Critical' : 'High'}] ${standing.title}`), 'control: the push of the alert was tried, and failed');
+  assert.ok(h.tries.some((t) => t.title.includes('Morning digest')), 'control: the digest was tried in its hour, and failed: it is still due');
+  assert.deepEqual(h.queueOnFile(), [`${standing.id}/${standing.severity}`], 'control: the alert is held on file');
+  assert.equal(h.pendingOnFile(standing.id), 1, 'control: and the restart record says its push is still to make');
+}
+
+test('★★★ (f) a critical whose push failed, then a restart with the digest still due: the digest lists it as a push that failed, and its own push follows', { timeout: 60_000 }, async () => {
+  const CRIT = alert('x-other', 'Other thing', 'critical');
+  const h = house('f-critical');
+  await pushAndDigestFailFrom0552(h, CRIT);
+  h.stop();
+  h.failing = false; // the add-on restarts at 06:05:00 with the channel back
+  await h.start(at(6, 5, 1), CRIT);
+  assert.deepEqual(shown(h), ['06:05 info Power · Morning digest (1 alert)', '06:05 critical Power · [Critical] Other thing'],
+    '★ the digest goes out at the start, and the critical follows as its own push: the restored hold is not settled as a line of an info-priority digest');
+  assert.ok(h.pushes[0].body.includes('• [Critical] Other thing (its own push failed)'), `★ and its digest line says why it is there — ${h.pushes[0].body}`);
+  assert.equal(h.pushes[1].body, CRIT.detail, 'its own push carries the detail');
+  assert.deepEqual(h.queueOnFile(), [], 'delivered: it is owed to no later digest');
+  assert.equal(h.pendingOnFile('x-other'), 0, 'nor to a later start');
+  for (const [hh, m, day, s] of [[6, 5, 1, 20], [6, 10, 1, 0], [9, 0, 1, 0], [6, 0, 2, 0], [6, 30, 2, 0]]) await h.go(at(hh, m, day, s), CRIT);
+  assert.deepEqual(shown(h), ['06:05 info Power · Morning digest (1 alert)', '06:05 critical Power · [Critical] Other thing'],
+    'each exactly once, and the next morning\'s digest has nothing about it');
+});
+
+test('★★★ (f) a warning likewise: restored as a push that failed, it is noted in the digest that was still due and pushed on its own after it', { timeout: 60_000 }, async () => {
+  const h = house('f-warning');
+  await pushAndDigestFailFrom0552(h, ODD());
+  h.stop();
+  h.failing = false;
+  await h.start(at(6, 5, 1), ODD());
+  assert.deepEqual(shown(h), ['06:05 info Power · Morning digest (1 alert)', '06:05 warning Power · [High] Odd thing'],
+    '★ its own push follows the digest: a title in a digest is not its delivery');
+  assert.ok(h.pushes[0].body.includes('• [High] Odd thing (its own push failed)'), `★ and its digest line says why it is there — ${h.pushes[0].body}`);
+  assert.equal(h.pushes[1].body, 'Odd thing detail', 'its own push carries the detail');
+  assert.deepEqual(h.queueOnFile(), []);
+  assert.equal(h.pendingOnFile('x-odd-thing'), 0);
+  for (const [hh, m, day, s] of [[6, 5, 1, 20], [6, 30, 1, 0], [9, 0, 1, 0], [6, 0, 2, 0], [6, 30, 2, 0]]) await h.go(at(hh, m, day, s), ODD());
+  assert.equal(h.pushes.length, 2, 'each exactly once, and the next morning\'s digest has nothing about it');
+});
+
+test('★★★ (f) until its own push is delivered the restart record still says it is owed: a second restart makes it, and sends no second digest', { timeout: 60_000 }, async () => {
+  const CRIT = alert('x-other', 'Other thing', 'critical');
+  const h = house('f-twice');
+  await pushAndDigestFailFrom0552(h, CRIT);
+  h.stop();
+  h.failing = 'Other thing'; // at the 06:05:00 restart the channel takes the digest and still refuses the critical's own push
+  await h.start(at(6, 5, 1), CRIT);
+  assert.equal(h.pendingOnFile('x-other'), 1,
+    '★ restarted, listed by the digest, its own push not delivered yet: the restart record still says that push is to make');
+  assert.deepEqual(shown(h), ['06:05 info Power · Morning digest (1 alert)'], 'control: the digest went out, and the push of the critical was refused');
+  assert.ok(h.pushes[0].body.includes('• [Critical] Other thing (its own push failed)'), h.pushes[0].body);
+  assert.ok(h.tries.some((t) => t.atMs >= at(6, 5, 1) && t.title === 'Power · [Critical] Other thing'), 'control: it was tried after the digest');
+  assert.deepEqual(h.queueOnFile(), ['x-other/critical'], 'so it is held again, on file');
+  h.stop();
+  h.failing = false; // a second restart at 06:07:00, the channel back
+  await h.start(at(6, 7, 1), CRIT);
+  assert.deepEqual(shown(h).slice(1), ['06:07 critical Power · [Critical] Other thing'],
+    '★ the second start makes that push, and sends no second digest: the day of the first is on file');
+  assert.equal(h.pushes[1].body, CRIT.detail);
+  assert.equal(h.pendingOnFile('x-other'), 0, 'delivered: the record says so');
+  for (const [hh, m, day] of [[6, 10, 1], [9, 0, 1], [6, 0, 2], [6, 30, 2]]) await h.go(at(hh, m, day), CRIT);
+  assert.equal(h.pushes.length, 2, 'each exactly once');
+});
+
+/* ══ (g) a rise whose push failed: eased back to what was announced, or still standing at the digest ═ */
+
+/**
+ * "[High] Odd thing" is pushed at 21:00 of 12-21. At 05:10:00 it turns critical with the channel down: that push fails. At
+ * 05:10:20 it is a warning again, and the channel is back after it. The 06:00 digest reports the rise.
+ */
+async function riseFailsAndEasesBack(h: ReturnType<typeof house>) {
+  await h.start(at(20));
+  await h.go(at(21), ODD());
+  assert.deepEqual(shown(h), ['21:00 warning Power · [High] Odd thing'], 'control: pushed as a warning in the evening');
+  h.failing = true;
+  await h.go(at(5, 10, 1), ODD('critical'));
+  assert.deepEqual(h.tries.slice(1).map((t) => `${hhmm(t.atMs)} ${t.title}`), ['05:10 Power · [Critical] Odd thing'], 'control: the rise to critical is tried at 05:10, and fails');
+  // A warning again at 05:10:20, about when the wait of the failed try ends: over or not, a warning that was announced at
+  // 21:00 is owed no push, so nothing here depends on that instant.
+  await h.go(at(5, 10, 1, 20), ODD());
+  h.failing = false;
+  await h.go(at(5, 30, 1), ODD());
+  assert.equal(h.tries.length, 2, 'control: a warning again, as announced at 21:00: no push is owed, and none is tried');
+  await h.go(at(6, 0, 1), ODD());
+  await h.go(at(6, 0, 1, 40), ODD());
+  assert.deepEqual(shown(h).slice(1), ['06:00 info Power · Morning digest (1 alert)'], 'the digest goes out at 06:00');
+  assert.ok(h.pushes[1].body.includes('• [Critical] Odd thing (its own push failed)'), `it reports the rise that nobody was told of — ${h.pushes[1].body}`);
+}
+
+test('★★★ (g) a rise whose push failed and which eased back is reported by the digest and owed nothing more: its end by day is not the next morning\'s news', { timeout: 60_000 }, async () => {
+  const h = house('g-eased');
+  await riseFailsAndEasesBack(h);
+  await h.go(at(12, 0, 1), ODD());
+  assert.equal(h.pushes.length, 2, 'control: no push of its own follows the digest: it stands at the level that was announced');
+  await h.go(at(15, 30, 1)); // it ends by day
+  await h.go(at(15, 40, 1));
+  assert.deepEqual(shown(h).slice(2), ['15:30 resolved Power · Resolved: Odd thing'], 'control: its end at 15:30 is pushed');
+  await h.go(at(22, 0, 1));
+  await h.go(at(6, 0, 2));
+  await h.go(at(6, 30, 2));
+  assert.deepEqual(h.digests().map((d) => `${dhm(d.atMs)} ${d.title}`), ['12-22 06:00 Power · Morning digest (1 alert)'],
+    '★ no digest the next morning: nothing happened in the night, and an end at 15:30 that was pushed is not "fired overnight and self-resolved"');
+  assert.equal(h.pushes.length, 3, 'three pushes in all: the warning, the digest, the end');
+});
+
+test('★★ (g) after that digest the level that was announced is still "warning": a later rise to critical is pushed as critical', { timeout: 60_000 }, async () => {
+  const h = house('g-rises-again');
+  await riseFailsAndEasesBack(h);
+  await h.go(at(10, 0, 1), ODD('critical'));
+  assert.deepEqual(shown(h).slice(2), ['10:00 critical Power · [Critical] Odd thing'],
+    '★ the digest line did not announce it as critical for good: the next rise is pushed, at once');
+  assert.equal(h.pushes[2].body, 'Odd thing detail');
+  assert.deepEqual(h.queueOnFile(), []);
+  await h.go(at(15, 30, 1));
+  await h.go(at(15, 40, 1));
+  await h.go(at(6, 0, 2));
+  await h.go(at(6, 30, 2));
+  assert.deepEqual(h.titles().slice(3), ['Resolved: Odd thing'], 'its end is pushed, once, and the next morning has no digest');
+});
+
+test('★★★ (g) a rise whose push failed and which still stands at the digest keeps its mark: listed with its note, its hold said once, its own push still owed', { timeout: 60_000 }, async () => {
+  const h = house('g-still-critical');
+  const holdsSaid = () => h.logs.filter((l) => l.includes('held "Odd thing" for the morning digest')).length;
+  await h.start(at(20));
+  await h.go(at(21), ODD());
+  assert.deepEqual(shown(h), ['21:00 warning Power · [High] Odd thing'], 'control: pushed as a warning in the evening');
+  h.failing = '[Critical]'; // from 05:10 the channel refuses the push of the critical; it takes the digest
+  for (const [m, s] of [[10, 0], [11, 0], [13, 0], [58, 0]]) await h.go(at(5, m, 1, s), ODD('critical'));
+  assert.equal(holdsSaid(), 1, 'control: the rise is tried from 05:10 and fails; its hold for the digest is said once');
+  await h.go(at(6, 0, 1), ODD('critical'));
+  assert.deepEqual(shown(h).slice(1), ['06:00 info Power · Morning digest (1 alert)'], 'the digest goes out at 06:00');
+  assert.ok(h.pushes[1].body.includes('• [Critical] Odd thing (its own push failed)'), `and lists the rise as a push that failed — ${h.pushes[1].body}`);
+  assert.equal(hhmm(h.tries.filter((t) => t.title.includes('[Critical]')).slice(-1)[0].atMs), '06:00', 'control: its own push was tried at 06:00 too, and refused');
+  assert.equal(holdsSaid(), 1, '★ the digest left its mark: the try after the digest is one more try of the same hold, not a new hold said again');
+  assert.deepEqual(h.queueOnFile(), ['x-odd-thing/critical'], 'and it is held on file again');
+  h.failing = false;
+  await h.go(at(6, 2, 1), ODD('critical'));
+  assert.deepEqual(shown(h).slice(2), ['06:02 critical Power · [Critical] Odd thing'], '★ still owed: delivered as its own push once the channel takes it');
+  assert.equal(h.pushes[2].body, 'Odd thing detail');
+  assert.deepEqual(h.queueOnFile(), []);
+  for (const [hh, day] of [[12, 1], [6, 2]]) await h.go(at(hh, 0, day), ODD('critical'));
+  assert.equal(h.pushes.length, 3, 'each once, and the next morning\'s digest has nothing about it');
 });

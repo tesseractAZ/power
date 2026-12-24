@@ -140,8 +140,8 @@ export interface DeviceSnapshot {
    * seen since the content froze (neither the frozen one nor one already seen). The recorder's
    * freshness gate (heldSamples.projectionRecordable) writes a latched panel's reading while its
    * newest body is new: the latch releases only after SHP2_SHADOW_CLEAR_DISTINCT distinct new
-   * bodies (its hysteresis), and the first of them is a reading. No alarm path reads this: the
-   * latch itself is unchanged.
+   * bodies (its hysteresis), and the first of them is a reading. Read by the recorder's gate and, since
+   * v1.220.2, by the reserve-blind alarm (alerts.ts poolBodyReplayed); the latch itself is unchanged.
    */
   contentNewAtMs?: number;
   projection?: Projection;

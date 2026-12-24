@@ -629,6 +629,9 @@ test('★★ (c) a hold-deadline notice whose send fails is not the end of it: s
   for (let i = 0; i < 3; i++) await step(1 * MIN);
   assert.deepEqual(r.pushes, []);
   assert.equal(r.logs.filter((l) => l.includes('the end notice of orphaned "Alarm host running hot" failed — HTTP 502')).length, 1, `said once, not at every try\n${r.logs.slice(-8).join('\n')}`);
+  assert.deepEqual(r.logs.filter((l) => l.includes('the end notice of orphaned')),
+    ['notify: WARNING — the end notice of orphaned "Alarm host running hot" failed — HTTP 502; it is tried again at each evaluation outside the quiet hours'],
+    '★ and the line says when the notice is tried again, once');
   assert.equal(r.logs.some((l) => l.includes('orphan resolve DROPPED at the hold deadline')), false, '★ not dropped: nothing else closes the card');
   assert.deepEqual(onFile(), ['host-temp-warn'], '★ the record stays on file while the notice is owed (a restart would send it)');
   r.channel.failing = false;

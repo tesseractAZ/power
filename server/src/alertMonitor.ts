@@ -3608,9 +3608,10 @@ export function startAlertMonitor(
     const devicesAtDigest = store.get().devices;
     const rosterAtDigest = Object.keys(devicesAtDigest);
     const lastReadWhen = (ms: number) => (Date.now() - ms < 24 * 3_600_000 ? fmtClock(ms) : `${siteYmd(ms).slice(5)} ${fmtClock(ms)}`);
-    // v1.220.2 — a hold that is a push that FAILED is listed here too (the digest may be the first word of it), under a
-    // heading that is not true of it: its line says so. Its own push is left owed (below).
-    const pushFailedNote = (a: Alert): string => ((tracked.get(a.id)?.failedSends ?? 0) > 0 ? ' (not held overnight: its own push failed)' : '');
+    // v1.220.2 — a hold that is a push that FAILED is listed here too (the digest may be the first word of it). Its line
+    // says what is known of it, that its own push failed, and no more: such a hold may also have stood in the night
+    // (restored after a restart, or held and risen after the quiet hours). Its own push is left owed (below).
+    const pushFailedNote = (a: Alert): string => ((tracked.get(a.id)?.failedSends ?? 0) > 0 ? ' (its own push failed)' : '');
     const heldLine = (a: Alert): string => {
       const shown = asItStands(a);
       return `${labelled(shown)}${digestLastReadNote({ id: shown.id, sourceSn: shown.sourceSn, deviceSns: rosterAtDigest, devices: devicesAtDigest, nowMs: Date.now(), when: lastReadWhen })}${pushFailedNote(a)}`;
@@ -3728,6 +3729,12 @@ export function startAlertMonitor(
         // owed, and since this send just worked it is tried at the next evaluation, not after the rest of its wait.
         if (qa.pushInQuietHours === true) {
           if (qt) qt.retryAtMs = 0;
+          continue;
+        }
+        // v1.220.2 — a failed push that is no longer owed (the rise that failed has eased back to what was announced): this
+        // line is its report, and its mark goes. Left, the alert's end by day was filed for the next digest as an overnight one.
+        if (qt != null && (qt.failedSends ?? 0) > 0 && qt.notified && !isAlertEscalation(qt, qt.alert.severity)) {
+          qt.queued = false; qt.failedSends = undefined; qt.retryAtMs = undefined; qt.failedSeverity = undefined;
           continue;
         }
         // v1.220.2 — nor any hold that is a push that FAILED (failedSends): it is no quiet-hours hold. Settled here, a
@@ -4614,6 +4621,9 @@ export function startAlertMonitor(
           // spanning a restart was silently dropped.
           queuedRehydrated: rehydratedHolds.has(a.id) || undefined,
           earlierHold: (!boot.seedAsBoot && rehydratedHolds.has(a.id)) || undefined,
+          // v1.220.2 — a restored hold that was a push that FAILED is put back as it stood: owed its own push, whatever a
+          // digest does meanwhile. Restored as a plain hold, a digest still due at the start settled it with no push.
+          ...(unannounced && rehydratedHolds.has(a.id) ? { queued: true, failedSends: 1, retryAtMs: 0 } : {}),
           firstSeen: now,
           peakSeverity: a.severity,
           notified: seeded,
@@ -4802,7 +4812,7 @@ export function startAlertMonitor(
           if (!sameHold) persistDigestState();
           if (!heldBefore) log(`notify: held "${a.title}" for the morning digest — its push failed and the condition may clear before a retry`);
           existing.failedSends = roseSinceFailure ? 1 : (existing.failedSends ?? 0) + 1; existing.retryAtMs = now + pushRetryDelayMs(existing.failedSends);
-          if (a.severity === 'critical') existing.retryAtMs = Math.min(existing.retryAtMs, now + PUSH_RETRY_CRITICAL_MAX_MS);
+          if (a.severity === 'critical' && (existing.retryAtMs ?? 0) > now + PUSH_RETRY_CRITICAL_MAX_MS) existing.retryAtMs = now + PUSH_RETRY_CRITICAL_MAX_MS;
           existing.failedSeverity = a.severity;
         }
         if (outcome !== 'failed') {
@@ -5227,8 +5237,8 @@ export function startAlertMonitor(
       // v1.220.2 — AN ORPHAN THAT COULD NOT BE READ THROUGH THE WHOLE HOLD: its card is closed with a notice that says the
       // reading was lost. Not "Resolved", and not left standing for good. Three kinds end so: an energy-source error whose
       // slot the answering panel has left unread, the projected dip while no forecast has a projected low, and a host
-      // temperature or under-voltage alert whose own sensor cannot be read. Any other held orphan is dropped as before,
-      // and so is one of these whose notice fails to send (the card stands, and the log says so).
+      // temperature or under-voltage alert whose own sensor cannot be read. Any other held orphan is dropped as before.
+      // One of these whose notice fails to send is kept on file and tried again (below).
       const deadlineNotice = (id: string, rec: NotifyRecord): { title: string; body: string; why: string } | null => {
         const title = rec.title ?? id;
         if (srcErrUnread(id, rec.sourceSn, snap.devices, now)) {
@@ -5258,13 +5268,16 @@ export function startAlertMonitor(
             // v1.220.2 — not dropped on a failed send: this notice is the only thing that closes the card. The record
             // stays, the sweep stays open, and the notice is tried again at the next evaluation (a reading of the slot,
             // the forecast or the sensor by then decides it instead).
-            if (!deadlineNoticeFailed.has(id)) warn(`notify: WARNING — the end notice of orphaned "${rec?.title ?? id}" failed — ${e?.message ?? e}; it is tried again at each evaluation`);
+            if (!deadlineNoticeFailed.has(id)) warn(`notify: WARNING — the end notice of orphaned "${rec?.title ?? id}" failed — ${e?.message ?? e}; it is tried again at each evaluation outside the quiet hours`);
             deadlineNoticeFailed.add(id);
             heldOrphanLogged.add(id);
             orphanSweepDone = false;
             continue;
           }
         }
+        // v1.220.2 — its notice is owed (a send of it failed) and its source says nothing at this pass (the panel is offline
+        // or its body is stale): it waits for a pass the source answers. Dropped here, one dark poll ended the retry.
+        if (n == null && deadlineNoticeFailed.has(id)) { heldOrphanLogged.add(id); orphanSweepDone = false; continue; }
         // v1.186.3 — a held orphan reaching the hold deadline is dropped, never resolved; say so.
         warn(`notify: WARNING — orphan resolve DROPPED at the hold deadline — "${rec?.title ?? id}" was never observable; no "Resolved:" sent, its card stands`);
       }
@@ -5311,7 +5324,7 @@ export function startAlertMonitor(
           warn(`notify: WARNING — orphan resolve failed for "${title}" — ${e?.message ?? e}; will retry next evaluate tick`);
         }
       }
-      for (const id of drop) if (!heldOrphanLogged.has(id)) { deadlineNoticeFailed.delete(id); persistedNotified.delete(id); } // one whose notice failed stays
+      for (const id of [...drop]) { if (heldOrphanLogged.has(id)) drop.splice(drop.indexOf(id), 1); else { deadlineNoticeFailed.delete(id); persistedNotified.delete(id); } } // one whose notice failed stays: no change, nothing to write
       if (resolve.length || drop.length || handedOff.size) persistNotified();
       // v1.143.0 — log the outcome UNCONDITIONALLY, once. Previously this line
       // was guarded on there being something to retire, so a clean sweep and a
