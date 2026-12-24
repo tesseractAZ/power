@@ -140,8 +140,8 @@ export interface DeviceSnapshot {
    * seen since the content froze (neither the frozen one nor one already seen). The recorder's
    * freshness gate (heldSamples.projectionRecordable) writes a latched panel's reading while its
    * newest body is new: the latch releases only after SHP2_SHADOW_CLEAR_DISTINCT distinct new
-   * bodies (its hysteresis), and the first of them is a reading. No alarm path reads this: the
-   * latch itself is unchanged.
+   * bodies (its hysteresis), and the first of them is a reading. Read by the recorder's gate and, since
+   * v1.220.2, by the reserve-blind alarm (alerts.ts poolBodyReplayed); the latch itself is unchanged.
    */
   contentNewAtMs?: number;
   projection?: Projection;
@@ -1138,15 +1138,18 @@ export class SnapshotStore extends EventEmitter {
 
   /** v1.11.0 (review F8) — update the per-DPU inverter-error onset from the freshly
    *  applied projection. Called for every device at each ingest so the onset clock
-   *  reflects continuous presence of the SAME nonzero code. */
+   *  reflects continuous presence of a nonzero code (v1.220.2: of ANY nonzero code). */
   private trackDpuErrOnset(sn: string, proj: Projection | undefined): void {
     if (!proj || proj.kind !== 'dpu') return;
     const code = proj.sysErrCode ?? 0;
     if (code === 0) { this.dpuErrOnsetBySn.delete(sn); return; }
     const prev = this.dpuErrOnsetBySn.get(sn);
-    // Re-baseline the clock on the first appearance OR a code change — a
-    // different code is a different fault, not a continuation.
-    if (!prev || prev.code !== code) this.dpuErrOnsetBySn.set(sn, { code, sinceMs: this.now() });
+    // v1.220.2 — the clock is the DEVICE's: how long it has reported an error without a break. A change of code keeps it
+    // (the record takes the new code). Restarted, the standing critical left the alert set for one debounce window: the
+    // phone read "Resolved: Inverter error code" for a Core still in fault, then the alarm again three minutes later. A
+    // reading of 0 still clears it, as before.
+    if (!prev) this.dpuErrOnsetBySn.set(sn, { code, sinceMs: this.now() });
+    else if (prev.code !== code) this.dpuErrOnsetBySn.set(sn, { code, sinceMs: prev.sinceMs });
   }
 
   /** v1.11.0 (review F8) — {code, sinceMs} of the currently-standing inverter
@@ -1160,8 +1163,8 @@ export class SnapshotStore extends EventEmitter {
    *  transient device-reported error (60-s flap at 05:35 on 2026-07-12) fired a
    *  full audible red + critical push; alerts.ts now debounces the
    *  `shp2-src-err-<slot>` CRITICAL on `now - sinceMs` with the same 3-min
-   *  window. Re-baselined on a count change or clear (a slot vanishing from
-   *  `sources` clears too, so a stale onset can't debounce a NEW fault later). */
+   *  window. Cleared on a reading of 0 (a slot vanishing from `sources` clears too, so a
+   *  stale onset can't debounce a NEW fault later). v1.220.2: a change of code keeps the clock. */
   private trackShp2SrcErrOnsets(sn: string, proj: Projection | undefined): void {
     if (!proj || proj.kind !== 'shp2') return;
     const live = new Set<string>();
@@ -1171,7 +1174,12 @@ export class SnapshotStore extends EventEmitter {
       if (count === 0) { this.shp2SrcErrOnsetBySlot.delete(key); continue; }
       live.add(key);
       const prev = this.shp2SrcErrOnsetBySlot.get(key);
-      if (!prev || prev.count !== count) this.shp2SrcErrOnsetBySlot.set(key, { count, sinceMs: this.now() });
+      // v1.220.2 — the clock is the SLOT's: how long it has reported an error without a break. A change of code keeps it
+      // (the record takes the new code). Restarted, the standing critical left the alert set for one debounce window: the
+      // phone read "Resolved: Energy source error", then the alarm again three minutes later, and a slot whose code went
+      // on changing inside the window was never alarmed again. A reading of 0 still clears it, as before.
+      if (!prev) this.shp2SrcErrOnsetBySlot.set(key, { count, sinceMs: this.now() });
+      else if (prev.count !== count) this.shp2SrcErrOnsetBySlot.set(key, { count, sinceMs: prev.sinceMs });
     }
     for (const key of this.shp2SrcErrOnsetBySlot.keys()) {
       if (key.startsWith(`${sn}:`) && !live.has(key)) this.shp2SrcErrOnsetBySlot.delete(key);

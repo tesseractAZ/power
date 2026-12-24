@@ -79,6 +79,12 @@ export function liveHostTemp(now: number = Date.now()): HostTempSample | null {
   return last;
 }
 
+/** v1.220.2 — the last sample taken, however old (null: none since the process started). For the text of a host-temp
+ *  alert that stands while the zone cannot be read (alerts.ts): what was last read, and when. Never a live reading. */
+export function lastHostTempSample(): HostTempSample | null {
+  return last;
+}
+
 /** test-only — reset the holder between cases. */
 export function _resetHostTempForTest(): void {
   last = null;

@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import type { DeviceSnapshot } from './snapshot.js';
-import type { DpuProjection, Shp2Projection } from './ecoflow/project.js';
+import type { DpuProjection, Shp2Projection, Shp2EnergySource } from './ecoflow/project.js';
 import { atomicWriteFileSync } from './atomicWrite.js';
+import { shp2ContentWitness } from './shp2Shadow.js';
 import { activeSocBandWithHysteresis, socAlertSeverity } from './batterySocAlarm.js';
 
 /* v1.17.0 (engine-review F15) — held-band state for the on-screen backup-soc
@@ -47,7 +48,7 @@ import { liveHostPower } from './hostPower.js';
 import { mpptProducing } from './mppt.js';
 import { getReserveArbitrageRaised } from './nightChargeActuator.js';
 import { confirmDefectivePack, markPackPresent, getConfirmedRecord, retireAbsentPacks } from './defectivePackLatch.js';
-import { liveHostTemp, hostTempLevel, HOST_TEMP_WARN_C, HOST_TEMP_CRIT_C, type HostTempLevel } from './hostThermal.js';
+import { liveHostTemp, lastHostTempSample, hostTempLevel, HOST_TEMP_WARN_C, HOST_TEMP_CRIT_C, type HostTempLevel } from './hostThermal.js';
 import { getAlertOnset } from './alertOnset.js';
 import { currentAssessment } from './selfVitals.js';
 import { ttsRenderHealth } from './audioRenderer.js';
@@ -56,6 +57,13 @@ import { siteYmdOrRaw, siteTimeZone } from './siteTime.js';
 // v1.42.0 — host-temp hysteresis level held across builds (module singleton,
 // same lifetime pattern as the vdiff warning hold set).
 let heldHostTempLevel: HostTempLevel = 'ok';
+// v1.220.2 — the host under-voltage verdict last READ (true: under-voltage). Held while the entity cannot be read.
+let heldHostUnderVoltage = false;
+/** test-only — the two host verdicts held across evaluations. */
+export function _resetHostHeldVerdictsForTest(): void {
+  heldHostTempLevel = 'ok';
+  heldHostUnderVoltage = false;
+}
 import {
   classifyDeviceLink,
   getDeviceReachability,
@@ -1221,6 +1229,27 @@ export interface ConnectivityContext {
    *  store's tracker holds it (SnapshotStore.poolOutAlerts). It is the STORE's state, not a reading of the
    *  projection: the alarm stands while the panel is offline, shadowed or not yet projected after a restart. */
   poolOutBySn?: ReadonlyMap<string, PoolOutAlertParts & { card?: { id: string; device: string } | null }>;
+  /** v1.220.2 — the verdicts this alert set HOLDS while their input cannot be read (HeldVerdicts), kept by the caller from
+   *  one evaluation to the next: the alert monitor owns one for its lifetime. Absent (a caller with no memory): nothing
+   *  is held, and each alert follows this evaluation alone, as before. */
+  held?: HeldVerdicts;
+}
+
+/**
+ * v1.220.2 — WHAT AN ALERT WAS LAST READ AS, FOR THE PASSES ON WHICH IT CANNOT BE READ. computeAlerts is a function of one
+ * snapshot, so an input that goes unreadable for a pass took its alert out of the set, and the monitor answered with
+ * "Resolved". Two alerts of the panel keep their last verdict here until it is read again:
+ *   reserveBlind — panel serial → its STANDING reserve-alarm-blind: the onset it counts from, and the last evaluation that
+ *                  still read the pool blind (standingReserveBlindSince);
+ *   srcHw        — `<panel serial>:<slot>` of each slot last READ as connected with no hardware link (srcHwLinkIssue).
+ * In memory only: after a restart the store's own carried onsets and the monitor's evidence gate cover the first passes.
+ */
+export interface HeldVerdicts {
+  reserveBlind: Map<string, { sinceMs: number; lastBlindAtMs: number }>;
+  srcHw: Set<string>;
+}
+export function newHeldVerdicts(): HeldVerdicts {
+  return { reserveBlind: new Map(), srcHw: new Set() };
 }
 
 /** Format an age in ms as the most natural short human string. */
@@ -1313,6 +1342,63 @@ export const BOOT_RESET_ONSET_DEBOUNCE_MS = Math.max(DPU_ERR_DEBOUNCE_MS, MPPT_E
  * RESTARTED_ONSET_HOLD_MARGIN_MS) after its boot.
  */
 export const LONGEST_RESTARTED_ONSET_MS = Math.max(BOOT_RESET_ONSET_DEBOUNCE_MS, RESERVE_BLIND_AFTER_MS);
+
+/**
+ * v1.220.2 — A STANDING reserve-alarm-blind ENDS ONLY WHEN THE POOL HAS BEEN READ. `ruleSinceMs` is this evaluation's own
+ * answer (the three onsets in computeAlerts: a dark panel's listing, the store's pool-unknown onset, an offline panel's
+ * last update); it restarts or goes null on things that are not a reading of the pool:
+ *   • the panel's online flag coming back with no data (setDeviceOnline bumps lastUpdated on a bare /status flip, and the
+ *     frozen percent of before the outage then reads as live): the alarm left the set, "Resolved: Reserve alarm blind" was
+ *     pushed, and when the flag dropped again the clock ran from that flip, so the alarm was absent for 15 minutes and a
+ *     critical one was a warning for 60 more;
+ *   • the panel back with a body that has no readable pool (the usual first bodies after a reconnect; the 3-minute grace
+ *     hold is long expired): the store dates the pool unknown from that body, with the same result.
+ * While an alarm stands for the panel (held.reserveBlind), the earlier onset is kept, and "not blind" is believed only
+ * when telemetry content (lastTelemetryAtMs: a REST body or an MQTT delta, never the online flag) has landed since the
+ * last evaluation that read the pool blind. Returns the onset to raise from, or null. With no `held` it is `ruleSinceMs`.
+ */
+export function standingReserveBlindSince(
+  held: HeldVerdicts | undefined,
+  panel: Pick<DeviceSnapshot, 'sn' | 'lastTelemetryAtMs' | 'contentNewAtMs' | 'contentStaleSinceMs' | 'projection'>,
+  ruleSinceMs: number | null,
+  nowMs: number,
+): number | null {
+  if (held == null) return ruleSinceMs;
+  const standing = held.reserveBlind.get(panel.sn);
+  let sinceMs = ruleSinceMs;
+  if (standing != null) {
+    if (sinceMs != null) sinceMs = Math.min(sinceMs, standing.sinceMs);
+    else if (poolBodyReplayed(panel, standing.lastBlindAtMs)) sinceMs = standing.sinceMs; // a replayed body is not a reading of the pool
+    else if ((panel.lastTelemetryAtMs ?? 0) > standing.lastBlindAtMs) held.reserveBlind.delete(panel.sn);
+    else sinceMs = standing.sinceMs;
+  }
+  if (sinceMs != null && nowMs - sinceMs >= RESERVE_BLIND_AFTER_MS) held.reserveBlind.set(panel.sn, { sinceMs, lastBlindAtMs: nowMs });
+  return sinceMs;
+}
+
+/** v1.220.2 — the panel's newest body is the cloud REPLAYING content it already held: the shadow latch is set, or no body
+ *  with a new twelve-channel witness has landed since `sinceMs` (contentNewAtMs did not move). A body with no witness
+ *  cannot be judged a replay and is believed, as before (shp2Shadow.ts fails open the same way). PURE. */
+function poolBodyReplayed(panel: Pick<DeviceSnapshot, 'contentNewAtMs' | 'contentStaleSinceMs' | 'projection'>, sinceMs: number): boolean {
+  if (panel.contentStaleSinceMs != null) return true;
+  return shp2ContentWitness(panel.projection) != null && (panel.contentNewAtMs ?? 0) <= sinceMs;
+}
+
+/**
+ * v1.220.2 — IS "CONNECTED, NO HARDWARE LINK" THIS SLOT'S VERDICT? A REST body that leaves the source subtree out (a known
+ * reply shape: the pool figures without pd303_mc) projects every slot as not connected, and "Resolved: Source link issue"
+ * was pushed on it, with the alert pushed again at the next full body. A slot the body does not LIST (no isConnect key:
+ * neither connected nor reported disconnected) says nothing, and the verdict last read stands (held.srcHw). A slot that
+ * reports its link, or reports itself disconnected, is a reading and ends it.
+ */
+function srcHwLinkIssue(held: HeldVerdicts | undefined, panelSn: string, s: Shp2EnergySource): boolean {
+  const key = `${panelSn}:${s.slot}`;
+  if (!s.isConnected && s.disconnectReported !== true) return held?.srcHw.has(key) === true;
+  const issue = s.isConnected && !s.hwConnect;
+  if (issue) held?.srcHw.add(key);
+  else held?.srcHw.delete(key);
+  return issue;
+}
 
 /**
  * v1.195.0 — the reserve-blind onset of a panel with no projection (dark since the restart): the
@@ -1838,14 +1924,24 @@ export function computeAlerts(
   // the Pi dies, so surface it as an early warning to fix the supply/circuit
   // while the alarm is still up. Dormant unless the entity is configured.
   const hostPower = liveHostPower();
-  if (hostPower.underVoltage === true) {
+  // v1.220.2 — NO READING IS NOT AN "OK" READING. The alert ended whenever the entity read unavailable or unknown, or
+  // Home Assistant had not answered for 2 minutes (a restart of HA, a Supervisor hiccup: likelier on a host whose supply
+  // sags), and "Resolved: Alarm host power — under-voltage" was pushed with nothing read; the alert was pushed again when
+  // the entity came back. The verdict last READ stands until the entity reads OK. An entity no longer configured is not
+  // monitored at all, and holds nothing. A rise still needs a reading of its own (null never raises).
+  if (hostPower.underVoltage != null) heldHostUnderVoltage = hostPower.underVoltage;
+  else if (!hostPower.configured) heldHostUnderVoltage = false;
+  if (heldHostUnderVoltage) {
+    const unread = hostPower.underVoltage == null;
     out.push({
       id: 'host-power-undervoltage',
       severity: 'warning',
       category: 'Connectivity',
       device: 'System',
       title: 'Alarm host power — under-voltage',
-      detail: `The host running this monitor reported under-voltage (${hostPower.entityId}). A marginal or failing power supply — or a sagging power circuit — can brown the host out and take the whole alarm dark. Check the host's supply and the circuit it's on before that happens.`,
+      detail: unread
+        ? `The host running this monitor last reported under-voltage, and its sensor (${hostPower.entityId}) cannot be read now (${hostPower.stale ? 'Home Assistant is not answering' : 'the entity is unavailable'}). This alert is kept until the sensor reads OK again or this add-on restarts; after a restart it is raised again only when the sensor reports under-voltage. A marginal or failing power supply — or a sagging power circuit — can brown the host out and take the whole alarm dark. Check the host's supply and the circuit it's on.`
+        : `The host running this monitor reported under-voltage (${hostPower.entityId}). A marginal or failing power supply — or a sagging power circuit — can brown the host out and take the whole alarm dark. Check the host's supply and the circuit it's on before that happens.`,
     });
   }
 
@@ -1855,23 +1951,29 @@ export function computeAlerts(
   // sits just below the Pi's ~85 °C throttle point because throttling degrades
   // the alarm pipeline exactly when extreme ambient heat makes it matter most.
   const hostTemp = liveHostTemp(now);
-  if (hostTemp) {
-    heldHostTempLevel = hostTempLevel(hostTemp.tempC, heldHostTempLevel);
-    if (heldHostTempLevel !== 'ok') {
+  if (hostTemp) heldHostTempLevel = hostTempLevel(hostTemp.tempC, heldHostTempLevel);
+  // v1.220.2 — NO READING IS NOT A COOL READING. With no thermal zone readable for 5 minutes the alert left the set, and
+  // "Resolved: Alarm host overheating" was pushed with nothing read; the level held here raised it again at the next
+  // reading, with a second push. The level last READ stands until a reading clears it (hostTempLevel), and the text says
+  // that the temperature cannot be read. A host that never had a readable zone holds 'ok' and raises nothing, as before.
+  const hostTempShown = hostTemp ?? (heldHostTempLevel !== 'ok' ? lastHostTempSample() : null);
+  if (hostTempShown && heldHostTempLevel !== 'ok') {
       const crit = heldHostTempLevel === 'crit';
+      const line = crit ? `at the pre-throttle line (≥ ${HOST_TEMP_CRIT_C}°C; throttling begins ~85°C and slows the alarm pipeline)` : `above the ${HOST_TEMP_WARN_C}°C action threshold`;
       out.push({
         id: crit ? 'host-temp-crit' : 'host-temp-warn',
         severity: crit ? 'critical' : 'warning',
         category: 'Connectivity',
         device: 'System',
         title: crit ? 'Alarm host overheating' : 'Alarm host running hot',
-        detail: `The host running this monitor reads ${hostTemp.tempC.toFixed(0)}°C at the SoC — ${crit ? `at the pre-throttle line (≥ ${HOST_TEMP_CRIT_C}°C; throttling begins ~85°C and slows the alarm pipeline)` : `above the ${HOST_TEMP_WARN_C}°C action threshold`}. Improve airflow around the host or relocate it somewhere cooler.`,
+        detail: hostTemp
+          ? `The host running this monitor reads ${hostTemp.tempC.toFixed(0)}°C at the SoC — ${line}. Improve airflow around the host or relocate it somewhere cooler.`
+          : `The temperature of the host running this monitor cannot be read now. Its last reading, ${fmtAge(now - hostTempShown.ts)} ago, was ${hostTempShown.tempC.toFixed(0)}°C at the SoC — ${line}. This alert is kept until a reading shows the host has cooled or this add-on restarts; after a restart it is raised again only on a reading that hot. Improve airflow around the host or relocate it somewhere cooler.`,
         facts: [
-          { label: 'SoC temperature', value: `${hostTemp.tempC.toFixed(1)}°C` },
+          { label: hostTemp ? 'SoC temperature' : 'SoC temperature (last reading)', value: `${hostTempShown.tempC.toFixed(1)}°C` },
           { label: 'Warning / critical', value: `${HOST_TEMP_WARN_C}°C / ${HOST_TEMP_CRIT_C}°C (throttle ~85°C)` },
         ],
       });
-    }
   }
 
   // v1.43.0 — co-tenant degradation (host pressure). One ROLLED alert (not a
@@ -2772,7 +2874,7 @@ export function computeAlerts(
           out.push({ id: `shp2-src-err-${s.slot}`, severity: 'critical', category: 'SHP2', device: shp2.deviceName, sourceSn: shp2.sn, title: 'Energy source error', fault: `err${n}`, detail: `${tag} reports error code ${n}${n >= 500 && n < 600 ? ' (battery/BMS protection band)' : ''}.` });
         }
       }
-      if (s.isConnected && !s.hwConnect) {
+      if (srcHwLinkIssue(connectivity?.held, shp2.sn, s)) {
         out.push({ id: `shp2-src-hw-${s.slot}`, severity: 'warning', category: 'SHP2', device: shp2.deviceName, sourceSn: shp2.sn, title: 'Source link issue', detail: `${tag} shows connected but no hardware link.` });
       }
     }
@@ -2827,6 +2929,8 @@ export function computeAlerts(
       // FROZEN last-known value, not live truth. Blind since the last fresh data.
       blindSinceMs = blindHouse.lastUpdated ?? null;
     }
+    // v1.220.2 — a standing alarm keeps its onset, and ends only on a reading of the pool (standingReserveBlindSince).
+    blindSinceMs = standingReserveBlindSince(connectivity?.held, blindHouse, blindSinceMs, now);
     const blindMs = blindSinceMs != null ? now - blindSinceMs : 0;
     if (blindSinceMs != null && blindMs >= RESERVE_BLIND_AFTER_MS) {
       const offGrid = grid?.backstopping !== true;
@@ -3064,7 +3168,7 @@ function secondaryPanelAlerts(
           out.push({ id: `shp2-src-err-${s.slot}${sfx}`, severity: 'critical', category: 'SHP2', device: name, sourceSn: panel.sn, title: 'Energy source error', fault: `err${n}`, detail: `${tag} reports error code ${n}${n >= 500 && n < 600 ? ' (battery/BMS protection band)' : ''}.` });
         }
       }
-      if (s.isConnected && !s.hwConnect) {
+      if (srcHwLinkIssue(connectivity?.held, panel.sn, s)) {
         out.push({ id: `shp2-src-hw-${s.slot}${sfx}`, severity: 'warning', category: 'SHP2', device: name, sourceSn: panel.sn, title: 'Source link issue', detail: `${tag} shows connected but no hardware link.` });
       }
     }
@@ -3081,7 +3185,7 @@ function secondaryPanelAlerts(
   const blindSinceMs = poolNull
     ? connectivity?.backupPoolUnknownSinceBySn?.get(panel.sn) ?? panel.lastUpdated ?? null
     : !panel.online ? panel.lastUpdated ?? null : null;
-  pushReserveBlind(out, panel, devices, grid, blindSinceMs, now, sfx);
+  pushReserveBlind(out, panel, devices, grid, standingReserveBlindSince(connectivity?.held, panel, blindSinceMs, now), now, sfx);
   // SoC band, with the same hysteresis and the same hand-off to the reserve pair.
   const soc = sp.backupBatPercent ?? null;
   const band = activeSocBandWithHysteresis(soc, heldSocBandBySn.get(panel.sn) ?? null);

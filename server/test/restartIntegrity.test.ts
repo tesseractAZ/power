@@ -72,7 +72,9 @@ test('THE 52x TRUNCATION: duration comes from the durable onset, not in-memory f
   assert.match(AM, /const trueFirstSeen = getAlertOnset\(id\) \?\? t\.firstSeen;/);
   assert.match(AM, /const duration = nowMs - trueFirstSeen;/);
   assert.match(AM, /raisedAt: trueFirstSeen,/);
-  assert.match(AM, /noteOvernightEnd\(id, t\.alert, \{ raisedAt: trueFirstSeen, clearedAt: nowMs/); // v1.220.1: the one writer of overnightResolved
+  // v1.220.1: the one writer of overnightResolved. v1.220.2: dated when the alert left the set (endedAt), never later than nowMs.
+  assert.match(AM, /noteOvernightEnd\(id, t\.alert, \{ raisedAt: trueFirstSeen, clearedAt: endedAt/);
+  assert.match(AM, /const endedAt = Math\.min\(nowMs, Math\.max\(t\.absentSince \?\? nowMs, worseSince \?\? 0\)\);/);
   assert.ok(!/const duration = nowMs - t\.firstSeen;/.test(AM), 'the in-memory source must be gone');
 });
 

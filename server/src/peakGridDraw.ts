@@ -457,6 +457,8 @@ export function classifyIdlePool(
   const flows = (i.sourceWatts ?? []).filter((w) => typeof w === 'number' && Number.isFinite(w));
   const poolFlowW = flows.reduce((s, w) => s + Math.abs(w), 0);
   const base = { onPeak: slice.isOnPeak, periodLabel: slice.periodLabel, centsPerKwh: slice.centsPerKwh, poolFlowW };
+  // v1.220.2 — a panel that is not read says nothing of the grid either: unread before outage (off-peak is the clock's).
+  if (!i.fresh && slice.isOnPeak) return { ...base, suppressed: 'insufficient-data' };
   if (!i.gridPresent) return { ...base, suppressed: 'outage' };
   if (!slice.isOnPeak) return { ...base, suppressed: 'off-peak' };
   if (!i.fresh || i.gridImportW == null || i.socPct == null || i.reserveSocPct == null || flows.length === 0) {
@@ -490,10 +492,13 @@ export const emptyIdlePoolState = (): IdlePoolState => ({ onsetMs: null, activeS
 export function stepIdlePool(
   st: IdlePoolState,
   holds: boolean,
-  ctx: { nowMs: number; onPeak: boolean; gridPresent: boolean; day: string },
+  ctx: { nowMs: number; onPeak: boolean; gridPresent: boolean; day: string; unread?: boolean },
   cfg: IdlePoolConfig = DEFAULT_IDLE_POOL_CONFIG,
 ): { state: IdlePoolState; active: boolean } {
   if (st.activeSinceMs != null) {
+    // v1.220.2 — an unread tick (classifyIdlePool 'insufficient-data') is not a tick on which the condition was away: the
+    // episode stands and the clear dwell starts over. On-peak ending still ends it at once: that is the clock's.
+    if (ctx.onPeak && ctx.unread === true) return { state: { ...st, clearSinceMs: null }, active: true };
     if (!ctx.onPeak || !ctx.gridPresent) {
       return { state: { ...st, onsetMs: null, activeSinceMs: null, clearSinceMs: null }, active: false };
     }
@@ -571,7 +576,7 @@ export function evaluateIdlePool(
   const c = classifyIdlePool(i, tariff, cfg);
   const day = localParts(i.nowMs, tariff.timezone).ymd;
   const step = stepIdlePool(idlePoolState, c.suppressed === null, {
-    nowMs: i.nowMs, onPeak: c.onPeak, gridPresent: i.gridPresent, day,
+    nowMs: i.nowMs, onPeak: c.onPeak, gridPresent: i.gridPresent, day, unread: c.suppressed === 'insufficient-data',
   }, cfg);
   idlePoolState = step.state;
   const importW = i.gridImportW ?? 0;
@@ -599,7 +604,8 @@ export function evaluateIdlePool(
 }
 
 export function peakIdlePoolAlerts(v: IdlePoolVerdict, nowMs: number): Alert[] {
-  if (!v.active) return [];
+  // v1.220.2 — an episode that stands on unread inputs is not shown: its figures would read "0.0 kW" and "null%".
+  if (!v.active || v.suppressed === 'insufficient-data') return [];
   const kw = (v.gridImportW / 1000).toFixed(1);
   const mins = Math.max(1, Math.round(v.heldForMs / 60_000));
   // v1.187.23 — the figure is on the pool's measured capacity (idlePoolInputsFrom); when only the

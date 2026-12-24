@@ -161,8 +161,8 @@ projecting, the store hides phantom packs (`hidePhantomPacks`), annotates stream
   brief cloud-reconnect blips instead of publishing "unknown"
   (`BACKUP_POOL_GRACE_HOLD_MS`; smooths ~10–15 reconnect blips/day).
 - `trackDpuErrOnset` — per-DPU `{code, sinceMs}` of the standing `sysErrCode`;
-  re-baselined on code change/clear so `alerts.ts` can debounce transient
-  reconnect blips of the inverter-error CRITICAL.
+  re-baselined on a clear (a change of code keeps the clock, v1.220.2) so `alerts.ts`
+  can debounce transient reconnect blips of the inverter-error CRITICAL.
 - `trackShp2SrcErrOnsets` — per-SHP2-slot source-error onset (`<sn>:<slot>`),
   the same debounce discipline for `shp2-src-err-<slot>` CRITICALs.
 - `trackMpptErrOnsets` (v1.174.0) — per-string MPPT error onset (`<sn>:hv` / `<sn>:lv`),

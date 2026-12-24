@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeAlerts, type Alert } from '../src/alerts.js';
 import { backtestPvForecast } from '../src/backtest.js';
-import type { DeviceSnapshot } from '../src/snapshot.js';
+import { SnapshotStore, type DeviceSnapshot } from '../src/snapshot.js';
 import type { Recorder } from '../src/recorder.js';
 import { makeRecorderStub } from './helpers/recorderStub.js';
 
@@ -63,12 +63,35 @@ test('dpu-err — a SUSTAINED error (> 3 min) fires the CRITICAL', () => {
   assert.equal(a!.severity, 'critical');
 });
 
-test('dpu-err — a code CHANGE re-baselines: the new code must serve its own debounce', () => {
-  // Store tracked code 1 since 10 min ago, but the live projection now shows code 7.
-  // The onset.code (1) ≠ live code (7) → not debounced-eligible → treated as a
-  // fresh appearance the store will re-baseline; the alert holds until it does.
+test('dpu-err — a code whose onset is 10 s old is inside its debounce, whatever stood before it in this test file', () => {
+  // The engine's half: an onset record for the live code that is younger than the window holds the alert. (Whether a
+  // change of code makes such a record is the store's half: since v1.220.2 it does not, see the next test.)
   const alerts = computeAlerts(dpu(7), conn(new Map([['DPU-1', { code: 7, sinceMs: now - 10_000 }]])));
   assert.equal(dpuErr(alerts), undefined, 'the newly-appeared code 7 is still within its own debounce');
+});
+
+test('dpu-err — v1.220.2: a Core that stays in fault and changes code keeps its clock: the critical never leaves the set', () => {
+  // The real chain: the store stamps the onset on the ingest that makes the projection the engine reads. Restarted on the
+  // change (as before v1.220.2), the standing critical was withheld for three minutes, and the monitor, with the Core
+  // online and fresh, answered that absence with "Resolved: Inverter error code".
+  let t = now - 10 * MIN;
+  const store = new SnapshotStore();
+  store.setClock(() => t);
+  store.setDeviceList([{ sn: 'DPU-1', deviceName: 'Core 1', productName: 'Delta Pro Ultra', online: 1 } as any]);
+  const q = (code: number) => ({ 'hs_yj751_pd_appshow_addr.soc': 95, 'hs_yj751_pd_appshow_addr.sysErrCode': code });
+  store.setDeviceQuota('DPU-1', q(1));
+  assert.equal(store.dpuErrOnset('DPU-1')?.sinceMs, now - 10 * MIN);
+  t = now;
+  store.setDeviceQuota('DPU-1', q(7)); // still in fault, another code
+  assert.deepEqual(store.dpuErrOnset('DPU-1'), { code: 7, sinceMs: now - 10 * MIN }, 'the record takes the new code and keeps the clock');
+  const alerts = computeAlerts(dpu(7), conn(new Map([['DPU-1', store.dpuErrOnset('DPU-1')!]])));
+  assert.equal(dpuErr(alerts)?.severity, 'critical', 'no three-minute hole on a change of code');
+  // A reading of 0 still clears it, and the next error starts a new clock.
+  store.setDeviceQuota('DPU-1', q(0));
+  assert.equal(store.dpuErrOnset('DPU-1'), null);
+  store.setDeviceQuota('DPU-1', q(7));
+  assert.equal(store.dpuErrOnset('DPU-1')?.sinceMs, now, 'a clear ends the run: the next error is debounced afresh');
+  assert.equal(dpuErr(computeAlerts(dpu(7), conn(new Map([['DPU-1', store.dpuErrOnset('DPU-1')!]])))), undefined);
 });
 
 test('dpu-err — no onset context (older callers/tests) fires immediately — never silently loses a real fault', () => {

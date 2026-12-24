@@ -1,3 +1,39 @@
+## 1.220.2
+
+### An alert is not closed by a reading that was not taken
+
+- **An energy-source error stays up when its error code changes.** A new code restarted the three-minute wait, so the alarm left the list, the phone read "Resolved", and three minutes later the alarm was pushed again as new. The wait now counts how long the slot has reported any error. The same holds for a Core's own error code.
+- **Nor is it closed when the Core drops out of its slot.** A Core that left its slot with a protection fault was answered with "Resolved: Energy source error", because the panel still answered and no longer listed the slot. The alarm is now resolved only by a reading of the slot as connected with no error code. While the slot is not read the alarm stands. After 30 minutes without a reading it ends with "Ended: Energy source error no longer read", which says that the reading was lost and that it is not known whether the fault cleared. The 30 minutes are a choice, set longer than the wait of the alarm for a battery missing from the pool.
+- **Other alerts that ended on a missing reading now stand until a reading ends them:** the alarm that the battery percent cannot be read (it ended when the panel's online flag flipped for a moment, or when the cloud repeated the panel's reading from before the outage), "connected, no hardware link" when the panel left the slot out (after a restart too), the host's temperature and under-voltage alerts while their sensor cannot be read, the projected battery dip while no forecast can be computed, and the on-peak idle-battery notice while the panel is not read.
+- **Where an end says nothing about a repair, the message says so.** A solar-input error that leaves because its string stopped producing reads "Ended", with the string's reading, in place of "Resolved". An overloaded circuit that drops to 0 W reads "Ended", and says that the circuit carries no load or is off: a tripped breaker reads the same.
+- **After a restart,** an energy-source error, a host temperature or under-voltage alert, or a projected battery dip whose reading stays missing for six hours is closed with an "Ended" message that says the reading was lost. It used to be dropped, and its card stayed on the phone. A "connected, no hardware link" warning whose slot stays unlisted that long is still dropped: its card stays on the phone, and the log says so.
+- **A "Resolved" for a Core's error code waits while the Core reports a new code.** A new code is raised after three minutes. A "Resolved" for the earlier one, held overnight or across a restart, could go out inside those minutes.
+
+### Alerts and "Resolved" messages that were not delivered
+
+- **A push that fails is tried again.** It used to be left for the next morning digest, up to a day later, and a rise to critical in the meantime was not pushed. It is now tried again after 20 seconds and then at doubling waits up to 10 minutes, and a critical alert about once a minute; a rise is tried at once. The tries go on after a restart. In quiet hours it is held for the digest, as before. A digest that goes out meanwhile lists the alert with the note "(its own push failed)", and its own push still follows.
+- **A missed digest hour no longer costs a day.** When the add-on was down during the digest hour, or every send in it failed, everything held waited for the next day. The digest now goes out at the first chance after its hour on the same day, outside quiet hours, and at most once a day.
+- **A "Resolved" that fails to send is kept and tried again,** across a restart too, and so is an "Ended" message. One failed send at the check after a restart used to leave the card on the phone for good. The "Resolved" of an energy-source error that was read as cleared is no longer held back when its Core is unplugged afterwards.
+- **An alert that rises just before or during a restart is announced.** It used to be taken as already announced, and was never pushed. The add-on now keeps a record of the alerts whose push is still pending (`notify-state-pending.json`). The first start of this version has no such record and treats standing alerts as before: one that already stood unannounced at the update stays so until it ends and returns.
+- **An alert pushed in the evening that ends in quiet hours and returns the same night is announced again:** in the digest, or pushed where critical alerts break quiet hours. It used to continue the old alert without a word. Its first end still gets its "Resolved" once quiet hours are over.
+
+### The morning digest
+
+- An alert that ended overnight is given the time it ended. One pushed by day that ended at 01:10 was printed with 05:00, the hour its "Resolved" could be sent.
+- A held alert is printed as it stands when the digest is sent. If its device cannot be read at that moment, the line says when it was last read.
+- An alert that ended while a worse one of its kind stands is listed as replaced by it, not as "self-resolved".
+- The "Resolved" of a low-battery or projected-runtime alert that ends just before quiet hours could go out at any hour of the night once its send had failed. It is now sent only within two minutes after its three-minute wait, and otherwise when quiet hours end.
+
+### Verification
+
+8,447 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+
+- The cases run through the real alert monitor, on a clock the test sets and with the real snapshot store where the reading matters. Against 1.220.1 the tests of these faults fail.
+- Both versions were fed the same 40 random days of alerts, restarts and failed sends, minute by minute. Alerts that rose at a restart and were never announced: 37 before, none now. Neither version sent a push or a "Resolved" in quiet hours.
+- `scripts/mutate-alert-gaps.mjs` (130 mutants) breaks each rule in turn; each is killed by a named test.
+- Two adversarial reviews of these changes (each finding reproduced by a second reader) led to further corrections, which are included above.
+- Left as they are: a solar-input error whose code changes is still closed and raised again three minutes later (its end now reads "Ended"); an alert that is muted when the add-on stops is not pushed when its mute ends after the restart; after a restart in quiet hours, an alert that ended while the add-on was down and returns the same night continues its earlier card without a digest line; on the dashboard, a standing energy-source error leaves the list for about four minutes after one reading that omits its slot (the phone is not told "Resolved"); after a restart, the first reading the cloud returns for the panel is taken as new, so one that repeats the reading from before the outage still ends the alarm that the battery percent cannot be read; a rise to critical of an alert already pushed at a lower level, whose push failed and which is followed by a restart while the morning digest is still due, is listed by that digest as critical and not pushed on its own.
+
 ## 1.220.1
 
 ### Alerts that change overnight are reported as what they are
