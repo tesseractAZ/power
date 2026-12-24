@@ -8,8 +8,8 @@
  *   F1.3  a push that FAILED, whose alert was below the push tier when the add-on stopped, was on the restart record as
  *         "below the tier" and not as "a push still to make": back at the tier after the restart it was left to the digest;
  *   F1.4  the digest printed the line of a push that failed under "Held during overnight quiet hours";
- *   F1.5  an alert that alternates between two push-tier levels was tried at every evaluation while the channel was down:
- *         each failed try of the lower level forgot that the higher one had failed, so each return to it was a "rise";
+ *   F1.5  an alert that alternates between two push-tier levels is tried at every evaluation while the channel is down:
+ *         each return to the higher level is a "rise". Kept as on v1.220.2: the rule that stopped it held back a critical;
  *   F1.6  a try was made at the first evaluation AT OR AFTER its wait. Evaluations are one interval apart give or take a few
  *         milliseconds, so a wait of one interval was over at the next evaluation or just after it: 20 s or 40 s.
  *
@@ -377,66 +377,64 @@ test('guard F1.4: a digest of quiet-hours holds reads as before, with no second 
   assert.ok(!body.includes('push failed'), body);
 });
 
-/* ══ F1.5 an alert that alternates between two levels ═══════════════════════════════════════════════ */
+/* ══ F1.5 an alert that alternates between two levels: v1.220.2's rule is KEPT ══════════════════════ */
+// The level kept for a failed hold is that of its LAST failed try, so a return to critical after a try of the warning is a
+// rise: tried at once, and its waits start again. Kept at the most severe level that had failed (the first v1.220.3 patch),
+// the return waited up to a minute: a critical that stood 20 to 40 s after the channel returned was pushed later than on
+// v1.220.2, or only as "[High]", and the one count, never started again, left a warning ten minutes behind the channel.
+// The cost that stays: an alert that changes level at every evaluation is tried at every evaluation while the channel is down.
 
 const STEP_MS = 20_000;
 const T0 = at(14);
 /** The step (20 s each, from 14:00:00) of every try of a push of "Odd thing". */
 const triedAtSteps = (h: ReturnType<typeof house>) => h.tries.filter((t) => t.title.includes('Odd thing')).map((t) => Math.round((t.atMs - T0) / STEP_MS));
+const deliveredAtStep = (h: ReturnType<typeof house>, title: string, t0 = T0) => { const p = h.pushes.find((q) => q.title === `Power · ${title}`); return p ? Math.round((p.atMs - t0) / STEP_MS) : null; };
 
-test('★★★ F1.5 an unannounced alert that alternates between warning and critical at every evaluation: the channel that is down is not tried at every evaluation', { timeout: 90_000 }, async () => {
-  const h = house('f15-alternates');
+test('★★★ F1.5 a critical that returns after a failed try of the warning is tried at once: it is on the phone as "[Critical]" at the evaluation it returns at', { timeout: 90_000 }, async () => {
+  // Never announced, the channel down: warning 14:00:00, critical 14:00:20 (the first rise), warning 14:00:40. The channel
+  // returns. Critical again at 14:01:00, for one evaluation, then a warning.
+  const h = house('f15-return');
   await h.start(at(10));
   h.failing = true;
-  const STEPS = 45; // fifteen minutes
-  for (let k = 0; k <= STEPS; k++) await h.step(T0 + k * STEP_MS, ODD(k % 2 === 0 ? 'warning' : 'critical'));
-  const steps = triedAtSteps(h);
-  const said = `tried at steps ${steps.join(' ')}`;
-  assert.deepEqual(steps.slice(0, 2), [0, 1], `control: the warning is tried as it rises, and the first rise to critical at once — ${said}`);
-  assert.equal(h.tries[1].title, 'Power · [Critical] Odd thing');
-  assert.ok(steps.length <= 20, `★ ${steps.length} tries in fifteen minutes, not one at each of the ${STEPS + 1} evaluations — ${said}`);
-  const gaps = steps.slice(1).map((s, i) => s - steps[i]);
-  assert.ok(Math.max(...gaps) <= 3, `and never further than a minute from the next try: it is a critical every other evaluation — ${said}`);
-  assert.ok(steps.length >= 14, `about one try a minute — ${said}`);
-  // The channel returns: the critical is on the phone within a minute and one evaluation.
+  await h.step(T0 + 0 * STEP_MS, ODD('warning'));
+  await h.step(T0 + 1 * STEP_MS, ODD('critical'));
+  await h.step(T0 + 2 * STEP_MS, ODD('warning'));
+  assert.deepEqual(triedAtSteps(h), [0, 1, 2], 'control: each of the three is tried, and each fails');
   h.failing = false;
-  let k = STEPS + 1;
-  for (; k <= STEPS + 12 && !h.titles().includes('[Critical] Odd thing'); k++) await h.step(T0 + k * STEP_MS, ODD(k % 2 === 0 ? 'warning' : 'critical'));
-  assert.ok(h.titles().includes('[Critical] Odd thing') && k - 1 - (STEPS + 1) <= 4, `★ delivered ${k - 1 - (STEPS + 1)} evaluation(s) after the channel returned — ${h.titles().join(' | ')}`);
+  await h.step(T0 + 3 * STEP_MS, ODD('critical'));
+  for (let k = 4; k <= 6; k++) await h.step(T0 + k * STEP_MS, ODD('warning'));
+  assert.equal(deliveredAtStep(h, '[Critical] Odd thing'), 3, `★ pushed as a critical at 14:01:00, not as "[High]" at 14:01:20 — ${h.titles().join(' | ')}`);
+  assert.ok(!h.titles().includes('[High] Odd thing'), `and nothing is said below what was pushed — ${h.titles().join(' | ')}`);
 });
 
-test('★★ F1.5 a second rise to critical: tried at once when the try before it is a minute old, and no later than a minute after that try otherwise', { timeout: 90_000 }, async () => {
-  // Warning from 14:00:00, the channel down: tries at steps 0, 1, 3, 7. Critical at step 8 (the first rise), a warning again
-  // from step 9: tries at 9, 11, 15, and the next is due at step 23.
-  const sevAt = (k: number, criticalAt: number[]): Alert['severity'] => (criticalAt.includes(k) ? 'critical' : 'warning');
-  const old = house('f15-rise-old');
-  await old.start(at(10));
-  old.failing = true;
-  for (let k = 0; k <= 19; k++) await old.step(T0 + k * STEP_MS, ODD(sevAt(k, [8, 19])));
-  assert.deepEqual(triedAtSteps(old), [0, 1, 3, 7, 8, 9, 11, 15, 19],
-    '★ critical again at step 19, 80 s after the try of step 15: tried at once, not at step 23 (the first rise, at step 8, was tried at once too)');
-  assert.equal(old.tries.slice(-1)[0].title, 'Power · [Critical] Odd thing');
-
-  const soon = house('f15-rise-soon');
-  await soon.start(at(10));
-  soon.failing = true;
-  for (let k = 0; k <= 19; k++) await soon.step(T0 + k * STEP_MS, ODD(sevAt(k, [8, 16, 17, 18, 19])));
-  const steps = triedAtSteps(soon);
-  const next = steps.find((s) => s > 15);
-  assert.ok(next != null && next <= 18, `★ critical again from step 16, 20 s after the try of step 15: its next try is no later than a minute after that one (step 18), not at step 23 — tried at steps ${steps.join(' ')}`);
+test('★★★ F1.5 the waits of a critical that returned start again: its next try is 20 s on, not a minute', { timeout: 90_000 }, async () => {
+  // An alarm pushed at any hour, at night, the channel down: warning 02:00:00 (tries at steps 0, 2, 4, 8), critical at step 1
+  // (the first rise) and again from step 11. The channel returns between steps 11 and 12.
+  const N0 = at(2, 0, 1);
+  const h = house('f15-return-waits');
+  await h.start(at(20));
+  h.failing = true;
+  for (let k = 0; k <= 11; k++) await h.step(N0 + k * STEP_MS, ANY(k === 1 || k >= 11 ? 'critical' : 'warning'));
+  const steps = h.tries.map((t) => Math.round((t.atMs - N0) / STEP_MS));
+  assert.deepEqual(steps, [0, 1, 2, 4, 8, 11], 'control: the critical that returned at step 11 is tried at once, and fails');
+  h.failing = false;
+  for (let k = 12; k <= 15; k++) await h.step(N0 + k * STEP_MS, ANY('critical'));
+  assert.equal(deliveredAtStep(h, '[Critical] Any-hour thing', N0), 12, `★ delivered at 02:04:00, 20 s after the try that failed, not at 02:04:40 — ${h.titles().join(' | ')}`);
 });
 
-test('★★ F1.5 the same a few milliseconds off the grid: the critical that returned is tried at the evaluation a minute after the try before it, not one later', { timeout: 90_000 }, async () => {
-  // As above: tries at steps 0, 1, 3, 7, 8 (the first rise), 9, 11, 15; critical again from step 16. The try of step 15 was
-  // made 5 ms late and the evaluation of step 18 comes 5 ms early: it is 59.99 s after that try, and it is the one a
-  // minute names. The next evaluation is 20 s on.
-  const offMs = (k: number) => (k === 15 ? 5 : k === 18 ? -5 : 0);
-  const h = house('f15-rise-off-grid');
+test('★★ F1.5 a second visit to critical starts the count again: the warning after it is not ten minutes behind the channel', { timeout: 120_000 }, async () => {
+  // Never announced, the channel down until 14:04:10: critical to 14:01:20 (tries at steps 0, 1, 3), a warning from step 5
+  // (tried at 6), critical again at steps 9 and 10, a warning from step 11 (tried at 12, the second try since the rise of
+  // step 9: its wait is 80 s). On v1.220.2 it is delivered at step 16, 14:05:20.
+  const h = house('f15-count');
   await h.start(at(10));
   h.failing = true;
-  for (let k = 0; k <= 19; k++) await h.step(T0 + k * STEP_MS + offMs(k), ODD([8, 16, 17, 18, 19].includes(k) ? 'critical' : 'warning'));
-  assert.deepEqual(triedAtSteps(h), [0, 1, 3, 7, 8, 9, 11, 15, 18], '★ at step 18, a minute after the try of step 15: not at step 19, and not before its minute either');
-  assert.equal(h.tries.slice(-1)[0].title, 'Power · [Critical] Odd thing');
+  const sev = (k: number): Alert['severity'] => (k <= 4 || k === 9 || k === 10 ? 'critical' : 'warning');
+  for (let k = 0; k <= 12; k++) await h.step(T0 + k * STEP_MS, ODD(sev(k)));
+  assert.deepEqual(triedAtSteps(h), [0, 1, 3, 6, 9, 10, 12], 'control: the tries while the channel is down');
+  h.failing = false;
+  for (let k = 13; k <= 17; k++) await h.step(T0 + k * STEP_MS, ODD('warning'));
+  assert.equal(deliveredAtStep(h, '[High] Odd thing'), 16, `★ delivered at 14:05:20, not at 14:14:00 — ${h.titles().join(' | ')}`);
 });
 
 /* ══ F1.6 a try is due half an evaluation before its wait is over ═══════════════════════════════════ */
@@ -504,4 +502,65 @@ test('★★ F1.6 an end likewise: a "Resolved" whose send fails is tried again 
     assert.ok(h.logs.some((l) => l.includes('send failed for "Resolved: Odd thing"') && l.includes('tried again: after 20 s, then at doubling waits up to 10 min')), 'and that is what the line says');
     h.stop();
   }
+});
+
+/* ══ a hold put back at the start: its first failed try in this process is the first ════════════════ */
+
+test('★★ a failed rise that is put back after a restart is tried again 20 s after the try of the start failed, as on v1.220.2: not 40 s after it', { timeout: 60_000 }, async () => {
+  // Announced as a warning at 14:00. At 14:10:00 it turns critical with the channel down. The add-on restarts; its first
+  // evaluation, at 14:10:10, tries the critical again and fails. The channel returns.
+  const h = house('restored-first-try');
+  await h.start(at(10));
+  await h.step(at(14, 0), ODD('warning'));
+  h.failing = true;
+  await h.step(at(14, 10), ODD('critical'));
+  assert.equal(h.pendingOnFile('x-odd-thing'), 1, 'control: the failed rise is on the restart record as a push still to make');
+  h.stop();
+  const before = h.tries.length;
+  await h.start(at(14, 10, 0, 10), ODD('critical'));
+  assert.equal(h.tries.length - before, 1, 'control: the start tries it once, and that fails');
+  h.failing = false;
+  // 25 s after the start: past the 20 s of a first failure, short of the 40 s of a second.
+  await h.step(at(14, 10, 0, 35), ODD('critical'));
+  assert.deepEqual(h.titles(), ['[High] Odd thing', '[Critical] Odd thing'], `★ the critical is on the phone at the first evaluation after its 20 s — tried: ${h.tries.map((t) => `${hhmm(t.atMs)} ${t.title}`).join(' | ')}`);
+});
+
+/* ══ an end whose send failed: its wait at the edge of the quiet hours ══════════════════════════════ */
+
+test('★★ a "Resolved" whose send failed is tried at the last evaluation before the quiet hours, though its wait runs past 23:00: not left for 05:00 with the channel back', { timeout: 60_000 }, async () => {
+  // A critical pushed at 22:50 ends at 22:58:20 with the channel down: tries at 22:58:20, 22:58:40 and 22:59:20, and the
+  // next is due at 23:00:40, in the quiet hours, where no end is sent. The channel returns at 22:59:30.
+  const h = house('end-quiet-edge');
+  await h.start(at(20));
+  await h.step(at(22, 50), ODD('critical'));
+  assert.deepEqual(h.titles(), ['[Critical] Odd thing'], 'control: pushed');
+  h.failing = true;
+  for (const s of [20, 40, 60, 80]) await h.step(at(22, 58, 0, s));
+  const resolves = () => h.tries.filter((t) => t.title === 'Power · Resolved: Odd thing').length;
+  assert.equal(resolves(), 3, 'control: three tries of the "Resolved", at the waits of a failed send');
+  h.failing = false;
+  await h.step(at(22, 59, 0, 40));
+  assert.equal(resolves(), 3, 'control: 22:59:40 is inside the wait, and the next evaluation is not yet in the quiet hours');
+  // The last evaluation before 23:00: the next one, 40 ms on in this rig (20 s installed), is in the quiet hours.
+  await h.step(at(23) - EVAL_MS * 0.75);
+  assert.deepEqual(h.titles(), ['[Critical] Odd thing', 'Resolved: Odd thing'], '★ the card is dismissed before the night');
+  for (const s of [0, 20, 40]) await h.step(at(23, 0, 0, s));
+  assert.equal(resolves(), 4, 'and nothing is tried in the quiet hours');
+});
+
+test('★★ a "Resolved" first tried at the last evaluation before the quiet hours, the channel down, is tried once in it: the owed loop of that evaluation does not send it again', { timeout: 60_000 }, async () => {
+  const h = house('end-quiet-edge-once');
+  await h.start(at(20));
+  await h.step(at(22, 50), ODD('critical'));
+  assert.deepEqual(h.titles(), ['[Critical] Odd thing'], 'control: pushed');
+  h.failing = true;
+  await h.step(at(23) - EVAL_MS * 0.75); // the alert has ended; the next evaluation is in the quiet hours
+  const resolves = () => h.tries.filter((t) => t.title === 'Power · Resolved: Odd thing').length;
+  assert.equal(resolves(), 1, '★ one try: the wait of the try that has just failed holds in its own evaluation, at this edge too');
+  assert.equal(h.logs.filter((l) => l.includes('send failed for "Resolved: Odd thing"')).length, 1, 'and one line');
+  h.failing = false;
+  for (const s of [0, 20, 40]) await h.step(at(23, 0, 0, s));
+  assert.equal(resolves(), 1, 'nothing is tried in the quiet hours');
+  await h.step(at(5, 0, 1));
+  assert.deepEqual(h.titles(), ['[Critical] Odd thing', 'Resolved: Odd thing'], 'and it is sent when they end');
 });

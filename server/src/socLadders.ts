@@ -96,9 +96,13 @@ export function panelPoolFigureAtMs(p: Pick<DeviceSnapshot, 'contentNewAtMs' | '
  * Judged on the two clocks, not on the two values: once the Cores have moved the baseline, a kept 80 % differs from it
  * for good, and feeding it again would re-arm the rungs the Cores had crossed. A figure this process never saw arrive
  * is not owed (the process before it had it).
+ * EQUAL CLOCKS ARE OWED. The reading accepted in the millisecond the body landed may be the one read just BEFORE it (the
+ * device list's tick with the Cores' mean, then the panel's body): that body's own figure, refused since, was then
+ * withdrawn unspoken. A figure the engine did accept on the tick that brought it stays owed only until the next
+ * reading the engine accepts, which while the figure is fresh is the next tick's: by the time it is stale it is not owed.
  */
 export function panelFigureOwed(figureAtMs: number | undefined, lastAcceptedAtMs: number | null): boolean {
-  return figureAtMs != null && (lastAcceptedAtMs == null || lastAcceptedAtMs < figureAtMs);
+  return figureAtMs != null && (lastAcceptedAtMs == null || lastAcceptedAtMs <= figureAtMs);
 }
 
 /** A pool's grid verdict as the ladders read it (gridState GridBackstop). v1.186.3 — importLive: wording only. */
@@ -110,6 +114,29 @@ export interface SocLadderStore {
   off(event: 'change' | 'hydrated', listener: (snap: FleetSnapshot) => void): unknown;
   get(): FleetSnapshot;
   readonly firstPollSettledAt: number;
+}
+
+/**
+ * v1.220.3 — THE FIGURE THE GRID-DROP PASS JUDGES ON, WHEN A POOL HAS TWO. A band spoken as an advisory while the grid was
+ * available is kept on record until the pool climbs back above it (socGridDispatch.ts reEscalateGridDrop: `soc > pct`),
+ * and its rung re-arms only two points higher. The pass used to read one figure, the panel's kept percent. Fed the
+ * figure the ladder reads, it meets a step that is not a climb each time the ladder changes source: the panel at 10 %
+ * and the Cores' mean at 10.7 % dropped the 10 % record ten minutes into a panel outage, the rung stayed disarmed, and a
+ * grid drop after that said nothing until 8 %. `soc` is the figure fed; `other` is the pool's other figure at this tick
+ * (the panel's kept percent while its Cores stand in; the mean of its Cores listed online while the panel is read), or
+ * null. While the other reads lower, a band is dropped as climbed out only once its rung has re-armed on the figure fed
+ * (the engine's own rule for "out of the band"), and the rest are judged on the lower figure: kept, and spoken at once
+ * if the grid drops. One figure, or the other not lower: `soc`, as before. Mutates `downgraded` as the pass does.
+ */
+export function gridPassFigure(
+  downgraded: Map<number, AlarmPriority>,
+  soc: number | null,
+  other: number | null,
+  armed: Record<number, boolean>,
+): number | null {
+  if (soc == null || other == null || !(other < soc) || downgraded.size === 0) return soc;
+  for (const pct of [...downgraded.keys()]) if (soc > pct && armed[pct] !== false) downgraded.delete(pct);
+  return other;
 }
 
 export interface SocLaddersDeps {
@@ -219,9 +246,14 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
   const stalePools = new Map<string, 'cores' | 'none'>();
   let houseStale = false;
   let houseLastRead: number | null = null;
+  // v1.220.3 — the pool's OTHER figure at the tick being judged (gridPassFigure), set by the tick just before each pass;
+  // null on a tick that fed its ladder nothing (the last figure read, substituted below, is not a second figure).
+  let houseOther: number | null = null;
+  let panelOther: number | null = null;
   const reEscalateHouse = (soc: number | null, backstopping: boolean): void => {
     if (soc != null) houseLastRead = soc;
     else if (houseStale) soc = houseLastRead;
+    soc = gridPassFigure(socDowngraded, soc, houseOther, batterySocAlarm.armed());
     for (const { pct, priority } of reEscalateGridDrop(socDowngraded, soc, backstopping, isPriorityEnabled)) {
       void announce(priority, socAlarmMessage({ pct, priority }), socAlarmMessageEs({ pct, priority })).then(
         (a) => { if (!a.ok) log(`soc-alarm: grid-drop re-escalation audible suppressed (${a.error ?? 'unknown'})`); },
@@ -274,6 +306,7 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
         alarm.update(soc);
         if (soc != null) lastRead = soc;
         else if (stalePools.has(sn)) soc = lastRead;
+        soc = gridPassFigure(downgraded, soc, panelOther, alarm.armed());
         for (const { pct, priority } of reEscalateGridDrop(downgraded, soc, poolGrid.backstopping, isPriorityEnabled)) {
           say(priority, socAlarmMessage({ pct, priority }, name), socAlarmMessageEs({ pct, priority }, name), 'grid-drop re-escalation');
         }
@@ -361,6 +394,12 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
 
   const tick = (snap: FleetSnapshot): void => {
     if (!deps.enabled) return;
+    // v1.220.3 — WHEN THIS TICK'S FIGURES WERE READ. The engines are fed after the awaited grid refresh below (all of
+    // HA's states, refetched every 30 s), and stamped their baseline with the time of the feed: a refresh that answered
+    // AFTER the panel's quota body of the same poll put the device list's reading (the Cores' mean, or the figure of
+    // before) later than the body that came after it, panelFigureOwed judged that body's figure taken, and the rung of
+    // one refreshed body was lost as before. Stamped with the time the figure was read, the two clocks are in order.
+    const readAtMs = now();
     const shp2 = findShp2(snap.devices);
     const shp2Held = shp2 && shp2.projection?.kind === 'shp2' ? shp2.projection.backupBatPercent : null;
     const shp2Soc = shp2 ? liveFigure(shp2, shp2Held, () => housePoolFallbackSoc(snap.devices, deps.lastKnownRoster()), batterySocAlarm.lastAcceptedAtMs()) : null;
@@ -396,15 +435,19 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
       // v1.185.0 (review) — the HOUSE pool's own verdict on a multi-panel plant; one panel: identical
       // (livePoolGridBackstop returns liveGridBackstop there).
       socGridForTick = deps.poolGrid(snap.devices, houseSnOf(snap.devices));
-      batterySocAlarm.update(soc); // fires onCross synchronously, reading socGridForTick
+      batterySocAlarm.update(soc, readAtMs); // fires onCross synchronously, reading socGridForTick
+      // The other panels' figures are read HERE, after the refresh, from the store's live snapshot: their engines'
+      // own clock is the time of the read, and they take no stamp.
       // v1.185.0 — every OTHER panel's pool on its own ladder, against its own panel's grid — including
       // a panel with no projection (dark since a restart): its own Cores, from its persisted roster.
       for (const p of secondaryPanels(snap.devices)) {
         const held = p.projection?.kind === 'shp2' ? p.projection.backupBatPercent : null;
         if (held == null) fedWithoutFigure.add(p.sn);
         const own = liveFigure(p, held, () => panelMeanSoc(snap.devices, p), panelSocLadder(p.sn).lastAcceptedAtMs());
+        panelOther = own != null ? panelMeanSoc(snap.devices, p) : panelMeanSoc(snap.devices, p) != null ? held : null;
         panelSocLadder(p.sn).update(own ?? panelMeanSoc(snap.devices, p), p.deviceName, deps.poolGrid(snap.devices, p.sn));
       }
+      houseOther = soc == null ? null : shp2Soc != null ? housePoolFallbackSoc(snap.devices, deps.lastKnownRoster()) : shp2Held;
       reEscalateHouse(soc, socGridForTick.backstopping);
     })();
   };

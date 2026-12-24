@@ -214,6 +214,14 @@ export const PACK_GHOSTS_RETRY_MS = 60_000;
  *  and an error read after that is a new run with its own three minutes. test/debounceClocksSmall.test.ts holds this
  *  figure at or above the monitor's. */
 export const SRC_ERR_ONSET_UNREAD_KEEP_MS = 30 * 60_000;
+/** v1.220.3 — the same, for a clock that had NOT stood longer than the alarm's three minutes when its slot went unread: no
+ *  alarm was raised on it, so the monitor holds none, and there is nothing for a kept clock to agree with. It is kept
+ *  through this long of unread bodies (an error whose every other body omits the slot is still alarmed) and no longer:
+ *  two readings in error as a Core left its slot and two readings of a reconnect code as it came back eight minutes later
+ *  added up to a critical push, with its "Resolved" a minute after, where neither run had stood three minutes. The
+ *  figure is the alarm's debounce window (alerts.ts DPU_ERR_DEBOUNCE_MS; test/debounceClocksSmall.test.ts holds the two
+ *  equal). */
+export const SRC_ERR_ONSET_UNRAISED_KEEP_MS = 3 * 60_000;
 
 /**
  * v1.187.4 — THE BACKUP POOL'S UNKNOWN ONSET SURVIVES A RESTART (pool-unknown.json).
@@ -1203,6 +1211,8 @@ export class SnapshotStore extends EventEmitter {
       if (kept && unreadSinceMs != null) {
         const unreadMs = this.now() - unreadSinceMs;
         if (unreadMs > SRC_ERR_ONSET_UNREAD_KEEP_MS) this.shp2SrcErrOnsetBySlot.delete(key);
+        // A clock that had raised no alarm when the slot went unread: SRC_ERR_ONSET_UNRAISED_KEEP_MS of unread bodies, then a new run.
+        else if (unreadSinceMs - kept.sinceMs <= SRC_ERR_ONSET_UNRAISED_KEEP_MS && unreadMs > SRC_ERR_ONSET_UNRAISED_KEEP_MS) this.shp2SrcErrOnsetBySlot.delete(key);
         else this.shp2SrcErrOnsetBySlot.set(key, { count: kept.count, sinceMs: kept.sinceMs + unreadMs });
       }
       const prev = this.shp2SrcErrOnsetBySlot.get(key);

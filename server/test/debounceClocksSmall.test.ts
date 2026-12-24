@@ -11,7 +11,8 @@
  *       is alarmed at all;
  *   (b) it does not run the clock either: a fault read once, then unread, then read again has not stood meanwhile;
  *   (c) the kept clock is honoured for SRC_ERR_ONSET_UNREAD_KEEP_MS of unread bodies; past that the next error starts
- *       its three minutes again;
+ *       its three minutes again; a clock that had raised no alarm when its slot went unread is honoured for
+ *       SRC_ERR_ONSET_UNRAISED_KEEP_MS of them only, so two short errors minutes apart do not add up to an alarm;
  *   (d) controls: a slot read as connected with code 0 still ends the run, and a short error still wakes nobody.
  *
  * F3.2 — dpu-pvh-err / dpu-pvl-err (warning). Left as it is, on purpose: a change of MPPT code restarts that string's
@@ -25,6 +26,8 @@ import { startRig, closeRig, at, setClock, PANEL, CORE, CORE2, CORE3, listed, co
 const snapshotMod = await import('../src/snapshot.js');
 /** The bound under test. Read through the module so that this file still loads (and its tests fail one by one) on a tree without it. */
 const KEEP_MS = (snapshotMod as unknown as { SRC_ERR_ONSET_UNREAD_KEEP_MS?: number }).SRC_ERR_ONSET_UNREAD_KEEP_MS;
+const UNRAISED_KEEP_MS = (snapshotMod as unknown as { SRC_ERR_ONSET_UNRAISED_KEEP_MS?: number }).SRC_ERR_ONSET_UNRAISED_KEEP_MS;
+const alertsMod = await import('../src/alerts.js');
 
 const T = { timeout: 60_000 };
 const CORES = [CORE, CORE2, CORE3];
@@ -209,7 +212,7 @@ test('★★ F3.1 (b) the store alone: the time from the first body that omits t
   store.setDeviceList(listed([]));
   const put = (ms: number, q: Record<string, unknown>) => { t = ms; store.setDeviceQuota(PANEL, q, 'rest'); return store.shp2SrcErrOnsets().get(KEY); };
   assert.deepEqual(put(at(14, 1), ERR(533)()), { count: 533, sinceMs: at(14, 1) });
-  assert.deepEqual(put(at(14, 2), ERR(533)()), { count: 533, sinceMs: at(14, 1) });
+  assert.deepEqual(put(at(14, 5), ERR(533)()), { count: 533, sinceMs: at(14, 1) }); // it has stood its three minutes: the 30-minute keep
   for (const [name, lost] of Object.entries(UNREAD)) {
     const before = store.shp2SrcErrOnsets().get(KEY)!.sinceMs;
     const m0 = Math.round((t - at(14)) / MIN) + 1;
@@ -266,6 +269,58 @@ test('★★ F3.1 (c) the store alone: the bound is of the unread bodies, counte
   assert.deepEqual(run(KEEP_MS!), { count: 533, sinceMs: at(14, 1) + KEEP_MS! }, '★ at the bound: kept, the unread time not counted');
   assert.deepEqual(run(KEEP_MS! + 1_000), { count: 533, sinceMs: at(14, 6) + KEEP_MS! + 1_000 }, '★ past it: the clock starts again at this reading');
   assert.deepEqual(run(6 * 3_600_000), { count: 533, sinceMs: at(20, 6) }, 'hours later: a new run');
+});
+
+for (const dark of [false, true]) {
+  test(`★★★ F3.1 (c) two readings in error, the slot unread for eight minutes, two readings of a reconnect code, then clear: neither run stood three minutes, nobody is woken${dark ? ' — Cores dark' : ''}`, T, async () => {
+    for (const lost of [OUT, BARE]) {
+      const h = house(!dark);
+      await h.start(at(14), OK());
+      await h.hold(1, 2, ERR(533));
+      await h.hold(3, 10, lost);
+      await h.hold(11, 12, ERR(461), (m) => assert.equal(h.onScreen(), undefined, `★★★ ${hm(m)}: in error at 14:01–02 and since 14:11: the two minutes of before the gap are not added to these`));
+      clockIs(h, { count: 461, sinceMs: at(14, 11) }, 'a new run');
+      await h.hold(13, 16, OK);
+      assert.deepEqual(h.ours(), [], '★★★ no "[Critical] Energy source error" and no "Resolved" a minute later (v1.220.2 pushed neither)');
+    }
+  });
+}
+
+test('★★ F3.1 (c) four single readings in error ten minutes apart, only unread bodies between: never three minutes in error, nothing pushed', T, async () => {
+  const h = house();
+  await h.start(at(14), OK());
+  for (const m of [1, 11, 21, 31]) {
+    await h.go(at(14, m), ERR(533)());
+    assert.equal(h.onScreen(), undefined, hm(m));
+    for (let k = m + 1; k <= m + 9 && k < 31; k++) await h.go(at(14, k), OUT());
+  }
+  await h.hold(32, 34, OK);
+  assert.deepEqual(h.ours(), []);
+});
+
+test('★★ F3.1 (c) the store alone: a clock that has not stood longer than the alarm\'s three minutes when its slot goes unread is kept for three minutes of unread bodies, and one that has for thirty', () => {
+  assert.equal(typeof UNRAISED_KEEP_MS, 'number', 'snapshot.ts exports SRC_ERR_ONSET_UNRAISED_KEEP_MS');
+  assert.equal(UNRAISED_KEEP_MS, alertsMod.CLOUD_OFFLINE_ONSET_HOLD_MS, '★ the alarm\'s own debounce window (alerts.ts DPU_ERR_DEBOUNCE_MS, exported under this name)');
+  assert.ok(UNRAISED_KEEP_MS! < KEEP_MS!);
+  /** In error from 14:01 to the body before 14:01 + stoodMs, unread from then (two different bodies), in error again unreadMs later. */
+  const run = (stoodMs: number, unreadMs: number) => {
+    let t = at(14);
+    const store = new SnapshotStore({ poolOutPath: null, poolEventsDir: null });
+    store.setClock(() => t);
+    store.setDeviceList(listed([]));
+    const put = (ms: number, q: Record<string, unknown>) => { t = ms; store.setDeviceQuota(PANEL, q, 'rest'); };
+    put(at(14, 1), ERR(533)()); put(at(14, 1) + stoodMs - MIN, ERR(533)());
+    put(at(14, 1) + stoodMs, OUT()); put(at(14, 1) + stoodMs + MIN, BARE());
+    put(at(14, 1) + stoodMs + unreadMs, ERR(461)());
+    return store.shp2SrcErrOnsets().get(KEY);
+  };
+  const U = UNRAISED_KEEP_MS!;
+  assert.deepEqual(run(2 * MIN, U), { count: 461, sinceMs: at(14, 1) + U }, '★ two minutes in error, unread for the three: kept, the unread time not counted');
+  assert.deepEqual(run(2 * MIN, U + 1_000), { count: 461, sinceMs: at(14, 3) + U + 1_000 }, '★ unread a second longer: the clock starts again at this reading');
+  assert.deepEqual(run(2 * MIN, 8 * MIN), { count: 461, sinceMs: at(14, 11) }, 'eight minutes: a new run');
+  assert.deepEqual(run(U, 8 * MIN), { count: 461, sinceMs: at(14, 1) + U + 8 * MIN }, '★ three minutes in error exactly when the slot went unread: no evaluation had read it at three minutes, no alarm: a new run');
+  assert.deepEqual(run(U + 1_000, 8 * MIN), { count: 461, sinceMs: at(14, 1) + 8 * MIN }, '★ it had stood longer: kept for the monitor\'s thirty minutes');
+  assert.deepEqual(run(U + 1_000, KEEP_MS!), { count: 461, sinceMs: at(14, 1) + KEEP_MS! });
 });
 
 /* ═════════════ F3.1 (d) controls ═════════════ */

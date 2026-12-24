@@ -667,9 +667,6 @@ interface TrackedAlert {
   retryAtMs?: number;
   /** v1.220.2 — the severity of the send that failed last: a rise above it is tried at once, and starts the waits again. */
   failedSeverity?: Severity;
-  /** v1.220.3 — when the send that failed last was tried, if it was tried BELOW critical (its wait then runs to ten minutes):
-   *  the alert, a critical again, waits no longer than PUSH_RETRY_CRITICAL_MAX_MS after it. */
-  failedLowAtMs?: number;
   /** v1.219.0 — a panel-slot battery temperature id (panelSlotTemp.ts) that left the set on its producer's record, and
    *  whose resolve has not gone out (held for the quiet hours, or its send failed): when. The same id standing again is a
    *  NEW alarm. Told by the order of the evaluations, never by comparing times: the host clock can be set back. */
@@ -708,17 +705,19 @@ export const END_RETRY_EARLY_MS = Math.min(PUSH_RETRY_EARLY_MS, PUSH_RETRY_FIRST
 export function pushRetryDelayMs(failedSends: number): number {
   return Math.min(PUSH_RETRY_MAX_MS, PUSH_RETRY_FIRST_MS * 2 ** Math.max(0, Math.min(30, failedSends - 1)));
 }
-/** v1.220.3 — the rest of the bookkeeping of a try that FAILED, once its wait (retryAtMs) and its level (failedSeverity) are set:
- *   - the next try is due PUSH_RETRY_EARLY_MS before the wait is over;
- *   - a try made below critical is timed (failedLowAtMs), for the bound on a critical's wait;
- *   - `failedBefore`, the level kept until now when this try is of the same hold and no rise above it, is put back: the
- *     level kept is the MOST SEVERE a send of this hold has failed at. Set to the level of each failed try, an alert going
- *     back and forth between two levels "rose" at every return to the higher one, and each rise was tried at once: a
- *     channel that was down was tried at every evaluation. */
-function noteFailedTry(t: TrackedAlert, failedBefore: Severity | undefined, nowMs: number): void {
+/** v1.220.3 — the rest of the bookkeeping of a try that FAILED, once its wait (retryAtMs) is set: the next try is due
+ *  PUSH_RETRY_EARLY_MS before the wait is over.
+ *  The level kept (failedSeverity) stays that of the LAST failed try, as on v1.220.2: an alert that goes back and forth
+ *  between warning and critical "rises" at every return to critical, and is tried at each. That costs a try at every
+ *  evaluation while the channel is down, and it is what pushes a returning critical at once. Kept at the most severe level
+ *  that had failed, a returning critical waited: it was pushed 20 to 40 s later than on v1.220.2, or only as "[High]", and
+ *  the one count, never started again, left a warning up to ten minutes behind the return of the channel. */
+// `restored`: the hold was put back at the start (failedSends 1, no failed level yet) and this is its first try in this process
+// that fails. It is the first: the next is 20 s on. Counted as the second, the failed rise of an announced alert (on the
+// restart record as a push still to make since v1.220.3) waited 40 s where v1.220.2 waited 20 s.
+function noteFailedTry(t: TrackedAlert, restored: boolean, nowMs: number): void {
+  if (restored) { t.failedSends = 1; t.retryAtMs = nowMs + pushRetryDelayMs(1); }
   if (t.retryAtMs != null) t.retryAtMs -= PUSH_RETRY_EARLY_MS;
-  t.failedLowAtMs = t.failedSeverity === 'critical' ? undefined : nowMs;
-  if (failedBefore != null) t.failedSeverity = failedBefore;
 }
 
 /** A historical record of an alert that was raised and later cleared. */
@@ -3158,12 +3157,22 @@ export function startAlertMonitor(
    *  about 4,000 lines that is the evidence for incidents), and twice in the evaluation of its end. By the alert's own
    *  object, as owedFaultSeen: the entry of a tracked alert becomes the debt's, and a new debt of the id starts its waits again. */
   const endRetry = new WeakMap<Alert, { failed: number; atMs: number }>();
-  const endWaits = (a: Alert, nowMs: number): boolean => nowMs < (endRetry.get(a)?.atMs ?? 0);
+  // No wait holds at the last evaluation before the quiet hours (the next one, an evaluation and a half on at most, is in
+  // them): no end is sent in them, so a wait that ran past 23:00 left the "Resolved" for 05:00 though the channel was back,
+  // and the card of an alert that had ended stood all night. v1.220.2 tried at every evaluation, and delivered it.
+  // The evaluation that tried an end and failed still waits (endTriedAtMs): its owed loop does not send it a second time.
+  const endTriedAtMs = new WeakMap<Alert, number>();
+  const endWaits = (a: Alert, nowMs: number): boolean => {
+    if (!(nowMs < (endRetry.get(a)?.atMs ?? 0))) return false;
+    if (endTriedAtMs.get(a) === nowMs) return true;
+    return !(QUIET_WINDOW != null && inQuietWindow(new Date(nowMs + 3 * PUSH_RETRY_EARLY_MS), QUIET_WINDOW));
+  };
   const noteEndTry = (a: Alert, failed: boolean, nowMs: number): void => {
     if (!failed) { endRetry.delete(a); return; }
     const tries = (endRetry.get(a)?.failed ?? 0) + 1;
     endRetry.set(a, { failed: tries, atMs: nowMs + pushRetryDelayMs(tries) });
     endRetry.get(a)!.atMs -= END_RETRY_EARLY_MS; // due at the evaluation its wait names, as a push's next try is
+    endTriedAtMs.set(a, nowMs);
   };
   /** v1.220.2 — an inverter error code id whose Core reports a code that is not raised yet (inside its debounce, so not in
    *  `tracked`): no "Resolved … (condition cleared)" is said of a Core that reads a fault now. */
@@ -4948,13 +4957,7 @@ export function startAlertMonitor(
       const failedHold = existing.queued === true && (existing.failedSends ?? 0) > 0;
       const retried = a.pushInQuietHours === true || failedHold;
       const roseSinceFailure = failedHold && existing.failedSeverity != null && sevRank[a.severity] < sevRank[existing.failedSeverity];
-      // v1.220.3 — a return to a level whose send has already failed is no rise: failedSeverity keeps the most severe level
-      // a send of this hold has failed at (`failedBefore`, put back by noteFailedTry after a failed try at a lower one), so
-      // the return waits. As a critical it waits no longer than PUSH_RETRY_CRITICAL_MAX_MS after the try before it, also
-      // when that try was made below critical: the wait of a failed warning runs to ten minutes.
-      const failedBefore = failedHold && !roseSinceFailure ? existing.failedSeverity : undefined;
-      const criticalDueMs = (existing.failedLowAtMs ?? 0) + PUSH_RETRY_CRITICAL_MAX_MS - PUSH_RETRY_EARLY_MS;
-      if (failedHold && a.severity === 'critical' && existing.failedLowAtMs != null && (existing.retryAtMs ?? 0) > criticalDueMs) existing.retryAtMs = criticalDueMs;
+      const restoredHold = failedHold && existing.failedSeverity == null; // v1.220.3 — put back at the start, no try of this process has failed yet (noteFailedTry)
       const waitingToRetry = retried && !roseSinceFailure && now < (existing.retryAtMs ?? 0);
       // v0.76.0 — decision extracted to the pure decideAlertDispatch() (tested).
       const action = decideAlertDispatch({
@@ -5042,7 +5045,7 @@ export function startAlertMonitor(
           existing.failedSends = roseSinceFailure ? 1 : (existing.failedSends ?? 0) + 1; existing.retryAtMs = now + pushRetryDelayMs(existing.failedSends);
           if (a.severity === 'critical' && (existing.retryAtMs ?? 0) > now + PUSH_RETRY_CRITICAL_MAX_MS) existing.retryAtMs = now + PUSH_RETRY_CRITICAL_MAX_MS;
           existing.failedSeverity = a.severity;
-          noteFailedTry(existing, failedBefore, now);
+          noteFailedTry(existing, restoredHold, now);
         }
         if (outcome !== 'failed') {
           existing.notified = true;

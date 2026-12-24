@@ -20,10 +20,13 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { rig, core, PANEL, GARAGE, CORE1, CORE2, CORE3, CORE9, MIN } from './helpers/ladderOutageRig.js';
 
 const { socAlarmMessage, socAlarmAdvisory } = await import('../src/batterySocAlarm.js');
-const { panelPoolFigureStale, panelPoolFigureAtMs, panelFigureOwed, LADDER_PANEL_STALE_MS } = await import('../src/socLadders.js');
+const { panelPoolFigureStale, panelPoolFigureAtMs, panelFigureOwed, gridPassFigure, LADDER_PANEL_STALE_MS } = await import('../src/socLadders.js');
 
 const rung = (pct: number, priority: 'low' | 'medium' | 'critical', name?: string) => socAlarmMessage({ pct, priority }, name);
 const R50 = rung(50, 'low');
@@ -433,6 +436,33 @@ test('★★★ and when the flag returns in the first minutes of the new proces
   assert.ok(!r.logs.some((l) => l.includes('ignoring implausible')));
 });
 
+test('★★★ a second restart in one outage (the dark panel\'s onset is on file, so its alarm stands from the second poll) and the flag back three polls later with the body of before the outage: what the alarm says of the ladder is true at every poll', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ladder-outage-carry-'));
+  process.env.POOL_UNKNOWN_PATH = join(dir, 'pool-unknown.json'); // read by each store of this test at its start
+  t.after(() => { delete process.env.POOL_UNKNOWN_PATH; rmSync(dir, { recursive: true, force: true }); });
+  const r = rig(t);
+  await r.polls(6, LIVE);
+  await r.polls(12, { panel: 'offline', cores: core(60) });
+  r.restart();
+  await r.polls(3);
+  await fall(r, 59, 38); // the second process: the alarm stands from the panel's first listing, and its onset is saved
+  assert.deepEqual(r.said(), [R50, R40]);
+  assert.ok(r.blind());
+  r.restart();
+  await fall(r, 37, 36);
+  assert.match(r.blind()?.detail ?? '', /running on the Core-fleet fallback \(mean 36%/, 'the third process: the alarm stands at its second poll, on the onset carried');
+  const at = new Map<number, number>();
+  for (let soc = 35; soc >= 18; soc--) {
+    await r.poll({ panel: 'replay', cores: core(soc) });
+    at.set(soc, r.minute());
+    assert.equal((r.device(PANEL) as any).contentNewAtMs, undefined);
+    assert.match(r.blind()?.detail ?? '', new RegExp(`running on the Core-fleet fallback \\(mean ${soc}%`), `Cores at ${soc} %: the alarm stands (a replayed body is not a reading)`);
+    assert.notEqual(r.baseline().soc, 80, `Cores at ${soc} %: and the ladder is on the Cores, as it says (it was: fed the replayed 80 % until minute ten)`);
+  }
+  assert.deepEqual(r.announced.slice(2).map((a) => [a.atMin, a.message]), [[at.get(30), R30], [at.get(20), R20]], '30 % and 20 % on the poll the Cores read them');
+  assert.deepEqual([r.baseline().armed['50'], r.baseline().armed['40']], [false, false], 'nothing re-armed');
+});
+
 test('★★★ the same with no Core listed online: the replayed figure is not fed (the baseline keeps its age), and the first new body is spoken at once', async (t) => {
   const r = rig(t);
   await r.polls(6, { panel: 80, cores: core('offline') });
@@ -510,6 +540,83 @@ test('★★★ a grid drop while neither source is live is judged on the last f
   assert.deepEqual(r.said().slice(before), [rung(10, 'critical')], 'the true priority, once: the last reading was 9 %');
   await r.polls(3);
   assert.equal(r.said().length, before + 1);
+});
+
+test('★★★ a change of source is not a climb: the 10 % advisory spoken on the panel is still owed its critical when the grid drops with the Cores\' mean a fraction above the rung', async (t) => {
+  let backstopping = true;
+  const r = rig(t, { grid: () => ({ backstopping }) });
+  const cores = { [CORE1]: 10, [CORE2]: 10, [CORE3]: 12 }; // mean 10.7: above the rung, below its re-arm at 12
+  await r.polls(6, { panel: 12, cores: { [CORE1]: 12, [CORE2]: 12, [CORE3]: 14 } });
+  await r.polls(3, { panel: 10, cores });
+  assert.deepEqual(r.said(), [socAlarmAdvisory(10, undefined, undefined)], 'on the grid, 10 % is a calm advisory');
+  await r.polls(14, { panel: 'offline', cores }); // ten minutes in, the ladder reads the mean of the Cores: 10.7 %
+  assert.match(r.logs.filter(fallbackLine).at(-1)!, /the ladder reads the mean of its Cores listed online \(10\.7%\)$/);
+  backstopping = false;
+  await r.poll();
+  assert.deepEqual(r.said().slice(1), [rung(10, 'critical')], 'the true priority at the grid drop, as the version before spoke it');
+  await r.polls(3);
+  assert.equal(r.said().length, 2, 'once');
+});
+
+test('★★★ and the other way: an advisory spoken on the Cores\' mean during a freeze is still owed its critical when the panel is read again a point above the rung', async (t) => {
+  let backstopping = true;
+  const r = rig(t, { grid: () => ({ backstopping }) });
+  await r.polls(6, { panel: 12, cores: core(12) });
+  await r.polls(2, { panel: 11, cores: core(11) });
+  await r.polls(12, { panel: 'replay' });
+  await r.polls(2, { cores: core(10) }); // the pool crosses 10 % on the Cores, the grid available
+  assert.deepEqual(r.said(), [socAlarmAdvisory(10, undefined, undefined)]);
+  await r.polls(3, { panel: 11 }); // a new body: the panel is read again, at 11 %; the rung re-arms at 12
+  backstopping = false;
+  await r.poll();
+  assert.deepEqual(r.said().slice(1), [rung(10, 'critical')], 'not lost to the step from 10 % to 11 %');
+});
+
+test('★★ a band the pool has climbed out of is forgotten whichever figure is read: the rung re-armed on the figure fed', async (t) => {
+  let backstopping = true;
+  const r = rig(t, { grid: () => ({ backstopping }) });
+  await r.polls(6, { panel: 12, cores: core(12) });
+  await r.polls(3, { panel: 10, cores: core(10) });
+  assert.deepEqual(r.said(), [socAlarmAdvisory(10, undefined, undefined)]);
+  await r.polls(12, { panel: 'offline' }); // the panel keeps its 10 %
+  for (let v = 11; v <= 30; v++) await r.poll({ cores: core(v) }); // the pool recharges on the grid, read on the Cores
+  backstopping = false;
+  await r.polls(3);
+  assert.equal(r.said().length, 1, 'the kept 10 % of a dark panel is not a reading: nothing is spoken at the grid drop');
+});
+
+test('★★★ a change of source is not a climb for another panel\'s pool either: its 10 % advisory is still owed its critical when its own grid drops', async (t) => {
+  let backstopping = true;
+  const r = rig(t, { garage: true, grid: (sn) => ({ backstopping: sn === GARAGE ? backstopping : false }) });
+  await r.polls(6, { panel: 80, garage: 12, cores: { ...core(80), [CORE9]: 12 } });
+  await r.polls(3, { garage: 10, cores: { [CORE9]: 11 } }); // its panel reads 10 %, its Core 11 %: above the rung, below its re-arm at 12
+  assert.deepEqual(r.said(), [socAlarmAdvisory(10, 'Garage Panel', undefined)], 'on its grid, 10 % is a calm advisory');
+  await r.polls(14, { garage: 'offline' }); // ten minutes in, its ladder reads its own Core
+  assert.match(r.logs.filter(fallbackLine).at(-1)!, /^soc-ladder: Garage Panel .* the ladder reads the mean of its Cores listed online \(11\.0%\)$/);
+  backstopping = false;
+  await r.poll();
+  assert.deepEqual(r.said().slice(1), [rung(10, 'critical', 'Garage Panel')], 'the true priority at the grid drop');
+  await r.polls(3);
+  assert.equal(r.said().length, 2, 'once');
+});
+
+test('gridPassFigure: one figure, or the other not lower, is the figure fed; a lower other is judged, after the bands whose rung re-armed are dropped', () => {
+  const armed = (off: number[]) => Object.fromEntries([50, 40, 30, 20, 15, 10, 8, 4, 2].map((p) => [p, !off.includes(p)])) as Record<number, boolean>;
+  const rec = (...pcts: number[]) => new Map(pcts.map((p) => [p, 'critical' as const]));
+  let d = rec(10);
+  assert.equal(gridPassFigure(d, 10.7, null, armed([10])), 10.7, 'no other figure');
+  assert.equal(gridPassFigure(d, 10.7, 10.7, armed([10])), 10.7, 'equal');
+  assert.equal(gridPassFigure(d, 10, 10.7, armed([10])), 10, 'the other higher: the figure fed');
+  assert.equal(gridPassFigure(d, null, 10, armed([10])), null, 'nothing fed');
+  assert.deepEqual([...d.keys()], [10], 'and nothing dropped by any of them');
+  assert.equal(gridPassFigure(d, 10.7, 10, armed([10])), 10, 'the other lower: judged on it');
+  assert.deepEqual([...d.keys()], [10], 'the rung still disarmed: kept');
+  assert.equal(gridPassFigure(d, 12, 10, armed([])), 10);
+  assert.deepEqual([...d.keys()], [], 're-armed on the figure fed: climbed out');
+  d = rec(10, 8);
+  assert.equal(gridPassFigure(d, 11, 7, armed([8])), 7);
+  assert.deepEqual([...d.keys()], [8], 'only the band the fed figure is above, and only once its rung is armed');
+  assert.equal(gridPassFigure(new Map(), 30, 9, armed([])), 30, 'no band on record: the figure fed');
 });
 
 test('★★★ the same for another panel\'s pool', async (t) => {
@@ -618,6 +725,40 @@ test('panelPoolFigureStale: ten minutes from the last new body; a body with no w
   assert.equal(panelPoolFigureStale(p({ projection: withWitness, lastQuotaAtMs: now }), now, LADDER_PANEL_STALE_MS, 0), false, 'a start clock of zero is no clock');
 });
 
+test('★★★ Cores listed online whose quotas fail (their kept 80 % is the stand-in), and ONE body from the panel, 50 points lower: its rung is spoken once the engine takes it', async (t) => {
+  const r = rig(t);
+  await r.polls(6, LIVE);
+  await r.polls(30, { panel: 'offline', cores: core('fails') }); // the ladder reads the Cores' kept figures: 80 %
+  await r.poll({ panel: 30 }); // one body; the device list's tick of this poll read the Cores' 80 % first
+  const body = r.minute();
+  await r.polls(14, { panel: 'offline' });
+  assert.deepEqual(r.said(), [R30], 'spoken, on the panel\'s own figure (the 50 % and 40 % rungs fold into it)');
+  assert.equal(r.announced[0].atMin - body <= 11, true, `no later than the version before (${r.announced[0].atMin - body} min after the body)`);
+  assert.match(r.logs.filter(fallbackLine).at(-1)!, /its last figure \(30%\) is not fed to its SoC ladder/, 'and withdrawn once taken');
+});
+
+test('★★★ the grid refresh a tick awaits answers AFTER the panel\'s body of the same poll: the reading of the device list\'s tick is still the earlier one, and one refreshed body is spoken', async (t) => {
+  const r = rig(t, { bodiesAfterMs: 300 });
+  await r.polls(6, { panel: 80, cores: core('offline') });
+  await r.polls(30, { panel: 'replay' });
+  await r.poll({ panel: 9 }); // one refreshed body; the store shows its last-good 80 % for ten minutes, then the 9 %
+  const body = r.minute();
+  await r.polls(25, { panel: 'replay' });
+  assert.deepEqual(r.said(), [rung(10, 'critical')], 'spoken (the engine was fed the kept 80 % of that poll\'s device list AFTER the 9 % had landed)');
+  assert.equal(r.announced[0].atMin - body <= 21, true, `no later than the version before (${r.announced[0].atMin - body} min after the body)`);
+});
+
+test('★★★ the same order of feeds for another panel\'s pool: its one refreshed body is spoken, on its own ladder', async (t) => {
+  const r = rig(t, { garage: true, bodiesAfterMs: 300 });
+  await r.polls(6, { panel: 80, garage: 80, cores: { ...core(80), [CORE9]: 'offline' } });
+  await r.polls(30, { garage: 'replay' });
+  await r.poll({ garage: 9 });
+  const body = r.minute();
+  await r.polls(25, { garage: 'replay' });
+  assert.deepEqual(r.said(), [rung(10, 'critical', 'Garage Panel')]);
+  assert.equal(r.announced[0].atMin - body <= 21, true, `no later than the version before (${r.announced[0].atMin - body} min after the body)`);
+});
+
 test('panelFigureOwed: owed while the engine has accepted nothing since the body that brought the figure; judged on the clocks; a figure this process never saw arrive is not owed', () => {
   const now = 10_000_000_000;
   const withWitness = { kind: 'shp2', backupBatPercent: 80, circuits: [{ ch: 1, watts: 100 }] };
@@ -629,7 +770,7 @@ test('panelFigureOwed: owed while the engine has accepted nothing since the body
   assert.equal(panelPoolFigureAtMs(p({ projection: withWitness, contentNewAtMs: 0 })), undefined);
   assert.equal(panelFigureOwed(now, now - 1), true, 'the engine last accepted a reading before this body: not taken yet');
   assert.equal(panelFigureOwed(now, null), true, 'an engine that has accepted nothing');
-  assert.equal(panelFigureOwed(now, now), false, 'accepted on the poll that brought it');
+  assert.equal(panelFigureOwed(now, now), true, 'equal clocks: the reading accepted in that millisecond may be the one read just before the body');
   assert.equal(panelFigureOwed(now, now + 1), false, 'the engine has moved on (the Cores): the kept figure is not fed again');
   assert.equal(panelFigureOwed(undefined, null), false, 'no arrival in this process: nothing owed');
   assert.equal(panelFigureOwed(undefined, now), false);
