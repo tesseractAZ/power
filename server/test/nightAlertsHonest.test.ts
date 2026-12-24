@@ -554,6 +554,7 @@ history(QUIETED, 20, 0, 12);
 history(DEMOTED, 265, 74, 9);
 history('carried-gap-COREXXX00XXX0001', 20, 0, 12); // its own family: the rises of one test move another's counts
 history('owed-gap-COREXXX00XXX0001', 20, 0, 12);
+history('system-outage-device-COREXXX00XXX0008-1', 20, 0, 12);
 
 test('★★ an episode the auto-tune keeps on screen takes the older card over: one end, also after a restart', { timeout: 60_000 }, async () => {
   for (const [name, h1, m1] of [['day', 16, 0], ['night', 23, 30]] as const) {
@@ -609,13 +610,15 @@ test('★★★ a critical of the same family is held and reaches the digest; on
 test('★★★ a hold carried over a restart: pushed after 05:00 it is not listed again at 06:00; kept on screen since, it is still delivered', { timeout: 60_000 }, async () => {
   // An alert is held only if the day would push it, so one in the queue is owed, whatever the auto-tune has decided since.
   for (const [name, a, pushed, digest] of [
-    ['kept', alert('carried-gap-COREXXX00XXX0008', 'Data gap 8'), [], ['Morning digest (1 alert)']],
+    // A data-gap warning: standing at a start it is judged at once (an outage event is never taken as announced).
+    ['kept', alert('system-outage-device-COREXXX00XXX0008-1', 'Data gap 8'), [], ['Morning digest (1 alert)']],
     ['sent', alert('plain-COREXXX00XXX0008', 'Plain 8', 'critical'), ['[Critical] Plain 8'], []],
   ] as const) {
     const h = house(`carried-${name}`);
     writeFileSync(h.files.digest, JSON.stringify({ queue: [a], resolved: [] })); // held by the process before
     await h.start(at(5, 12, 1), a);
     assert.deepEqual(h.titles(), pushed, `${name}: judged at 05:12`);
+    if (name === 'kept') assert.ok(h.logs.some((l) => l.startsWith('notify: suppressed "Data gap 8"')), 'control: judged, and kept on screen');
     await h.go(at(6, 0, 1), a);
     assert.deepEqual(h.titles(), [...pushed, ...digest], name);
   }
