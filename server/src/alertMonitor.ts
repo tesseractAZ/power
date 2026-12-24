@@ -699,6 +699,12 @@ export const PUSH_RETRY_CRITICAL_MAX_MS = 60_000;
  *  late: the first retry after 20 s or 40 s, a critical's tries 60 s or 80 s apart. Due half an interval early, each try
  *  is made at the evaluation its wait names. An alert is tried at most once in an evaluation, whatever this is. */
 export const PUSH_RETRY_EARLY_MS = Number.isFinite(EVAL_INTERVAL_MS) && EVAL_INTERVAL_MS > 0 ? EVAL_INTERVAL_MS / 2 : 0;
+/** v1.220.3 — the same for an END whose send failed ("Resolved", "Ended", the hold-deadline notice: endRetry and
+ *  deadlineNoticeRetry in startAlertMonitor). Their waits were tested at-or-after, so the try its WARN line promises
+ *  "after 20 s" came after 20 s or 40 s, and every later one an evaluation late as often. Never as much as the shortest
+ *  wait: an end tried in this evaluation must still be waiting in it (the owed loop of the same evaluation would send it
+ *  a second time). */
+export const END_RETRY_EARLY_MS = Math.min(PUSH_RETRY_EARLY_MS, PUSH_RETRY_FIRST_MS / 2);
 export function pushRetryDelayMs(failedSends: number): number {
   return Math.min(PUSH_RETRY_MAX_MS, PUSH_RETRY_FIRST_MS * 2 ** Math.max(0, Math.min(30, failedSends - 1)));
 }
@@ -2413,6 +2419,13 @@ export function poolOutOrphanHeld(id: string, sourceSn: string | undefined, rele
  * (contentNewAtMs unset: the store starts its body memory from the witness the process before it saved, so the body of
  * before the restart is not new). A body with no witness cannot be judged and is believed; a panel with no projection is
  * the evidence gate's; a record whose end is OWED was read as ended before the restart, and is sent. PURE.
+ *
+ * AND WHILE ITS PANEL ANSWERS WITH NO POOL PERCENT (poolPercentUnread: its pool figures missing, or in disagreement past
+ * the grace hold). That is this alarm's own condition, and in a running process the alarm stands through it. After a
+ * restart the pool's unknown clock starts again at the first such body (the onset of a panel that was listed OFFLINE with
+ * a kept figure is not carried), the alarm is back in the set only fifteen minutes later (alerts.ts
+ * RESERVE_BLIND_AFTER_MS), and the sweep, ten minutes in, pushed "Resolved: Reserve alarm blind" five minutes before
+ * "[High] Reserve alarm blind" was pushed as a new alarm. Held: the alarm then stands again on its record.
  */
 export function reserveBlindOrphanReplayed(
   id: string,
@@ -2421,6 +2434,7 @@ export function reserveBlindOrphanReplayed(
 ): boolean {
   if (id !== 'reserve-alarm-blind' && !id.startsWith('reserve-alarm-blind-')) return false;
   if (rec.owed === true || dev == null) return false;
+  if (poolPercentUnread(dev)) return true; // an answer with no pool percent is not a reading of the pool either
   const latched = dev.contentStaleSinceMs != null;
   const nothingNew = shp2ContentWitness(dev.projection) != null && dev.contentNewAtMs == null;
   return latched || nothingNew;
@@ -3149,6 +3163,7 @@ export function startAlertMonitor(
     if (!failed) { endRetry.delete(a); return; }
     const tries = (endRetry.get(a)?.failed ?? 0) + 1;
     endRetry.set(a, { failed: tries, atMs: nowMs + pushRetryDelayMs(tries) });
+    endRetry.get(a)!.atMs -= END_RETRY_EARLY_MS; // due at the evaluation its wait names, as a push's next try is
   };
   /** v1.220.2 — an inverter error code id whose Core reports a code that is not raised yet (inside its debounce, so not in
    *  `tracked`): no "Resolved … (condition cleared)" is said of a Core that reads a fault now. */
@@ -5487,6 +5502,11 @@ export function startAlertMonitor(
         if (heldOrphanLogged.has(id)) continue;
         heldOrphanLogged.add(id);
         const r = persistedNotified.get(id);
+        // v1.220.3 — held because its panel answers with no pool percent: the line says that, and not "replaying".
+        if (r != null && blindReplayed(id, r) && poolPercentUnread(snap.devices[r.sourceSn ?? '']) && deviceEvidencePositive(snap.devices[r.sourceSn ?? ''], now)) {
+          log(`notify: orphan resolve HELD — "${r.title ?? id}" (${r.sourceSn} answers without a pool percent: the pool has not been read since the restart; not a recovery)`);
+          continue;
+        }
         // v1.220.3 — the replayed-body hold of the blind alarm says so when it alone holds the record (the panel answers).
         if (r != null && blindReplayed(id, r) && deviceEvidencePositive(snap.devices[r.sourceSn ?? ''], now)) {
           log(`notify: orphan resolve HELD — "${r.title ?? id}" (${r.sourceSn} ${snap.devices[r.sourceSn ?? '']?.contentStaleSinceMs != null ? 'answers with a reading the cloud is replaying: its replay latch is set' : 'has answered since the restart only with the reading it had sent before it'}; not a recovery)`);
@@ -5549,6 +5569,7 @@ export function startAlertMonitor(
             // the waits, a later one how long the next wait is. It was tried at every evaluation, with one line in all.
             const tries = (deadlineNoticeRetry.get(id)?.failed ?? 0) + 1;
             deadlineNoticeRetry.set(id, { failed: tries, atMs: now + pushRetryDelayMs(tries) });
+            deadlineNoticeRetry.get(id)!.atMs -= END_RETRY_EARLY_MS; // due at the evaluation its wait names (as endRetry)
             if (!deadlineNoticeFailed.has(id)) warn(`notify: WARNING — the end notice of orphaned "${rec?.title ?? id}" failed — ${e?.message ?? e}; it is tried again while its record is held: after ${PUSH_RETRY_FIRST_MS / 1000} s, then at doubling waits up to ${PUSH_RETRY_MAX_MS / 60_000} min (not in the quiet hours)`);
             else warn(`notify: WARNING — the end notice of orphaned "${rec?.title ?? id}" failed again (${tries} sends so far) — ${e?.message ?? e}; it is not tried again for ${pushRetryDelayMs(tries) / 1000} s`);
             deadlineNoticeFailed.add(id);

@@ -60,9 +60,11 @@ export const LADDER_PANEL_STALE_MS = 10 * 60 * 1000;
  * `noNewContentSinceMs`: a body with a witness and NO new-content clock has brought nothing new in this process. The
  * store starts its memory of bodies from the witness the process before it saved (snapshot.ts loadContentFreshness), so
  * a panel whose cloud copy was frozen before a restart answers the new process with that same body, and its clock stays
- * unset for as long as the replay lasts. Its age is then counted from when the ladder first saw it so (the caller's
- * clock, liveFigure): the kept figure is fed ten minutes from the start, as it was when the first body of a process
- * counted as new, and not for the whole replay.
+ * unset for as long as the replay lasts. Its age is then counted from the start of the process (the caller's startMs):
+ * the body is at least that old. So a frozen feed is read for the first ten minutes of a process, as it was when the
+ * first body of a process counted as new, and not for the whole replay; and a panel that was dark at the start and comes
+ * back later with its body of before the restart is not read at all, as it is not in a running process (counted from
+ * the ladder's first sight of the figure, it took the ladder off the Cores for ten minutes, re-arming their rungs).
  */
 export function panelPoolFigureStale(
   p: Pick<DeviceSnapshot, 'contentNewAtMs' | 'lastQuotaAtMs' | 'projection'>,
@@ -70,8 +72,33 @@ export function panelPoolFigureStale(
   staleMs: number = LADDER_PANEL_STALE_MS,
   noNewContentSinceMs?: number,
 ): boolean {
-  const atMs = shp2ContentWitness(p.projection) != null ? (p.contentNewAtMs ?? noNewContentSinceMs) : p.lastQuotaAtMs;
+  const atMs = panelPoolFigureAtMs(p) ?? (shp2ContentWitness(p.projection) != null ? noNewContentSinceMs : undefined);
   return typeof atMs === 'number' && Number.isFinite(atMs) && atMs > 0 && nowMs - atMs >= staleMs;
+}
+
+/**
+ * v1.220.3 — WHEN THE BODY THAT BROUGHT A PANEL'S POOL FIGURE ARRIVED IN THIS PROCESS: its last new content where the
+ * body carries the pool witness, else its last answered quota; undefined when this process has seen neither (the
+ * figure is then older than the process).
+ */
+export function panelPoolFigureAtMs(p: Pick<DeviceSnapshot, 'contentNewAtMs' | 'lastQuotaAtMs' | 'projection'>): number | undefined {
+  const atMs = shp2ContentWitness(p.projection) != null ? p.contentNewAtMs : p.lastQuotaAtMs;
+  return typeof atMs === 'number' && Number.isFinite(atMs) && atMs > 0 ? atMs : undefined;
+}
+
+/**
+ * v1.220.3 — A STALE FIGURE THE LADDER HAS NOT TAKEN YET. The alarm engine refuses a drop of more than 25 points from a
+ * healthy baseline for ten minutes (batterySocAlarm.ts, its plausibility hold), which is also the age at which a figure
+ * is withdrawn. One refreshed body after a long freeze is such a drop: the figure went stale on the very tick the
+ * engine would first have accepted it, and the rung it crossed was not spoken on it (with no Core listed online, not at
+ * all; the version before spoke it some twenty minutes after the body). So a stale figure is still owed while the
+ * engine has accepted NOTHING since the body that brought it: a reading is withdrawn only once the engine has taken it.
+ * Judged on the two clocks, not on the two values: once the Cores have moved the baseline, a kept 80 % differs from it
+ * for good, and feeding it again would re-arm the rungs the Cores had crossed. A figure this process never saw arrive
+ * is not owed (the process before it had it).
+ */
+export function panelFigureOwed(figureAtMs: number | undefined, lastAcceptedAtMs: number | null): boolean {
+  return figureAtMs != null && (lastAcceptedAtMs == null || lastAcceptedAtMs < figureAtMs);
 }
 
 /** A pool's grid verdict as the ladders read it (gridState GridBackstop). v1.186.3 — importLive: wording only. */
@@ -207,8 +234,9 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
   // state (battery-soc-alarm-<serial>.json), its own grid-downgrade record, and words that name
   // its pool. The rules are the house ladder's above, read against the same tick's grid.
   const panelStatePathFor = deps.panelStatePathFor ?? socAlarmStatePathFor;
-  const panelLadders = new Map<string, { update: (soc: number | null, name: string, grid: PoolGrid) => void }>();
-  function panelSocLadder(sn: string): { update: (soc: number | null, name: string, grid: PoolGrid) => void } {
+  type PanelLadder = { update: (soc: number | null, name: string, grid: PoolGrid) => void; lastAcceptedAtMs: () => number | null };
+  const panelLadders = new Map<string, PanelLadder>();
+  function panelSocLadder(sn: string): PanelLadder {
     const have = panelLadders.get(sn);
     if (have) return have;
     const downgraded = new Map<number, AlarmPriority>();
@@ -238,7 +266,8 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
       },
       log: (m) => log(`${m} [${name}]`),
     });
-    const ladder = {
+    const ladder: PanelLadder = {
+      lastAcceptedAtMs: () => alarm.lastAcceptedAtMs(),
       update: (soc: number | null, n: string, grid: PoolGrid) => {
         name = n;
         poolGrid = grid;
@@ -296,28 +325,36 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
   // it is stale (panelPoolFigureStale) it is not fed: null is returned, and the caller's fallback (the mean of the pool's
   // Cores listed online) takes its place, as it does for a pool that reads null. With none listed online the ladder is
   // fed nothing: it keeps its armed rungs and its baseline, so a kept 80 % cannot re-arm rungs the Cores had crossed,
-  // and the first reading after the outage is judged against a baseline as old as it is. One log line per change of
-  // what a pool's ladder reads.
-  const noNewContentSince = new Map<string, number>(); // sn → when this process first saw its figure with no new-content clock
-  const liveFigure = (p: DeviceSnapshot, held: number | null, fallback: () => number | null): number | null => {
+  // and the first reading after the outage is judged against a baseline as old as it is. The one exception is a stale
+  // figure the engine has not taken yet (panelFigureOwed): it stays fed until the engine accepts it, so the rung it
+  // crosses is spoken, and only then does the stand-in take its place. One log line per change of what a pool's ladder
+  // reads (the tick that takes an owed figure is not such a change).
+  // A LADDER THAT HAS RUN WITHOUT THE PANEL'S FIGURE DOES NOT GO BACK TO ONE THAT CARRIES NOTHING NEW. A panel dark at the
+  // start (listed offline: the new store has no projection of it; or its body has no pool percent) leaves its ladder on
+  // the Cores, or on nothing. A figure of before the restart that the cloud serves after that is older than everything
+  // the ladder has read in this process, and is not read: counted from the start alone it was read for what was left
+  // of the first ten minutes (a restart three minutes before the flag came back: seven minutes of the kept 80 %, the
+  // rungs the Cores had crossed re-armed, the rung crossed meanwhile never spoken and the next one late by the engine's
+  // plausibility hold). Only a figure the process's ladder has had from its first feed keeps the ten minutes.
+  const fedWithoutFigure = new Set<string>(); // panel sn → its pool's ladder was fed, in this process, on a tick with no figure of the panel's
+  const liveFigure = (p: DeviceSnapshot, held: number | null, fallback: () => number | null, lastAcceptedAtMs: number | null): number | null => {
     const was = stalePools.get(p.sn);
-    let noNewSince: number | undefined;
-    if (held != null && p.contentNewAtMs == null) {
-      noNewSince = noNewContentSince.get(p.sn) ?? now();
-      noNewContentSince.set(p.sn, noNewSince);
-    } else noNewContentSince.delete(p.sn);
-    if (held == null || !panelPoolFigureStale(p, now(), LADDER_PANEL_STALE_MS, noNewSince)) {
+    const sinceMs = fedWithoutFigure.has(p.sn) ? startMs - LADDER_PANEL_STALE_MS : startMs; // read only for a body with no arrival in this process
+    if (held == null || !panelPoolFigureStale(p, now(), LADDER_PANEL_STALE_MS, sinceMs)) {
       if (was != null) {
         stalePools.delete(p.sn);
-        if (held != null) log(`soc-ladder: ${p.deviceName} has a new pool reading (${held}%) — its SoC ladder reads the panel again`);
+        // "the panel's figure", not "a new reading": for up to ten minutes after a long freeze the store shows its
+        // last-good percent in place of a much lower one the body brought (ecoflow/project.ts backupPoolWithGraceHold).
+        if (held != null) log(`soc-ladder: ${p.deviceName} has sent a new body — its SoC ladder reads the panel's figure again (${held}%)`);
       }
       return held;
     }
+    if (panelFigureOwed(panelPoolFigureAtMs(p), lastAcceptedAtMs)) return held; // one tick, as a rule: the one that takes it
     const mean = fallback();
     const is = mean != null ? 'cores' : 'none';
     if (is !== was) {
       stalePools.set(p.sn, is);
-      log(`soc-ladder: ${p.deviceName} has brought no new pool reading for ${Math.round(LADDER_PANEL_STALE_MS / 60_000)} min or more — its last figure (${held}%) is not fed to its SoC ladder; ${mean != null ? `the ladder reads the mean of its Cores listed online (${mean.toFixed(1)}%)` : 'none of its Cores is listed online, so the ladder has no figure to read'}`);
+      log(`soc-ladder: ${p.deviceName} has brought no new pool reading ${panelPoolFigureAtMs(p) == null ? 'since the restart' : `for ${Math.round(LADDER_PANEL_STALE_MS / 60_000)} min or more`} — its last figure (${held}%) is not fed to its SoC ladder; ${mean != null ? `the ladder reads the mean of its Cores listed online (${mean.toFixed(1)}%)` : 'none of its Cores is listed online, so the ladder has no figure to read'}`);
     }
     return null;
   };
@@ -326,7 +363,7 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
     if (!deps.enabled) return;
     const shp2 = findShp2(snap.devices);
     const shp2Held = shp2 && shp2.projection?.kind === 'shp2' ? shp2.projection.backupBatPercent : null;
-    const shp2Soc = shp2 ? liveFigure(shp2, shp2Held, () => housePoolFallbackSoc(snap.devices, deps.lastKnownRoster())) : null;
+    const shp2Soc = shp2 ? liveFigure(shp2, shp2Held, () => housePoolFallbackSoc(snap.devices, deps.lastKnownRoster()), batterySocAlarm.lastAcceptedAtMs()) : null;
     houseStale = shp2 != null && stalePools.has(shp2.sn);
     // v1.8.0 (review F3) — reserve-chain SHP2-blind failover. The SoC ladder reads
     // ONLY the SHP2 backup-pool %, which nulls when the SHP2 goes cloud-offline; the
@@ -344,6 +381,9 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
     const soc = shp2Soc != null ? shp2Soc : housePoolFallbackSoc(snap.devices, deps.lastKnownRoster());
     // v1.187.22 — nothing below (house ladder, secondary ladders, re-escalation) reads a partial boot map.
     if (!bootGateOpen(snap.devices, shp2Soc, soc)) return;
+    // The house ladder is fed on this tick (the gate is open). With no figure of the panel's: remembered (liveFigure).
+    const houseSn = shp2?.sn ?? houseSnOf(snap.devices);
+    if (shp2Held == null && houseSn != null) fedWithoutFigure.add(houseSn);
     void (async () => {
       // Keep the grid-presence entity fresh (TTL-gated) so onCross + the
       // re-escalation below see live grid state. Assign + update run synchronously
@@ -361,7 +401,8 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
       // a panel with no projection (dark since a restart): its own Cores, from its persisted roster.
       for (const p of secondaryPanels(snap.devices)) {
         const held = p.projection?.kind === 'shp2' ? p.projection.backupBatPercent : null;
-        const own = liveFigure(p, held, () => panelMeanSoc(snap.devices, p));
+        if (held == null) fedWithoutFigure.add(p.sn);
+        const own = liveFigure(p, held, () => panelMeanSoc(snap.devices, p), panelSocLadder(p.sn).lastAcceptedAtMs());
         panelSocLadder(p.sn).update(own ?? panelMeanSoc(snap.devices, p), p.deviceName, deps.poolGrid(snap.devices, p.sn));
       }
       reEscalateHouse(soc, socGridForTick.backstopping);

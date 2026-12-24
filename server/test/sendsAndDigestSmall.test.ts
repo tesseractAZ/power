@@ -487,3 +487,21 @@ test('guard F1.6: a wait is still a wait: an evaluation more than half an evalua
   await h.step(T0 + STEP_MS, ODD());
   assert.equal(h.tries.length, 2, 'once');
 });
+
+/* ══ the same for an END whose send failed (endRetry) ═══════════════════════════════════════════════ */
+
+test('★★ F1.6 an end likewise: a "Resolved" whose send fails is tried again after 20 s, 40 s, 80 s, 160 s, evaluations a few milliseconds off their grid or on it, as its WARN line says', { timeout: 60_000 }, async () => {
+  for (const off of [OFF_GRID_MS, OFF_GRID_MS.map(() => 0)]) {
+    const h = house(`f16-end-${off[1] === 0 ? 'on' : 'off'}-grid`);
+    await h.start(at(10));
+    await h.step(T0 - 10 * STEP_MS, ODD());
+    await h.step(T0 - 9 * STEP_MS, ODD());
+    assert.deepEqual(h.titles(), ['[High] Odd thing'], 'premise: the alert is on the phone');
+    h.failing = true;
+    for (let k = 0; k < off.length; k++) await h.step(T0 + k * STEP_MS + off[k]); // the alert has ended; the channel is down
+    const ends = h.tries.filter((t) => t.title.includes('Resolved: Odd thing')).map((t) => Math.round((t.atMs - T0) / STEP_MS));
+    assert.deepEqual(ends, [0, 1, 3, 7, 15], '★ each try at the evaluation its wait names (it was 0, 2, 5, 10 when an evaluation came a few milliseconds early)');
+    assert.ok(h.logs.some((l) => l.includes('send failed for "Resolved: Odd thing"') && l.includes('tried again: after 20 s, then at doubling waits up to 10 min')), 'and that is what the line says');
+    h.stop();
+  }
+});

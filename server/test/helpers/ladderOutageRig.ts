@@ -66,14 +66,25 @@ export interface RigOptions {
   /** A second panel with its own Core (CORE9); the house panel is pinned. */
   garage?: boolean;
   grid?: (sn: string | undefined) => PoolGrid;
+  /** The house-panel pin and the panels' rosters are kept on file across `restart()`, as the add-on keeps them
+   *  (house-panel.json): a panel listed offline at a restart is the house panel from the new process's first list.
+   *  Without it the pin is in memory only, and a lone dark panel is one of "the other panels" for its first lists. */
+  pinOnFile?: boolean;
 }
 
 export function rig(t: TestContext, o: RigOptions = {}) {
   const cores = o.cores ?? [CORE1, CORE2, CORE3];
   const dir = mkdtempSync(join(ROOT, 'state-'));
+  // The witness file is this rig's own (the store reads the path at its first body): a body of an earlier test, saved
+  // under the same made-up serial, is not "the body of before the restart" of this one.
+  process.env.SHADOW_WITNESS_PATH = join(dir, 'shadow-witness.json');
   const housePath = join(dir, 'house.json');
   const panelPath = (sn: string) => join(dir, `panel-${sn}.json`);
   resetLastKnownHomeRoster();
+  if (o.pinOnFile) {
+    process.env.HOUSE_PANEL_PATH = join(dir, 'house-panel.json'); // read by each store at its first device list
+    t.after(() => { delete process.env.HOUSE_PANEL_PATH; });
+  }
 
   let store = new SnapshotStore();
   store.setClock(() => clock);
