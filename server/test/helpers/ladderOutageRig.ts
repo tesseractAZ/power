@@ -70,10 +70,6 @@ export interface RigOptions {
    *  (house-panel.json): a panel listed offline at a restart is the house panel from the new process's first list.
    *  Without it the pin is in memory only, and a lone dark panel is one of "the other panels" for its first lists. */
   pinOnFile?: boolean;
-  /** The quota bodies land this many ms after the device list, and the grid refresh every ladder tick awaits (index.ts
-   *  refreshGrid: all of HA's states) answers 7 ms after the last of them: the device list's tick feeds its engine AFTER
-   *  the bodies of its own poll have landed. Unset: one clock value for the whole poll. */
-  bodiesAfterMs?: number;
 }
 
 export function rig(t: TestContext, o: RigOptions = {}) {
@@ -153,7 +149,6 @@ export function rig(t: TestContext, o: RigOptions = {}) {
     lastStep = { ...lastStep, ...step, cores: { ...(lastStep.cores ?? {}), ...(step.cores ?? {}) } };
     const s = lastStep;
     clock += store.firstPollSettledAt === 0 ? 1_000 : MIN; // a process's first poll lands a second after its start
-    const listAt = clock;
     const answer = (sn: string): PanelAnswer => (sn === PANEL ? s.panel : s.garage) ?? 'offline';
     store.markDeviceListAttempt();
     store.setDeviceList([
@@ -161,7 +156,6 @@ export function rig(t: TestContext, o: RigOptions = {}) {
       ...allCores.map((sn) => ({ sn, deviceName: `Core ${sn.slice(-1)}`, productName: 'Delta Pro Ultra', online: (s.cores?.[sn] ?? 'offline') === 'offline' ? 0 : 1 })),
     ]);
     if (o.garage && store.housePanelState().sn !== PANEL) store.pinHousePanel(PANEL);
-    if (o.bodiesAfterMs) clock = listAt + o.bodiesAfterMs; // no settle first: the list's tick is still waiting on its grid refresh
     for (const sn of panels) {
       const a = answer(sn);
       if (a === 'offline' || a === 'flag') continue;
@@ -177,10 +171,8 @@ export function rig(t: TestContext, o: RigOptions = {}) {
       else if (a !== 'offline') store.setDeviceQuota(sn, coreBody(a, bump(sn)));
     }
     if (store.firstPollSettledAt === 0) store.markFirstPollSettled();
-    if (o.bodiesAfterMs) clock += 7;
     await settle();
     alerts(); // the alert monitor evaluates after every poll: its standing verdicts (`held`) are kept as it keeps them
-    clock = listAt; // the next poll is a minute after this one's device list
   }
   /** `n` polls of the same answers. */
   async function polls(n: number, step: PollStep = {}): Promise<void> {
