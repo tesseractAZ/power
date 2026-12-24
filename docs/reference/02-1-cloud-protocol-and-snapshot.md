@@ -833,8 +833,8 @@ exclude spares. (The reference plant's own roster is recorded in
 - **`isHomePoolDpu(sn, connectedOrDevices)`** — v1.92.0; is this DPU wired into the backup pool right now (SHP2 roster, the bench-spare floor only as the unknown-roster fallback).
 - **`homeFleetMeanSoc(devices)`** — reserve-alarm SHP2-blind fallback: mean SoC of home
   cores still reporting (spares + offline cores excluded). Used when the panel's
-  `backupBatPercent` is null or, since v1.220.3, more than ten minutes old
-  (`LADDER_PANEL_STALE_MS`), so the audible reserve ladder keeps firing on
+  `backupBatPercent` is null (a panel listed offline keeps its last figure, and the ladder
+  reads that instead: [chapter 5](05-runway-and-soc-alarms.md)), so the audible reserve ladder keeps firing on
   the right side of a real depletion. Null when no home core reports.
 - **`aggregateFleetFlow(devices)`** — the shared power-flow aggregate consumed by both
   `/api/ha-state` and MQTT `buildState` (previously two byte-identical loops). Sums

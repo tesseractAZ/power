@@ -262,10 +262,6 @@ export interface BatterySocAlarm {
   update(socPct: number | null | undefined, nowMs?: number): void;
   /** Current armed map — exposed for tests/diagnostics. */
   armed(): Record<number, boolean>;
-  /** v1.220.3 — when the engine last ACCEPTED a reading as its baseline (ms; from the state on file until the first of
-   *  this process), or null before any. A reading it refuses (the plausibility hold) does not move it, so a caller can
-   *  tell a reading the engine has not taken yet from one it has (socLadders.ts liveFigure). */
-  lastAcceptedAtMs(): number | null;
 }
 
 export interface BatterySocAlarmOptions {
@@ -430,9 +426,6 @@ export function createBatterySocAlarm(opts: BatterySocAlarmOptions): BatterySocA
       const out: Record<number, boolean> = {};
       for (const t of BATTERY_SOC_THRESHOLDS) out[t.pct] = armed.get(t.pct) ?? true;
       return out;
-    },
-    lastAcceptedAtMs() {
-      return lastSocAtMs;
     },
   };
 }

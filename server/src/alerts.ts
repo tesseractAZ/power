@@ -2940,7 +2940,15 @@ export function computeAlerts(
       // isConnected fell back to the stale spare literal here while the ladder used the remembered
       // roster, and the push named a mean ~20 points off the one the ladder ran on.
       const fallbackSoc = housePoolFallbackSoc(devices, lastKnownHomeRoster());
-      const fallbackTxt = fallbackSoc != null
+      // v1.220.3 — what the ladder is FED, by its own rule (socLadders.ts tick): the panel's pool percent while the
+      // snapshot holds one, and only without one the Cores' mean. A panel listed offline KEEPS its last percent, so the
+      // ladder went on reading that figure while this sentence said "running on the Core-fleet fallback (mean 18%)" —
+      // of a ladder that sat on the panel's 40 % and followed nothing. The sentence now says which figure the ladder
+      // reads; the Cores' mean is given beside it as a reading of the pool, not as the ladder's.
+      const keptPct = sp2?.backupBatPercent ?? null;
+      const fallbackTxt = keptPct != null
+        ? `The SoC alarm ladder is reading the panel's last pool figure (${keptPct.toFixed(0)}%), which is not live, so it is not following the pool. ${fallbackSoc != null ? `The home Cores listed online read a mean of ${fallbackSoc.toFixed(0)}%.` : 'No home Core is reporting either.'}`
+        : fallbackSoc != null
         ? `The SoC alarm ladder is running on the Core-fleet fallback (mean ${fallbackSoc.toFixed(0)}% across reporting Cores).`
         : 'No home Core is reporting either — the SoC alarm ladder is fully dark.';
       out.push({
@@ -2957,7 +2965,9 @@ export function computeAlerts(
         detail: `SHP2 backup-pool telemetry has been unreadable for ${fmtAge(blindMs)} — the reserve/runway alarms cannot see the pool. ${fallbackTxt}${offGrid ? '' : ' The grid is available as backup, so a low pool would transfer to mains.'} If this persists, power-cycle the SHP2 network connection.`,
         facts: [
           { label: 'Blind for', value: fmtAge(blindMs) },
-          { label: 'Fallback ladder', value: fallbackSoc != null ? `${fallbackSoc.toFixed(0)}% (Core-fleet mean)` : 'unavailable' },
+          keptPct != null
+            ? { label: 'Alarm ladder reads', value: `${keptPct.toFixed(0)}% (the panel's last figure, not live)` }
+            : { label: 'Fallback ladder', value: fallbackSoc != null ? `${fallbackSoc.toFixed(0)}% (Core-fleet mean)` : 'unavailable' },
           { label: 'Escalates', value: offGrid ? `critical after ${fmtAge(RESERVE_BLIND_CRITICAL_MS)} blind` : 'suppressed while the grid is available as backup' },
         ],
       });
@@ -3649,15 +3659,25 @@ function pushReserveBlind(
   if (blindSinceMs != null && blindMs >= RESERVE_BLIND_AFTER_MS) {
     const critical = !onGrid && blindMs >= RESERVE_BLIND_CRITICAL_MS;
     const fallbackSoc = panelMeanSoc(devices, panel);
+    // v1.220.3 — as the house panel's: its ladder is fed `own ?? panelMeanSoc` (socLadders.ts), its own percent while the
+    // snapshot holds one, kept or live.
+    const keptPct = panel.projection?.kind === 'shp2' ? panel.projection.backupBatPercent ?? null : null;
+    const ladderTxt = keptPct != null
+      ? `Its SoC alarm ladder is reading the panel's last pool figure (${keptPct.toFixed(0)}%), which is not live, so it is not following the pool. ${fallbackSoc != null ? `Its Cores listed online read a mean of ${fallbackSoc.toFixed(0)}%.` : 'None of its Cores is reporting either.'}`
+      : fallbackSoc != null
+      ? `Its SoC alarm ladder is running on its own Cores (mean ${fallbackSoc.toFixed(0)}%).`
+      : 'None of its Cores is reporting either — its SoC alarm ladder is dark.';
     out.push({
       id: `reserve-alarm-blind${sfx}`,
       severity: critical ? 'critical' : 'warning',
       category: 'Connectivity', device: name, sourceSn: panel.sn,
       title: critical ? `${name}: reserve alarm blind — off-grid` : `${name}: reserve alarm blind`,
-      detail: `${name} backup-pool telemetry has been unreadable for ${fmtAge(blindMs)} — its reserve and runway alarms cannot see the pool. ${fallbackSoc != null ? `Its SoC alarm ladder is running on its own Cores (mean ${fallbackSoc.toFixed(0)}%).` : 'None of its Cores is reporting either — its SoC alarm ladder is dark.'}${onGrid ? ' The grid is available as backup, so a low pool would transfer to mains.' : ''} If this persists, power-cycle the panel's network connection.`,
+      detail: `${name} backup-pool telemetry has been unreadable for ${fmtAge(blindMs)} — its reserve and runway alarms cannot see the pool. ${ladderTxt}${onGrid ? ' The grid is available as backup, so a low pool would transfer to mains.' : ''} If this persists, power-cycle the panel's network connection.`,
       facts: [
         { label: 'Blind for', value: fmtAge(blindMs) },
-        { label: 'Fallback ladder', value: fallbackSoc != null ? `${fallbackSoc.toFixed(0)}% (this panel's Cores)` : 'unavailable' },
+        keptPct != null
+          ? { label: 'Alarm ladder reads', value: `${keptPct.toFixed(0)}% (the panel's last figure, not live)` }
+          : { label: 'Fallback ladder', value: fallbackSoc != null ? `${fallbackSoc.toFixed(0)}% (this panel's Cores)` : 'unavailable' },
         { label: 'Escalates', value: onGrid ? 'suppressed while the grid is available as backup' : `critical after ${fmtAge(RESERVE_BLIND_CRITICAL_MS)} blind` },
       ],
     });
