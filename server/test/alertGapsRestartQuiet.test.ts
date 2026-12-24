@@ -188,6 +188,44 @@ test('★★★ (a) at night it is held for the digest instead: on the phone at 
   assert.ok(h.digest()!.body.includes('• [High] Pack nearly empty') && h.digest()!.body.includes('• [High] Plain 22'), h.digest()!.body);
 });
 
+test('★★★ (a) below the push tier before the restart, at it after: announced (pushed by day, held for the digest at night)', { timeout: 60_000 }, async () => {
+  const RUN = (severity: 'info' | 'warning') => alert('forecast-runtime-PANEXXX00XXX0001', 'Projected runtime 5h to reserve', severity);
+  const h = house('a-tier-rise-day');
+  await h.start(at(10));
+  await h.go(at(11), RUN('info'));
+  await h.go(at(13), RUN('info'));
+  assert.deepEqual(h.titles(), [], 'control: an info alert is not pushed');
+  await h.start(at(13, 1), RUN('warning'));           // it reached the push tier while the add-on was down
+  await h.go(at(13, 12), RUN('warning'));
+  assert.deepEqual(h.titles(), ['[High] Projected runtime 5h to reserve'], '★ pushed: nobody had been told of it');
+  await h.start(at(13, 30), RUN('warning'));
+  await h.go(at(13, 45), RUN('warning'));
+  assert.equal(h.titles().length, 1, 'once: the next restart finds it announced');
+
+  const n = house('a-tier-rise-night');
+  await n.start(at(22));
+  await n.go(at(22, 30), RUN('info'));
+  await n.go(at(0, 30, 1), RUN('info'));
+  await n.start(at(1, 0, 1), RUN('warning'));
+  await n.go(at(1, 15, 1), RUN('warning'));
+  assert.deepEqual(n.titles(), [], 'quiet hours: no push');
+  await n.go(at(6, 0, 1), RUN('warning'));
+  assert.equal(n.digest()?.title, 'Power · Morning digest (1 alert)');
+  assert.ok(n.digest()!.body.includes('• [High] Projected runtime 5h to reserve'), n.digest()!.body);
+
+  // Still below the tier after the restart: seeded as before, and its later rise is pushed like any rise.
+  const g = house('a-tier-still-info');
+  await g.start(at(10));
+  await g.go(at(11), RUN('info'));
+  await g.start(at(11, 30), RUN('info'));
+  await g.go(at(11, 45), RUN('info'));
+  assert.deepEqual(g.titles(), []);
+  assert.equal(g.logs.some((l) => l.includes('was never announced before it')), false, 'guard: nothing is said of an alert that is below the tier still');
+  await g.go(at(12, 30), RUN('warning'));
+  await g.go(at(12, 45), RUN('warning'));
+  assert.deepEqual(g.titles(), ['[High] Projected runtime 5h to reserve']);
+});
+
 test('guard (a): what stood before the restart and was decided there is not announced again — no push storm', { timeout: 60_000 }, async () => {
   const h = house('a-storm');
   const S = [alert('plain-COREXXX00XXX0023', 'Plain 23'), alert('plain-COREXXX00XXX0024', 'Plain 24'), alert('storm-Freeze_Watch', 'Freeze Watch'), alert('forecast-runtime-PANEXXX00XXX0001', 'Projected runtime 5h to reserve')];
@@ -222,18 +260,26 @@ test('guard (a): the pure seed rule keeps its present answers; the new evidence 
   assert.equal(typeof bootUnannounced, 'function', '★ the rule exists');
   assert.equal(bootSeedNotified({ alert: w, firstRun: true, alreadyNotified: false, unannounced: true }), false, '★ never announced: not seeded');
   assert.equal(bootSeedNotified({ alert: w, firstRun: true, alreadyNotified: true, unannounced: true }), true, 'a record still dedups it');
-  const prior = new Map([['p', true], ['s', false]]);
+  const prior = new Map([['p', 1], ['s', 0], ['i', 2]]);
   assert.equal(bootUnannounced({ prior: null, id: 'p', priorOnsetMs: undefined }), false, 'nothing on file from the process before: the seed stands');
   assert.equal(bootUnannounced({ prior, id: 'p', priorOnsetMs: 1 }), true, 'its push was pending there');
   assert.equal(bootUnannounced({ prior, id: 's', priorOnsetMs: 1 }), false, 'decided there');
   assert.equal(bootUnannounced({ prior, id: 's', priorOnsetMs: undefined }), false, 'decided there, though its onset aged out of the onset file');
   assert.equal(bootUnannounced({ prior, id: 'x', priorOnsetMs: undefined }), true, 'never tracked there and no onset: it rose while the add-on was down');
   assert.equal(bootUnannounced({ prior, id: 'x', priorOnsetMs: 1 }), false, 'an onset on file but no entry: not proof, seeded as before');
+  assert.equal(bootUnannounced({ prior, id: 'i', priorOnsetMs: 1, qualifiesNow: true }), true, '★ below the push tier there, at it now: it rose while the add-on was down');
+  assert.equal(bootUnannounced({ prior, id: 'i', priorOnsetMs: 1, qualifiesNow: false }), false, 'below the push tier still: seeded, as before');
+  assert.equal(bootUnannounced({ prior, id: 'i', priorOnsetMs: 1 }), false);
+  const { pushPendingState } = monitorModule as Record<string, any>;
   const t = (o: object) => ({ notified: false, alert: { severity: 'warning' as const }, ...o });
   assert.equal(pushPending(t({}), 'warning'), true);
   for (const o of [{ notified: true }, { queued: true }, { queuedRehydrated: true }, { alert: { severity: 'info' } }, { alert: { severity: 'warning', annunciate: false } }]) {
     assert.equal(pushPending(t(o), 'warning'), false, JSON.stringify(o));
   }
+  assert.equal(pushPendingState(t({}), 'warning'), 1);
+  assert.equal(pushPendingState(t({ notified: true }), 'warning'), 0);
+  assert.equal(pushPendingState(t({ alert: { severity: 'info' } }), 'warning'), 2);
+  assert.equal(pushPendingState(t({ notified: true, alert: { severity: 'info' } }), 'warning'), 2, 'below the tier whatever was said of it at a higher one');
 });
 
 /* ══ (b) pushed before 23:00, ended in the quiet hours, back the same night ═════════════════════════════════════════ */

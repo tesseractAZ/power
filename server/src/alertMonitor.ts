@@ -1887,39 +1887,52 @@ export function pushPending(
   return !t.notified && t.queued !== true && t.queuedRehydrated !== true && risingEdgePushes(t.alert) && qualifies(t.alert.severity, minSeverity);
 }
 
+/** v1.220.2 — what the restart record says of one tracked alert: 0 decided (announced, held, kept on screen, or muted),
+ *  1 its push was still pending (pushPending), 2 it was below the push tier at that evaluation. */
+export type PushPendingState = 0 | 1 | 2;
+export function pushPendingState(
+  t: { notified: boolean; queued?: boolean; queuedRehydrated?: boolean; alert: Pick<Alert, 'severity' | 'annunciate'> },
+  minSeverity: Severity,
+): PushPendingState {
+  if (!qualifies(t.alert.severity, minSeverity)) return 2;
+  return pushPending(t, minSeverity) ? 1 : 0;
+}
+
 /**
  * v1.220.2 — WAS AN ALERT STANDING AT THE FIRST EVALUATION NEVER ANNOUNCED BEFORE THE RESTART? PURE.
- * `prior` is what the process before this one wrote at its last evaluation: every alert it tracked, and whether its push
- * was still pending (pushPending). null: no such file (the first start of this version, or the file is lost): nothing is
- * known, and the seed stands as before.
+ * `prior` is what the process before this one wrote at its last evaluation: every alert it tracked, and where its push
+ * stood (pushPendingState). null: no such file (the first start of this version, or the file is lost): nothing is known,
+ * and the seed stands as before.
  *   - pending there                         → it rose inside its push dwell and was never pushed: judged as a new alert.
+ *   - below the push tier there, at it now  → it rose to the push tier while the add-on was down: judged as a new alert.
  *   - not tracked there, and no onset on file → it rose while the add-on was down: judged as a new alert.
- *   - anything else                         → that process had decided about it (announced, held, kept on screen, muted, or
- *                                             below the push tier): seeded, as before.
+ *   - anything else                         → that process had decided about it (announced, held, kept on screen, or
+ *                                             muted), or it is below the push tier still: seeded, as before.
  */
-export function bootUnannounced(p: { prior: ReadonlyMap<string, boolean> | null; id: string; priorOnsetMs: number | undefined }): boolean {
+export function bootUnannounced(p: { prior: ReadonlyMap<string, PushPendingState> | null; id: string; priorOnsetMs: number | undefined; qualifiesNow?: boolean }): boolean {
   if (p.prior == null) return false;
   const was = p.prior.get(p.id);
-  if (was === true) return true;
+  if (was === 1) return true;
+  if (was === 2) return p.qualifiesNow === true;
   return was === undefined && p.priorOnsetMs == null;
 }
 
-/** v1.220.2 — the push-pending sidecar: { v: 1, at, tracked: { id: 0 | 1 } }. null when absent or unreadable. */
-export function loadPushPending(path: string): Map<string, boolean> | null {
+/** v1.220.2 — the push-pending sidecar: { v: 1, at, tracked: { id: 0 | 1 | 2 } }. null when absent or unreadable. */
+export function loadPushPending(path: string): Map<string, PushPendingState> | null {
   try {
     if (!existsSync(path)) return null;
     const raw = JSON.parse(readFileSync(path, 'utf8')) as { v?: unknown; tracked?: unknown };
     if (raw?.v !== 1 || raw.tracked == null || typeof raw.tracked !== 'object' || Array.isArray(raw.tracked)) return null;
-    const out = new Map<string, boolean>();
-    for (const [id, v] of Object.entries(raw.tracked as Record<string, unknown>)) if (v === 0 || v === 1) out.set(id, v === 1);
+    const out = new Map<string, PushPendingState>();
+    for (const [id, v] of Object.entries(raw.tracked as Record<string, unknown>)) if (v === 0 || v === 1 || v === 2) out.set(id, v);
     return out;
   } catch {
     return null; // unreadable: nothing is known, the seed stands as before
   }
 }
 /** The serialized body, without its time: what is compared to decide whether the file is written again. */
-export function pushPendingBody(state: ReadonlyMap<string, boolean>): string {
-  return JSON.stringify(Object.fromEntries([...state].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([id, v]) => [id, v ? 1 : 0])));
+export function pushPendingBody(state: ReadonlyMap<string, PushPendingState>): string {
+  return JSON.stringify(Object.fromEntries([...state].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
 }
 
 /**
@@ -4540,9 +4553,9 @@ export function startAlertMonitor(
         // v1.220.2 — nor one the process before this one never announced. Not one that is itself a restored hold (the digest
         // has it), and judged once: its entry is dropped from what that process left, so only its first appearance asks.
         const unannounced = boot.seedAsBoot && !rehydratedHolds.has(a.id)
-          && bootUnannounced({ prior: priorPush, id: a.id, priorOnsetMs: getAlertOnset(a.id) });
+          && bootUnannounced({ prior: priorPush, id: a.id, priorOnsetMs: getAlertOnset(a.id), qualifiesNow: qualifies(a.severity, cfg.minSeverity) });
         priorPush?.delete(a.id);
-        if (unannounced && !alreadyNotified) log(`notify: "${a.title}" stood at the start but was never announced before it (it rose inside its push dwell, or while the add-on was down) — judged as a new alert`);
+        if (unannounced && !alreadyNotified) log(`notify: "${a.title}" stood at the start but was never announced before it (it rose inside its push dwell, to the push tier, or while the add-on was down) — judged as a new alert`);
         const seeded = bootSeedNotified({
           alert: a, firstRun: boot.seedAsBoot, alreadyNotified, unannounced,
           heldByMaintenance: boot.seedAsBoot && deps.maintenance?.heldUnpushed(a) === true,
@@ -5057,13 +5070,13 @@ export function startAlertMonitor(
         ? hydratedAtMs != null && now - hydratedAtMs >= LEARNED_RESOLVE_GRACE_MS
         : now - bootMs >= LEARNED_RESOLVE_GRACE_MS),
     });
-    // v1.220.2 — the push-pending sidecar: every tracked alert, and whether its push is still pending (pushPending). An
+    // v1.220.2 — the push-pending sidecar: every tracked alert, and where its push stands (pushPendingState). An
     // entry of the process before this one is carried while its alert has not been evaluated since the start: for as long
     // as the onset sync above keeps its onset, so the two files forget an id together, and a second restart before a cold
     // feed answers does not lose it. Written when it changed.
     {
-      const state = new Map<string, boolean>();
-      for (const [id, t] of tracked) state.set(id, pushPending(t, cfg.minSeverity));
+      const state = new Map<string, PushPendingState>();
+      for (const [id, t] of tracked) state.set(id, pushPendingState(t, cfg.minSeverity));
       if (priorPush) for (const [id, v] of [...priorPush]) { if (state.has(id) || getAlertOnset(id) == null) priorPush.delete(id); else state.set(id, v); }
       const body = pushPendingBody(state);
       if (body !== pushPendingOnDisk) {

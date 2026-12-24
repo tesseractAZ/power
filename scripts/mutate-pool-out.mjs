@@ -2327,7 +2327,7 @@ const MUTANTS = [
   {
     id: 'PO-M-i. ★★★ a push that failed is not tried again',
     file: AM, tests: [T_MONITOR, T_ALERT],
-    find: '        alreadyQueued: existing.queued === true && (a.pushInQuietHours !== true || waitingToRetry),',
+    find: '        alreadyQueued: existing.queued === true && (!retried || waitingToRetry),',
     to: '        alreadyQueued: existing.queued === true, /* MUTANT */',
     why: 'Home Assistant unreachable for one send at 23:46: the alarm arrives at 07:00 as a title line.',
   },
@@ -2794,8 +2794,8 @@ const MUTANTS = [
   {
     id: "PO-Z-lviii. ★★★ a push that failed is tried again at every pass",
     file: AM, tests: [T_MONITOR, T_ALERT],
-    find: "        alreadyQueued: existing.queued === true && (a.pushInQuietHours !== true || waitingToRetry),",
-    to: "        alreadyQueued: existing.queued === true && a.pushInQuietHours !== true, /* MUTANT */",
+    find: "        alreadyQueued: existing.queued === true && (!retried || waitingToRetry),",
+    to: "        alreadyQueued: existing.queued === true && !retried, /* MUTANT */",
     why: "A channel down for a day: 4,320 tries, warn lines and file writes.",
   },
   {
@@ -2808,7 +2808,7 @@ const MUTANTS = [
   {
     id: "PO-Z-lix. ★★ a failed send sets no wait",
     file: AM, tests: [T_MONITOR, T_ALERT],
-    find: "          if (a.pushInQuietHours === true) { existing.failedSends = (existing.failedSends ?? 0) + 1; existing.retryAtMs = now + pushRetryDelayMs(existing.failedSends); }",
+    find: "          existing.failedSends = roseSinceFailure ? 1 : (existing.failedSends ?? 0) + 1; existing.retryAtMs = now + pushRetryDelayMs(existing.failedSends);",
     to: "          /* MUTANT */",
     why: "The same, by the other line.",
   },
