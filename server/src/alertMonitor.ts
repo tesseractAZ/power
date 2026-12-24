@@ -3858,7 +3858,7 @@ export function startAlertMonitor(
       await send(cfg, {
         title: `Power · Morning digest (${pending.length} alert${pending.length === 1 ? '' : 's'}${resolvedLines.length ? ` + ${resolvedLines.length} resolved overnight` : ''}${changedCount})`,
         body: `Held during overnight quiet hours:\n\n${quietLines.length ? quietLines.join('\n') : '(none)'}\n${
-          pushFailedLines.length ? `\nTheir own push failed:\n\n${pushFailedLines.join('\n')}\n` : ''
+          pushFailedLines.length ? `\nAlerts whose own push failed:\n\n${pushFailedLines.join('\n')}\n` : ''
         }${
           digestLedgerLine ? `\n${digestLedgerLine}\n` : ''
         }${

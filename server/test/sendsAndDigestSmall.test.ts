@@ -353,7 +353,7 @@ test('★★★ F1.4 the digest lists a push that failed under a heading of its 
   await h.go(at(6, 0, 1), NIGHT, ODD());
   const body = h.digests()[0]?.body ?? '(no digest)';
   assert.equal(h.digests()[0]?.title, 'Power · Morning digest (2 alerts)', 'both are counted');
-  assert.match(body, /^Held during overnight quiet hours:\n\n• \[High\] Night thing\n\nTheir own push failed:\n\n• \[High\] Odd thing \(its own push failed\)\n/,
+  assert.match(body, /^Held during overnight quiet hours:\n\n• \[High\] Night thing\n\nAlerts whose own push failed:\n\n• \[High\] Odd thing \(its own push failed\)\n/,
     `★ the alert held from 23:30 under the quiet-hours heading, the push that failed at 05:10 under its own — ${body}`);
 });
 
@@ -364,7 +364,7 @@ test('★★ F1.4 a digest whose only line is a push that failed says "(none)" u
   for (const [m, s] of [[10, 0], [10, 25], [11, 10]]) await h.go(at(5, m, 1, s), ODD());
   await h.go(at(6, 0, 1), ODD());
   const body = h.digests()[0]?.body ?? '(no digest)';
-  assert.match(body, /^Held during overnight quiet hours:\n\n\(none\)\n\nTheir own push failed:\n\n• \[High\] Odd thing \(its own push failed\)\n/, body);
+  assert.match(body, /^Held during overnight quiet hours:\n\n\(none\)\n\nAlerts whose own push failed:\n\n• \[High\] Odd thing \(its own push failed\)\n/, body);
 });
 
 test('guard F1.4: a digest of quiet-hours holds reads as before, with no second heading', { timeout: 60_000 }, async () => {

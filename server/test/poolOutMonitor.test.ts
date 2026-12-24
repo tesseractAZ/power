@@ -458,7 +458,7 @@ test('★★★ the 07:00 digest goes out while this alarm\'s own push is still 
   // 07:00 at the site, the alarm still standing.
   s.feed({ atMs: iso('2026-11-15T14:00:30Z'), body: lostBody(6000) });
   await until(() => digests(r).length === 1, 'the digest', r.logs);
-  assert.match(digests(r)[0].body, /^Held during overnight quiet hours:\n\n\(none\)\n\nTheir own push failed:\n\n• \[High\] Core out of the backup pool: slot 1 \(Smart Home Panel 2\) \(its own push failed\)\n/, 'control: the digest lists it, a title and nothing else; v1.220.3 — under the heading of a push that failed, not as held for the quiet hours (it never is)');
+  assert.match(digests(r)[0].body, /^Held during overnight quiet hours:\n\n\(none\)\n\nAlerts whose own push failed:\n\n• \[High\] Core out of the backup pool: slot 1 \(Smart Home Panel 2\) \(its own push failed\)\n/, 'control: the digest lists it, a title and nothing else; v1.220.3 — under the heading of a push that failed, not as held for the quiet hours (it never is)');
   // The digest line does not stand in for the push: it follows at once.
   await until(() => r.poolPushes().length === 1, 'the push it was owed', r.logs, 5_000);
   assert.equal(r.poolPushes()[0].title, RAISE_TITLE);
