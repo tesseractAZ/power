@@ -34,6 +34,37 @@ import {
   secondaryPanels, panelMeanSoc,
 } from './shp2Membership.js';
 import type { DeviceSnapshot, FleetSnapshot } from './snapshot.js';
+import { shp2ContentWitness } from './shp2Shadow.js';
+
+/**
+ * v1.220.3 — HOW LONG A PANEL'S POOL FIGURE IS FED TO ITS LADDER AFTER THE BODY THAT BROUGHT IT. The store keeps a
+ * panel's projection while the panel is listed offline (setDeviceList carries it; no quota is asked of an offline
+ * device), while its quota fails and while the cloud replays one body, and only a REST body ever refreshes it (the
+ * panel's MQTT messages are not translated). The ladder read that kept percent for as long as it stood: with the panel
+ * dark at 80 % and its Cores falling through 40, 30 and 20 %, no rung sounded, while reserve-alarm-blind said the ladder
+ * was running on the Cores. Ten minutes: a few missed or replayed polls change nothing (the pool moves at most about
+ * half a point a poll, ecoflow/project.ts), and it is inside RESERVE_BLIND_AFTER_MS (15 min, alerts.ts), so the ladder
+ * has left the kept figure before that alarm first says what the ladder reads.
+ */
+export const LADDER_PANEL_STALE_MS = 10 * 60 * 1000;
+
+/**
+ * v1.220.3 — PURE. Is this panel's pool figure too old to be a reading of the pool? Its age is counted from the last
+ * REST body that brought NEW content (contentNewAtMs: the online flag coming back, or a body the cloud replays, does
+ * not move it), or from the last body of any kind when the projection carries no twelve-channel witness (such a body
+ * cannot be judged a replay and is believed, as alerts.ts poolBodyReplayed and shp2Shadow.ts believe it). ONE clock, and
+ * not the cloud-shadow latch: a refreshed body inside a long replay is a reading, and is read on the poll that brings
+ * it, as it always was (the latch holds until two, and a slow feed never releases it). An unknown clock is not stale:
+ * the figure is read as before.
+ */
+export function panelPoolFigureStale(
+  p: Pick<DeviceSnapshot, 'contentNewAtMs' | 'lastQuotaAtMs' | 'projection'>,
+  nowMs: number,
+  staleMs: number = LADDER_PANEL_STALE_MS,
+): boolean {
+  const atMs = shp2ContentWitness(p.projection) != null ? p.contentNewAtMs : p.lastQuotaAtMs;
+  return typeof atMs === 'number' && Number.isFinite(atMs) && atMs > 0 && nowMs - atMs >= staleMs;
+}
 
 /** A pool's grid verdict as the ladders read it (gridState GridBackstop). v1.186.3 — importLive: wording only. */
 export type PoolGrid = { backstopping: boolean; importLive?: boolean };
@@ -146,7 +177,16 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
   // depend on fresh SHP2 MQTT telemetry.
   // v0.76.0 — the grid-drop re-escalation pass is the pure, tested reEscalateGridDrop()
   // (mutates socDowngraded + returns the bands to announce).
+  // v1.220.3 — the pools whose panel figure is stale and so not fed (liveFigure below), and whether their Cores stand
+  // in. While a pool is in it and no Core stands in, a grid drop is still judged, on the last figure its ladder READ:
+  // the pass below does nothing on null, and the kept figure it read before this version may be far from where the
+  // Cores left the ladder (a band downgraded on the Cores' 9 % would be forgotten on a kept 30 %).
+  const stalePools = new Map<string, 'cores' | 'none'>();
+  let houseStale = false;
+  let houseLastRead: number | null = null;
   const reEscalateHouse = (soc: number | null, backstopping: boolean): void => {
+    if (soc != null) houseLastRead = soc;
+    else if (houseStale) soc = houseLastRead;
     for (const { pct, priority } of reEscalateGridDrop(socDowngraded, soc, backstopping, isPriorityEnabled)) {
       void announce(priority, socAlarmMessage({ pct, priority }), socAlarmMessageEs({ pct, priority })).then(
         (a) => { if (!a.ok) log(`soc-alarm: grid-drop re-escalation audible suppressed (${a.error ?? 'unknown'})`); },
@@ -165,6 +205,7 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
     if (have) return have;
     const downgraded = new Map<number, AlarmPriority>();
     let name = sn;
+    let lastRead: number | null = null; // v1.220.3 — as houseLastRead, for this pool
     // v1.185.0 (review) — THIS pool's grid verdict (livePoolGridBackstop), set before each update.
     let poolGrid: PoolGrid = { backstopping: false };
     const say = (priority: AlarmPriority, en: string, es: string, what: string) => {
@@ -194,6 +235,8 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
         name = n;
         poolGrid = grid;
         alarm.update(soc);
+        if (soc != null) lastRead = soc;
+        else if (stalePools.has(sn)) soc = lastRead;
         for (const { pct, priority } of reEscalateGridDrop(downgraded, soc, poolGrid.backstopping, isPriorityEnabled)) {
           say(priority, socAlarmMessage({ pct, priority }, name), socAlarmMessageEs({ pct, priority }, name), 'grid-drop re-escalation');
         }
@@ -241,10 +284,36 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
     return true;
   };
 
+  // v1.220.3 — THE PANEL'S OWN FIGURE, WHILE IT IS A READING. `held` is the percent the panel's projection holds; once
+  // it is stale (panelPoolFigureStale) it is not fed: null is returned, and the caller's fallback (the mean of the pool's
+  // Cores listed online) takes its place, as it does for a pool that reads null. With none listed online the ladder is
+  // fed nothing: it keeps its armed rungs and its baseline, so a kept 80 % cannot re-arm rungs the Cores had crossed,
+  // and the first reading after the outage is judged against a baseline as old as it is. One log line per change of
+  // what a pool's ladder reads.
+  const liveFigure = (p: DeviceSnapshot, held: number | null, fallback: () => number | null): number | null => {
+    const was = stalePools.get(p.sn);
+    if (held == null || !panelPoolFigureStale(p, now())) {
+      if (was != null) {
+        stalePools.delete(p.sn);
+        if (held != null) log(`soc-ladder: ${p.deviceName} has a new pool reading (${held}%) — its SoC ladder reads the panel again`);
+      }
+      return held;
+    }
+    const mean = fallback();
+    const is = mean != null ? 'cores' : 'none';
+    if (is !== was) {
+      stalePools.set(p.sn, is);
+      log(`soc-ladder: ${p.deviceName} has brought no new pool reading for ${Math.round(LADDER_PANEL_STALE_MS / 60_000)} min or more — its last figure (${held}%) is not fed to its SoC ladder; ${mean != null ? `the ladder reads the mean of its Cores listed online (${mean.toFixed(1)}%)` : 'none of its Cores is listed online, so the ladder has no figure to read'}`);
+    }
+    return null;
+  };
+
   const tick = (snap: FleetSnapshot): void => {
     if (!deps.enabled) return;
     const shp2 = findShp2(snap.devices);
-    const shp2Soc = shp2 && shp2.projection?.kind === 'shp2' ? shp2.projection.backupBatPercent : null;
+    const shp2Held = shp2 && shp2.projection?.kind === 'shp2' ? shp2.projection.backupBatPercent : null;
+    const shp2Soc = shp2 ? liveFigure(shp2, shp2Held, () => housePoolFallbackSoc(snap.devices, deps.lastKnownRoster())) : null;
+    houseStale = shp2 != null && stalePools.has(shp2.sn);
     // v1.8.0 (review F3) — reserve-chain SHP2-blind failover. The SoC ladder reads
     // ONLY the SHP2 backup-pool %, which nulls when the SHP2 goes cloud-offline; the
     // 30-day review found two blackouts (42.2h, 25.8h) in which the pool crossed
@@ -277,7 +346,8 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
       // v1.185.0 — every OTHER panel's pool on its own ladder, against its own panel's grid — including
       // a panel with no projection (dark since a restart): its own Cores, from its persisted roster.
       for (const p of secondaryPanels(snap.devices)) {
-        const own = p.projection?.kind === 'shp2' ? p.projection.backupBatPercent : null;
+        const held = p.projection?.kind === 'shp2' ? p.projection.backupBatPercent : null;
+        const own = liveFigure(p, held, () => panelMeanSoc(snap.devices, p));
         panelSocLadder(p.sn).update(own ?? panelMeanSoc(snap.devices, p), p.deviceName, deps.poolGrid(snap.devices, p.sn));
       }
       reEscalateHouse(soc, socGridForTick.backstopping);

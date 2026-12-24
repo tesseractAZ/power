@@ -268,10 +268,14 @@ test('guard (a): what stood before the restart and was decided there is not anno
   await h.go(at(6, 0, 1), OLD, ...S, INFO, MUTED);
   await h.go(at(9, 0, 1), OLD, ...S, INFO, MUTED);
   assert.equal(h.titles().length, 4, `four restarts, by day and by night, and a digest hour: nothing more — ${h.titles().slice(4).join(' | ')}`);
-  // One that was muted when the add-on stopped stays seeded, as before: the fix is for alerts whose push was pending.
+  // v1.220.3 — one that was muted from its rise, through every one of those restarts, was never announced: it is pushed
+  // once when it stands without its mute (until then a restart seeded it, and it never was). Nothing else is.
   await h.start(at(10, 0, 1), OLD, ...S, INFO, { ...MUTED, annunciate: true });
   await h.go(at(10, 15, 1), OLD, ...S, INFO, { ...MUTED, annunciate: true });
-  assert.equal(h.titles().length, 4, 'unchanged: a restart seeds an alert that was muted before it');
+  assert.deepEqual(h.titles().slice(4), ['[High] Plain 26'], 'the alert whose mute ended is pushed, and only that one');
+  await h.start(at(11, 0, 1), OLD, ...S, INFO, { ...MUTED, annunciate: true });
+  await h.go(at(11, 15, 1), OLD, ...S, INFO, { ...MUTED, annunciate: true });
+  assert.equal(h.titles().length, 5, 'once: the next restart finds it announced');
 });
 
 test('guard (a): the pure seed rule keeps its present answers; the new evidence is one more "only on a record" leg', () => {
@@ -525,7 +529,7 @@ test('guard (c): an escalation whose push failed is made after a restart too, fr
   await h.go(at(11), { ...X, severity: 'critical' });
   assert.deepEqual(h.timed(), ['10:00 [High] Plain 45'], 'control: pushed as a warning; the push of its rise failed');
   assert.equal(h.record(X.id)?.sev, 'warning', 'control: the record keeps the level that was delivered');
-  assert.equal(h.pushOnFile(X.id), 0, 'announced, so decided: the record is what the next start goes by');
+  assert.equal(h.pushOnFile(X.id), 1, 'v1.220.3 — the push of its rise is still to make (the delivery record keeps it from being judged as a new alert)');
   h.failing = false;
   await h.start(at(11, 1), { ...X, severity: 'critical' });
   assert.deepEqual(h.timed(), ['10:00 [High] Plain 45', '11:01 [Critical] Plain 45']);
@@ -541,8 +545,11 @@ test('★★★ (c) pushPendingState: a hold that is a push that failed is still
   assert.equal(pushPendingState(t({ queued: true, failedSends: 1, alert: { severity: 'critical' } }), 'warning'), 1);
   assert.equal(pushPendingState(t({ queued: true }), 'warning'), 0, 'held for the quiet hours, no failed send: the digest has it');
   assert.equal(pushPendingState(t({ queued: true, failedSends: 0 }), 'warning'), 0);
-  assert.equal(pushPendingState(t({ notified: true, queued: true, failedSends: 1 }), 'warning'), 0, 'announced, and the push of its rise failed: decided (its delivery record carries the level that was pushed)');
-  assert.equal(pushPendingState(t({ queued: true, failedSends: 1, alert: { severity: 'info' } }), 'warning'), 2, 'below the push tier, whatever was tried at a higher one');
+  assert.equal(pushPendingState(t({ notified: true, queued: true, failedSends: 1, notifiedSeverity: 'warning', failedSeverity: 'critical' }), 'warning'), 1, 'v1.220.3 — announced, and the push of its rise failed: still to make (filed as decided, a digest still due at the next start settled it)');
+  assert.equal(pushPendingState(t({ notified: true, queued: true, failedSends: 1, notifiedSeverity: 'warning', failedSeverity: 'warning' }), 'warning'), 0, 'v1.220.3 — the push failed and its retry was then kept on screen by the settings (announced at the level that failed): decided, its hold is the digest\'s line');
+  assert.equal(pushPendingState(t({ notified: true, queued: true, failedSends: 1 }), 'warning'), 0, 'announced, a failed try on file and no level above the announced one known: decided');
+  assert.equal(pushPendingState(t({ queued: true, failedSends: 1, alert: { severity: 'info' } }), 'warning'), 1, 'v1.220.3 — below the push tier now, and the push tried at a higher one failed: still to make (filed as 2, it was left to the digest after a restart)');
+  assert.equal(pushPendingState(t({ queued: true, alert: { severity: 'info' } }), 'warning'), 2, 'below the push tier, held for the quiet hours: no push of it failed');
   assert.equal(pushPendingState(t({ queued: true, failedSends: 1, alert: { severity: 'warning', annunciate: false } }), 'warning'), 0, 'muted since the failure: a restart seeds it, as before');
 });
 

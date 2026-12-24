@@ -3127,6 +3127,10 @@ function secondaryPanelAlerts(
     // panel blind across a restart and still dark after it was absent 15 min, then a warning until
     // boot + 60, even when it had been critical.
     // v1.195.0 — darkPanelBlindSince, shared with the pending rule (darkPanelBlindRaised).
+    // v1.220.3 — and its standing alarm goes on the monitor's record (held.reserveBlind), as the dark house panel's does:
+    // the first body the cloud returns for it may be its body of before the restart, replayed, and that is not a reading
+    // of the pool (standingReserveBlindSince, at the projected leg below). The onset raised is unchanged.
+    standingReserveBlindSince(connectivity?.held, panel, darkPanelBlindSince(panel.sn, connectivity), now);
     pushReserveBlind(out, panel, devices, grid, darkPanelBlindSince(panel.sn, connectivity), now, sfx);
     return;
   }

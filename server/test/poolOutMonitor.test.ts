@@ -458,7 +458,7 @@ test('★★★ the 07:00 digest goes out while this alarm\'s own push is still 
   // 07:00 at the site, the alarm still standing.
   s.feed({ atMs: iso('2026-11-15T14:00:30Z'), body: lostBody(6000) });
   await until(() => digests(r).length === 1, 'the digest', r.logs);
-  assert.match(digests(r)[0].body, /Held during overnight quiet hours:\n\n• \[High\] Core out of the backup pool: slot 1 \(Smart Home Panel 2\)/, 'control: the digest lists it, a title and nothing else');
+  assert.match(digests(r)[0].body, /^Held during overnight quiet hours:\n\n\(none\)\n\nTheir own push failed:\n\n• \[High\] Core out of the backup pool: slot 1 \(Smart Home Panel 2\) \(its own push failed\)\n/, 'control: the digest lists it, a title and nothing else; v1.220.3 — under the heading of a push that failed, not as held for the quiet hours (it never is)');
   // The digest line does not stand in for the push: it follows at once.
   await until(() => r.poolPushes().length === 1, 'the push it was owed', r.logs, 5_000);
   assert.equal(r.poolPushes()[0].title, RAISE_TITLE);
@@ -716,8 +716,10 @@ test('★★ a restart with the state file lost after the Core has RETURNED: the
   assert.deepEqual(r.poolPushes(), [], 'held at minute 11');
   for (let m = 12; m <= 31; m++) b.feed({ atMs: bootAt + m * MIN, body: healthyBody(8500 + m) });
   await until(() => r.poolPushes().length === 1, 'the stale card resolved', r.logs);
-  assert.deepEqual(r.poolPushes(), [{ title: 'Power · Resolved: Core out of the backup pool: slot 1', body: 'Core out of the backup pool: slot 1\n\n(condition cleared while the add-on was restarting)', severity: 'resolved' }],
+  // v1.220.3 — held for thirty minutes first: the body no longer says the condition cleared "while the add-on was restarting".
+  assert.deepEqual(r.poolPushes().map((p) => [p.title, p.severity]), [['Power · Resolved: Core out of the backup pool: slot 1', 'resolved']],
     '★ resolved on evidence seen in this process: thirty minutes and eighteen readings at the full capacity');
+  assert.match(r.poolPushes()[0].body, /^Core out of the backup pool: slot 1\n\n\(condition cleared at some time since the add-on restarted at \d{1,2}:\d\d [AP]M, or while it was down; it could not be judged until now\)$/);
   assert.deepEqual(poolAlerts(b.store), []);
 });
 
@@ -834,8 +836,10 @@ test('★★ an end on file that is OLDER than the push being resolved is anothe
   assert.deepEqual(rb.poolPushes(), [], '★ held: the end on file does not answer for a push made after it');
   for (let m = 12; m <= 31; m++) b.feed({ atMs: bootAt + m * MIN, body: healthyBody(9100 + m) });
   await until(() => rb.poolPushes().length === 1, 'the stale card resolved', rb.logs);
-  assert.deepEqual(rb.poolPushes(), [{ title: 'Power · Resolved: Core out of the backup pool: slot 1', body: 'Core out of the backup pool: slot 1\n\n(condition cleared while the add-on was restarting)', severity: 'resolved' }],
+  // v1.220.3 — held for thirty minutes first: the sweep's own text no longer says "while the add-on was restarting".
+  assert.deepEqual(rb.poolPushes().map((p) => [p.title, p.severity]), [['Power · Resolved: Core out of the backup pool: slot 1', 'resolved']],
     '★ resolved on the clean dwell seen in this process, with the sweep\'s own text');
+  assert.match(rb.poolPushes()[0].body, /^Core out of the backup pool: slot 1\n\n\(condition cleared at some time since the add-on restarted at \d{1,2}:\d\d [AP]M, or while it was down; it could not be judged until now\)$/);
 });
 
 test('★★★ a restart with the state file LOST while the Core is UNPLUGGED (its slot no longer listed as connected): slots 2 and 3 read healthy against themselves, and the boot sweep still sends no "Resolved"', async () => {
