@@ -330,7 +330,7 @@ const MUTANTS = [
     why: 'A cool reading never ends the host temperature alert.' },
   { id: 'U9-unknown-is-ok', file: AL, tests: [T_KEEP],
     find: '  if (hostPower.underVoltage != null) heldHostUnderVoltage = hostPower.underVoltage;',
-    to: '  heldHostUnderVoltage = hostPower.underVoltage === true; /* MUTANT */',
+    to: '  if (true as boolean) heldHostUnderVoltage = hostPower.underVoltage === true; /* MUTANT */',
     why: 'An unavailable under-voltage entity reads "Resolved".' },
   { id: 'U10-sweep-resolves-unread', file: AM, tests: [T_KEEP],
     find: '    if (p.unread?.(id) === true) { (p.nowMs >= p.holdUntilMs ? drop : hold).push(id); continue; }',
