@@ -5,6 +5,10 @@
  *       alerts it tracked and whose push was still pending (notify-state-pending.json).
  *   (b) an alert pushed by day that ended in the quiet hours kept its entry until 05:00, so the same alert rising again that
  *       night was neither pushed nor in the digest. The end is now a debt ("Resolved" owed at 05:00), the episode closed.
+ *   (c) a push that FAILED by day was on file as decided, so a restart during its retries left the alert to the next 06:00
+ *       digest. It is on file as a push still to make (notify-state-pending.json: 1), and the next start makes it.
+ *   (d) the boot sweep's "Resolved" of an end that was read BEFORE the restart (owed for the quiet hours, or after a failed
+ *       send) said "cleared while the add-on was restarting". It says "(condition cleared)".
  * Harness as in nightAlertsHonest.test.ts. "guard" tests pin what the change must not alter (no push storm at a restart).
  */
 import { test, after, beforeEach } from 'node:test';
@@ -63,7 +67,11 @@ function house(name: string) {
   const files = { notify: join(ROOT, `${name}-notify.json`), digest: join(ROOT, `${name}-digest.json`), cleared: join(ROOT, `${name}-cleared.json`) };
   const h = {
     standing: [] as Alert[],
-    pushes: [] as Array<{ title: string; body: string }>,
+    pushes: [] as Array<{ title: string; body: string; atMs: number }>,
+    /** Every send that was tried, delivered or not: its title and the site time. */
+    tries: [] as Array<{ title: string; atMs: number }>,
+    /** true: the push channel is down, every send fails. */
+    failing: false,
     logs: [] as string[],
     cold: [] as string[],
     files,
@@ -83,7 +91,11 @@ function house(name: string) {
         analytics: { report: async (n: string) => h.cold.includes(n) ? Promise.reject(new Error('the worker is busy')) : (n === 'alarmForecast' ? null : n === 'curtailmentAlerts' ? h.standing.filter((a) => !isStorm(a)) : []) } as any,
         stormPrep: async () => h.standing.filter(isStorm),
         captureLrFeatures: (async () => null) as any,
-        send: (async (_cfg: unknown, m: { title: string; body: string }) => { h.pushes.push({ title: m.title, body: m.body }); }) as any,
+        send: (async (_cfg: unknown, m: { title: string; body: string }) => {
+          h.tries.push({ title: m.title, atMs: Date.now() });
+          if (h.failing) throw new Error('the channel is down');
+          h.pushes.push({ title: m.title, body: m.body, atMs: Date.now() });
+        }) as any,
       });
       stops.push(() => mon.stop());
       h.passes = async (n: number) => {
@@ -97,9 +109,19 @@ function house(name: string) {
       await h.passes(4);
     },
     titles: () => h.pushes.map((p) => p.title.replace(/^Power · /, '')),
+    /** The pushes with the site time of each: "HH:MM title". */
+    timed: () => h.pushes.map((p) => `${hhmm(p.atMs)} ${p.title.replace(/^Power · /, '')}`),
     resolved: () => h.titles().filter((t) => t.startsWith('Resolved:')),
     digest: () => h.pushes.find((p) => p.title.startsWith('Power · Morning digest')),
     record: (id: string) => (existsSync(files.notify) ? JSON.parse(readFileSync(files.notify, 'utf8')) as Record<string, { sent: boolean; owed?: boolean; sev?: string } | undefined> : {})[id],
+    /** The ids held for the digest, as on file. */
+    heldOnFile: () => (existsSync(files.digest) ? (JSON.parse(readFileSync(files.digest, 'utf8')).queue as Alert[]).map((a) => a.id) : []),
+    /** What the running process has on file for the next start about one alert's push (notify-state-pending.json):
+     *  0 decided, 1 still to make, 2 below the push tier; undefined when the alert is not on it. */
+    pushOnFile: (id: string): number | undefined => {
+      const p = files.notify.replace(/\.json$/, '-pending.json');
+      return existsSync(p) ? (JSON.parse(readFileSync(p, 'utf8')).tracked as Record<string, number>)[id] : undefined;
+    },
     /** The cleared-alert ledger's rows of one id, oldest first: "HH:MM→HH:MM". */
     ledger: (id: string) => (existsSync(files.cleared) ? JSON.parse(readFileSync(files.cleared, 'utf8')) as Array<{ alert: { id: string }; raisedAt: number; clearedAt: number }> : [])
       .filter((r) => r.alert.id === id).map((r) => `${hhmm(r.raisedAt)}→${hhmm(r.clearedAt)}`).reverse(),
@@ -408,4 +430,162 @@ test('guard (b): a rate collapse keeps its held entry: resolved at 05:00 from th
   assert.notEqual(h.record(RATE.id)?.owed, true, 'no owed record: the boot sweep never resolves this family from one');
   await h.go(at(5, 1, 1));
   assert.deepEqual(h.resolved(), ['Resolved: Device barely reporting']);
+});
+
+/* ══ (c) a push that failed before the restart ══════════════════════════════════════════════════════════════════════ */
+
+test('★★★ (c) a push that failed by day is made after a restart: once, at the start, and by no later restart or digest', { timeout: 60_000 }, async () => {
+  const h = house('c-failed');
+  const X = alert('plain-COREXXX00XXX0041', 'Plain 41');
+  await h.start(at(9));
+  h.failing = true;
+  await h.go(at(10), X);
+  assert.deepEqual(h.titles(), [], 'control: the send failed');
+  assert.deepEqual(h.heldOnFile(), [X.id], 'control: and the alert is held for the digest meanwhile');
+  assert.equal(h.record(X.id), undefined, 'control: with no delivery record');
+  assert.equal(h.pushOnFile(X.id), 1, '★ on file as a push still to make, not as decided');
+  h.failing = false;
+  await h.start(at(10, 1), X);
+  assert.deepEqual(h.timed(), ['10:01 [High] Plain 41'], '★ pushed at the start, a minute after the failure: not first said in the next 06:00 digest');
+  assert.deepEqual(h.heldOnFile(), [], 'and no longer owed to the digest');
+  assert.equal(h.record(X.id)?.sent, true, 'its delivery is on record');
+  for (const [hh, mm] of [[11, 0], [11, 1], [14, 0], [23, 30]]) {
+    await h.start(at(hh, mm), X);
+    await h.go(at(hh, mm + 15), X);
+  }
+  await h.go(at(6, 0, 1), X);
+  await h.go(at(9, 0, 1), X);
+  assert.deepEqual(h.timed(), ['10:01 [High] Plain 41'], 'four more restarts, by day and by night, and a digest hour: nothing more');
+});
+
+test('★★★ (c) the channel is still down at the restart: tried again, held again, and delivered once when it is back', { timeout: 60_000 }, async () => {
+  const h = house('c-failed-down');
+  const X = alert('plain-COREXXX00XXX0042', 'Plain 42');
+  await h.start(at(9));
+  h.failing = true;
+  await h.go(at(10), X);
+  await h.start(at(10, 1), X);
+  assert.deepEqual(h.tries.map((t) => hhmm(t.atMs)), ['10:00', '10:01'], '★ tried again at the start');
+  assert.deepEqual(h.titles(), [], 'control: and it failed again');
+  assert.deepEqual(h.heldOnFile(), [X.id], 'held for the digest again');
+  assert.equal(h.pushOnFile(X.id), 1, 'and on file as still to make: the next start tries it too');
+  await h.start(at(10, 3), X);
+  assert.deepEqual(h.tries.map((t) => hhmm(t.atMs)), ['10:00', '10:01', '10:03'], 'a second restart with the channel down: one try, not one per evaluation');
+  h.failing = false;
+  await h.go(at(10, 20), X);
+  assert.deepEqual(h.timed(), ['10:20 [High] Plain 42'], '★ delivered by the retry of the process that is running: it does not wait for another restart');
+  assert.deepEqual(h.heldOnFile(), []);
+  await h.go(at(6, 0, 1), X);
+  await h.go(at(9, 0, 1), X);
+  assert.deepEqual(h.timed(), ['10:20 [High] Plain 42'], 'once: the morning digest does not list it');
+});
+
+test('★★ (c) the same restart inside the quiet hours: no push in the night, one digest line', { timeout: 60_000 }, async () => {
+  const h = house('c-failed-night');
+  const X = alert('plain-COREXXX00XXX0043', 'Plain 43');
+  await h.start(at(21));
+  h.failing = true;
+  await h.go(at(22, 50), X);
+  assert.equal(h.pushOnFile(X.id), 1, 'control: its push failed ten minutes before the quiet hours');
+  h.failing = false;
+  await h.start(at(23, 5), X);
+  await h.go(at(23, 20), X);
+  await h.go(at(2, 0, 1), X);
+  await h.go(at(5, 30, 1), X);
+  assert.deepEqual(h.tries.map((t) => hhmm(t.atMs)), ['22:50'], '★ nothing is sent in the night, nor between 05:00 and the digest');
+  await h.go(at(6, 0, 1), X);
+  await h.go(at(6, 5, 1), X);
+  assert.deepEqual(h.timed(), ['06:00 Morning digest (1 alert)'], 'delivered once, by the digest');
+  assert.equal(h.digest()!.body.split('• [High] Plain 43').length - 1, 1, `on one line — ${h.digest()!.body}`);
+});
+
+test('guard (c): a hold for the quiet hours is on file as decided: restored by day, it is still left to the digest', { timeout: 60_000 }, async () => {
+  const h = house('c-night-hold');
+  const X = alert('plain-COREXXX00XXX0044', 'Plain 44');
+  await h.start(at(22));
+  await h.go(at(23, 30), X);
+  assert.deepEqual(h.heldOnFile(), [X.id], 'control: held for the quiet hours, with no send tried');
+  assert.equal(h.pushOnFile(X.id), 0, 'decided: the digest has it');
+  await h.start(at(1, 0, 1), X);
+  await h.go(at(1, 15, 1), X);
+  await h.start(at(5, 10, 1), X);          // after the quiet hours, before the digest
+  await h.go(at(5, 25, 1), X);
+  assert.equal(h.tries.length, 0, 'no push at a restart by day');
+  await h.go(at(6, 0, 1), X);
+  assert.deepEqual(h.timed(), ['06:00 Morning digest (1 alert)']);
+  assert.ok(h.digest()!.body.includes('• [High] Plain 44'), h.digest()!.body);
+});
+
+test('guard (c): an escalation whose push failed is made after a restart too, from the level on its delivery record', { timeout: 60_000 }, async () => {
+  const h = house('c-failed-rise');
+  const X = alert('plain-COREXXX00XXX0045', 'Plain 45');
+  await h.start(at(9));
+  await h.go(at(10), X);
+  h.failing = true;
+  await h.go(at(11), { ...X, severity: 'critical' });
+  assert.deepEqual(h.timed(), ['10:00 [High] Plain 45'], 'control: pushed as a warning; the push of its rise failed');
+  assert.equal(h.record(X.id)?.sev, 'warning', 'control: the record keeps the level that was delivered');
+  assert.equal(h.pushOnFile(X.id), 0, 'announced, so decided: the record is what the next start goes by');
+  h.failing = false;
+  await h.start(at(11, 1), { ...X, severity: 'critical' });
+  assert.deepEqual(h.timed(), ['10:00 [High] Plain 45', '11:01 [Critical] Plain 45']);
+  await h.go(at(6, 0, 1), { ...X, severity: 'critical' });
+  assert.equal(h.digest(), undefined, 'and the digest does not list it again');
+});
+
+test('★★★ (c) pushPendingState: a hold that is a push that failed is still to make; a hold for the quiet hours is decided', () => {
+  const { pushPendingState } = monitorModule as Record<string, any>;
+  const t = (o: object) => ({ notified: false, alert: { severity: 'warning' as const }, ...o });
+  assert.equal(pushPendingState(t({ queued: true, failedSends: 1 }), 'warning'), 1, '★ its push failed: the next start makes it');
+  assert.equal(pushPendingState(t({ queued: true, failedSends: 4 }), 'warning'), 1, 'after any number of failed tries');
+  assert.equal(pushPendingState(t({ queued: true, failedSends: 1, alert: { severity: 'critical' } }), 'warning'), 1);
+  assert.equal(pushPendingState(t({ queued: true }), 'warning'), 0, 'held for the quiet hours, no failed send: the digest has it');
+  assert.equal(pushPendingState(t({ queued: true, failedSends: 0 }), 'warning'), 0);
+  assert.equal(pushPendingState(t({ notified: true, queued: true, failedSends: 1 }), 'warning'), 0, 'announced, and the push of its rise failed: decided (its delivery record carries the level that was pushed)');
+  assert.equal(pushPendingState(t({ queued: true, failedSends: 1, alert: { severity: 'info' } }), 'warning'), 2, 'below the push tier, whatever was tried at a higher one');
+  assert.equal(pushPendingState(t({ queued: true, failedSends: 1, alert: { severity: 'warning', annunciate: false } }), 'warning'), 0, 'muted since the failure: a restart seeds it, as before');
+});
+
+/* ══ (d) the boot sweep's words for an end that was read before the restart ═════════════════════════════════════════ */
+
+test('★★ (d) an end that was read before a restart is not said to have happened during it', { timeout: 60_000 }, async () => {
+  // Read in the quiet hours: its "Resolved" waits for 05:00, and the add-on restarts an hour after the end.
+  const X = alert('plain-COREXXX00XXX0051', 'Plain 51');
+  const h = house('d-owed-quiet');
+  await h.start(at(20));
+  await h.go(at(22), X);
+  await h.go(at(1, 0, 1));
+  assert.equal(h.record(X.id)?.owed, true, 'control: the end was read at 01:00 and its "Resolved" is owed, on file');
+  await h.start(at(2, 0, 1));
+  await h.go(at(4, 59, 1));
+  assert.deepEqual(h.resolved(), [], 'control: nothing in the quiet hours');
+  await h.go(at(5, 1, 1));
+  assert.deepEqual(h.pushes.slice(1).map((p) => `${hhmm(p.atMs)} ${p.title} | ${p.body}`), ['05:01 Power · Resolved: Plain 51 | Plain 51\n\n(condition cleared)'],
+    '★ "(condition cleared)": the alert ended an hour before the add-on restarted');
+
+  // Read by day, and the send of its "Resolved" failed: owed on file, and the add-on restarts before the channel is back.
+  const Y = alert('plain-COREXXX00XXX0052', 'Plain 52');
+  const g = house('d-owed-failed');
+  await g.start(at(9));
+  await g.go(at(10), Y);
+  g.failing = true;
+  await g.go(at(11));
+  assert.equal(g.record(Y.id)?.owed, true, 'control: the end was read at 11:00, its "Resolved" failed and is owed, on file');
+  g.failing = false;
+  await g.start(at(11, 1));
+  await g.go(at(11, 12));              // the boot sweep runs ten minutes after a start
+  assert.deepEqual(g.pushes.slice(1).map((p) => `${hhmm(p.atMs)} ${p.title} | ${p.body}`), ['11:12 Power · Resolved: Plain 52 | Plain 52\n\n(condition cleared)'], '★ the same words');
+});
+
+test('guard (d): an alert that ended while the add-on was down is still said to have cleared while it was restarting', { timeout: 60_000 }, async () => {
+  const h = house('d-across');
+  const X = alert('plain-COREXXX00XXX0053', 'Plain 53');
+  await h.start(at(9));
+  await h.go(at(10), X);
+  assert.equal(h.record(X.id)?.sent, true, 'control: pushed, on record');
+  assert.notEqual(h.record(X.id)?.owed, true, 'control: and no end of it was read');
+  await h.start(at(10, 30));           // gone at the start
+  await h.go(at(10, 41));
+  assert.deepEqual(h.pushes.slice(1).map((p) => `${hhmm(p.atMs)} ${p.title} | ${p.body}`),
+    ['10:41 Power · Resolved: Plain 53 | Plain 53\n\n(condition cleared while the add-on was restarting)']);
 });

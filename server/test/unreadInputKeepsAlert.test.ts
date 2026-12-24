@@ -2,9 +2,11 @@
  * v1.220.2 — AN ALERT WHOSE INPUT CANNOT BE READ IS NOT "RESOLVED". Four alerts through the REAL alert monitor, on a real
  * SnapshotStore and a clock the test sets; Home Assistant mocked at the HTTP layer.
  *
- *  (a) reserve-alarm-blind: the panel's online flag comes back with no data (a bare /status flip), or the panel comes back
- *      with a body that has no readable pool. Neither is a reading of the pool.
- *  (b) shp2-src-hw-<slot>: a REST body that does not list the source slots.
+ *  (a) reserve-alarm-blind: the panel's online flag comes back with no data (a bare /status flip), the panel comes back
+ *      with a body that has no readable pool, or the cloud replays the body of before the outage (the same twelve circuit
+ *      watts). None is a reading of the pool.
+ *  (b) shp2-src-hw-<slot>: a REST body that does not list the source slots, in a running process and at the boot sweep
+ *      after a restart.
  *  (c) host-temp-crit / -warn: no thermal zone readable.
  *  (d) host-power-undervoltage: the HA entity unavailable, or Home Assistant not answering.
  * In each, the alert must stand (one push, no "Resolved"), and a READING that shows the condition gone must still end it.
@@ -146,9 +148,10 @@ after(async () => {
 const BLIND = /^reserve-alarm-blind/;
 const BLIND_PUSH = /Reserve alarm blind/;
 
-/** The panel offline for `min` minutes with its last percent frozen: the blind alarm stands and was pushed. */
-async function blindFor(min: number) {
-  const store = plant();
+/** The panel offline for `min` minutes with its last percent frozen: the blind alarm stands and was pushed. `body`: the
+ *  panel's one body before the outage. */
+async function blindFor(min: number, body: Record<string, unknown> = POOL) {
+  const store = plant(body);
   const r = rig(store);
   await r.passes();
   store.setDeviceOnline(PANEL, false); // MQTT /status: offline
@@ -210,6 +213,99 @@ test('★★★ (a) the panel back online with a body that has NO readable pool 
   assert.equal(r.of(/Resolved: Reserve alarm blind/).length, 1, 'read: resolved once');
 });
 
+/* ── (a) a body the cloud REPLAYS ── */
+/** A body with the pool and the twelve per-circuit watts. With them the store can tell a body that repeats the one before
+ *  from new content (shp2Shadow.ts: the content witness). Each test takes its own seeds: a new store starts from the last
+ *  witness an earlier one saved (shadow-witness.json, beside the database). */
+let wattSeed = 0;
+const witnessed = (seed: number) => ({ ...POOL, 'loadInfo.hall1Watt': Array.from({ length: 12 }, (_, i) => 100 + seed * 7 + i * 13) });
+const panelDev = (store: Store) => store.get().devices[PANEL] as { lastTelemetryAtMs?: number; contentNewAtMs?: number; contentStaleSinceMs?: number | null; projection?: any };
+const blindFact = (store: Store) => ((store.get().alerts ?? []) as any[]).find((a) => a.id === 'reserve-alarm-blind')?.facts?.find((f: any) => f.label === 'Blind for')?.value;
+
+test('★★★ (a) the cloud REPLAYING the body of before the outage (the panel listed online for one poll, the same twelve circuit watts) does not end a standing "Reserve alarm blind": no "Resolved", still critical, its onset kept when the panel is dark again; the first body with NEW content ends it', async () => {
+  const seed = (wattSeed += 10);
+  const { store, r } = await blindFor(61, witnessed(seed));
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical'], 'premise: blind for 61 min off-grid');
+  assert.deepEqual(r.of(BLIND_PUSH), ['[Critical] Reserve alarm blind — off-grid — Smart Home Panel 2'], 'premise: pushed once');
+  const contentAt = panelDev(store).contentNewAtMs;
+  assert.equal(typeof contentAt, 'number', 'premise: the body before the outage carried a witness');
+
+  offset += 1 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, witnessed(seed)); // byte-identical to the body of 62 min ago
+  const d = panelDev(store);
+  assert.equal(d.projection.backupBatPercent, 80, 'premise: the replayed percent reads as a value');
+  assert.ok(d.lastTelemetryAtMs! > contentAt!, 'premise: a body landed');
+  assert.equal(d.contentNewAtMs, contentAt, 'premise: with no new content in it');
+  assert.equal(d.contentStaleSinceMs ?? null, null, 'premise: one replay does not set the replay latch');
+  await r.passes(4);
+  assert.deepEqual(r.of(/Resolved: Reserve alarm blind/), [], '★ no "Resolved": the pool has not been read');
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical'], '★ the alarm stands through the replayed body');
+  assert.equal(blindFact(store), '62 min', '★ counted from the start of the outage');
+
+  offset += 1 * MIN;
+  store.setDeviceList(listed(0)); // dark again
+  await r.passes(4);
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical'], '★ still critical: the replay restarted no clock (it was absent 15 min, then a warning for 60)');
+  assert.equal(blindFact(store), '63 min');
+  offset += 10 * MIN;
+  store.setDeviceList(listed(0));
+  await r.passes(4);
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical']);
+  assert.equal(blindFact(store), '73 min');
+  assert.equal(r.of(BLIND_PUSH).length, 1, '★ one push for one episode');
+
+  offset += 1 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, witnessed(seed + 1)); // other circuit watts: a reading
+  await r.passes(4);
+  assert.deepEqual(r.set(BLIND), [], 'read: the alarm ends');
+  assert.deepEqual(r.of(/Resolved: Reserve alarm blind/), ['Resolved: Reserve alarm blind — off-grid — Smart Home Panel 2'], 'and "Resolved" is sent, once');
+});
+
+test('(a) control: the first body after the outage carries NEW circuit watts: a reading, and the alarm ends with one "Resolved"', async () => {
+  const seed = (wattSeed += 10);
+  const { store, r } = await blindFor(61, witnessed(seed));
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical'], 'premise');
+  offset += 1 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, witnessed(seed + 1));
+  await r.passes(4);
+  assert.deepEqual(r.set(BLIND), []);
+  assert.deepEqual(r.of(/Resolved: Reserve alarm blind/), ['Resolved: Reserve alarm blind — off-grid — Smart Home Panel 2']);
+  offset += 1 * MIN;
+  store.setDeviceList(listed(1));
+  store.setDeviceQuota(PANEL, witnessed(seed + 2));
+  await r.passes(4);
+  assert.equal(r.of(/Resolved: Reserve alarm blind/).length, 1, 'once');
+});
+
+test('★★ (a) while the replay latch is set (the same body five times in a row) the first body that differs does not end "Reserve alarm blind": the latch has not released on it; the second new body releases the latch and ends the alarm, with one "Resolved"', async () => {
+  const seed = (wattSeed += 10);
+  const { store, r } = await blindFor(61, witnessed(seed));
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical'], 'premise');
+  const poll = async (body: Record<string, unknown>) => { offset += 1 * MIN; store.setDeviceList(listed(1)); store.setDeviceQuota(PANEL, body); await r.passes(4); };
+  for (let i = 0; i < 4; i++) await poll(witnessed(seed)); // with the one before the outage: five identical bodies in a row
+  assert.equal(typeof panelDev(store).contentStaleSinceMs, 'number', 'premise: the replay latch is set');
+  assert.deepEqual(r.of(/Resolved: Reserve alarm blind/), [], 'no "Resolved" on the replays');
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical']);
+  assert.equal(blindFact(store), '65 min', 'counted from the start of the outage');
+
+  const before = panelDev(store).contentNewAtMs;
+  await poll(witnessed(seed + 1)); // the first body that differs
+  assert.equal(typeof panelDev(store).contentStaleSinceMs, 'number', 'premise: the latch holds through one new body (it releases on the second)');
+  assert.ok(panelDev(store).contentNewAtMs! > before!, 'premise: and that body is new content');
+  assert.deepEqual(r.of(/Resolved: Reserve alarm blind/), [], '★ no "Resolved" while the panel\'s content is still judged a replay');
+  assert.deepEqual(r.set(BLIND), ['reserve-alarm-blind critical'], '★ the alarm stands');
+  assert.equal(blindFact(store), '66 min');
+
+  await poll(witnessed(seed + 2)); // the second: the latch releases
+  assert.equal(panelDev(store).contentStaleSinceMs ?? null, null, 'premise: the latch released');
+  assert.deepEqual(r.set(BLIND), [], 'read: the alarm ends');
+  assert.deepEqual(r.of(/Resolved: Reserve alarm blind/), ['Resolved: Reserve alarm blind — off-grid — Smart Home Panel 2'], 'and "Resolved" is sent, once');
+  assert.equal(r.of(BLIND_PUSH).filter((p) => !p.startsWith('Resolved')).length, 1, 'one push for one episode');
+});
+
 /* ══ (b) shp2-src-hw-<slot> ════════════════════════════════════════════════════════════════════════════ */
 const HW = /^shp2-src-hw/;
 
@@ -260,6 +356,128 @@ test('(b) control: a slot the panel REPORTS as disconnected (isConnect 0) is a r
   assert.equal(r.of(/Resolved: Source link issue/).length, 1);
 });
 
+/* ── (b) across a restart: the boot sweep ── */
+const HW_PUSH = /Source link issue/;
+const notifyFile = () => JSON.parse(readFileSync(process.env.NOTIFY_STATE_PATH!, 'utf8')) as Record<string, { sent?: boolean; sourceSn?: string; title?: string }>;
+
+/** "Source link issue" pushed for slot 1, then the add-on restarted: a new store and a new monitor that start from the
+ *  notify state the first monitor left on file. `body`: the panel's body at the start (null: the panel is listed offline
+ *  and has sent none). `minute` is one poll a minute later (null: the panel listed offline). */
+async function linkIssueThenRestart(body: Record<string, unknown> | null) {
+  await linkIssue();
+  const delivered = notifyFile();
+  assert.equal(delivered['shp2-src-hw-1']?.sent, true, 'premise: the push is on file as delivered');
+  assert.equal(delivered['shp2-src-hw-1']?.sourceSn, PANEL, 'premise: with its panel');
+  for (const s of stops.splice(0)) s(); // the add-on stops
+  offset += 1 * MIN;
+  const store = body == null ? newStore() : plant(body);
+  if (body == null) { store.setDeviceList(listed(0)); store.markFirstPollSettled(); }
+  const r = rig(store, delivered);
+  await r.passes();
+  const minute = async (b: Record<string, unknown> | null) => {
+    offset += 1 * MIN;
+    store.setDeviceList(listed(b == null ? 0 : 1));
+    if (b != null) store.setDeviceQuota(PANEL, b);
+    await r.passes(2);
+  };
+  return { store, r, minute, held: () => r.logs.filter((l) => l.includes('orphan resolve HELD')) };
+}
+
+test('★★★ (b) after a restart, a delivered "Source link issue" whose panel answers without LISTING the slot is held by the boot sweep: no "Resolved … cleared while the add-on was restarting", the log says the slot is not listed, and the next full body that lists it as before re-tracks the alert with no second push; its link back ends it', async () => {
+  const { store, r, minute, held } = await linkIssueThenRestart(POOL); // the pool figures, no pd303_mc source subtree
+  for (let i = 0; i < 12; i++) await minute(POOL); // past the 10-minute warm-up: the sweep runs
+  assert.ok(r.logs.some((l) => l.includes('boot reconcile')), `the sweep ran\n${r.logs.slice(-8).join('\n')}`);
+  const s1 = (store.get().devices[PANEL].projection as any).sources[0];
+  assert.equal(s1.isConnected === false && s1.disconnectReported !== true, true, 'premise: slot 1 is not listed (neither connected nor reported disconnected)');
+  assert.deepEqual(r.set(HW), [], 'premise: the alert is not in the set of the new process');
+  assert.deepEqual(r.of(HW_PUSH), [], '★ no "Resolved": no body since the start says anything of the link');
+  assert.deepEqual(held(), [`notify: orphan resolve HELD — "Source link issue" (${PANEL} answers without listing its slot; not a recovery)`], '★ held, and the log says why');
+  assert.deepEqual(Object.keys(notifyFile()), ['shp2-src-hw-1'], 'the record stays on file');
+
+  await minute(SLOTS(slot(1, 1, 0))); // a full body: connected, no hardware link, as before the restart
+  assert.deepEqual(r.set(HW), ['shp2-src-hw-1 warning'], 'the alert is back in the set');
+  await minute(SLOTS(slot(1, 1, 0)));
+  assert.deepEqual(r.of(HW_PUSH), [], '★ no second push: it is the alert that was pushed before the restart');
+  assert.ok(r.logs.some((l) => l.includes('"Source link issue" already has a notification on record')), 're-tracked on its record');
+
+  await minute(SLOTS(slot(1, 1, 1))); // the link is back: a reading
+  assert.deepEqual(r.set(HW), []);
+  assert.deepEqual(r.of(HW_PUSH), ['Resolved: Source link issue — Smart Home Panel 2'], 'read: resolved, once');
+  assert.deepEqual(Object.keys(notifyFile()), [], 'and the record goes with it');
+});
+
+test('★★ (b) after a restart with the panel listed offline, its first body is the shape without the source slots: the held "Source link issue" stays held on it (no "Resolved"), and the full body after it re-tracks the alert with no second push', async () => {
+  const { r, minute, held } = await linkIssueThenRestart(null);
+  for (let i = 0; i < 12; i++) await minute(null);
+  assert.deepEqual(held(), [`notify: orphan resolve HELD — "Source link issue" (${PANEL} offline/stale; not a recovery)`], 'premise: held while the panel is dark');
+  await minute(POOL); // the panel answers: the pool figures, no slot
+  await minute(POOL);
+  assert.deepEqual(r.of(HW_PUSH), [], '★ no "Resolved" on a body that does not list the slot');
+  assert.deepEqual(Object.keys(notifyFile()), ['shp2-src-hw-1'], '★ the record stays on file');
+  await minute(SLOTS(slot(1, 1, 0)));
+  await minute(SLOTS(slot(1, 1, 0)));
+  assert.deepEqual(r.set(HW), ['shp2-src-hw-1 warning']);
+  assert.deepEqual(r.of(HW_PUSH), [], '★ no second push');
+});
+
+test('(b) control: after a restart, the held "Source link issue" ends on the first full body that lists the slot with its link back: one "Resolved"', async () => {
+  const { r, minute, held } = await linkIssueThenRestart(POOL);
+  for (let i = 0; i < 12; i++) await minute(POOL);
+  assert.equal(held().length, 1, 'premise: held');
+  assert.deepEqual(r.of(HW_PUSH), [], 'premise: nothing said');
+  await minute(SLOTS(slot(1, 1, 1))); // listed, connected, the link good
+  assert.deepEqual(r.of(HW_PUSH), ['Resolved: Source link issue'], 'read: resolved');
+  assert.deepEqual(Object.keys(notifyFile()), []);
+  await minute(SLOTS(slot(1, 1, 1)));
+  assert.equal(r.of(HW_PUSH).length, 1, 'once');
+});
+
+test('(b) control: a slot no body lists through the WHOLE hold after a restart: the record is dropped at the deadline with the warning that its card stands; neither "Resolved" nor "Ended" is sent', async () => {
+  const { r, minute, held } = await linkIssueThenRestart(POOL);
+  for (let i = 0; i < 12; i++) await minute(POOL);
+  assert.equal(held().length, 1, 'premise: held');
+  offset += monitorMod.ORPHAN_HOLD_MAX_MS as number; // the hold deadline: 10 min warm-up + ORPHAN_HOLD_MAX_MS after the start
+  await minute(POOL);
+  await minute(POOL);
+  assert.deepEqual(r.of(HW_PUSH), [], 'nothing is said of a link that was not read');
+  assert.deepEqual(r.logs.filter((l) => l.includes('DROPPED at the hold deadline')),
+    ['notify: WARNING — orphan resolve DROPPED at the hold deadline — "Source link issue" was never observable; no "Resolved:" sent, its card stands']);
+  assert.deepEqual(Object.keys(notifyFile()), [], 'and the record is off the file');
+});
+
+test('★★ (b) after a restart, a slot the panel REPORTS as disconnected (isConnect 0) is a reading, not an unlisted slot: the sweep resolves "Source link issue", once, and holds nothing', async () => {
+  const unplugged = SLOTS(slot(1, 0, 0));
+  const { store, r, minute, held } = await linkIssueThenRestart(unplugged);
+  for (let i = 0; i < 12; i++) await minute(unplugged);
+  assert.ok(r.logs.some((l) => l.includes('boot reconcile')), `the sweep ran\n${r.logs.slice(-8).join('\n')}`);
+  assert.equal((store.get().devices[PANEL].projection as any).sources[0].disconnectReported, true, 'premise: slot 1 is reported disconnected');
+  assert.deepEqual(held(), [], '★ not held: the panel has said the Core is disconnected');
+  assert.deepEqual(r.of(HW_PUSH), ['Resolved: Source link issue'], '★ resolved');
+  await minute(unplugged);
+  assert.equal(r.of(HW_PUSH).length, 1, 'once');
+  assert.deepEqual(Object.keys(notifyFile()), []);
+});
+
+test('srcHwSlotUnlisted (pure): true only for a source-link id whose slot the panel\'s body does not list', () => {
+  const f = monitorMod.srcHwSlotUnlisted as (id: string, dev: { projection?: unknown } | undefined) => boolean;
+  const panel = (sources: unknown) => ({ projection: { kind: 'shp2', sources } });
+  const connected = { slot: 1, isConnected: true }, unplugged = { slot: 1, isConnected: false, disconnectReported: true }, unlisted = { slot: 1, isConnected: false };
+  assert.equal(f('shp2-src-hw-1', panel([connected])), false, 'listed as connected: a reading of the slot');
+  assert.equal(f('shp2-src-hw-1', panel([unplugged])), false, '★ reported disconnected: a reading too');
+  assert.equal(f('shp2-src-hw-1', panel([unlisted])), true, '★ neither: the body says nothing of the slot');
+  assert.equal(f('shp2-src-hw-1', panel([{ slot: 2, isConnected: true }])), true, 'the slot is not in the table at all');
+  assert.equal(f('shp2-src-hw-2', panel([unlisted, { slot: 2, isConnected: true }])), false, 'each id reads its own slot');
+  assert.equal(f('shp2-src-hw-2', panel([connected, { slot: 2, isConnected: false }])), true);
+  assert.equal(f(`shp2-src-hw-2-${PANEL}`, panel([connected, { slot: 2, isConnected: false }])), true, 'a secondary panel\'s id (the serial after the slot) reads slot 2');
+  assert.equal(f(`shp2-src-hw-2-${PANEL}`, panel([unlisted, { slot: 2, isConnected: false, disconnectReported: true }])), false);
+  assert.equal(f('shp2-src-err-1', panel([unlisted])), false, 'another id: the energy-source error has its own rule');
+  assert.equal(f('reserve-alarm-blind', panel([unlisted])), false);
+  assert.equal(f('shp2-src-hw-1', undefined), false, 'no device: no slot table to read');
+  assert.equal(f('shp2-src-hw-1', {}), false, 'no projection');
+  assert.equal(f('shp2-src-hw-1', { projection: { kind: 'shp2' } }), false, 'no slot table');
+  assert.equal(f('shp2-src-hw-1', { projection: { kind: 'dpu', sources: [unlisted] } }), false, 'not a panel');
+});
+
 /* ══ (c) host temperature ══════════════════════════════════════════════════════════════════════════════ */
 const HOT = /^host-temp/;
 
@@ -277,6 +495,9 @@ test('★★★ (c) a thermal zone that cannot be read does not end "Alarm host 
   assert.deepEqual(r.set(HOT), ['host-temp-crit critical'], '★ the level last read stands');
   assert.match(r.detail('host-temp-crit'), /cannot be read/, '★ and the text says the reading is lost');
   assert.match(r.detail('host-temp-crit'), /86°C/, 'with the last reading');
+  assert.ok(r.detail('host-temp-crit').includes(' This alert is kept until a reading shows the host has cooled or this add-on restarts; after a restart it is raised again only on a reading that hot. '),
+    `★ and what ends it, a restart included\n${r.detail('host-temp-crit')}`);
+  assert.doesNotMatch(r.detail('host-temp-crit'), /stands until/, '★ no promise that it stands until a cool reading: a restart drops it');
   await minute(() => [86]);
   assert.equal(r.of(/Alarm host overheating/).length, 1, '★ one push for one episode (it was pushed again)');
   assert.doesNotMatch(r.detail('host-temp-crit'), /cannot be read/, 'read again: the usual text');
@@ -316,12 +537,17 @@ test('★★★ (d) an under-voltage entity that reads unavailable, or a Home As
   assert.deepEqual(r.of(/Resolved: Alarm host power/), [], '★ unavailable is not OK: no "Resolved"');
   assert.deepEqual(r.set(PWR), ['host-power-undervoltage warning'], '★ the verdict last read stands');
   assert.match(r.detail('host-power-undervoltage'), /cannot be read/, '★ and the text says so');
+  const KEPT = ' This alert is kept until the sensor reads OK again or this add-on restarts; after a restart it is raised again only when the sensor reports under-voltage. ';
+  assert.ok(r.detail('host-power-undervoltage').includes(`cannot be read now (the entity is unavailable).${KEPT}`), `★ and what ends it, a restart included\n${r.detail('host-power-undervoltage')}`);
+  assert.doesNotMatch(r.detail('host-power-undervoltage'), /stands until/, '★ no promise that it stands until the sensor reads OK: a restart drops it');
 
   haState = 'on';
   haStatus = 502; // Home Assistant restarting: no answer for 3 min (the cache is stale past 2)
   await minute(); await minute(); await minute();
   assert.deepEqual(r.of(/Resolved: Alarm host power/), [], '★ no answer is not OK either');
   assert.deepEqual(r.set(PWR), ['host-power-undervoltage warning']);
+  assert.ok(r.detail('host-power-undervoltage').includes(`cannot be read now (Home Assistant is not answering).${KEPT}`), r.detail('host-power-undervoltage'));
+  assert.doesNotMatch(r.detail('host-power-undervoltage'), /stands until/);
   haStatus = 200;
   await minute();
   assert.equal(r.of(/\] Alarm host power/).length, 1, '★ one push for one episode');

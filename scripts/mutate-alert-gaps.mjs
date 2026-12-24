@@ -201,7 +201,7 @@ const MUTANTS = [
   { id: 'F18-digest-hour-backoff', file: AM, tests: [T_FAIL],
     find: '(inDigestHour || now >= digestRetryAtMs)) {',
     to: '(now >= digestRetryAtMs)) { /* MUTANT */',
-    why: 'Inside its hour a failed digest waits like one after it: the every-evaluation retry of the hour is gone.' },
+    why: 'After a host clock step back into the digest hour (or a digest hour of 0 after a failed 23:5x catch-up), the digest waits out the catch-up try\'s wait instead of going out in its hour.' },
   { id: 'F19-before-its-hour', file: AM, tests: [T_FAIL],
     find: '  return h > digestHour && !(quiet',
     to: '  return h !== digestHour && !(quiet /* MUTANT */',
@@ -538,6 +538,18 @@ const MUTANTS = [
     find: "rec.owed === true ? 'condition cleared' : 'condition cleared while the add-on was restarting'",
     to: "(false as boolean) ? 'condition cleared' : 'condition cleared while the add-on was restarting' /* MUTANT */",
     why: 'An end that was read an hour before the restart is announced as cleared while the add-on was restarting.' },
+  { id: 'W21-fault-memory-never-released', file: AM, tests: [T_SRC],
+    find: "      else if (owedSlot === 'clear') owedFaultSeen.delete(a);\n",
+    to: "      /* MUTANT */\n",
+    why: 'A fault blip after the end, read clear again, still freezes the owed "Resolved" for good once the Core leaves the slot.' },
+  { id: 'W22-failed-push-listed-as-held', file: AM, tests: [T_FAIL],
+    find: "? ' (not held overnight: its own push failed)' : '');",
+    to: "? '' : ''); /* MUTANT */",
+    why: 'A push that failed by day is listed under "Held during overnight quiet hours" with nothing that says otherwise.' },
+  { id: 'W23-night-hold-noted-as-failed', file: AM, tests: [T_FAIL],
+    find: "    const pushFailedNote = (a: Alert): string => ((tracked.get(a.id)?.failedSends ?? 0) > 0 ?",
+    to: "    const pushFailedNote = (a: Alert): string => ((true as boolean) /* MUTANT */ ?",
+    why: 'A hold for the quiet hours is printed as a push that failed.' },
 ];
 
 await runMutantsParallel({

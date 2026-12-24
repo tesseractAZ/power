@@ -4,7 +4,14 @@
  *
  *   (a) a change of error code is not an end: no "Resolved", no second push, the alarm never leaves the screen;
  *   (b) a Core that leaves its slot (or a body without the slot's code) is not a repair: no "Resolved"; the entry ends
- *       after SRC_ERR_UNREAD_END_MS with a notice that says the reading was lost.
+ *       after SRC_ERR_UNREAD_END_MS with a notice that says the reading was lost. The delivery record of that notice is
+ *       on the file while it is being sent;
+ *   (c) an end that WAS read (connected, code 0) and whose "Resolved" is still owed (the quiet hours, a failed send) is
+ *       said though the slot stops being read afterwards, unless the slot read a fault again in between.
+ *
+ * And dpu-err-<Core serial> (critical), from the Core's own REST bodies, the same way:
+ *
+ *   (d) an owed "Resolved", and the boot sweep's, are not said while that Core reports a new code that is not raised yet.
  */
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,6 +48,8 @@ const MIN = 60_000;
 /** A site-local (Phoenix, UTC-7) instant on 2026-12-21 + day. */
 const at = (h: number, m = 0, day = 0) => Date.UTC(2026, 11, 21 + day, h + 7, m, 0);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** The site-local clock time of an instant, "HH:MM". */
+const hhmm = (ms: number) => new Date(ms - 7 * 3_600_000).toISOString().slice(11, 16);
 
 type Slot = { code?: number; conn?: 0 | 1; noCodeKey?: boolean };
 /** One REST body of the panel: three slots, each connected with code 0 unless said otherwise. */
@@ -61,12 +70,17 @@ function body(slots: Record<number, Slot> = {}): Record<string, unknown> {
 const OK = () => body();
 const ERR = (code: number) => () => body({ 3: { code } });
 const OUT = () => body({ 3: { code: 0, conn: 0 } });
+/** One REST body of a Core itself, with its system error code. */
+const coreBody = (sysErrCode: number): Record<string, unknown> => ({ 'hs_yj751_pd_appshow_addr.soc': 60, 'hs_yj751_pd_appshow_addr.sysErrCode': sysErrCode });
 
 /** One add-on on its own state files. `coresOnline` false: the three Cores are listed OFFLINE (dark) throughout. */
 function house(name: string, coresOnline = true) {
   const dir = mkdtempSync(join(tmp, `${name}-`));
   const files = { notify: join(dir, 'n.json'), digest: join(dir, 'd.json'), cleared: join(dir, 'c.json'), onset: join(dir, 'o.json') };
-  const pushes: Array<{ title: string; body: string; severity: string; dedupId: string }> = [];
+  const pushes: Array<{ title: string; body: string; severity: string; dedupId: string; at: string }> = [];
+  /** Every call of the push channel, answered or not, with the notify-state file as it stood WHEN the call was made. */
+  const tries: Array<{ title: string; onFile: Record<string, { sent?: boolean; owed?: boolean } | undefined> }> = [];
+  const onFile = () => (existsSync(files.notify) ? (JSON.parse(readFileSync(files.notify, 'utf8')) as Record<string, { sent?: boolean; owed?: boolean } | undefined>) : {});
   const logs: string[] = [];
   const cards = new Set<string>();
   let store: InstanceType<typeof SnapshotStore>;
@@ -79,24 +93,36 @@ function house(name: string, coresOnline = true) {
     const from = mon!.stats().evalPasses; const t0 = realNow();
     while (mon!.stats().evalPasses < from + n) { if (realNow() - t0 > 15_000) throw new Error(`timed out waiting for ${n} passes\n${logs.slice(-15).join('\n')}`); await sleep(5); }
   };
-  const feed = (ms: number, q: Record<string, unknown>) => { offset = ms - realNow(); notePollOk(Date.now()); list(); store.setDeviceQuota(PANEL, q, 'rest'); };
+  const feed = (ms: number, q: Record<string, unknown>) => {
+    offset = ms - realNow(); notePollOk(Date.now()); list(); store.setDeviceQuota(PANEL, q, 'rest');
+    if (h.core != null) store.setDeviceQuota(CORES[0], coreBody(h.core), 'rest');
+  };
   const h = {
-    pushes, logs, cards, files, feed,
+    pushes, tries, logs, cards, files, feed,
     /** The push channel refuses every send while true. */
     failing: false,
+    /** A send whose title contains this never answers (`hung` turns true when one is waiting); the test then stops the add-on. */
+    hangOn: null as string | null,
+    hung: false,
+    /** Core 1's system error code. While set, every poll also carries a REST body of that Core; null: the Cores send none. */
+    core: null as number | null,
     /** (Re)start the add-on at `ms` with one panel body. */
     start: async (ms: number, q: Record<string, unknown>) => {
       mon?.stop();
       Object.assign(process.env, { NOTIFY_STATE_PATH: files.notify, DIGEST_STATE_PATH: files.digest, CLEARED_LOG_PATH: files.cleared, ALERT_ONSET_PATH: files.onset });
       offset = ms - realNow(); notePollOk(Date.now());
       store = new SnapshotStore({ poolOutPath: null, poolEventsDir: null });
-      list(); store.setDeviceQuota(PANEL, q, 'rest'); store.markFirstPollSettled();
+      list(); store.setDeviceQuota(PANEL, q, 'rest');
+      if (h.core != null) store.setDeviceQuota(CORES[0], coreBody(h.core), 'rest');
+      store.markFirstPollSettled();
       mon = startAlertMonitor(store, makeRecorderStub({ telemetryGaps: () => [] }), (m: string) => logs.push(m), (m: string) => logs.push(m), {
         analytics: { report: async (n: string) => (n === 'alarmForecast' ? null : []) } as never,
         stormPrep: async () => [], captureLrFeatures: (async () => null) as never,
         send: (async (_c: unknown, m: { title: string; body: string; severity: string; dedupId: string }) => {
+          tries.push({ title: m.title, onFile: onFile() });
+          if (h.hangOn != null && m.title.includes(h.hangOn)) { h.hung = true; await new Promise(() => {}); }
           if (h.failing) throw new Error('HTTP 502');
-          pushes.push({ ...m });
+          pushes.push({ ...m, at: hhmm(Date.now()) });
           if (m.severity === 'resolved') cards.delete(m.dedupId); else if (m.dedupId !== 'digest') cards.add(m.dedupId);
         }) as never,
       });
@@ -115,10 +141,14 @@ function house(name: string, coresOnline = true) {
     hold: async (hh: number, m0: number, m1: number, q: () => Record<string, unknown>, each?: (m: number) => void) => {
       for (let m = m0; m <= m1; m++) { await h.go(at(hh, m), q()); each?.(m); }
     },
-    onScreen: () => ((store.get().alerts ?? []) as Array<{ id: string; fault?: string; detail: string }>).find((a) => a.id === 'shp2-src-err-3'),
+    onScreen: (id = 'shp2-src-err-3') => ((store.get().alerts ?? []) as Array<{ id: string; fault?: string; detail: string }>).find((a) => a.id === id),
     titles: () => pushes.map((p) => p.title.replace('Power · ', '')),
     ours: () => pushes.filter((p) => p.title.includes('Energy source error')).map((p) => p.title.replace('Power · ', '')),
-    record: () => (existsSync(files.notify) ? (JSON.parse(readFileSync(files.notify, 'utf8')) as Record<string, unknown>)['shp2-src-err-3'] : undefined),
+    /** The pushes whose title contains `word`, each with the site clock time it was sent at. */
+    timed: (word = 'Energy source error') => pushes.filter((p) => p.title.includes(word)).map((p) => `${p.at} ${p.title.replace('Power · ', '')}`),
+    record: (id = 'shp2-src-err-3') => onFile()[id],
+    /** Wait (bounded) until a send is waiting on `hangOn`. */
+    untilHung: async () => { const t0 = realNow(); while (!h.hung) { if (realNow() - t0 > 10_000) throw new Error(`no send of "${h.hangOn}" was tried\n${logs.slice(-15).join('\n')}`); await sleep(5); } },
     stop: () => { mon?.stop(); mon = null; },
   };
   return h;
@@ -359,6 +389,63 @@ test('★★★ (b) the end notice whose send fails is tried again: the alarm st
   } finally { h.stop(); }
 });
 
+test('★★★ (b) the record of the end notice is on the file through every failing send; once the notice is delivered it is gone, and a restart sends nothing more', { timeout: 60_000 }, async () => {
+  const h = house('notice-record-on-file');
+  try {
+    await raised(h);
+    for (const m of [7, 8, 20, 36]) await h.go(at(14, m), OUT());
+    h.failing = true;
+    const from = h.tries.length;
+    await h.go(at(14, 38), OUT());                          // 30 min unread: the notice is tried at each evaluation, HTTP 502 each time
+    const failed = h.tries.slice(from).filter((t) => t.title === `Power · ${ENDED}`);
+    assert.ok(failed.length >= 2, `control: the notice was tried at more than one evaluation (${failed.length})`);
+    for (const t of failed) {
+      assert.equal(t.onFile['shp2-src-err-3']?.sent, true, '★★★ while the notice is being sent the push is on the file: a restart inside that send still finds the card to close');
+      assert.equal(t.onFile['shp2-src-err-3']?.owed, undefined, 'and not as an owed "Resolved"');
+    }
+    h.failing = false;
+    await h.go(at(14, 39), OUT());
+    assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `14:39 ${ENDED}`], 'control: said once the channel is back');
+    const tried = h.tries.filter((t) => t.title === `Power · ${ENDED}`);
+    assert.equal(tried.length, failed.length + 1, 'control: one more send of the notice, the one that delivered it');
+    assert.equal(tried.at(-1)!.onFile['shp2-src-err-3']?.sent, true, 'the record was still on the file when that send was made');
+    assert.equal(h.record(), undefined, '★★★ delivered: the file holds no record of the alarm any more');
+    // The add-on restarts with the slot still out. Nothing is on file to close: no second notice at the boot sweep
+    // (14:50), nor at its hold deadline (15:30 = 14:40 + 10 min warm-up + the 40-minute hold of this file).
+    await h.start(at(14, 40), OUT());
+    for (const [hh, m] of [[14, 50], [14, 51], [15, 29], [15, 30], [15, 31]] as const) await h.go(at(hh, m), OUT());
+    assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `14:39 ${ENDED}`], '★★★ once: the restart sends no second "Ended" and no "Resolved"');
+    assert.equal(h.pushes.filter((p) => p.dedupId === 'shp2-src-err-3').length, 2, 'two messages on that card in all: the alarm and its end');
+    assert.equal(h.cards.size, 0);
+  } finally { h.stop(); }
+});
+
+test('★★★ (b) the add-on is stopped while the end notice is being sent (the send never answers): the next start closes the card with the same notice at its hold deadline', { timeout: 60_000 }, async () => {
+  const h = house('notice-stopped-mid-send');
+  try {
+    await raised(h);
+    for (const m of [7, 8, 20, 36]) await h.go(at(14, m), OUT());
+    h.hangOn = 'Energy source error no longer read';       // Home Assistant takes the call and never answers
+    h.feed(at(14, 38), OUT());                             // 30 min unread: the notice is due
+    await h.untilHung();
+    assert.equal(h.record()?.sent, true, '★★★ the push is on the file while the notice is in flight');
+    h.stop();                                              // the host is restarted there: that evaluation never finishes
+    h.hangOn = null;
+    await h.start(at(14, 39), OUT());
+    for (const [hh, m] of [[14, 40], [14, 49], [14, 50], [15, 0], [15, 28]] as const) await h.go(at(hh, m), OUT());
+    assert.deepEqual(h.timed(), [`14:04 ${RAISED}`], 'held by the boot sweep: the slot is still unread, and nothing says "Resolved"');
+    assert.ok(h.cards.has('shp2-src-err-3'), 'control: the card stands meanwhile');
+    await h.go(at(15, 30), OUT());                         // the first poll after 15:29 = 14:39 + 10 min warm-up + the 40-minute hold of this file
+    assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, '15:30 Ended: Energy source error no longer read'], '★★★ the card is not left for good: closed at the deadline, in the notice\'s own words');
+    assert.equal(h.pushes.at(-1)!.dedupId, 'shp2-src-err-3');
+    assert.match(h.pushes.at(-1)!.body, /Since the add-on restarted at 2:39 PM this alarm has not been raised again/);
+    assert.equal(h.cards.size, 0);
+    assert.equal(h.record(), undefined);
+    await h.go(at(15, 40), OUT());
+    assert.equal(h.timed().length, 2, 'once');
+  } finally { h.stop(); }
+});
+
 test('★★ (b) a held energy-source error whose slot is unread at 06:00 says so in the digest; one whose slot reads its fault has no note', { timeout: 60_000 }, async () => {
   for (const [name, at0550, note] of [['unread', OUT, true], ['fault', ERR(533), false]] as const) {
     const h = house(`slot-digest-note-${name}`);
@@ -439,4 +526,265 @@ test('★★ the rule, pure: an energy-source error ends only on "connected, cod
   for (const id of ['shp2-src-hw-3', 'circuit-overload-3', 'shp2-pool-out']) assert.equal(frozen(id, slot({ isConnected: false, errorCodeNum: null })), false, id);
   // A projection with no slot table at all (a hand-built fixture; projectShp2 always lists every slot): the device's evidence decides, as before.
   assert.equal(frozen('shp2-src-err-3', undefined), false);
+});
+
+/* ═══════════════ (c) the end was read; only its "Resolved" is owed ═══════════════ */
+
+/** 20:55 start, slot 3 at code 533 from 20:57 (pushed 21:00), read connected with code 0 at 23:20: the alarm ended on that
+ *  reading inside the quiet hours, so its "Resolved" is owed until 05:00. */
+async function owedSince2320(h: ReturnType<typeof house>) {
+  await h.start(at(20, 55), OK());
+  await h.hold(20, 57, 59, ERR(533));
+  await h.hold(21, 0, 3, ERR(533));
+  for (const m of [10, 19]) await h.go(at(23, m), ERR(533)());
+  await h.go(at(23, 20), OK());
+  assert.deepEqual(h.timed(), [`21:00 ${RAISED}`], 'control: pushed before the quiet hours, and nothing is said of its end inside them');
+  assert.equal(h.onScreen(), undefined, 'control: off the screen on the reading "connected, code 0"');
+  assert.ok(h.logs.some((l) => l.includes('"shp2-src-err-3" ended in the quiet hours')), h.logs.slice(-6).join('\n'));
+  assert.deepEqual([h.record()?.sent, h.record()?.owed], [false, true], 'control: its "Resolved" is on file as owed');
+}
+
+for (const dark of [false, true]) {
+  test(`★★★ (c) read as cleared at 23:20, the Core out of its slot from 23:40: one "Resolved" at 05:00, the card closed${dark ? ' — Cores dark' : ''}`, { timeout: 60_000 }, async () => {
+    const h = house(`owed-slot-out-${dark ? 'dark' : 'lit'}`, !dark);
+    try {
+      await owedSince2320(h);
+      for (const [hh, m, d] of [[23, 40, 0], [23, 41, 0], [2, 0, 1], [4, 59, 1]] as const) await h.go(at(hh, m, d), OUT());
+      assert.deepEqual(h.timed(), [`21:00 ${RAISED}`], 'control: 04:59, the quiet hours hold the end');
+      assert.ok(h.cards.has('shp2-src-err-3'), 'control: the card is still open');
+      await h.go(at(5, 0, 1), OUT());
+      assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:00 ${RESOLVED}`], '★★★ 05:00: the end that was read at 23:20 is said, though the slot is not read now');
+      assert.equal(h.pushes.at(-1)!.body, 'SHP2 slot 3 reports error code 533 (battery/BMS protection band).\n\n(condition cleared)');
+      assert.equal(h.cards.size, 0, '★ the critical card is closed');
+      assert.equal(h.record(), undefined, 'and the debt is off the file');
+      for (const [hh, m] of [[5, 1], [5, 31], [6, 1], [9, 0]] as const) await h.go(at(hh, m, 1), OUT());
+      assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:00 ${RESOLVED}`], '★ once, and no "Ended … no longer read" after it: the end was read');
+    } finally { h.stop(); }
+  });
+}
+
+test('★★★ (c) the "Resolved" fails to send on the clear reading and the Core leaves its slot a minute later: said as soon as the channel is back', { timeout: 60_000 }, async () => {
+  const h = house('owed-send-failed-slot-out');
+  try {
+    await raised(h);
+    h.failing = true;
+    await h.go(at(14, 13), OK());                           // connected, code 0: the end, and its send gets HTTP 502
+    assert.deepEqual(h.ours(), [RAISED]);
+    assert.ok(h.logs.some((l) => l.includes(`send failed for "${RESOLVED}"`)), h.logs.slice(-6).join('\n'));
+    assert.deepEqual([h.record()?.sent, h.record()?.owed], [false, true], 'control: the "Resolved" is on file as owed');
+    await h.go(at(14, 14), OUT());                          // the channel still down, and the Core out of its slot
+    h.failing = false;
+    await h.go(at(14, 15), OUT());
+    assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `14:15 ${RESOLVED}`], '★★★ the end was read at 14:13: an unread slot afterwards does not keep the card up');
+    assert.equal(h.cards.size, 0);
+    assert.equal(h.record(), undefined);
+    for (const m of [16, 46, 50]) await h.go(at(14, m), OUT());
+    assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `14:15 ${RESOLVED}`], 'once, and no "Ended … no longer read" after it');
+  } finally { h.stop(); }
+});
+
+test('★★★ (c) the slot reads its fault again after the end (inside its debounce), then the Core leaves the slot: no "Resolved" at 05:00', { timeout: 60_000 }, async () => {
+  const h = house('owed-fault-read-again');
+  try {
+    await owedSince2320(h);
+    await h.go(at(23, 50), ERR(533)());
+    await h.go(at(23, 51), ERR(533)());
+    assert.equal(h.onScreen(), undefined, 'control: two minutes of error, inside the debounce: not raised again');
+    for (const [hh, m, d] of [[23, 52, 0], [2, 0, 1], [4, 59, 1], [5, 0, 1], [5, 1, 1], [5, 31, 1]] as const) await h.go(at(hh, m, d), OUT());
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`], '★★★ the last reading of the slot was a fault: nothing says "Resolved" at 05:00 or after');
+    assert.ok(h.cards.has('shp2-src-err-3'), 'the card stays open');
+    assert.deepEqual([h.record()?.sent, h.record()?.owed], [false, true], 'and its end stays owed');
+    // A reading decides it: back in its slot with code 0.
+    await h.go(at(5, 40, 1), OK());
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:40 ${RESOLVED}`], '★ "connected, code 0" is the end, said on that reading');
+    assert.equal(h.cards.size, 0);
+  } finally { h.stop(); }
+});
+
+test('★★★ (c) the fault read after the end was a blip and the slot reads clear again before the Core leaves it: "Resolved" at 05:00, in the night and by day', { timeout: 90_000 }, async () => {
+  const h = house('owed-blip-then-clear');
+  try {
+    await owedSince2320(h);
+    await h.go(at(23, 50), ERR(533)());
+    await h.go(at(23, 51), ERR(533)());                     // two minutes of error, inside its debounce
+    for (const [hh, m, d] of [[23, 52, 0], [23, 53, 0], [0, 29, 1]] as const) await h.go(at(hh, m, d), OK());
+    assert.equal(h.onScreen(), undefined, 'control: the blip was never raised');
+    for (const [hh, m, d] of [[0, 30, 1], [2, 0, 1], [4, 59, 1]] as const) await h.go(at(hh, m, d), OUT());
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`], 'control: nothing is said in the quiet hours');
+    await h.go(at(5, 0, 1), OUT());
+    await h.go(at(5, 1, 1), OUT());
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:00 ${RESOLVED}`], '★★★ a clear is the last reading of the slot again: the fault read in between does not hold the end for good');
+    assert.equal(h.cards.size, 0);
+    assert.equal(h.record(), undefined);
+  } finally { h.stop(); }
+  const g = house('owed-blip-then-clear-day');
+  try {
+    await raised(g);
+    g.failing = true;
+    await g.go(at(14, 13), OK());                           // the end, and its send fails: owed
+    for (const m of [20, 21]) await g.go(at(14, m), ERR(533)());
+    for (const m of [22, 23, 30]) await g.go(at(14, m), OK());
+    await g.go(at(14, 31), OUT());
+    g.failing = false;
+    await g.go(at(14, 32), OUT());
+    await g.go(at(14, 33), OUT());
+    assert.deepEqual(g.timed(), [`14:04 ${RAISED}`, `14:32 ${RESOLVED}`], '★★★ the same by day: said as soon as the channel is back');
+    assert.equal(g.cards.size, 0);
+  } finally { g.stop(); }
+});
+
+test('★★★ (c) a new episode is raised in the night after the end and then goes unread: no "Resolved" at 05:00; the digest files the new one as ended unread', { timeout: 60_000 }, async () => {
+  const h = house('owed-new-episode-unread');
+  try {
+    await owedSince2320(h);
+    await h.hold(23, 50, 55, ERR(533));                     // in fault again: raised at 23:53, quiet hours, held for the digest
+    assert.equal(h.onScreen()?.fault, 'err533', 'control: a new episode stands');
+    await h.go(at(0, 29, 1), ERR(533)());
+    // Out of its slot from 00:30: the held episode ends unread 30 minutes later, and the slot is still unread at 05:00.
+    for (const [hh, m] of [[0, 30], [0, 45], [0, 59], [1, 1], [1, 2], [4, 59], [5, 0], [5, 1]] as const) await h.go(at(hh, m, 1), OUT());
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`], '★★★ 05:00: the last reading of the slot was a fault, and nothing says "Resolved"');
+    await h.go(at(6, 0, 1) + 20_000, OUT());
+    await h.go(at(6, 1, 1), OUT());
+    const digest = h.pushes.find((p) => p.title.includes('Morning digest'));
+    assert.ok(digest, `the 06:00 digest is sent\n${h.titles().join('\n')}`);
+    assert.match(digest.body, /Energy source error \(Smart Home Panel 2\) — fired 23:53, then at 01:01 Ended: Energy source error no longer read/, '★ the night\'s episode is filed as ended unread');
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`], '★★★ and no "Resolved" contradicts that line the same morning');
+    assert.deepEqual([h.record()?.sent, h.record()?.owed], [false, true], 'the end of the 21:00 push stays owed');
+    // A reading decides it: back in its slot with code 0.
+    await h.go(at(6, 10, 1), OK());
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `06:10 ${RESOLVED}`], '★ "connected, code 0" closes the card, on that reading');
+    assert.equal(h.cards.size, 0);
+    assert.equal(h.record(), undefined);
+  } finally { h.stop(); }
+});
+
+test('★★ (c) a dark panel at 05:00 still holds the owed "Resolved": its silence is no reading, and the end is said when it answers', { timeout: 60_000 }, async () => {
+  const h = house('owed-dark-panel');
+  try {
+    await owedSince2320(h);
+    for (const [hh, m, d] of [[23, 40, 0], [2, 0, 1], [4, 59, 1], [5, 0, 1], [5, 5, 1], [5, 10, 1]] as const) await h.dark(at(hh, m, d));
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`], '★ 05:10: the panel has been offline since 23:40, and nothing is said on no evidence');
+    assert.ok(h.cards.has('shp2-src-err-3'));
+    await h.go(at(5, 11, 1), OUT());                        // it answers again, the Core not in its slot
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:11 ${RESOLVED}`], 'no fault was read since 23:20: the end that was read is said');
+    assert.equal(h.cards.size, 0);
+  } finally { h.stop(); }
+});
+
+/* ═══════════ (d) a Core's inverter error code: an owed "Resolved" and a new code ═══════════ */
+
+const CORE_ERR = `dpu-err-${CORES[0]}`;
+const INV_RAISED = '[Critical] Inverter error code — Core 1';
+const INV_RESOLVED = 'Resolved: Inverter error code — Core 1';
+const INV = 'Inverter error code';
+
+/** 20:00 start, Core 1 at system error code 100 from 21:00 (pushed 21:03), code 0 at 01:00: ended in the quiet hours, its
+ *  "Resolved" owed until 05:00. */
+async function coreOwedSince0100(h: ReturnType<typeof house>) {
+  h.core = 0;
+  await h.start(at(20), OK());
+  h.core = 100;
+  await h.hold(21, 0, 5, OK);
+  assert.deepEqual(h.timed(INV), [`21:03 ${INV_RAISED}`], 'control: pushed once the code has stood three minutes');
+  for (const [hh, m, d] of [[22, 0, 0], [23, 30, 0], [0, 30, 1]] as const) await h.go(at(hh, m, d), OK());
+  h.core = 0;
+  for (const [hh, m] of [[1, 0], [1, 1], [3, 0], [4, 57]] as const) await h.go(at(hh, m, 1), OK());
+  assert.equal(h.onScreen(CORE_ERR), undefined, 'control: off the screen on the reading of code 0');
+  assert.deepEqual([h.record(CORE_ERR)?.sent, h.record(CORE_ERR)?.owed], [false, true], 'control: its "Resolved" is on file as owed');
+  assert.deepEqual(h.timed(INV), [`21:03 ${INV_RAISED}`], 'control: nothing is said in the quiet hours');
+}
+
+test('★★★ (d) owed since 01:00, a new code from 04:58: no "Resolved … (condition cleared)" at 05:00; the critical takes the card over at 05:01', { timeout: 60_000 }, async () => {
+  const h = house('core-owed-new-code');
+  try {
+    await coreOwedSince0100(h);
+    h.core = 77;
+    await h.go(at(4, 58, 1), OK());
+    await h.go(at(4, 59, 1), OK());
+    await h.go(at(5, 0, 1), OK());
+    assert.equal(h.onScreen(CORE_ERR), undefined, 'control: 05:00, the new code is two minutes old, inside its debounce');
+    assert.deepEqual(h.timed(INV), [`21:03 ${INV_RAISED}`], '★★★ 05:00: nothing says "Resolved" of a Core that reads an error code now');
+    assert.ok(h.cards.has(CORE_ERR), 'the card stays open');
+    await h.go(at(5, 1, 1), OK());
+    assert.equal(h.onScreen(CORE_ERR)?.fault, 'err77', 'three minutes of the new code: raised');
+    assert.deepEqual(h.timed(INV), [`21:03 ${INV_RAISED}`, `05:01 ${INV_RAISED}`], '★★★ 05:01: the new critical is pushed onto the same card, and no "Resolved" came before it');
+    assert.match(h.pushes.at(-1)!.body, /^Core 1 reports system error code 77\./);
+    assert.equal(h.pushes.at(-1)!.dedupId, CORE_ERR);
+    assert.deepEqual([h.record(CORE_ERR)?.sent, h.record(CORE_ERR)?.owed], [true, undefined], 'the record on file is the new push, no debt beside it');
+    // One end closes it: the new code clears by day.
+    await h.go(at(5, 2, 1), OK());
+    h.core = 0;
+    await h.go(at(5, 10, 1), OK());
+    assert.deepEqual(h.timed(INV), [`21:03 ${INV_RAISED}`, `05:01 ${INV_RAISED}`, `05:10 ${INV_RESOLVED}`], '★ one "Resolved", when the Core reads code 0');
+    assert.match(h.pushes.at(-1)!.body, /^Core 1 reports system error code 77\.\n\n\(condition cleared\)$/, 'and it names the code that ended');
+    assert.equal(h.cards.has(CORE_ERR), false);
+    await h.go(at(5, 11, 1), OK());
+    assert.equal(h.timed(INV).length, 3, 'once');
+  } finally { h.stop(); }
+});
+
+test('★★ (d) the 04:58 code is a blip that reads 0 again at 05:00: the owed "Resolved" goes out at 05:00, once', { timeout: 60_000 }, async () => {
+  const h = house('core-owed-blip');
+  try {
+    await coreOwedSince0100(h);
+    h.core = 77;
+    await h.go(at(4, 58, 1), OK());
+    await h.go(at(4, 59, 1), OK());
+    h.core = 0;
+    await h.go(at(5, 0, 1), OK());
+    assert.deepEqual(h.timed(INV), [`21:03 ${INV_RAISED}`, `05:00 ${INV_RESOLVED}`], '★ the Core reads code 0 at 05:00: the debt is paid then, not held by a code that is gone');
+    assert.equal(h.pushes.at(-1)!.body, 'Core 1 reports system error code 100.\n\n(condition cleared)');
+    assert.equal(h.cards.has(CORE_ERR), false);
+    assert.equal(h.record(CORE_ERR), undefined);
+    for (const m of [1, 2, 10]) await h.go(at(5, m, 1), OK());
+    assert.equal(h.timed(INV).length, 2, 'once');
+  } finally { h.stop(); }
+});
+
+test('★★★ (d) across a restart: the boot sweep does not say "Resolved: Inverter error code" while the Core reports a code two minutes old; the critical is raised a minute later, on the same card', { timeout: 60_000 }, async () => {
+  /** Pushed at 14:04, restarted at 14:07 with the Core reading code 0. The boot sweep first runs ten minutes after the start. */
+  const restarted = async (h: ReturnType<typeof house>) => {
+    h.core = 0;
+    await h.start(at(14), OK());
+    h.core = 100;
+    await h.hold(14, 1, 6, OK);
+    assert.deepEqual(h.timed(INV), [`14:04 ${INV_RAISED}`], 'control: pushed, its record delivered');
+    assert.equal(h.record(CORE_ERR)?.sent, true);
+    h.core = 0;
+    await h.start(at(14, 7), OK());
+    for (const m of [8, 12, 14]) await h.go(at(14, m), OK());
+    assert.deepEqual(h.timed(INV), [`14:04 ${INV_RAISED}`], 'control: nothing before the sweep');
+  };
+  const h = house('core-sweep-new-code');
+  try {
+    await restarted(h);
+    h.core = 77;                                            // a new code, first read at 14:15
+    for (const m of [15, 16, 17]) await h.go(at(14, m), OK());
+    await h.go(at(14, 17) + 30_000, OK());                  // the sweep has run by now: due at 14:17, ten minutes after the start
+    assert.equal(h.onScreen(CORE_ERR), undefined, 'control: 14:17:30, the code is inside its three-minute debounce');
+    assert.deepEqual(h.timed(INV), [`14:04 ${INV_RAISED}`], '★★★ the sweep of 14:17 says no "Resolved" of a Core that reads an error code now');
+    assert.ok(h.logs.some((l) => l.startsWith('notify: orphan resolve HELD — "Inverter error code" (its Core reports an error code that is not raised yet; not a recovery)')), h.logs.filter((l) => l.includes('orphan')).join('\n'));
+    assert.equal(h.record(CORE_ERR)?.sent, true, 'its record is kept');
+    await h.go(at(14, 18), OK());
+    assert.equal(h.onScreen(CORE_ERR)?.fault, 'err77', '★ 14:18: three minutes of the code, the critical is on screen');
+    await h.go(at(14, 19), OK());
+    assert.deepEqual(h.timed(INV), [`14:04 ${INV_RAISED}`], '★★★ no "Resolved" and no second push: the card of 14:04 stands for this alarm');
+    assert.ok(h.cards.has(CORE_ERR));
+    // And its end closes that card.
+    h.core = 0;
+    await h.go(at(14, 30), OK());
+    assert.deepEqual(h.timed(INV), [`14:04 ${INV_RAISED}`, `14:30 ${INV_RESOLVED}`], 'the reading of code 0 ends it, once');
+    assert.equal(h.cards.has(CORE_ERR), false);
+  } finally { h.stop(); }
+  // Control: the same restart with the Core reading code 0 throughout. The sweep's "Resolved" goes out at 14:17.
+  const g = house('core-sweep-clear');
+  try {
+    await restarted(g);
+    for (const m of [15, 16, 17]) await g.go(at(14, m), OK());
+    await g.go(at(14, 17) + 30_000, OK());
+    await g.go(at(14, 18), OK());
+    assert.deepEqual(g.timed(INV), [`14:04 ${INV_RAISED}`, '14:17 Resolved: Inverter error code'], 'a Core that reads code 0 is resolved by the sweep as before, once');
+    assert.equal(g.pushes.at(-1)!.body, 'Inverter error code\n\n(condition cleared while the add-on was restarting)');
+    assert.equal(g.cards.has(CORE_ERR), false);
+  } finally { g.stop(); }
 });

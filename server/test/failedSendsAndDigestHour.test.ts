@@ -3,6 +3,9 @@
  *   - a failed first push of any alert is tried again (20 s, then doubling waits up to 10 min); until then it was held for
  *     the next 06:00 digest and never tried again;
  *   - a rise to critical while such a hold stands is pushed at once, not after the next digest;
+ *   - a critical whose push failed is never further than 60 s from its next try (d);
+ *   - the digest lists a hold that is a push that failed but does not settle it: its own push follows at the next
+ *     evaluation (e);
  *   - a digest whose hour passed with the add-on down, or with every send failing, goes out at the first evaluation after
  *     it outside the quiet hours, once a site day (the day is on file).
  * Harness as in nightAlertsHonest.test.ts.
@@ -63,7 +66,7 @@ function house(name: string) {
   const files = { notify: join(ROOT, `${name}-notify.json`), digest: join(ROOT, `${name}-digest.json`), cleared: join(ROOT, `${name}-cleared.json`) };
   const h = {
     standing: [] as Alert[],
-    pushes: [] as Array<{ title: string; body: string; atMs: number }>,
+    pushes: [] as Array<{ title: string; body: string; severity?: string; atMs: number }>,
     /** Every send that was tried, delivered or not: its title and the site time. */
     tries: [] as Array<{ title: string; atMs: number }>,
     logs: [] as string[],
@@ -84,10 +87,10 @@ function house(name: string) {
         analytics: { report: async (n: string) => h.cold.includes(n) ? Promise.reject(new Error('the worker is busy')) : (n === 'alarmForecast' ? null : n === 'curtailmentAlerts' ? h.standing : []) } as any,
         stormPrep: async () => [],
         captureLrFeatures: (async () => null) as any,
-        send: (async (_cfg: unknown, m: { title: string; body: string }) => {
+        send: (async (_cfg: unknown, m: { title: string; body: string; severity?: string }) => {
           h.tries.push({ title: m.title, atMs: Date.now() });
           if (h.failing === true || (h.failing && m.title.includes(h.failing))) throw new Error('the channel is down');
-          h.pushes.push({ title: m.title, body: m.body, atMs: Date.now() });
+          h.pushes.push({ title: m.title, body: m.body, severity: m.severity, atMs: Date.now() });
         }) as any,
       });
       stops.push(() => mon.stop());
@@ -108,6 +111,9 @@ function house(name: string) {
   return h;
 }
 const hhmm = (ms: number) => new Date(ms - 7 * 3_600_000).toISOString().slice(11, 16);
+const hms = (ms: number) => new Date(ms - 7 * 3_600_000).toISOString().slice(11, 19);
+/** The pushes as the phone shows them: "HH:MM severity title". */
+const shown = (h: ReturnType<typeof house>) => h.pushes.map((p) => `${hhmm(p.atMs)} ${p.severity} ${p.title}`);
 
 /* ══ (a) a push that failed by day ═════════════════════════════════════════════════════════════════ */
 
@@ -164,20 +170,31 @@ test('★★ (a) a failed push that reaches the quiet hours becomes a quiet-hour
   assert.deepEqual(h.titles(), ['Morning digest (1 alert)'], 'delivered once, by the digest');
 });
 
-test('★★ (a) a failed push that the digest delivered leaves no retry clock behind: a later failure starts at 20 s again', { timeout: 60_000 }, async () => {
-  const h = house('a-digest-clears');
+test('★★ (a) a failed push that the digest listed is still owed: tried right after the digest, then at its waits; once delivered it leaves no retry clock behind', { timeout: 60_000 }, async () => {
+  const h = house('a-digest-lists');
+  const own = () => h.tries.filter((t) => t.title.includes('Odd')).map((t) => hhmm(t.atMs));
   await h.start(at(20));
   h.failing = 'Odd'; // the alert's own push is refused, the digest is not (a payload the channel rejects)
-  for (const [m, s] of [[10, 0], [10, 25], [11, 10], [12, 35]]) await h.go(at(5, m, 1, s), ODD());
-  assert.equal(h.tries.length, 4, 'four failed tries between 05:10 and 05:13');
+  for (const [m, s] of [[10, 0], [10, 25], [11, 10], [12, 35], [59, 40]]) await h.go(at(5, m, 1, s), ODD());
+  assert.deepEqual(own(), ['05:10', '05:10', '05:11', '05:12', '05:59'], 'five failed tries, the last at 05:59:40; the next is due at 06:05:00');
   await h.go(at(6, 0, 1), ODD());
-  assert.deepEqual(h.digests().map((d) => d.title), ['Power · Morning digest (1 alert)'], 'delivered by the digest');
-  const before = h.tries.length;
+  assert.deepEqual(h.digests().map((d) => d.title), ['Power · Morning digest (1 alert)'], 'the digest lists it');
+  assert.deepEqual(own().slice(5), ['06:00'], '★ and does not settle it: its own push is tried at the next evaluation, not at 06:05:00');
+  assert.deepEqual(h.titles(), ['Morning digest (1 alert)'], 'control: that try was refused too');
+  assert.deepEqual(h.queueOnFile(), ['x-odd-thing/warning'], 'so it is held again, on file');
+  await h.go(at(6, 5, 1, 5), ODD());
+  assert.equal(own().length, 6, 'then at its waits (ten minutes after the sixth failure), not at every evaluation');
+  h.failing = false;
+  await h.go(at(6, 10, 1, 5), ODD());
+  assert.deepEqual(shown(h).slice(1), ['06:10 warning Power · [High] Odd thing'], '★ delivered on its own card once the channel takes it');
+  assert.deepEqual(h.queueOnFile(), [], 'and owed to no later digest');
+  // Delivered: the six failures are forgotten. The push of a later rise fails once and is tried 20 s after that.
+  h.failing = true;
   await h.go(at(10, 0, 1), ODD('critical'));
-  assert.equal(h.tries.length, before + 1, 'the escalation is tried, and fails');
+  assert.deepEqual(own().slice(7), ['10:00'], 'the rise is tried, and fails');
   h.failing = false;
   await h.go(at(10, 0, 1, 25), ODD('critical'));
-  assert.deepEqual(h.titles().slice(-1), ['[Critical] Odd thing'], '★ 20 s later, not after the fifth wait of the night before');
+  assert.deepEqual(h.titles().slice(-1), ['[Critical] Odd thing'], '★ 20 s later, not after the wait that follows a seventh failure');
 });
 
 /* ══ (b) a rise to critical while the push is held ═════════════════════════════════════════════════ */
@@ -258,6 +275,8 @@ test('★★★ (c) the add-on is down through the digest hour: the digest goes 
   await h.go(at(9, 31, 1), ODD(), alert('x-other', 'Other thing'));
   await h.go(at(12, 0, 1), ODD(), alert('x-other', 'Other thing'));
   assert.equal(h.digests().length, 1, '★ the day of the last digest is on file: one a day');
+  assert.deepEqual(h.pushes.slice(1).map((p) => `${hhmm(p.atMs)} ${p.title}`), ['09:31 Power · [High] Other thing'],
+    '★ and the push that failed before the second restart is made after it, once: it is not left to the next morning\'s digest');
 });
 
 test('★★★ (c) no catch-up inside the quiet hours: down from 05:30 to 23:10, the digest is the next 06:00\'s', { timeout: 60_000 }, async () => {
@@ -338,4 +357,131 @@ test('★★★ (c) digestMayGoOut: in its hour always; later the same day only 
   assert.equal(row(7, [22, 6]), '.......YYYYYYYYYYYYYYY..', 'the defaults');
   assert.equal(row(7, [22, 9]), '.......Y.YYYYYYYYYYYYY..', 'an hour inside the quiet hours is still the digest\'s; the catch-up waits for their end');
   assert.equal(row(0, Q), 'Y....YYYYYYYYYYYYYYYYYY.', 'a cleared field (midnight)');
+});
+
+/* ══ (d) a critical whose push failed: never further than a minute from its next try ═══════════════ */
+
+const STEP_MS = 20_000;
+/** The longest a critical may be from its next try, as the 20 s steps show it: the 60 s ceiling, one step (a try that falls
+ *  due a few milliseconds after a step's evaluation is made at the next step), and 5 s for the rig's clock, which runs on
+ *  inside a step. */
+const CRITICAL_WITHIN_MS = 60_000 + STEP_MS + 5_000;
+
+/**
+ * The push channel is down from 14:00:00 for `downMs`, with `standing` up and one evaluation step every 20 s; then it is
+ * back and the steps go on until a push titled `title` is delivered (15 minutes at most). Gives the times of the failed
+ * tries of that push, when the channel returned and when the push was delivered.
+ */
+async function outage(h: ReturnType<typeof house>, standing: Alert, title: string, downMs: number) {
+  const back = at(14) + downMs;
+  h.failing = true;
+  for (let t = at(14); t < back; t += STEP_MS) { h.standing = [standing]; setClock(t); await h.passes(2); }
+  const failed = h.tries.filter((x) => x.title === title).map((x) => x.atMs);
+  h.failing = false;
+  let deliveredAt: number | null = null;
+  for (let t = back; t <= back + 15 * 60_000 && deliveredAt == null; t += STEP_MS) {
+    h.standing = [standing]; setClock(t); await h.passes(2);
+    deliveredAt = h.pushes.find((p) => p.title === title)?.atMs ?? null;
+  }
+  return { back, failed, deliveredAt, gaps: failed.slice(1).map((ms, i) => ms - failed[i]) };
+}
+
+// A fifteen-minute outage. With the doubling waits alone the tries of a push that fails from 14:00:00 are due at 14:00:20,
+// 14:01:00, 14:02:20, 14:05:00, 14:10:20 and 14:20:20: a channel that returns at 14:15:00 is well inside a ten-minute wait.
+const OUTAGE_MS = 15 * 60_000;
+
+test('★★★ (d) a pushed warning that turns critical while the channel is down arrives within a minute of its return', { timeout: 90_000 }, async () => {
+  const h = house('d-rise');
+  await h.start(at(10));
+  await h.go(at(13), ODD());
+  assert.deepEqual(h.titles(), ['[High] Odd thing'], 'control: pushed as a warning an hour before');
+  const o = await outage(h, ODD('critical'), 'Power · [Critical] Odd thing', OUTAGE_MS);
+  const said = `tries ${o.failed.map(hms).join(' ')}, channel back ${hms(o.back)}, delivered ${o.deliveredAt == null ? 'never' : hms(o.deliveredAt)}`;
+  assert.ok(o.deliveredAt != null && o.deliveredAt - o.back <= CRITICAL_WITHIN_MS, `★ on the phone within a minute (and one 20 s step) of the channel's return, not up to ten minutes after it — ${said}`);
+  assert.ok(o.failed.length >= 11 && o.failed.length <= 17, `★ about one try a minute while it is down (6 by the doubling waits alone), not one at every step (45) — ${said}`);
+  assert.ok(Math.max(...o.gaps) <= CRITICAL_WITHIN_MS, `never further than a minute (and one step) from its next try — ${said}`);
+  assert.ok(Math.min(...o.gaps) >= 19_000, `and never sooner than 20 s after the try before — ${said}`);
+  assert.deepEqual(h.titles(), ['[High] Odd thing', '[Critical] Odd thing'], 'delivered once');
+});
+
+test('★★★ (d) the first push of a critical likewise', { timeout: 90_000 }, async () => {
+  const h = house('d-first');
+  await h.start(at(10));
+  const o = await outage(h, ODD('critical'), 'Power · [Critical] Odd thing', OUTAGE_MS);
+  const said = `tries ${o.failed.map(hms).join(' ')}, channel back ${hms(o.back)}, delivered ${o.deliveredAt == null ? 'never' : hms(o.deliveredAt)}`;
+  assert.ok(o.deliveredAt != null && o.deliveredAt - o.back <= CRITICAL_WITHIN_MS, `★ within a minute (and one 20 s step) of the channel's return — ${said}`);
+  assert.ok(o.failed.length >= 11 && o.failed.length <= 17, `about one try a minute while it is down — ${said}`);
+  assert.ok(Math.max(...o.gaps) <= CRITICAL_WITHIN_MS, said);
+  assert.deepEqual(h.titles(), ['[Critical] Odd thing'], 'delivered once');
+  assert.equal(h.logs.filter((l) => l.includes('held "Odd thing" for the morning digest')).length, 1, 'and its hold for the digest is said once, not at every try');
+});
+
+test('★★ (d) the line of a failed send gives the ceiling of the alert\'s own level: 1 min for a critical, 10 min for any other', { timeout: 60_000 }, async () => {
+  const h = house('d-said');
+  await h.start(at(10));
+  h.failing = true;
+  await h.go(at(14), ODD(), alert('x-other', 'Other thing', 'critical'));
+  const line = (title: string) => h.logs.find((l) => l.includes(`send failed for "${title}"`)) ?? `no line of a failed send for ${title}`;
+  const what = (max: string) => `; it is tried again while it stands: after 20 s, then at doubling waits up to ${max} (in the quiet hours, only if it is one that is pushed in them)`;
+  assert.ok(line('[Critical] Other thing').endsWith(what('1 min')), line('[Critical] Other thing'));
+  assert.ok(line('[High] Odd thing').endsWith(what('10 min')), line('[High] Odd thing'));
+});
+
+/* ══ (e) the digest and a push that failed ═════════════════════════════════════════════════════════ */
+
+test('★★★ (e) a critical whose push failed around the digest hour is listed by the digest and still pushed on its own, at the next evaluation', { timeout: 60_000 }, async () => {
+  const CRIT = alert('x-other', 'Other thing', 'critical');
+  const h = house('e-critical');
+  await h.start(at(20));
+  await h.go(at(5, 57, 1));
+  h.failing = true; // the channel is down from 05:57 to 06:20; the critical stands from 05:58
+  for (const [hh, m, s] of [[5, 58, 0], [5, 58, 25], [5, 59, 10], [6, 0, 15], [6, 19, 30]]) await h.go(at(hh, m, 1, s), CRIT);
+  assert.equal(h.pushes.length, 0, 'control: nothing is delivered while the channel is down');
+  assert.ok(h.tries.some((t) => t.title.includes('Morning digest')), 'control: the digest was tried in its hour, and failed');
+  assert.ok(h.logs.includes('notify: WARNING — morning digest failed — the channel is down; its queue is kept and it is tried again (at each evaluation in the digest hour, after a growing wait outside it)'),
+    'and its line says when it is tried again');
+  assert.equal(hhmm(h.tries.filter((t) => t.title.includes('[Critical]')).slice(-1)[0].atMs), '06:19', 'control: the critical was last tried at 06:19:30, so its next try is not due before 06:20:30');
+  h.failing = false;
+  await h.go(at(6, 20, 1, 10), CRIT);
+  assert.deepEqual(shown(h), ['06:20 info Power · Morning digest (1 alert)', '06:20 critical Power · [Critical] Other thing'],
+    '★ the digest goes out, and the critical follows as its own push at the next evaluation: not as a digest line alone');
+  assert.ok(h.pushes[0].body.includes('• [Critical] Other thing') && !h.pushes[0].body.includes(CRIT.detail), `the digest line is its title — ${h.pushes[0].body}`);
+  assert.ok(h.pushes[0].body.includes('• [Critical] Other thing (not held overnight: its own push failed)'), `★ and the line says it is not one of the night's holds — ${h.pushes[0].body}`);
+  assert.equal(h.pushes[1].body, CRIT.detail, 'its own push carries the detail');
+  assert.deepEqual(h.queueOnFile(), [], 'and it is owed to no later digest');
+  await h.go(at(6, 21, 1), CRIT);
+  await h.go(at(9, 0, 1), CRIT);
+  await h.go(at(6, 0, 2), CRIT);
+  assert.equal(h.pushes.length, 2, 'each once, and the next morning\'s digest does not list it');
+});
+
+test('★★★ (e) a warning whose push failed likewise: a digest that went out does not leave it to the rest of a ten-minute wait', { timeout: 60_000 }, async () => {
+  const h = house('e-warning');
+  await h.start(at(20));
+  h.failing = true;
+  for (const [m, s] of [[30, 0], [30, 25], [31, 10], [32, 35], [35, 20], [59, 40]]) await h.go(at(5, m, 1, s), ODD());
+  assert.deepEqual(h.tries.map((t) => hhmm(t.atMs)), ['05:30', '05:30', '05:31', '05:32', '05:35', '05:59'], 'control: six failed tries, the last at 05:59:40: the next is due at 06:09:40');
+  h.failing = false;
+  await h.go(at(6, 0, 1), ODD());
+  assert.deepEqual(shown(h), ['06:00 info Power · Morning digest (1 alert)', '06:00 warning Power · [High] Odd thing'],
+    '★ its own push follows the digest at the next evaluation, not at 06:09:40');
+  assert.ok(h.pushes[0].body.includes('• [High] Odd thing (not held overnight: its own push failed)'), h.pushes[0].body);
+  assert.equal(h.pushes[1].body, 'Odd thing detail');
+  assert.deepEqual(h.queueOnFile(), []);
+  await h.go(at(6, 9, 1, 45), ODD());
+  await h.go(at(12, 0, 1), ODD());
+  await h.go(at(6, 0, 2), ODD());
+  assert.equal(h.pushes.length, 2, 'each once');
+});
+
+test('guard (e): an alert held for the quiet hours is settled by the digest, as before: no push of its own follows', { timeout: 60_000 }, async () => {
+  const h = house('e-night-hold');
+  await h.start(at(20));
+  await h.go(at(23, 30), ODD());
+  await h.go(at(6, 0, 1), ODD());
+  await h.go(at(6, 0, 1, 30), ODD());
+  await h.go(at(6, 10, 1), ODD());
+  await h.go(at(9, 0, 1), ODD());
+  assert.deepEqual(h.tries.map((t) => `${hhmm(t.atMs)} ${t.title}`), ['06:00 Power · Morning digest (1 alert)'], 'one send in all: the digest line is its delivery');
+  assert.ok(h.pushes[0].body.includes('• [High] Odd thing') && !h.pushes[0].body.includes('not held overnight'), `and its line carries no note: it was held overnight — ${h.pushes[0].body}`);
 });

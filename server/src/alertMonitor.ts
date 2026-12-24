@@ -680,8 +680,9 @@ interface TrackedAlert {
  *  evaluation for its timeout. PURE. */
 export const PUSH_RETRY_FIRST_MS = 20_000;
 export const PUSH_RETRY_MAX_MS = 10 * 60_000;
-/** v1.220.2 — a CRITICAL alert is never further than this from its next try: the waits above would leave its push up to
- *  ten minutes behind the return of the channel. */
+/** v1.220.2 — the longest wait before the next try of a CRITICAL alert: the waits above would leave its push up to ten
+ *  minutes behind the return of the channel. A try is made at the first evaluation at or after its wait, so two tries
+ *  are this far apart or one evaluation more. */
 export const PUSH_RETRY_CRITICAL_MAX_MS = 60_000;
 export function pushRetryDelayMs(failedSends: number): number {
   return Math.min(PUSH_RETRY_MAX_MS, PUSH_RETRY_FIRST_MS * 2 ** Math.max(0, Math.min(30, failedSends - 1)));
@@ -3607,9 +3608,12 @@ export function startAlertMonitor(
     const devicesAtDigest = store.get().devices;
     const rosterAtDigest = Object.keys(devicesAtDigest);
     const lastReadWhen = (ms: number) => (Date.now() - ms < 24 * 3_600_000 ? fmtClock(ms) : `${siteYmd(ms).slice(5)} ${fmtClock(ms)}`);
+    // v1.220.2 — a hold that is a push that FAILED is listed here too (the digest may be the first word of it), under a
+    // heading that is not true of it: its line says so. Its own push is left owed (below).
+    const pushFailedNote = (a: Alert): string => ((tracked.get(a.id)?.failedSends ?? 0) > 0 ? ' (not held overnight: its own push failed)' : '');
     const heldLine = (a: Alert): string => {
       const shown = asItStands(a);
-      return `${labelled(shown)}${digestLastReadNote({ id: shown.id, sourceSn: shown.sourceSn, deviceSns: rosterAtDigest, devices: devicesAtDigest, nowMs: Date.now(), when: lastReadWhen })}`;
+      return `${labelled(shown)}${digestLastReadNote({ id: shown.id, sourceSn: shown.sourceSn, deviceSns: rosterAtDigest, devices: devicesAtDigest, nowMs: Date.now(), when: lastReadWhen })}${pushFailedNote(a)}`;
     };
     // v0.15.18 — include device identity so a digest line is actionable on its own
     // ("Cell imbalance" alone can't say WHICH of 15 packs).
@@ -5083,9 +5087,11 @@ export function startAlertMonitor(
       const rec = persistedNotified.get(id);
       if (rec && now - rec.ts > NOTIFY_STATE_REFRESH_MS) { persistedNotified.set(id, { ...rec, ts: now }); persistNotified(); }
       // v1.220.2 — an owed energy-source error ended on a READING of its slot; only its delivery is left. A slot that has
-      // gone unread since (the Core unplugged, a body without the slot) does not hold the card for good, as long as that
-      // end is still the slot's last reading: a fault read since the debt began keeps the gate as it is.
-      if (a.sourceSn != null && srcErrSlotReading(id, snap.devices[a.sourceSn]) === 'fault') owedFaultSeen.add(a);
+      // gone unread since (the Core unplugged, a body without the slot) does not hold the card for good, as long as a
+      // clear is still the slot's last reading: a fault read since keeps the gate as it is, until the slot reads clear again.
+      const owedSlot = a.sourceSn != null ? srcErrSlotReading(id, snap.devices[a.sourceSn]) : null;
+      if (owedSlot === 'fault') owedFaultSeen.add(a);
+      else if (owedSlot === 'clear') owedFaultSeen.delete(a);
       if (standingIds.has(id) || resolveHandoffOwner(id, standingIds) != null) continue; // it stands again, or the worse one does
       const endReadSlotUnreadSince = !owedFaultSeen.has(a) && srcErrUnread(id, a.sourceSn, snap.devices, now);
       // v1.220.2 — not a panel-slot battery temperature id: its end is its producer's record, which the falling edge and the
