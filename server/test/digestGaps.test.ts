@@ -117,6 +117,8 @@ test('★★ a: an end that waited out its three-minute dwell is dated at the en
   await h.start(at(13));
   await h.go(at(14), alert('fan-odd-thing', 'Unrelated'));
   await h.go(at(23, 30), RUN, FAN);
+  await h.go(at(0, 30, 1), FAN);           // the runtime alert is missing for two minutes, inside its three-minute wait …
+  await h.go(at(0, 32, 1), RUN, FAN);      // … and back: that was no end, and it is not the end the digest reports
   await h.go(at(1, 0, 1), RUN);            // the critical is gone …
   await h.go(at(1, 40, 1), RUN, FAN);      // … and back: that was no end
   await h.go(at(2, 0, 1), FAN);            // the runtime alert ends at 02:00; said to be over at 02:03
@@ -174,6 +176,33 @@ test('★★ a: a hand-off in one evaluation keeps the time of the hand-off', { 
   assert.ok(h.digest()!.body.includes('Backup approaching reserve — fired 14:00, then at 02:00 Replaced: Backup at reserve'), h.digest()!.body);
 });
 
+test('★★ a: a hand-off seen only after the three-minute wait is dated when the worse alert stood and this one was gone', { timeout: 60_000 }, async () => {
+  const RUN = alert('forecast-runtime-PANEXXX00XXX0001', 'Projected runtime');
+  const BELOW = alert('shp2-below-reserve', 'Backup at reserve', 'critical');
+  // The pool reaches its reserve at 02:00: the runtime alert leaves and the reserve alarm rises in one evaluation. The
+  // monitor sees the hand-off at 02:03, once the wait is over. It happened at 02:00.
+  const h = house('a-handoff-wait');
+  await h.start(at(20));
+  await h.go(at(23, 30), RUN);
+  await h.go(at(2, 0, 1), BELOW);
+  await h.go(at(2, 2, 1), BELOW);
+  await h.go(at(2, 3, 1, 5), BELOW);
+  await h.go(at(6, 0, 1), BELOW);
+  assert.ok(h.digest()!.body.includes('Projected runtime — fired 23:30, then at 02:00 Replaced: Backup at reserve'), h.digest()!.body);
+  assert.deepEqual(h.resolved(), [], 'guard: a hand-off is not an end');
+
+  // The runtime alert is missing from 02:00 and the reserve alarm rises at 02:02, inside the wait: replaced at 02:02, not
+  // at 02:00, when no worse alert stood.
+  const g = house('a-handoff-late');
+  await g.start(at(20));
+  await g.go(at(23, 30), RUN);
+  await g.go(at(2, 0, 1));
+  await g.go(at(2, 2, 1), BELOW);
+  await g.go(at(2, 3, 1, 5), BELOW);
+  await g.go(at(6, 0, 1), BELOW);
+  assert.ok(g.digest()!.body.includes('Projected runtime — fired 23:30, then at 02:02 Replaced: Backup at reserve'), g.digest()!.body);
+});
+
 /* ══ c. the quiet-hours exception for a runtime / pack end is for the dwell's overrun only ══════════════ */
 
 test('★★★ c: an end of 22:58 whose first sends failed is not pushed at 02:00: it waits for 05:00, and its record survives a restart', { timeout: 60_000 }, async () => {
@@ -195,6 +224,18 @@ test('★★★ c: an end of 22:58 whose first sends failed is not pushed at 02:
   await h.go(at(5, 0, 1));
   assert.deepEqual(h.resolved(), ['Resolved: Projected runtime 5h to reserve'], 'said once the quiet hours end');
   assert.equal(h.record(RUN.id), undefined);
+
+  // No send failed here: the monitor did not evaluate between 22:58 and 23:10 (a send that hung, a stalled host). The
+  // wait is long over at 23:10, and the "Resolved" is not sent in the quiet hours.
+  const s = house('c-stalled');
+  await s.start(at(20));
+  await s.go(at(22, 40), RUN);
+  await s.go(at(22, 58));
+  await s.go(at(23, 10));
+  await s.go(at(2, 0, 1));
+  assert.deepEqual(s.resolved(), [], '★ first evaluated at 23:10: not pushed in the night');
+  await s.go(at(5, 0, 1));
+  assert.deepEqual(s.resolved(), ['Resolved: Projected runtime 5h to reserve'], 'said once the quiet hours end');
 
   const g = house('c-in-time');            // control: the designed case is untouched
   await g.start(at(20));

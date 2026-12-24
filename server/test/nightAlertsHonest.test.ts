@@ -76,6 +76,9 @@ function house(name: string) {
     cold: [] as string[],
     /** Whether the first poll of the devices has answered at the next start; `settle` lets it answer later. */
     polled: true,
+    /** Whether the restart record of the process before (notify-state-pending.json, v1.220.2) is on file at the next start.
+     *  false: the first start of that version, or a lost file; the rules of v1.220.1 are then all there is. */
+    restartRecord: true,
     settle: () => {},
     files,
     passes: async (_n: number) => {},
@@ -86,6 +89,7 @@ function house(name: string) {
       h.standing = standing;
       setClock(ms);
       process.env.NOTIFY_STATE_PATH = files.notify; process.env.DIGEST_STATE_PATH = files.digest; process.env.CLEARED_LOG_PATH = files.cleared;
+      if (!h.restartRecord) rmSync(files.notify.replace(/\.json$/, '-pending.json'), { force: true });
       const store = new SnapshotStore();
       if (h.polled) store.markFirstPollSettled();
       h.settle = () => store.markFirstPollSettled();
@@ -369,8 +373,10 @@ test('★★ an alert that comes back at info still closes the card it left', { 
 
 test('★★ the same over a restart: at info its card is still closed, at warning it is announced', { timeout: 60_000 }, async () => {
   const RUN = alert('forecast-runtime-PANEXXX00XXX0001', 'Projected runtime 5h to reserve'), NEAR = alert('shp2-near-reserve', 'Backup approaching reserve');
-  for (const severity of ['info', 'warning'] as const) {
-    const h = house(`owed-restart-${severity}`);
+  // With the restart record of v1.220.2 on file and without it: the owed record alone must be enough.
+  for (const restartRecord of [true, false]) for (const severity of ['info', 'warning'] as const) {
+    const h = house(`owed-restart-${severity}-${restartRecord}`);
+    h.restartRecord = restartRecord;
     await h.start(at(12));
     await h.go(at(13), RUN);
     await h.go(at(14), NEAR);
@@ -379,8 +385,8 @@ test('★★ the same over a restart: at info its card is still closed, at warni
     await h.go(at(15, 30), { ...RUN, severity });
     await h.go(at(16));
     await h.go(at(16, 5));
-    assert.deepEqual(h.resolved().sort(), ['Resolved: Backup approaching reserve', 'Resolved: Projected runtime 5h to reserve'], severity);
-    assert.equal(h.titles().filter((t) => t === '[High] Projected runtime 5h to reserve').length, severity === 'info' ? 1 : 2, severity);
+    assert.deepEqual(h.resolved().sort(), ['Resolved: Backup approaching reserve', 'Resolved: Projected runtime 5h to reserve'], `${severity} ${restartRecord}`);
+    assert.equal(h.titles().filter((t) => t === '[High] Projected runtime 5h to reserve').length, severity === 'info' ? 1 : 2, `${severity} ${restartRecord}`);
   }
 });
 
@@ -498,27 +504,49 @@ test('★★ a rate collapse handed to "offline" owes nothing: a device that is 
 });
 
 test('★★★ the worse alert that took over during a restart is announced, though it stands at the first evaluation', { timeout: 60_000 }, async () => {
-  const h = house('took-over');
-  await h.start(at(10));
-  await h.go(at(10, 12), storm('Freeze Watch'));
-  await h.start(at(11), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
-  await h.go(at(11, 5), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
-  // v1.220.2 — "Plain 15" is on no list of the process before this one and has no onset on file: it rose while the
-  // add-on was down, and is announced too. (Until then it was taken as known, and never pushed.)
-  assert.deepEqual(h.titles().sort(), ['[High] Freeze Warning — pre-charge recommended', '[High] Freeze Watch — pre-charge recommended', '[High] Plain 15'],
-    '★ pushed, and so is the alert that rose while the add-on was down');
-  await h.start(at(11, 30), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
-  await h.go(at(11, 45), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
-  assert.equal(h.titles().length, 3, 'once each: their own records are on file now');
+  // With the restart record of v1.220.2 on file, and without it (the first start of that version, a lost file): the
+  // worse alert is announced on the strength of the alert it took over from alone.
+  for (const restartRecord of [true, false]) {
+    const h = house(`took-over-${restartRecord}`);
+    h.restartRecord = restartRecord;
+    await h.start(at(10));
+    await h.go(at(10, 12), storm('Freeze Watch'));
+    await h.start(at(11), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
+    await h.go(at(11, 5), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
+    // v1.220.2 — "Plain 15" is on no list of the process before this one and has no onset on file: it rose while the
+    // add-on was down, and is announced too. (Until then it was taken as known, and never pushed; with no record on file
+    // it still is.)
+    assert.deepEqual(h.titles().sort(), ['[High] Freeze Warning — pre-charge recommended', '[High] Freeze Watch — pre-charge recommended', ...(restartRecord ? ['[High] Plain 15'] : [])],
+      `★ pushed, and with a record on file so is the alert that rose while the add-on was down (${restartRecord})`);
+    await h.start(at(11, 30), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
+    await h.go(at(11, 45), storm('Freeze Warning'), alert('plain-COREXXX00XXX0015', 'Plain 15'));
+    assert.equal(h.titles().length, restartRecord ? 3 : 2, 'once each: their own records are on file now');
 
-  const g = house('took-over-held');
-  await g.start(at(22));
-  await g.go(at(1, 0, 1), storm('Freeze Watch'));
-  await g.start(at(3, 0, 1), storm('Freeze Warning'));
-  await g.go(at(4, 0, 1), storm('Freeze Warning'));
-  await g.go(at(6, 0, 1), storm('Freeze Warning'));
-  assert.equal(g.digest()?.title, 'Power · Morning digest (1 alert + 1 changed or ended overnight)');
-  assert.ok(g.digest()!.body.includes('Held during overnight quiet hours:\n\n• [High] Freeze Warning'), g.digest()!.body);
+    const g = house(`took-over-held-${restartRecord}`);
+    g.restartRecord = restartRecord;
+    await g.start(at(22));
+    await g.go(at(1, 0, 1), storm('Freeze Watch'));
+    await g.start(at(3, 0, 1), storm('Freeze Warning'));
+    await g.go(at(4, 0, 1), storm('Freeze Warning'));
+    await g.go(at(6, 0, 1), storm('Freeze Warning'));
+    assert.equal(g.digest()?.title, 'Power · Morning digest (1 alert + 1 changed or ended overnight)', String(restartRecord));
+    assert.ok(g.digest()!.body.includes('Held during overnight quiet hours:\n\n• [High] Freeze Warning'), g.digest()!.body);
+  }
+});
+
+test('★★ a held episode under an older card that ends between 05:00 and the digest closes that card once', { timeout: 60_000 }, async () => {
+  // The watch was pushed at 20:00 and handed to the warning at 21:00: its end is owed. Back at 00:30 it is a new episode,
+  // held for the digest and never pushed: it owes no "Resolved" of its own. When it ends at 05:10 the older card is closed,
+  // once, by the end that was owed.
+  const W = storm('Freeze Watch'), WARN = storm('Freeze Warning');
+  const h = house('owed-held-ends-by-day');
+  await h.start(at(19));
+  await h.go(at(20), W);
+  await h.go(at(21), WARN);
+  await h.go(at(0, 30, 1), W);
+  await h.go(at(5, 10, 1));
+  await h.go(at(5, 12, 1));
+  assert.deepEqual(h.resolved().sort(), ['Resolved: Freeze Warning — pre-charge recommended', 'Resolved: Freeze Watch — pre-charge recommended'], '★ one end for each card');
 });
 
 test('★★★ a hold restored after a restart is one night\'s: a later episode of its id is not reported as held', { timeout: 60_000 }, async () => {

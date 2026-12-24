@@ -11,7 +11,7 @@
  */
 import { test, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { MockAgent, setGlobalDispatcher, getGlobalDispatcher } from 'undici';
@@ -391,18 +391,26 @@ test('★★★ (c)(d) unread through the WHOLE hold after a restart: the card i
   assert.equal(r.pushes.length, 2, 'once');
 });
 
-test('(c) a hold-deadline notice whose send fails is said in the log, with the card that stands', async () => {
+test('★★ (c) a hold-deadline notice whose send fails is not the end of it: said once, the record stays on file, and the notice goes out when the channel is back', async () => {
   const store = plant();
   const r = rig(store, { 'host-temp-warn': { ts: Date.now() - 30 * MIN, sent: true, sev: 'warning', title: 'Alarm host running hot' } });
+  const onFile = () => Object.keys(JSON.parse(readFileSync(process.env.NOTIFY_STATE_PATH!, 'utf8')));
   await r.passes();
   const step = async (ms: number) => { offset += ms; store.setDeviceList(listed(1)); store.setDeviceQuota(PANEL, POOL); await haStateCache.refreshIfStale(); await r.passes(2); };
   for (let i = 0; i < 12; i++) await step(1 * MIN);
   r.channel.failing = true;
   await step(monitorMod.ORPHAN_HOLD_MAX_MS as number);
-  await step(1 * MIN);
+  for (let i = 0; i < 3; i++) await step(1 * MIN);
   assert.deepEqual(r.pushes, []);
-  assert.ok(r.logs.some((l) => l.includes('the end notice of orphaned "Alarm host running hot" failed — HTTP 502')), r.logs.slice(-6).join('\n'));
-  assert.ok(r.logs.some((l) => l.includes('orphan resolve DROPPED at the hold deadline — "Alarm host running hot"')), 'and the line that says its card stands');
+  assert.equal(r.logs.filter((l) => l.includes('the end notice of orphaned "Alarm host running hot" failed — HTTP 502')).length, 1, `said once, not at every try\n${r.logs.slice(-8).join('\n')}`);
+  assert.equal(r.logs.some((l) => l.includes('orphan resolve DROPPED at the hold deadline')), false, '★ not dropped: nothing else closes the card');
+  assert.deepEqual(onFile(), ['host-temp-warn'], '★ the record stays on file while the notice is owed (a restart would send it)');
+  r.channel.failing = false;
+  await step(1 * MIN);
+  assert.deepEqual(r.pushes, ['Ended: Alarm host running hot'], '★ the notice goes out when the channel is back');
+  assert.deepEqual(onFile(), [], 'and the record goes with it');
+  await step(1 * MIN);
+  assert.deepEqual(r.pushes, ['Ended: Alarm host running hot'], 'once');
 });
 
 test('hostSelfAlertUnreadEnd (pure): what the notice says, and for which ids', () => {

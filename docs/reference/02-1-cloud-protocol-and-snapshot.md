@@ -751,7 +751,7 @@ real low.
 
 `snapshot.ts` also tracks `backupPoolUnknownSince` (onset of a published-null pool, for
 the reserve-blind compensating alert), `dpuErrOnset` (per-DPU `sysErrCode` onset,
-re-baselined on code change/clear — debounces the "Inverter error code" CRITICAL through
+re-baselined on a clear; a change of code keeps it since v1.220.2 — debounces the "Inverter error code" CRITICAL through
 20–160 s reconnect blips), `shp2SrcErrOnsets` (per-slot `errorCodeNum` onset), and `mpptErrOnsets` (v1.174.0: per-Core
 HV/LV MPPT string-error onset, whose clock runs only while the code is non-zero AND the string
 is producing). Since v1.187.4 the pool-unknown onset is persisted (`pool-unknown.json`,

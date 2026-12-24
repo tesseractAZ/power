@@ -412,7 +412,7 @@ test('★★★ (b) across a restart: the boot sweep does not say "Resolved" for
     // The sweep's titles carry no device (its records hold the bare title), as its "Resolved" titles do.
     assert.deepEqual(h.ours(), [RAISED, 'Ended: Energy source error no longer read'], '★ at the deadline the card is closed, and not with "Resolved"');
     assert.equal(h.pushes.at(-1)!.dedupId, 'shp2-src-err-3');
-    assert.match(h.pushes.at(-1)!.body, /Since the add-on restarted at 2:07 PM the panel has answered without an error code for slot 3/);
+    assert.match(h.pushes.at(-1)!.body, /Since the add-on restarted at 2:07 PM this alarm has not been raised again, and the panel now answers without an error code for slot 3, or does not list the slot as connected\. This alarm ended on that, not on a reading that shows the fault cleared/);
     assert.equal(h.cards.size, 0);
     assert.equal(h.record(), undefined);
   } finally { h.stop(); }

@@ -680,6 +680,9 @@ interface TrackedAlert {
  *  evaluation for its timeout. PURE. */
 export const PUSH_RETRY_FIRST_MS = 20_000;
 export const PUSH_RETRY_MAX_MS = 10 * 60_000;
+/** v1.220.2 — a CRITICAL alert is never further than this from its next try: the waits above would leave its push up to
+ *  ten minutes behind the return of the channel. */
+export const PUSH_RETRY_CRITICAL_MAX_MS = 60_000;
 export function pushRetryDelayMs(failedSends: number): number {
   return Math.min(PUSH_RETRY_MAX_MS, PUSH_RETRY_FIRST_MS * 2 ** Math.max(0, Math.min(30, failedSends - 1)));
 }
@@ -1887,14 +1890,18 @@ export function pushPending(
   return !t.notified && t.queued !== true && t.queuedRehydrated !== true && risingEdgePushes(t.alert) && qualifies(t.alert.severity, minSeverity);
 }
 
-/** v1.220.2 — what the restart record says of one tracked alert: 0 decided (announced, held, kept on screen, or muted),
- *  1 its push was still pending (pushPending), 2 it was below the push tier at that evaluation. */
+/** v1.220.2 — what the restart record says of one tracked alert: 0 decided (announced, held for the quiet hours, kept on
+ *  screen, or muted), 1 its push was still to make (pushPending, or a push that FAILED), 2 it was below the push tier at
+ *  that evaluation. */
 export type PushPendingState = 0 | 1 | 2;
 export function pushPendingState(
-  t: { notified: boolean; queued?: boolean; queuedRehydrated?: boolean; alert: Pick<Alert, 'severity' | 'annunciate'> },
+  t: { notified: boolean; queued?: boolean; queuedRehydrated?: boolean; failedSends?: number; alert: Pick<Alert, 'severity' | 'annunciate'> },
   minSeverity: Severity,
 ): PushPendingState {
   if (!qualifies(t.alert.severity, minSeverity)) return 2;
+  // A hold that is a push that FAILED (failedSends) is a push still to make: the next start tries it again. Filed as
+  // decided, a restart during the retries left a warning to the next morning digest.
+  if (!t.notified && t.queued === true && (t.failedSends ?? 0) > 0 && risingEdgePushes(t.alert)) return 1;
   return pushPending(t, minSeverity) ? 1 : 0;
 }
 
@@ -2444,6 +2451,19 @@ export function srcErrSlotReading(id: string, dev: { projection?: unknown } | un
   return s.isConnected === true && s.errorCodeNum === 0 ? 'clear' : 'unread';
 }
 
+/** v1.220.2 — `shp2-src-hw-<slot>` (a secondary panel's id ends with its serial): the panel's newest body does not LIST the
+ *  slot (neither connected nor reported disconnected), so it says nothing of the link. Any other id, or no slot table:
+ *  false. Asked by the boot sweep alone: in a running process computeAlerts holds the verdict itself (alerts.ts
+ *  srcHwLinkIssue), and that memory does not survive a restart. PURE. */
+const SRC_HW_ID = /^shp2-src-hw-(\d+)(?:-.+)?$/;
+export function srcHwSlotUnlisted(id: string, dev: { projection?: unknown } | undefined): boolean {
+  const m = SRC_HW_ID.exec(id);
+  const p = dev?.projection as { kind?: string; sources?: ReadonlyArray<{ slot: number; isConnected?: boolean; disconnectReported?: boolean }> } | undefined;
+  if (m == null || p?.kind !== 'shp2' || !Array.isArray(p.sources)) return false;
+  const s = p.sources.find((x) => x.slot === Number(m[1]));
+  return s == null || (s.isConnected !== true && s.disconnectReported !== true);
+}
+
 /** v1.220.2 — how long a panel that ANSWERS may leave an energy-source error's slot unread before the alert ends with a
  *  notice that says so (srcErrUnreadNotice). Longer than the pool-out alarm's longest dwell (15 minutes), so where the
  *  panel's pool capacity fell with the Core, that alarm stands before this one ends. The figure is a choice, not a
@@ -2469,7 +2489,9 @@ export function srcErrUnreadNotice(
   return {
     prefix: 'Ended',
     title: 'Energy source error no longer read',
-    body: `${sinceRestart ? '' : 'Last reading: '}${alert.detail}\n\nSince ${sinceRestart ? 'the add-on restarted at ' : ''}${clock(unreadSinceMs)} the panel has answered without an error code for slot ${slot}, or has not listed the slot as connected. This alarm ended on that, not on a reading that shows the fault cleared: whether it has cleared is not known here.`,
+    body: `${sinceRestart ? '' : 'Last reading: '}${alert.detail}\n\n${sinceRestart
+      ? `Since the add-on restarted at ${clock(unreadSinceMs)} this alarm has not been raised again, and the panel now answers without an error code for slot ${slot}, or does not list the slot as connected.`
+      : `Since ${clock(unreadSinceMs)} the panel has answered without an error code for slot ${slot}, or has not listed the slot as connected.`} This alarm ended on that, not on a reading that shows the fault cleared: whether it has cleared is not known here.`,
   };
 }
 
@@ -2966,6 +2988,12 @@ export function startAlertMonitor(
    *  its own end closes both (`takeOverCard`). Until then the two are kept apart. An entry that carried the debt from its
    *  rise had the old episode's severity, and in the night an end that waited for 05:00. */
   const owedAfterHandoff = new Map<string, Alert>();
+  /** v1.220.2 — the owed energy-source errors whose slot has read a FAULT again since the debt began. By the debt's own
+   *  object, so a new debt of the same id starts clean. */
+  const owedFaultSeen = new WeakSet<Alert>();
+  /** v1.220.2 — an inverter error code id whose Core reports a code that is not raised yet (inside its debounce, so not in
+   *  `tracked`): no "Resolved … (condition cleared)" is said of a Core that reads a fault now. */
+  const dpuErrCodeUnraised = (id: string): boolean => id.startsWith('dpu-err-') && store.dpuErrOnset(id.slice('dpu-err-'.length)) != null;
   const owedFromRecord = (id: string, rec: NotifyRecord): Alert => ({
     id, severity: rec.sev ?? 'warning', category: 'Connectivity', device: '', title: rec.title ?? id, detail: rec.title ?? id, sourceSn: rec.sourceSn,
   });
@@ -2980,6 +3008,8 @@ export function startAlertMonitor(
   let quietHoldLogged = false;
   /** v1.140.0 — orphan ids already announced as held, so each logs once. */
   const heldOrphanLogged = new Set<string>();
+  /** v1.220.2 — the held orphans whose hold-deadline notice failed to send: kept on file and tried again (said once). */
+  const deadlineNoticeFailed = new Set<string>();
   /** v1.143.0 — the boot reconcile outcome is logged once, run or no-op. */
   let orphanReconcileLogged = false;
   /** heldByChargeWrite — whether the money detectors last measured past a held write (logged on change). */
@@ -3444,7 +3474,7 @@ export function startAlertMonitor(
       // v1.220.2 — and so is every new alert, after a wait (pushRetryDelayMs): until then only the alert that is pushed at
       // any hour was, and any other was held for the next digest.
       const next = kind === 'resolved' ? 'will retry next evaluate tick'
-        : `it will be tried again, after ${PUSH_RETRY_FIRST_MS / 1000} s and then at doubling waits up to ${PUSH_RETRY_MAX_MS / 60_000} min`;
+        : `it is tried again while it stands: after ${PUSH_RETRY_FIRST_MS / 1000} s, then at doubling waits up to ${(alert.severity === 'critical' ? PUSH_RETRY_CRITICAL_MAX_MS : PUSH_RETRY_MAX_MS) / 60_000} min (in the quiet hours, only if it is one that is pushed in them)`;
       warn(`notify: WARNING — send failed for "${title}" — ${e?.message ?? e}; ${next}`);
       return 'failed';
     }
@@ -3696,6 +3726,10 @@ export function startAlertMonitor(
           if (qt) qt.retryAtMs = 0;
           continue;
         }
+        // v1.220.2 — nor any hold that is a push that FAILED (failedSends): it is no quiet-hours hold. Settled here, a
+        // critical whose push failed in or just before the digest hour arrived only as a line of an info-priority digest.
+        // It stays owed its own push, tried at the next evaluation as above.
+        if (qt != null && (qt.failedSends ?? 0) > 0) { qt.retryAtMs = 0; continue; }
         // v0.80.0 — RATCHET, never regress: a queued warning that escalated and
         // was dispatched directly (critical break-through, or the post-quiet
         // pre-digest window) already holds the higher severity; re-marking it
@@ -3705,7 +3739,6 @@ export function startAlertMonitor(
           qt.notified = true;
           qt.notifiedSeverity = qt.notifiedSeverity ? moreSevere(qt.notifiedSeverity, qa.severity) : qa.severity;
           qt.queued = false;
-          qt.failedSends = undefined; qt.retryAtMs = undefined; // v1.220.2 — delivered: a later failure starts its waits at 20 s
           qt.queuedRehydrated = undefined; // v1.220.1 — delivered: its end is not another night's
           qt.pushSent = true; // the digest line IS the delivered fire; its resolve is owed
           takeOverCard(qt, qa.id);
@@ -3733,7 +3766,7 @@ export function startAlertMonitor(
     } catch (e: any) {
       // v0.80.0 — the queue is retained (cleared only in the success path) and
       // the caller retries next tick within the digest hour.
-      warn(`notify: WARNING — morning digest failed — ${e?.message ?? e}; will retry next evaluate tick`);
+      warn(`notify: WARNING — morning digest failed — ${e?.message ?? e}; its queue is kept and it is tried again (at each evaluation in the digest hour, after a growing wait outside it)`);
       return false;
     }
   };
@@ -4347,7 +4380,7 @@ export function startAlertMonitor(
      * is the point: a residency change must produce an honest closed record,
      * not a silently-dropped entry.
      */
-    const retireTrackedAlert = (id: string, t: TrackedAlert, nowMs: number, replacedBy?: string, ended?: { prefix: string; title: string; body: string }): void => {
+    const retireTrackedAlert = (id: string, t: TrackedAlert, nowMs: number, replacedBy?: string, ended?: { prefix: string; title: string; body: string }, replacedSinceMs?: number): void => {
       // v1.130.0 — the TRUE onset, not the in-memory one.
       //
       // `t.firstSeen` is re-stamped by the firstRun re-track on every boot, so any
@@ -4408,8 +4441,10 @@ export function startAlertMonitor(
       // alert held at 02:00, carried over a restart and cleared at 04:00 was reported nowhere.
       if (t.queued || t.queuedRehydrated) {
         // v1.220.2 — dated when it left the set (absentSince), never later: `nowMs` is when its "Resolved" could be sent. A
-        // hand-off is dated at the hand-off: the worse alert can rise after this one ended.
-        const endedAt = replacedBy != null ? nowMs : Math.min(nowMs, t.absentSince ?? nowMs);
+        // hand-off is dated when this one was gone AND the worse one stood, the later of the two: the worse alert can rise
+        // inside this one's resolve wait, and the hand-off itself is seen only once that wait is over.
+        const worseSince = replacedBy == null ? null : (replacedSinceMs ?? nowMs); // since when the worse alert has stood
+        const endedAt = Math.min(nowMs, Math.max(t.absentSince ?? nowMs, worseSince ?? 0));
         // v1.220.2 — "self-resolved" in the digest of a circuit that read 0 W, of a string that went dark, or of an
         // energy-source error whose slot went unread, is the same false all-clear as on the phone: the end notice's own
         // words (`ended`, passed in; else what the reading says now, endNotices.ts).
@@ -4551,8 +4586,9 @@ export function startAlertMonitor(
         // v1.220.1 — what was announced before the restart (pushed, or held for the digest) and has left the set since.
         const announced = boot.seedAsBoot ? [...[...persistedNotified].filter(([, r]) => recordDelivered(r)).map(([id]) => id), ...rehydratedHolds] : [];
         // v1.220.2 — nor one the process before this one never announced. Not one that is itself a restored hold (the digest
-        // has it), and judged once: its entry is dropped from what that process left, so only its first appearance asks.
-        const unannounced = boot.seedAsBoot && !rehydratedHolds.has(a.id)
+        // has it) unless that hold was a push that failed (state 1), and judged once: its entry is dropped from what that
+        // process left, so only its first appearance asks.
+        const unannounced = boot.seedAsBoot && (!rehydratedHolds.has(a.id) || priorPush?.get(a.id) === 1)
           && bootUnannounced({ prior: priorPush, id: a.id, priorOnsetMs: getAlertOnset(a.id), qualifiesNow: qualifies(a.severity, cfg.minSeverity) });
         priorPush?.delete(a.id);
         if (unannounced && !alreadyNotified) log(`notify: "${a.title}" stood at the start but was never announced before it (it rose inside its push dwell, to the push tier, or while the add-on was down) — judged as a new alert`);
@@ -4762,6 +4798,7 @@ export function startAlertMonitor(
           if (!sameHold) persistDigestState();
           if (!heldBefore) log(`notify: held "${a.title}" for the morning digest — its push failed and the condition may clear before a retry`);
           existing.failedSends = roseSinceFailure ? 1 : (existing.failedSends ?? 0) + 1; existing.retryAtMs = now + pushRetryDelayMs(existing.failedSends);
+          if (a.severity === 'critical') existing.retryAtMs = Math.min(existing.retryAtMs, now + PUSH_RETRY_CRITICAL_MAX_MS);
           existing.failedSeverity = a.severity;
         }
         if (outcome !== 'failed') {
@@ -4991,10 +5028,16 @@ export function startAlertMonitor(
       // v1.220.1 — a withheld resolve is owed until the alert that took over has ended (owedAfterHandoff), and the record
       // stays with it. Not for a rate collapse: a device back from offline has shown nothing about its rate, and the boot
       // sweep never resolves that family either.
+      // v1.220.2 — the record of an end NOTICE (an unread energy-source error) stays on file until that notice has not
+      // failed: taken off first, it was gone for the length of every failing send, and a restart inside one left the
+      // critical card up with nothing on file to close it.
+      const unreadNoticeDue = unreadEnd != null && handoffOwner == null && !heldForQuiet && shouldSendResolve(t, cfg.notifyResolved, cfg.minSeverity);
       if ((handoffOwner != null || heldForQuiet) && shouldSendResolve(t, cfg.notifyResolved, cfg.minSeverity) && !id.startsWith('msg-rate-floor-')) {
         owedAfterHandoff.set(id, t.alert);
         persistedNotified.set(id, { ts: now, sent: false, owed: true, sev: t.notifiedSeverity ?? t.alert.severity, title: t.alert.title, sourceSn: t.alert.sourceSn });
         persistNotified();
+      } else if (unreadNoticeDue) {
+        // on file until the notice below has not failed
       } else if (!owedAfterHandoff.has(id) && persistedNotified.delete(id)) persistNotified(); // an owed record is the older card's
       if (handoffOwner != null) {
         log(`alerts: resolve push withheld — "${id}" handed off to active "${handoffOwner}" (condition continues, not recovered)`);
@@ -5006,11 +5049,15 @@ export function startAlertMonitor(
         // while the slot stays unread. A slot that reads again decides it then: a fault continues this alarm, a clear ends it.
         const settled = await dispatch(t.alert, 'resolved', unreadEnd);
         if (settled === 'failed' && unreadEnd != null) {
-          persistedNotified.set(id, { ts: now, sent: true, sev: t.notifiedSeverity ?? t.alert.severity, title: t.alert.title, sourceSn: t.alert.sourceSn });
-          persistNotified();
+          const kept = persistedNotified.get(id); // it never left the file; kept fresh as a standing alert's record is
+          if (kept == null || now - kept.ts > NOTIFY_STATE_REFRESH_MS) {
+            persistedNotified.set(id, { ts: now, sent: true, sev: t.notifiedSeverity ?? t.alert.severity, title: t.alert.title, sourceSn: t.alert.sourceSn });
+            persistNotified();
+          }
           continue;
         }
         if (settled === 'failed') oweFailedResolve(id, t, now); // retired below; the end is owed
+        else if (unreadEnd != null && !owedAfterHandoff.has(id) && persistedNotified.delete(id)) persistNotified();
       }
       // v0.13.2 — account EVERY cleared rise in telemetry, not just clears that
       // outlived the debounce window. The old code only called recordClear when
@@ -5021,7 +5068,8 @@ export function startAlertMonitor(
       // MOST transient outcome and is exactly what shortClear should capture.
       // The visible-history push stays gated by duration (a 5s blip isn't worth
       // surfacing in the cleared-alert UI), but telemetry counts the clear.
-      retireTrackedAlert(id, t, now, handoffOwner != null ? alerts.find((a) => a.id === handoffOwner)?.title ?? handoffOwner : undefined, unreadEnd);
+      retireTrackedAlert(id, t, now, handoffOwner != null ? alerts.find((a) => a.id === handoffOwner)?.title ?? handoffOwner : undefined, unreadEnd,
+        handoffOwner != null ? getAlertOnset(handoffOwner) ?? tracked.get(handoffOwner)?.firstSeen : undefined);
       // (v0.15.21's notified-state forget moved ABOVE the resolve attempt in
       // v0.80.0 — see the comment there.)
     }
@@ -5034,11 +5082,17 @@ export function startAlertMonitor(
       // loaded at the next start.
       const rec = persistedNotified.get(id);
       if (rec && now - rec.ts > NOTIFY_STATE_REFRESH_MS) { persistedNotified.set(id, { ...rec, ts: now }); persistNotified(); }
+      // v1.220.2 — an owed energy-source error ended on a READING of its slot; only its delivery is left. A slot that has
+      // gone unread since (the Core unplugged, a body without the slot) does not hold the card for good, as long as that
+      // end is still the slot's last reading: a fault read since the debt began keeps the gate as it is.
+      if (a.sourceSn != null && srcErrSlotReading(id, snap.devices[a.sourceSn]) === 'fault') owedFaultSeen.add(a);
       if (standingIds.has(id) || resolveHandoffOwner(id, standingIds) != null) continue; // it stands again, or the worse one does
+      const endReadSlotUnreadSince = !owedFaultSeen.has(a) && srcErrUnread(id, a.sourceSn, snap.devices, now);
       // v1.220.2 — not a panel-slot battery temperature id: its end is its producer's record, which the falling edge and the
       // boot sweep ask in place of this gate, and its source device is the dark battery itself. Gated here, a notice whose
       // first send failed waited for as long as the Core stayed offline.
-      if (!isPanelSlotTempId(id) && fallingEdgeFrozenByEvidence({ id, deviceSns: deviceSnRoster, devices: snap.devices, nowMs: now, sourceSn: a.sourceSn, forecastUnread: forecastDipUnevaluable(rForecast.value) })) continue;
+      if (!isPanelSlotTempId(id) && fallingEdgeFrozenByEvidence({ id, deviceSns: deviceSnRoster, devices: snap.devices, nowMs: now, sourceSn: a.sourceSn, forecastUnread: forecastDipUnevaluable(rForecast.value) }) && !endReadSlotUnreadSince) continue;
+      if (dpuErrCodeUnraised(id)) continue;
       if (holdResolveForQuietHours(true, QUIET_WINDOW != null && inQuietWindow(nowDate, QUIET_WINDOW))) continue;
       // v1.220.2 — the record goes only once the send has not failed (or no message is due). Deleted first, the retry lived
       // in memory alone: a restart during an outage of the push channel forgot the debt, and the card stood for good. An
@@ -5121,6 +5175,8 @@ export function startAlertMonitor(
         log(`notify: orphan resolves held — alert feed(s) ${cold} have not delivered since boot; an alert they own is unknown, not cleared`);
       }
       const hostUnread = (id: string): boolean => hostSelfAlertUnread(id, liveHostTemp(now) != null, liveHostPower(now));
+      // v1.220.2 — a source-link issue whose panel answers without listing its slot: the body says nothing of the link.
+      const srcHwUnlisted = (id: string): boolean => { const sn = persistedNotified.get(id)?.sourceSn; return sn != null && srcHwSlotUnlisted(id, snap.devices[sn]); };
       const { resolve, drop, hold, handedOff } = orphanedNotifiedIds({
         persisted: persistedNotified,
         currentIds,
@@ -5139,8 +5195,9 @@ export function startAlertMonitor(
         unevaluable: (id, rec) => coldFeedOwns(id) || (isPanelSlotTempId(id) ? panelSlotTempOrphanHeld(id, rec.ts) : (fallingEdgeFrozenByEvidence({
           id, deviceSns: deviceSnRoster, devices: snap.devices, nowMs: now, sourceSn: rec.sourceSn, forecastUnread: forecastDipUnevaluable(rForecast.value),
         }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn, rec.ts)))),
-        // v1.220.2 — a host temperature or under-voltage alert while its own input cannot be read.
-        unread: hostUnread,
+        // v1.220.2 — a host temperature or under-voltage alert while its own input cannot be read; a source-link issue
+        // whose slot the panel's body does not list; an inverter error code while its Core reports a code not raised yet.
+        unread: (id) => hostUnread(id) || srcHwUnlisted(id) || dpuErrCodeUnraised(id),
       });
       // Re-run while anything is held; latching here would strand those records
       // and the fix would be invisible after the first tick.
@@ -5151,7 +5208,7 @@ export function startAlertMonitor(
         if (heldOrphanLogged.has(id)) continue;
         heldOrphanLogged.add(id);
         const r = persistedNotified.get(id);
-        log(`notify: orphan resolve HELD — "${r?.title ?? id}" (${hostUnread(id) ? 'the alarm host cannot read its temperature or power sensor now' : coldFeedOwns(id) ? 'alert feeds not yet delivered' : isPanelSlotTempId(id) ? 'the panel-slot temperature alarm holds no end or change of level of this alarm on file since its push' : heldForHydration(id) ? 'no complete poll yet — the device list is empty' : poolOutOrphanHeld(id, r?.sourceSn, (sn) => store.poolOutOrphanReleased(sn, r?.ts)) ? 'the pool-out tracker has neither raised nor seen a full dwell of healthy capacity across every slot since the restart, and holds no end of this alarm on file' : isForecastDipResolveDwellFamily({ id }) && forecastDipUnevaluable(rForecast.value) ? 'the forecast has no pool basis' : srcErrUnread(id, r?.sourceSn, snap.devices, now) ? `${r?.sourceSn ?? 'its panel'} answers without a reading of its slot that shows the fault ended` : `${r?.sourceSn ?? 'source'} offline/stale`}; not a recovery)`);
+        log(`notify: orphan resolve HELD — "${r?.title ?? id}" (${hostUnread(id) ? 'the alarm host cannot read its temperature or power sensor now' : coldFeedOwns(id) ? 'alert feeds not yet delivered' : isPanelSlotTempId(id) ? 'the panel-slot temperature alarm holds no end or change of level of this alarm on file since its push' : heldForHydration(id) ? 'no complete poll yet — the device list is empty' : poolOutOrphanHeld(id, r?.sourceSn, (sn) => store.poolOutOrphanReleased(sn, r?.ts)) ? 'the pool-out tracker has neither raised nor seen a full dwell of healthy capacity across every slot since the restart, and holds no end of this alarm on file' : isForecastDipResolveDwellFamily({ id }) && forecastDipUnevaluable(rForecast.value) ? 'the forecast has no pool basis' : srcErrUnread(id, r?.sourceSn, snap.devices, now) ? `${r?.sourceSn ?? 'its panel'} answers without a reading of its slot that shows the fault ended` : srcHwUnlisted(id) && deviceEvidencePositive(snap.devices[r?.sourceSn ?? ''], now) ? `${r?.sourceSn ?? 'its panel'} answers without listing its slot` : dpuErrCodeUnraised(id) && deviceEvidencePositive(snap.devices[r?.sourceSn ?? ''], now) ? 'its Core reports an error code that is not raised yet' : `${r?.sourceSn ?? 'source'} offline/stale`}; not a recovery)`);
       }
       for (const id of resolve) heldOrphanLogged.delete(id);
       for (const [id, owner] of handedOff) {
@@ -5192,7 +5249,14 @@ export function startAlertMonitor(
             log(`notify: retired orphaned "${rec?.title ?? id}" at the hold deadline — ${n.title} (${n.why})`);
             continue;
           } catch (e: any) {
-            warn(`notify: WARNING — the end notice of orphaned "${rec?.title ?? id}" failed — ${e?.message ?? e}`);
+            // v1.220.2 — not dropped on a failed send: this notice is the only thing that closes the card. The record
+            // stays, the sweep stays open, and the notice is tried again at the next evaluation (a reading of the slot,
+            // the forecast or the sensor by then decides it instead).
+            if (!deadlineNoticeFailed.has(id)) warn(`notify: WARNING — the end notice of orphaned "${rec?.title ?? id}" failed — ${e?.message ?? e}; it is tried again at each evaluation`);
+            deadlineNoticeFailed.add(id);
+            heldOrphanLogged.add(id);
+            orphanSweepDone = false;
+            continue;
           }
         }
         // v1.186.3 — a held orphan reaching the hold deadline is dropped, never resolved; say so.
@@ -5221,7 +5285,8 @@ export function startAlertMonitor(
         try {
           await send(cfg, {
             title: `Power · ${returned?.prefix ?? 'Resolved'}: ${returned ? returned.title : title}`,
-            body: returned ? returned.body : `${title}\n\n(condition cleared while the add-on was restarting)`,
+            // An owed record's end was read by the process before this one (a quiet-hours end, a failed send): not "while restarting".
+            body: returned ? returned.body : `${title}\n\n(${rec.owed === true ? 'condition cleared' : 'condition cleared while the add-on was restarting'})`,
             severity: 'resolved',
             dedupId: id, // === notifyDedupId(alert), so this dismisses the exact card it fired on
           });
@@ -5240,7 +5305,7 @@ export function startAlertMonitor(
           warn(`notify: WARNING — orphan resolve failed for "${title}" — ${e?.message ?? e}; will retry next evaluate tick`);
         }
       }
-      for (const id of drop) persistedNotified.delete(id);
+      for (const id of drop) if (!heldOrphanLogged.has(id)) { deadlineNoticeFailed.delete(id); persistedNotified.delete(id); } // one whose notice failed stays
       if (resolve.length || drop.length || handedOff.size) persistNotified();
       // v1.143.0 — log the outcome UNCONDITIONALLY, once. Previously this line
       // was guarded on there being something to retire, so a clean sweep and a

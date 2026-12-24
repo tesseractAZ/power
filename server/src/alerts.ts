@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { DeviceSnapshot } from './snapshot.js';
 import type { DpuProjection, Shp2Projection, Shp2EnergySource } from './ecoflow/project.js';
 import { atomicWriteFileSync } from './atomicWrite.js';
+import { shp2ContentWitness } from './shp2Shadow.js';
 import { activeSocBandWithHysteresis, socAlertSeverity } from './batterySocAlarm.js';
 
 /* v1.17.0 (engine-review F15) — held-band state for the on-screen backup-soc
@@ -1358,7 +1359,7 @@ export const LONGEST_RESTARTED_ONSET_MS = Math.max(BOOT_RESET_ONSET_DEBOUNCE_MS,
  */
 export function standingReserveBlindSince(
   held: HeldVerdicts | undefined,
-  panel: Pick<DeviceSnapshot, 'sn' | 'lastTelemetryAtMs'>,
+  panel: Pick<DeviceSnapshot, 'sn' | 'lastTelemetryAtMs' | 'contentNewAtMs' | 'contentStaleSinceMs' | 'projection'>,
   ruleSinceMs: number | null,
   nowMs: number,
 ): number | null {
@@ -1367,11 +1368,20 @@ export function standingReserveBlindSince(
   let sinceMs = ruleSinceMs;
   if (standing != null) {
     if (sinceMs != null) sinceMs = Math.min(sinceMs, standing.sinceMs);
+    else if (poolBodyReplayed(panel, standing.lastBlindAtMs)) sinceMs = standing.sinceMs; // a replayed body is not a reading of the pool
     else if ((panel.lastTelemetryAtMs ?? 0) > standing.lastBlindAtMs) held.reserveBlind.delete(panel.sn);
     else sinceMs = standing.sinceMs;
   }
   if (sinceMs != null && nowMs - sinceMs >= RESERVE_BLIND_AFTER_MS) held.reserveBlind.set(panel.sn, { sinceMs, lastBlindAtMs: nowMs });
   return sinceMs;
+}
+
+/** v1.220.2 — the panel's newest body is the cloud REPLAYING content it already held: the shadow latch is set, or no body
+ *  with a new twelve-channel witness has landed since `sinceMs` (contentNewAtMs did not move). A body with no witness
+ *  cannot be judged a replay and is believed, as before (shp2Shadow.ts fails open the same way). PURE. */
+function poolBodyReplayed(panel: Pick<DeviceSnapshot, 'contentNewAtMs' | 'contentStaleSinceMs' | 'projection'>, sinceMs: number): boolean {
+  if (panel.contentStaleSinceMs != null) return true;
+  return shp2ContentWitness(panel.projection) != null && (panel.contentNewAtMs ?? 0) <= sinceMs;
 }
 
 /**
@@ -1930,7 +1940,7 @@ export function computeAlerts(
       device: 'System',
       title: 'Alarm host power — under-voltage',
       detail: unread
-        ? `The host running this monitor last reported under-voltage, and its sensor (${hostPower.entityId}) cannot be read now (${hostPower.stale ? 'Home Assistant is not answering' : 'the entity is unavailable'}). This alert stands until the sensor reads OK again. A marginal or failing power supply — or a sagging power circuit — can brown the host out and take the whole alarm dark. Check the host's supply and the circuit it's on.`
+        ? `The host running this monitor last reported under-voltage, and its sensor (${hostPower.entityId}) cannot be read now (${hostPower.stale ? 'Home Assistant is not answering' : 'the entity is unavailable'}). This alert is kept until the sensor reads OK again or this add-on restarts; after a restart it is raised again only when the sensor reports under-voltage. A marginal or failing power supply — or a sagging power circuit — can brown the host out and take the whole alarm dark. Check the host's supply and the circuit it's on.`
         : `The host running this monitor reported under-voltage (${hostPower.entityId}). A marginal or failing power supply — or a sagging power circuit — can brown the host out and take the whole alarm dark. Check the host's supply and the circuit it's on before that happens.`,
     });
   }
@@ -1958,7 +1968,7 @@ export function computeAlerts(
         title: crit ? 'Alarm host overheating' : 'Alarm host running hot',
         detail: hostTemp
           ? `The host running this monitor reads ${hostTemp.tempC.toFixed(0)}°C at the SoC — ${line}. Improve airflow around the host or relocate it somewhere cooler.`
-          : `The temperature of the host running this monitor cannot be read now. Its last reading, ${fmtAge(now - hostTempShown.ts)} ago, was ${hostTempShown.tempC.toFixed(0)}°C at the SoC — ${line}. This alert stands until a reading shows the host has cooled. Improve airflow around the host or relocate it somewhere cooler.`,
+          : `The temperature of the host running this monitor cannot be read now. Its last reading, ${fmtAge(now - hostTempShown.ts)} ago, was ${hostTempShown.tempC.toFixed(0)}°C at the SoC — ${line}. This alert is kept until a reading shows the host has cooled or this add-on restarts; after a restart it is raised again only on a reading that hot. Improve airflow around the host or relocate it somewhere cooler.`,
         facts: [
           { label: hostTemp ? 'SoC temperature' : 'SoC temperature (last reading)', value: `${hostTempShown.tempC.toFixed(1)}°C` },
           { label: 'Warning / critical', value: `${HOST_TEMP_WARN_C}°C / ${HOST_TEMP_CRIT_C}°C (throttle ~85°C)` },

@@ -695,7 +695,8 @@ discharging, positive charging) ≤ `IDLE_MAX_POOL_FLOW_W` (150 W); and SoC abov
 **Episode** (`stepIdlePool`, pure): active after `IDLE_DWELL_MS` (10 min) of continuous
 holding; an active episode ends at once when on-peak ends or the grid goes, otherwise only
 after the condition has been absent for `IDLE_CLEAR_MS` (10 min), so a load dip is not a
-resolution; at most **one episode per on-peak day** (the local date it rose). The episode is
+resolution, and a tick on which the panel is not read is neither an outage nor an absence
+(v1.220.2: the episode stands, and is not shown, while unread); at most **one episode per on-peak day** (the local date it rose). The episode is
 in memory, but the day it rose is not: the monitor restores it at start-up from
 `idle-pool-state.json` beside the database (`IDLE_POOL_STATE_PATH` overrides;
 `loadIdlePoolFiredDay` / `restoreIdlePoolFiredDay`) and writes it whenever it changes

@@ -348,7 +348,7 @@ test('★★★ the push of the raise FAILS twice (Home Assistant unreachable at
   const tries = () => r.attempts.filter((p) => /Core out of the backup pool/.test(p.title));
   await until(() => tries().length >= 1, 'the first attempt', r.logs);
   const firstAt = Date.now();
-  assert.equal(r.logs.some((l) => l === 'notify: WARNING — send failed for "[High] Core out of the backup pool: slot 1 — Smart Home Panel 2" — HA unreachable (test); it will be tried again, after 20 s and then at doubling waits up to 10 min'), true,
+  assert.equal(r.logs.some((l) => l === 'notify: WARNING — send failed for "[High] Core out of the backup pool: slot 1 — Smart Home Panel 2" — HA unreachable (test); it is tried again while it stands: after 20 s, then at doubling waits up to 10 min (in the quiet hours, only if it is one that is pushed in them)'), true,
     'control: the first send failed, and the line says what follows');
   // No new body: the same standing alarm, the next passes of the monitor. Inside the wait nothing more is sent.
   await r.morePasses(5);

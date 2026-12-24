@@ -239,7 +239,7 @@ const MUTANTS = [
   { id: 'O27-not-from-its-rise', file: AM, tests: [T_NIGHT],
     find: '          pushSent: rec?.sent === true || packReplaced',
     to: '          pushSent: recordDelivered(rec) /* MUTANT */ || packReplaced',
-    why: 'A warning of 00:30 to 01:00 reads "self-resolved 05:00 (4h30m)" in the digest.' },
+    why: 'A held episode under an older card that ends after 05:00 sends "Resolved" twice (and, to v1.220.1, a warning of 00:30 to 01:00 read "self-resolved 05:00").' },
   { id: 'O28-record-is-the-older-one', file: AM, tests: [T_NIGHT],
     find: '      } else if (!owedAfterHandoff.has(id) && persistedNotified.delete(id)) persistNotified();',
     to: '      } else if (/* MUTANT */ persistedNotified.delete(id)) persistNotified();',

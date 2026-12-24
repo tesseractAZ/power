@@ -6,7 +6,7 @@ The add-on monitors the machine it runs on. `hostThermal.ts` samples the kernel 
 
 - `host_soc_temp_c` in `/api/ha-state` and the MQTT state payload; discovery sensor `ecoflow_host_soc_temp` (`device_class: temperature`, diagnostic). Trend history comes from the Home Assistant recorder — the add-on stores none.
 - Alerts `host-temp-warn` (warning, ≥ `HOST_TEMP_WARN_C`, default 78 °C) and `host-temp-crit` (critical, ≥ `HOST_TEMP_CRIT_C`, default 84 °C), with 3 °C rise/clear hysteresis (`hostTempLevel`, pure). The defaults are tuned for a Raspberry Pi, the reference plant's host: the critical sits just below its SoC's ~85 °C throttle point: thermal throttling slows the alarm pipeline precisely when extreme ambient heat makes it matter most.
-- Null-honest: a host with no readable thermal zone produces a null sensor and no alerts. Thresholds are env-overridable (`HOST_TEMP_WARN_C`, `HOST_TEMP_CRIT_C`), not add-on options.
+- Null-honest: a host with no readable thermal zone produces a null sensor and no new alert. An alert that stood when the zones became unreadable is held at its last verdict (v1.220.2), and after a restart its notify record is held too, then closed with "Ended:" at the hold deadline (monitor chapter). Thresholds are env-overridable (`HOST_TEMP_WARN_C`, `HOST_TEMP_CRIT_C`), not add-on options.
 
 ### 13.0b Co-tenant degradation defense — self-vitals (v1.43.0)
 
@@ -252,7 +252,7 @@ The `Alert` type is **stateless** — every field is recomputed fresh on each `a
 
 #### Storage
 
-- Path: `ALERT_ONSET_PATH` env, else `resolve(cwd, config.dbPath, '..', 'alert-onset.json')` — the same state-dir convention as the other alarm sidecars (`notify-state.json`, `alert-telemetry.jsonl`, `alert-family-meta.json`).
+- Path: `ALERT_ONSET_PATH` env, else `resolve(cwd, config.dbPath, '..', 'alert-onset.json')` — the same state-dir convention as the other alarm sidecars (`notify-state.json`, `notify-state-pending.json`, `alert-telemetry.jsonl`, `alert-family-meta.json`).
 - Format: a flat JSON object `{ <alertId>: <firstSeenMs> }`.
 - Written via `atomicWriteFileSync` (crash-safe temp-then-rename).
 
