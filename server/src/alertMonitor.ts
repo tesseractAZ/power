@@ -712,9 +712,12 @@ export function pushRetryDelayMs(failedSends: number): number {
  *  evaluation while the channel is down, and it is what pushes a returning critical at once. Kept at the most severe level
  *  that had failed, a returning critical waited: it was pushed 20 to 40 s later than on v1.220.2, or only as "[High]", and
  *  the one count, never started again, left a warning up to ten minutes behind the return of the channel. */
-// `restored`: the hold was put back at the start (failedSends 1, no failed level yet) and this is its first try in this process
-// that fails. It is the first: the next is 20 s on. Counted as the second, the failed rise of an announced alert (on the
-// restart record as a push still to make since v1.220.3) waited 40 s where v1.220.2 waited 20 s.
+// `restored`: the failed RISE OF AN ANNOUNCED ALERT, put back at the start (failedSends 1, no failed level yet), at its first
+// try in this process that fails. It is the first: the next is 20 s on. v1.220.2 did not keep that rise on file and
+// pushed it at the start as a new one, 20 s on after a failure; counted as the second, it waited 40 s. A hold that was
+// NEVER announced was kept on file by v1.220.2 too, and there the try of the start is the second (40 s, then 80 s; a
+// critical a minute apart): it keeps that count. Given the count of one as well, every try after its first retry came
+// 20 s later than on v1.220.2, and a critical that eased inside those seconds arrived only as "[High]".
 function noteFailedTry(t: TrackedAlert, restored: boolean, nowMs: number): void {
   if (restored) { t.failedSends = 1; t.retryAtMs = nowMs + pushRetryDelayMs(1); }
   if (t.retryAtMs != null) t.retryAtMs -= PUSH_RETRY_EARLY_MS;
@@ -1932,7 +1935,7 @@ export function pushPending(
 // (loadPushPending), which for an alert whose onset is on file is its own answer for a muted alert: seeded.
 export type PushPendingState = 0 | 1 | 2 | 3;
 /** v1.220.3 — a failed push that was of a level above the one announced: the alert stands above it now (isAlertEscalation), or
- *  the most severe level that failed is above it (the rise has eased back since; its line in the digest carries the note). */
+ *  the level of the last failed try is above it (the rise has eased back since; its line in the digest carries the note). */
 export function failedAboveAnnounced(t: { notified: boolean; queued?: boolean; notifiedSeverity?: Severity; failedSeverity?: Severity; alert: Pick<Alert, 'severity'> }): boolean {
   if (isAlertEscalation(t, t.alert.severity)) return true;
   return t.failedSeverity != null && t.notifiedSeverity != null && sevRank[t.failedSeverity] < sevRank[t.notifiedSeverity];
@@ -4957,7 +4960,11 @@ export function startAlertMonitor(
       const failedHold = existing.queued === true && (existing.failedSends ?? 0) > 0;
       const retried = a.pushInQuietHours === true || failedHold;
       const roseSinceFailure = failedHold && existing.failedSeverity != null && sevRank[a.severity] < sevRank[existing.failedSeverity];
-      const restoredHold = failedHold && existing.failedSeverity == null; // v1.220.3 — put back at the start, no try of this process has failed yet (noteFailedTry)
+      // v1.220.3 — the failed rise of an announced alert, put back at the start, of which no try of this process has failed
+      // yet (noteFailedTry). `notified` is what the restore seeded from the delivery record (bootSeedNotified on an
+      // unannounced entry), and nothing sets it while a failed hold stands: the digest leaves a failed hold owed, and the
+      // quiet-hours hold clears failedSends first.
+      const restoredHold = failedHold && existing.failedSeverity == null && existing.notified;
       const waitingToRetry = retried && !roseSinceFailure && now < (existing.retryAtMs ?? 0);
       // v0.76.0 — decision extracted to the pure decideAlertDispatch() (tested).
       const action = decideAlertDispatch({

@@ -504,7 +504,10 @@ test('★★ F1.6 an end likewise: a "Resolved" whose send fails is tried again 
   }
 });
 
-/* ══ a hold put back at the start: its first failed try in this process is the first ════════════════ */
+/* ══ a hold put back at the start: counted as v1.220.2 counted it ═══════════════════════════════════
+ * The failed rise of an ANNOUNCED alert was not kept on file by v1.220.2, which pushed it at the start as a new rise: a
+ * failure there was its first, the next try 20 s on. A hold that was NEVER announced was kept on file, and the try of
+ * the start was its second: 40 s, then 80 s (a critical a minute apart). Each keeps its count. */
 
 test('★★ a failed rise that is put back after a restart is tried again 20 s after the try of the start failed, as on v1.220.2: not 40 s after it', { timeout: 60_000 }, async () => {
   // Announced as a warning at 14:00. At 14:10:00 it turns critical with the channel down. The add-on restarts; its first
@@ -523,6 +526,45 @@ test('★★ a failed rise that is put back after a restart is tried again 20 s 
   // 25 s after the start: past the 20 s of a first failure, short of the 40 s of a second.
   await h.step(at(14, 10, 0, 35), ODD('critical'));
   assert.deepEqual(h.titles(), ['[High] Odd thing', '[Critical] Odd thing'], `★ the critical is on the phone at the first evaluation after its 20 s — tried: ${h.tries.map((t) => `${hhmm(t.atMs)} ${t.title}`).join(' | ')}`);
+});
+
+test('★★★ a push that was NEVER announced, put back after a restart, is tried as v1.220.2 tried it: the start, 40 s on, then a minute apart (a critical) or at doubling waits (a warning)', { timeout: 90_000 }, async () => {
+  // It fails at 14:00:00, the channel down. The add-on restarts; its first evaluation, at 14:00:09, tries it and fails.
+  // The evaluations of the new process go on every 20 s from there, and the channel stays down.
+  for (const [sev, want] of [['critical', [0, 2, 5, 8, 11, 14]], ['warning', [0, 2, 6, 14]]] as const) {
+    const h = house(`restored-never-announced-${sev}`);
+    await h.start(at(10));
+    h.failing = true;
+    await h.step(at(14, 0), ODD(sev));
+    assert.equal(h.pendingOnFile('x-odd-thing'), 1, 'control: on the restart record as a push still to make');
+    h.stop();
+    const before = h.tries.length;
+    await h.start(at(14, 0, 0, 9), ODD(sev));
+    assert.equal(h.tries.length - before, 1, 'control: the start tries it once, and that fails');
+    const R = h.tries[before].atMs; // the instant of that try (the clock flows while a process starts): the grid runs from it
+    for (let k = 1; k <= 15; k++) await h.step(R + k * STEP_MS, ODD(sev));
+    const steps = h.tries.slice(before).map((t) => Math.round((t.atMs - R) / STEP_MS));
+    assert.deepEqual(steps, want, `★ ${sev}: counted as a first failure it was tried 20 s on, and every try after that came 20 s later than on v1.220.2`);
+    h.stop();
+  }
+});
+
+test('★★★ such a critical that eases a minute after the restart still reaches the phone as "[Critical]": the channel back 26 s after the try of the start', { timeout: 60_000 }, async () => {
+  const h = house('restored-never-announced-eases');
+  await h.start(at(10));
+  h.failing = true;
+  await h.step(at(14, 0), ODD('critical'));
+  h.stop();
+  const before = h.tries.length;
+  await h.start(at(14, 0, 0, 9), ODD('critical')); // 14:00:09: tried, the channel is down
+  assert.equal(h.tries.length - before, 1, 'control: the start tries it once, and that fails');
+  const R = h.tries[before].atMs; // the instant of that try: the evaluations of the new process run 20 s apart from it
+  await h.step(R + STEP_MS, ODD('critical')); // 14:00:29: still down
+  h.failing = false; // the channel is back at 14:00:35
+  await h.step(R + 2 * STEP_MS, ODD('critical')); // 14:00:49: the try v1.220.2 made
+  await h.step(R + 3 * STEP_MS, ODD('warning')); // 14:01:09: the alert has eased
+  await h.step(R + 4 * STEP_MS, ODD('warning'));
+  assert.deepEqual(h.titles(), ['[Critical] Odd thing'], `★ tried at 14:00:29 and next at 14:01:09, it arrived only as "[High]" — tried: ${h.tries.map((t) => `${new Date(t.atMs - 7 * 3_600_000).toISOString().slice(11, 19)} ${t.title}`).join(' | ')}`);
 });
 
 /* ══ an end whose send failed: its wait at the edge of the quiet hours ══════════════════════════════ */

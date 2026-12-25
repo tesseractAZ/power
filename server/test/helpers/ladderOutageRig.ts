@@ -211,10 +211,14 @@ export function rig(t: TestContext, o: RigOptions = {}) {
 
   return {
     get store() { return store; },
-    poll, polls, alerts, blind, baseline, announced, logs,
-    /** The announcements as "<minute> <message>". */
+    poll, polls, blind, baseline,
+    /** Every announcement the ladders made, in order: its message. */
     said: () => announced.map((a) => a.message),
     device: (sn: string) => store.get().devices[sn],
+    // Not read by the tests of the text fix; kept for the tests of the ladder itself (the alarm change withdrawn from
+    // v1.220.3, which waits for a release of its own): every alert of the last evaluation, the announcements with their
+    // minute, the ladders' log lines, the minute of the clock, and a step of the clock between two polls.
+    alerts, announced, logs,
     minute: () => Math.round((clock - t0) / MIN),
     advance: (ms: number) => { clock += ms; },
     /** The add-on restarts: a new store (no projection of an offline device), new ladders on the same state files. */

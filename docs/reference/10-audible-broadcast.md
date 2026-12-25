@@ -802,7 +802,7 @@ when that tone is deleted.
   fallback derives the prefix from the level's severity.
 
   **An alert's own spoken sentence (v1.208.0).** An alert that carries
-  `spokenDetail` is read with it in place of that cut, in both languages. Two
+  `spokenDetail` is read with it in place of that cut, in both languages. Three
   producers set it. `shp2-pool-out` (`poolOut.ts` `poolOutSpoken`) reads "Backup
   capacity reads 61.4 of 92.2 kWh." and, when the grid made the alarm critical,
   "No grid reported at 23:13." Its detail is written for the push and the card,
@@ -820,7 +820,19 @@ when that tone is deleted.
   battery with no name of its own: "Smart Home Panel 2 read 118°F for slot 2,
   ..."), and "Held: no reading counted since." after it while no reading is
   counted. The critical shapes its tests build are 276 to 341 characters, and
-  `panelSlotTemp.test.ts` holds each at or under the same 345.
+  `panelSlotTemp.test.ts` holds each at or under the same 345. `reserve-alarm-blind`
+  (`alerts.ts` `blindLadderSpoken`, v1.220.3) sets it while the snapshot holds a
+  pool percent for the panel: "SHP2 backup-pool telemetry has been unreadable for
+  75 min. The SoC alarm ladder is not following the pool: it holds the last
+  reading, 40%." (for a figure that may be a reading: "... reads the panel's
+  last figure, 40%, not confirmed as live."). The written sentence on that figure
+  does not fit inside the cut beside the lead, and read whole it ran the
+  critical to 425 characters; the house panel's critical is at most 341 at any
+  age and percent (339 to 341 while the age is counted in minutes), and
+  `ladderPanelOutage.test.ts` holds each shape at or under 345. With no percent
+  held the alarm has no spoken form and is read from its detail as before: its
+  critical runs to 370 characters with no Core reporting and to 399 with the
+  Cores' mean, more than one pass is measured to hold.
 
 #### 8.2 `verbalizeForTts(s)` — the normalizer
 

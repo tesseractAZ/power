@@ -11,6 +11,11 @@
  * The alert takes the ladder's own rule: while the snapshot holds a pool percent for the panel, kept or replayed, it
  * says the ladder is reading the panel's last figure, which is not live, and gives the mean of the Cores listed online
  * beside it as a reading of the pool. Only with no percent does it say the ladder runs on the Cores, or is dark.
+ * Of the one figure that may be a reading (the first new body after repeated ones, on which the alarm still stands) it
+ * says "not confirmed as live". And the voice says it: the written sentence does not fit inside the 200 characters the
+ * broadcast reads of a detail, so the alert carries its own spoken form (Alert.spokenDetail), one short sentence after
+ * how long the panel has been unread. A critical says its title twice around it, and a spoken pass that outlasts its
+ * limit is not played at all: every critical shape is held inside the 345 characters one pass is measured to hold.
  *
  * Every case drives the REAL store, the REAL ladders and the REAL alert computation over one snapshot
  * (helpers/ladderOutageRig.ts), and reads what the ladder was FED from the baseline its engine saves: the sentence is
@@ -21,11 +26,22 @@ import assert from 'node:assert/strict';
 import { rig, core, PANEL, GARAGE, CORE9 } from './helpers/ladderOutageRig.js';
 
 const { socAlarmMessage } = await import('../src/batterySocAlarm.js');
+const { buildAlertMessage, SPOKEN_DETAIL_MAX_CHARS, shortenDetail, verbalizeForTts } = await import('../src/ttsService.js');
+const { POOL_OUT_SPOKEN_MESSAGE_MAX_CHARS: ONE_PASS } = await import('../src/poolOut.js');
 
 const R20 = socAlarmMessage({ pct: 20, priority: 'medium' });
 const LIVE = { panel: 40, cores: core(40) } as const;
 const KEPT = (pct: number) => `The SoC alarm ladder is reading the panel's last pool figure (${pct}%), which is not live, so it is not following the pool.`;
+const UNCONFIRMED = (pct: number) => `The SoC alarm ladder is reading the panel's last pool figure (${pct}%), which is not confirmed as live.`;
 const fact = (r: ReturnType<typeof rig>, label: string, sn?: string) => r.blind(sn)?.facts?.find((f) => f.label === label)?.value;
+/** The lead of the detail: its first sentence, which the voice has always read. */
+const lead = (detail: string) => /^.*? cannot see the pool\./.exec(detail)![0];
+/** Its first clause, how long the panel has been unread: what the spoken form opens with. */
+const unread = (detail: string) => /^(.*? backup-pool telemetry has been unreadable for \d+ (?:min|h|d)) — /.exec(detail)![1];
+/** The ladder's sentence FOR THE VOICE (alerts.ts blindLadderSpoken): short, for one spoken pass. */
+const SAID = (pct: number, its = 'The') => `${its} SoC alarm ladder is not following the pool: it holds the last reading, ${pct}%.`;
+const SAID_UNCONFIRMED = (pct: number, its = 'The') => `${its} SoC alarm ladder reads the panel's last figure, ${pct}%, not confirmed as live.`;
+const latched = (r: ReturnType<typeof rig>, sn = PANEL) => ((r.device(sn) as any)?.contentStaleSinceMs ?? null) != null;
 const keptPct = (r: ReturnType<typeof rig>, sn = PANEL) => (r.device(sn) as any)?.projection?.backupBatPercent;
 
 // ── the defect, and the sentence that is now true ────────────────────────────
@@ -134,6 +150,186 @@ test('★★★ the alarm that stands on a replayed body after the panel\'s flag
   assert.equal(r.blind(), undefined, 'a new body is a reading: the alarm ends');
 });
 
+// ── the figure that may be a reading ─────────────────────────────────────────
+
+test('★★★ the first NEW body after repeated ones: the ladder acts on it, the alarm stands until a second, and the figure is called "not confirmed as live"', async (t) => {
+  const r = rig(t);
+  await r.polls(6, LIVE);
+  await r.polls(20, { panel: 'offline', cores: core(18) });
+  await r.polls(10, { panel: 'replay' }); // listed online again; the cloud repeats the body of before the outage
+  assert.ok(latched(r), 'the replay latch is set');
+  assert.ok(r.blind()!.detail.includes(KEPT(40)), 'a repeated body is not live');
+  await r.poll({ panel: 29 }); // ONE new body: the latch releases at a second one (shp2Shadow.ts)
+  assert.ok(latched(r), 'still latched');
+  assert.equal(keptPct(r), 29);
+  assert.equal(r.baseline().soc, 29, 'the ladder was fed the new figure');
+  assert.deepEqual(r.said(), [socAlarmMessage({ pct: 30, priority: 'low' })], 'and spoke the rung it crossed: for the ladder this figure is the pool');
+  const b = r.blind();
+  assert.ok(b, 'the alarm stands until a second new body (v1.220.2)');
+  assert.ok(b!.detail.includes(`${UNCONFIRMED(29)} The home Cores listed online read a mean of 18%.`), b!.detail);
+  assert.ok(!/which is not live|not following the pool/.test(b!.detail), 'not the words of a figure that cannot be a reading');
+  assert.equal(fact(r, 'Alarm ladder reads'), "29% (the panel's last figure, not confirmed as live)");
+  assert.equal(b!.spokenDetail, `${unread(b!.detail)}. ${SAID_UNCONFIRMED(29)}`, 'nor does the voice say "not following the pool" of it');
+  await r.poll({ panel: 28 });
+  assert.equal(r.blind(), undefined, 'a second new body: the panel is read, the alarm ends');
+});
+
+test('★★ that figure is "not live" again once it cannot be a reading: the panel listed offline after it, and a flag that returns with no body', async (t) => {
+  const r = rig(t);
+  await r.polls(6, LIVE);
+  await r.polls(20, { panel: 'offline', cores: core(18) });
+  await r.polls(10, { panel: 'replay' });
+  await r.poll({ panel: 35 });
+  assert.ok(r.blind()!.detail.includes(UNCONFIRMED(35)), r.blind()!.detail);
+  // The status topic lists the panel offline in the second after that body (the flag has not changed since it was read).
+  r.store.setDeviceOnline(PANEL, false);
+  assert.equal((r.device(PANEL) as any).online, false);
+  assert.ok(latched(r), 'the latch is as the last body left it');
+  assert.ok(r.blind()!.detail.includes(`${KEPT(35)} The home Cores listed online read a mean of 18%.`), `listed offline, it is the last figure before an outage — ${r.blind()!.detail}`);
+  assert.equal(fact(r, 'Alarm ladder reads'), "35% (the panel's last figure, not live)");
+  await r.polls(3, { panel: 'offline' });
+  assert.ok(r.blind()!.detail.includes(KEPT(35)));
+  await r.poll({ panel: 'flag' }); // listed online again, no body yet: the flag vouches for nothing
+  assert.equal((r.device(PANEL) as any).online, true);
+  assert.ok(latched(r));
+  assert.ok(r.blind()!.detail.includes(KEPT(35)), `the percent is the one of before the outage — ${r.blind()!.detail}`);
+  assert.equal(r.blind()!.spokenDetail, `${unread(r.blind()!.detail)}. ${SAID(35)}`);
+});
+
+test('★★ nor is it a possible reading for long: the quota failing after that one body, the panel still listed online, the figure is "not live" once it is older than the recorder asks of a reading (three minutes)', async (t) => {
+  const r = rig(t);
+  await r.polls(6, LIVE);
+  await r.polls(20, { panel: 'offline', cores: core(18) });
+  await r.polls(10, { panel: 'replay' });
+  await r.poll({ panel: 35 });
+  assert.ok(r.blind()!.detail.includes(UNCONFIRMED(35)), r.blind()!.detail);
+  await r.polls(2, { panel: 'fails' }); // listed online, every quota call fails: no body follows the new one
+  assert.equal((r.device(PANEL) as any).online, true);
+  assert.ok(latched(r), 'the latch is as that body left it');
+  assert.equal(keptPct(r), 35);
+  assert.ok(r.blind()!.detail.includes(UNCONFIRMED(35)), `two minutes old, it may still be a reading — ${r.blind()!.detail}`);
+  await r.polls(2, { panel: 'fails' });
+  const b = r.blind()!;
+  assert.ok(b.detail.includes(`${KEPT(35)} The home Cores listed online read a mean of 18%.`), `four minutes old: no longer what the recorder would write down as a reading — ${b.detail}`);
+  assert.equal(fact(r, 'Alarm ladder reads'), "35% (the panel's last figure, not live)");
+  assert.equal(b.spokenDetail, `${unread(b.detail)}. ${SAID(35)}`);
+  assert.equal(r.baseline().soc, 35, 'and the ladder is still fed it');
+  await r.polls(120, { panel: 'fails' });
+  assert.ok(r.blind()!.detail.includes(KEPT(35)), 'two hours on it is not called a possible reading');
+});
+
+test('★★ a panel that went dark at 0 %: a kept zero is a kept figure, and the alert names it (not the Cores\' mean, not "dark")', async (t) => {
+  for (const cores of [18, 'offline'] as const) {
+    const r = rig(t);
+    await r.polls(6, { panel: 0, cores: core(cores) });
+    await r.polls(30, { panel: 'offline' });
+    assert.equal(keptPct(r), 0);
+    assert.equal(r.baseline().soc, 0, 'the ladder holds the kept 0 %');
+    const b = r.blind();
+    assert.ok(b!.detail.includes(`${KEPT(0)} ${cores === 18 ? 'The home Cores listed online read a mean of 18%.' : 'No home Core is reporting either.'}`), b!.detail);
+    assert.ok(!/Core-fleet fallback|fully dark/.test(b!.detail), b!.detail);
+    assert.equal(fact(r, 'Alarm ladder reads'), "0% (the panel's last figure, not live)");
+    assert.equal(fact(r, 'Fallback ladder'), undefined);
+    assert.equal(b!.spokenDetail, `${unread(b!.detail)}. ${SAID(0)}`);
+  }
+  const g = rig(t, { garage: true });
+  await g.polls(6, { panel: 60, garage: 0, cores: { ...core(60), [CORE9]: 18 } });
+  await g.polls(30, { garage: 'offline' });
+  assert.equal(keptPct(g, GARAGE), 0);
+  assert.ok(g.blind(GARAGE)!.detail.includes("Its SoC alarm ladder is reading the panel's last pool figure (0%), which is not live, so it is not following the pool. Its Cores listed online read a mean of 18%."), g.blind(GARAGE)!.detail);
+  assert.equal(fact(g, 'Alarm ladder reads', GARAGE), "0% (the panel's last figure, not live)");
+});
+
+// ── what the voice reads ─────────────────────────────────────────────────────
+
+test('★★★ the announcement says that the ladder is not following the pool, and which figure it holds: the written sentence does not fit inside the cut, so the alert carries a spoken form', async (t) => {
+  for (const cores of [18, 'offline'] as const) {
+    const r = rig(t, { grid: () => ({ backstopping: false }) });
+    await r.polls(6, { panel: 40, cores: core(cores === 18 ? 40 : 'offline') });
+    await r.polls(30, { panel: 'offline', cores: core(cores) });
+    const w = r.blind()!;
+    assert.equal(w.severity, 'warning');
+    // The defect of the first text fix: the cut of the detail ends after the lead, and the voice said nothing of the ladder.
+    assert.ok(w.detail.length > SPOKEN_DETAIL_MAX_CHARS);
+    assert.equal(shortenDetail(w.detail), lead(w.detail), 'fixture: cut as any other detail, only the lead is left');
+    assert.equal(w.spokenDetail, `SHP2 backup-pool telemetry has been unreadable for 30 min. ${SAID(40)}`);
+    assert.equal(buildAlertMessage('yellow', [w]),
+      'High priority alarm. Connectivity. Reserve alarm blind. smart panel backup-pool telemetry has been unreadable for 30 minutes. The state of charge alarm ladder is not following the pool: it holds the last reading, 40 percent.');
+    await r.polls(45, {});
+    const c = r.blind()!;
+    assert.equal(c.severity, 'critical');
+    assert.equal(buildAlertMessage('red', [c]),
+      'Critical alarm. Critical alarm. Connectivity. Reserve alarm blind, off-grid. smart panel backup-pool telemetry has been unreadable for 75 minutes. The state of charge alarm ladder is not following the pool: it holds the last reading, 40 percent. Acknowledge at console. Repeat. Critical alarm. Critical alarm. Reserve alarm blind, off-grid.',
+      'nor the sentence v1.220.2 spoke of a ladder that was reading the kept figure (the Core-fleet fallback, or "fully dark")');
+  }
+});
+
+test('★★★ the spoken message of every critical shape fits one spoken pass: at most 345 characters, where the written sentence beside the lead made 425 and v1.220.2 spoke 370 and 399', async (t) => {
+  assert.equal(ONE_PASS, 345);
+  const en = (a: Parameters<typeof buildAlertMessage>[1][number]) => verbalizeForTts(buildAlertMessage('red', [a]));
+  const lengths: number[] = [];
+  // The panel dark at 0 %, 9 %, 40 % and 100 %, the Cores reporting or not, 60 to 89 minutes unread ("N min": the longest
+  // age the voice reads; from 90 minutes on it is "N h" and from 48 hours "N d", which are shorter: built below).
+  for (const pct of [0, 9, 40, 100]) {
+    for (const cores of [18, 'offline'] as const) {
+      for (const minutes of [62, 89]) {
+        const r = rig(t, { grid: () => ({ backstopping: false }) });
+        await r.polls(6, { panel: pct, cores: core(cores === 18 ? 40 : 'offline') });
+        await r.polls(minutes, { panel: 'offline', cores: core(cores) });
+        const c = r.blind()!;
+        assert.equal(c.severity, 'critical', `${pct} %, ${minutes} min`);
+        assert.equal(c.spokenDetail, `SHP2 backup-pool telemetry has been unreadable for ${minutes} min. ${SAID(pct)}`);
+        const said = en(c);
+        lengths.push(said.length);
+        assert.ok(said.length <= ONE_PASS, `${said.length} characters — ${said}`);
+        assert.ok(said.endsWith('Critical alarm. Critical alarm. Reserve alarm blind, off-grid.'), 'control: the critical frame says the title twice');
+        // What the two earlier texts made of the same alarm: the written sentence read whole, and v1.220.2's cut.
+        const whole = en({ ...c, spokenDetail: `${lead(c.detail)} ${KEPT(pct)}` });
+        assert.ok(whole.length > ONE_PASS, `the written sentence beside the lead: ${whole.length}`);
+        const before = en({ ...c, spokenDetail: undefined, detail: `${lead(c.detail)} ${cores === 18 ? 'The SoC alarm ladder is running on the Core-fleet fallback (mean 18% across reporting Cores).' : 'No home Core is reporting either — the SoC alarm ladder is fully dark.'} If this persists, power-cycle the SHP2 network connection.` });
+        assert.ok(said.length < before.length && before.length > ONE_PASS, `shorter than v1.220.2's ${before.length}, which did not fit`);
+      }
+    }
+  }
+  // The figure that may be a reading, at critical: an hour dark, the body repeated, then one new body.
+  const r = rig(t, { grid: () => ({ backstopping: false }) });
+  await r.polls(6, { panel: 100, cores: core('offline') });
+  await r.polls(70, { panel: 'offline' });
+  await r.polls(5, { panel: 'replay' });
+  await r.poll({ panel: 100 - 1 });
+  const u = r.blind()!;
+  assert.equal(u.severity, 'critical');
+  assert.equal(u.spokenDetail, `${unread(u.detail)}. ${SAID_UNCONFIRMED(99)}`);
+  lengths.push(en(u).length);
+  assert.ok(en(u).length <= ONE_PASS, `${en(u).length} characters — ${en(u)}`);
+  assert.deepEqual([Math.min(...lengths), Math.max(...lengths)], [339, 341], 'while the age is counted in minutes');
+  // The other forms of the age (fmtAge: hours from 90 minutes, days from 48 hours), at the longest percent: none is
+  // longer than the minutes form, so 341 is the most this alarm's critical makes at any age.
+  for (const [minutes, age] of [[95, '2 h'], [600, '10 h'], [48 * 60 + 10, '2 d']] as const) {
+    const o = rig(t, { grid: () => ({ backstopping: false }) });
+    await o.polls(6, { panel: 100, cores: core('offline') });
+    await o.polls(minutes, { panel: 'offline' });
+    const c = o.blind()!;
+    assert.equal(c.severity, 'critical', age);
+    assert.equal(c.spokenDetail, `SHP2 backup-pool telemetry has been unreadable for ${age}. ${SAID(100)}`);
+    lengths.push(en(c).length);
+  }
+  assert.equal(Math.max(...lengths), 341, 'as docs/reference/10-audible-broadcast.md states');
+});
+
+test('control ★★ with no percent the voice reads the detail as before: the fallback sentence, or "fully dark"', async (t) => {
+  const r = rig(t);
+  await r.polls(6, LIVE);
+  await r.polls(30, { panel: { pool: null }, cores: core(18) });
+  assert.equal(r.blind()!.spokenDetail, undefined, 'no spoken form of its own: the earlier sentence fits inside the cut, and is read as v1.220.2 read it');
+  assert.ok(buildAlertMessage('yellow', [r.blind()!]).endsWith('The state of charge alarm ladder is running on the Core-fleet fallback mean 18 percent across reporting Cores.'), buildAlertMessage('yellow', [r.blind()!]));
+  const d = rig(t);
+  await d.polls(6, { panel: 40, cores: core('offline') });
+  await d.polls(40, { panel: { pool: null } });
+  assert.equal(d.blind()!.spokenDetail, undefined);
+  assert.ok(buildAlertMessage('yellow', [d.blind()!]).endsWith('No home Core is reporting either, the state of charge alarm ladder is fully dark.'), buildAlertMessage('yellow', [d.blind()!]));
+});
+
 // ── another panel's pool ─────────────────────────────────────────────────────
 
 test('★★★ another panel\'s pool: listed offline at 40 % with its Core at 18 %, its ladder sits on the kept figure and its alert says so', async (t) => {
@@ -158,6 +354,32 @@ test('★★★ another panel\'s pool: listed offline at 40 % with its Core at 1
   assert.ok(!/ladder is dark/.test(r.blind(GARAGE)!.detail));
 });
 
+test('★★★ another panel\'s pool: the voice reads its sentence too, and its first new body after repeated ones is "not confirmed as live"', async (t) => {
+  const r = rig(t, { garage: true });
+  await r.polls(6, { panel: 60, garage: 40, cores: { ...core(60), [CORE9]: 40 } });
+  await r.polls(30, { garage: 'offline', cores: { [CORE9]: 18 } });
+  const b = r.blind(GARAGE)!;
+  assert.match(b.detail, /^Garage Panel backup-pool telemetry has been unreadable for 30 min — its reserve and runway alarms cannot see the pool\. /);
+  assert.equal(b.spokenDetail, `Garage Panel backup-pool telemetry has been unreadable for 30 min. ${SAID(40, 'Its')}`);
+  const said = buildAlertMessage('yellow', [b]);
+  assert.ok(said.endsWith('Garage Panel backup-pool telemetry has been unreadable for 30 minutes. Its state of charge alarm ladder is not following the pool: it holds the last reading, 40 percent.'), said);
+  // Shorter than what v1.220.2 read of this alarm (its lead and "None of its Cores is reporting either…", or the Cores' mean).
+  assert.ok(b.spokenDetail!.length < shortenDetail(`${lead(b.detail)} Its SoC alarm ladder is running on its own Cores (mean 18%). If this persists, power-cycle the panel's network connection.`).length);
+  await r.polls(10, { garage: 'replay' });
+  assert.ok(latched(r, GARAGE));
+  await r.poll({ garage: 29 });
+  assert.ok(latched(r, GARAGE), 'one new body does not release the latch');
+  const u = r.blind(GARAGE)!;
+  assert.ok(u, 'its alarm stands until a second new body');
+  assert.equal(r.baseline(GARAGE).soc, 29, 'its ladder was fed the new figure');
+  assert.ok(u.detail.includes("Its SoC alarm ladder is reading the panel's last pool figure (29%), which is not confirmed as live. Its Cores listed online read a mean of 18%."), u.detail);
+  assert.ok(!/which is not live|not following the pool/.test(u.detail));
+  assert.equal(fact(r, 'Alarm ladder reads', GARAGE), "29% (the panel's last figure, not confirmed as live)");
+  assert.equal(u.spokenDetail, `${unread(u.detail)}. ${SAID_UNCONFIRMED(29, 'Its')}`);
+  await r.poll({ garage: 28 });
+  assert.equal(r.blind(GARAGE), undefined);
+});
+
 test('control ★★ another panel\'s pool that reads NULL: its ladder is on its own Cores, and the alert says "running on its own Cores"', async (t) => {
   const r = rig(t, { garage: true });
   await r.polls(6, { panel: 60, garage: 40, cores: { ...core(60), [CORE9]: 40 } });
@@ -174,44 +396,90 @@ test('control ★★ another panel\'s pool that reads NULL: its ladder is on its
 
 // ── the sentence against the alarm, over every shape of outage ───────────────
 
-test('★★★ in every outage shape, at every poll the alert stands: the figure the sentence gives the ladder is the one its engine was fed', async (t) => {
+test('★★★ in every outage shape, at every poll the alert stands: one ladder sentence, its figure is the store\'s, its Cores clause and fact row agree, and the engine was fed that figure', async (t) => {
   const shapes = ['offline', 'replay', 'fails', 'flag', { pool: null }] as const;
-  const reached = { kept: 0, cores: 0, dark: 0 };
+  const cells: Record<string, { kept: number; cores: number; dark: number; engine: number; afterRestart: number }> = {};
   for (const shape of shapes) {
     for (const cores of [18, 'offline'] as const) {
       for (const restartAt of [null, 25]) {
+        const n = (cells[`${JSON.stringify(shape)} | Cores ${cores} | restart ${restartAt}`] = { kept: 0, cores: 0, dark: 0, engine: 0, afterRestart: 0 });
+        const mean = cores === 18 ? 18 : null; // of the Cores listed online, through the whole run
         const r = rig(t, { pinOnFile: true });
         await r.polls(6, { panel: 40, cores: core(cores === 'offline' ? 'offline' : 40) });
         await r.polls(18, { panel: 'offline', cores: core(cores) }); // every shape begins as a dark panel: the alarm stands
-        for (let m = 0; m < 40; m++) {
+        // After a restart the alarm is off the list for its fifteen minutes: the run goes on until it stands again.
+        for (let m = 0; m < (restartAt == null ? 40 : 70); m++) {
           if (restartAt === m) r.restart();
           await r.poll({ panel: shape });
           const b = r.blind();
-          if (!b || m % 6 !== 5) continue; // the baseline is saved every five minutes: read it where it is the input of now
-          if (restartAt != null && m >= restartAt && m < restartAt + 12) continue; // a new engine holds a far lower figure ten minutes
+          if (!b) continue;
           const where = `${JSON.stringify(shape)}, Cores ${cores}, restart ${restartAt}, minute ${m}: ${b.detail}`;
-          const says = /reading the panel's last pool figure \((\d+)%\)/.exec(b.detail);
-          const onCores = /running on the Core-fleet fallback \(mean (\d+)%/.exec(b.detail);
+          const says = /The SoC alarm ladder is reading the panel's last pool figure \((\d+)%\), which is ([a-z ,]+)\. (?:The home Cores listed online read a mean of (\d+)%\.|(No home Core is reporting either\.)) /.exec(b.detail);
+          const onCores = /The SoC alarm ladder is running on the Core-fleet fallback \(mean (\d+)% across reporting Cores\)\. /.exec(b.detail);
+          const dark = /No home Core is reporting either — the SoC alarm ladder is fully dark\. /.test(b.detail);
+          assert.equal([says != null, onCores != null, dark].filter(Boolean).length, 1, `one sentence about the ladder, and only one — ${where}`);
+          // The engine's baseline is saved every five minutes: read it where it is the input of now. A new engine holds
+          // a far lower figure for ten minutes, so not in the twelve after a restart.
+          const engineReadable = m % 6 === 5 && !(restartAt != null && m >= restartAt && m < restartAt + 12);
           const fed = r.baseline();
           if (says) {
             assert.equal(keptPct(r), Number(says[1]), where);
-            assert.equal(fed.soc, Number(says[1]), `the engine was fed that figure — ${where}`);
-            assert.ok(fed.agoMin! <= 5, `and is fed it still — ${where}`);
-            reached.kept++;
+            // No new body is served under a set latch in these shapes, so the figure can never be a reading.
+            assert.equal(says[2], 'not live, so it is not following the pool', where);
+            assert.equal(says[3] == null ? null : Number(says[3]), mean, `the Cores beside it — ${where}`);
+            assert.equal(fact(r, 'Alarm ladder reads'), `${says[1]}% (the panel's last figure, not live)`, where);
+            assert.equal(fact(r, 'Fallback ladder'), undefined, where);
+            assert.equal(b.spokenDetail, `${unread(b.detail)}. ${SAID(Number(says[1]))}`, where);
+            if (engineReadable) {
+              assert.equal(fed.soc, Number(says[1]), `the engine was fed that figure — ${where}`);
+              assert.ok(fed.agoMin! <= 5, `and is fed it still — ${where}`);
+              n.engine++;
+            }
+            n.kept++;
           } else if (onCores) {
             assert.equal(keptPct(r) ?? null, null, where);
-            assert.equal(fed.soc, Number(onCores[1]), `the engine was fed the Cores' mean — ${where}`);
-            reached.cores++;
+            assert.equal(Number(onCores[1]), mean, where);
+            assert.equal(fact(r, 'Fallback ladder'), `${onCores[1]}% (Core-fleet mean)`, where);
+            assert.equal(fact(r, 'Alarm ladder reads'), undefined, where);
+            assert.equal(b.spokenDetail, undefined, where);
+            if (engineReadable) {
+              assert.equal(fed.soc, Number(onCores[1]), `the engine was fed the Cores' mean — ${where}`);
+              n.engine++;
+            }
+            n.cores++;
           } else {
-            assert.match(b.detail, /fully dark/, where);
             assert.equal(keptPct(r) ?? null, null, where);
-            assert.ok(fed.agoMin! > 5, `a dark ladder is fed nothing (baseline ${fed.agoMin} min old) — ${where}`);
-            reached.dark++;
+            assert.equal(mean, null, where);
+            assert.equal(fact(r, 'Fallback ladder'), 'unavailable', where);
+            assert.equal(b.spokenDetail, undefined, where);
+            if (engineReadable) {
+              assert.ok(fed.agoMin! > 5, `a dark ladder is fed nothing (baseline ${fed.agoMin} min old) — ${where}`);
+              n.engine++;
+            }
+            n.dark++;
           }
+          if (restartAt != null && m >= restartAt) n.afterRestart++;
         }
       }
     }
   }
-  // A sweep proves only the states it reaches: each of the three sentences was held against the engine many times.
-  assert.ok(reached.kept >= 20 && reached.cores >= 5 && reached.dark >= 5, JSON.stringify(reached));
+  // A sweep proves only the states it reaches, so the reach is asserted cell by cell (shape, Cores, restart).
+  for (const [cell, n] of Object.entries(cells)) {
+    const poolNull = cell.startsWith('{"pool":null}');
+    const withCores = cell.includes('Cores 18');
+    const restarted = cell.endsWith('restart 25');
+    assert.ok(n.kept + n.cores + n.dark >= 25, `${cell}: the alert was examined at ${n.kept + n.cores + n.dark} polls`);
+    assert.ok(n.engine >= 4, `${cell}: the engine's baseline was read ${n.engine} times`);
+    // With a kept percent (every shape but a pool that reads null) the kept sentence is the one that stands before a restart.
+    if (!poolNull) assert.ok(n.kept >= 25, `${cell}: kept sentence ${n.kept} times`);
+    else assert.ok((withCores ? n.cores : n.dark) >= 40, `${cell}: ${JSON.stringify(n)}`);
+    // A new process has no projection of a panel it has not read: the sentence after a restart is the Cores' or "dark".
+    // Not for a panel that answers with the body of before: listed online with a percent, it raises no alarm after a
+    // restart (left as it is, CHANGELOG 1.220.3), so that cell reaches nothing there.
+    if (restarted && !cell.startsWith('"replay"')) {
+      assert.ok(n.afterRestart >= 25, `${cell}: examined ${n.afterRestart} times after the restart`);
+      assert.ok((withCores ? n.cores : n.dark) >= 25, `${cell}: ${JSON.stringify(n)}`);
+    }
+  }
+  assert.equal(Object.keys(cells).length, 20);
 });
