@@ -667,6 +667,11 @@ interface TrackedAlert {
   retryAtMs?: number;
   /** v1.220.2 — the severity of the send that failed last: a rise above it is tried at once, and starts the waits again. */
   failedSeverity?: Severity;
+  /** v1.220.3 — the hold put back at the start is one that v1.220.2 would not have put back (the restart record's `fromOne`
+   *  list, pushPendingFromOne): v1.220.2 pushed that alert after the start as a new one, or as a new rise, so the first try
+   *  of this process that fails is the hold's first (noteFailedTry). Any other hold put back is one v1.220.2 put back as
+   *  well, and keeps the count it has there: that try is its second. */
+  restoredFromOne?: boolean;
   /** v1.219.0 — a panel-slot battery temperature id (panelSlotTemp.ts) that left the set on its producer's record, and
    *  whose resolve has not gone out (held for the quiet hours, or its send failed): when. The same id standing again is a
    *  NEW alarm. Told by the order of the evaluations, never by comparing times: the host clock can be set back. */
@@ -712,12 +717,15 @@ export function pushRetryDelayMs(failedSends: number): number {
  *  evaluation while the channel is down, and it is what pushes a returning critical at once. Kept at the most severe level
  *  that had failed, a returning critical waited: it was pushed 20 to 40 s later than on v1.220.2, or only as "[High]", and
  *  the one count, never started again, left a warning up to ten minutes behind the return of the channel. */
-// `restored`: the failed RISE OF AN ANNOUNCED ALERT, put back at the start (failedSends 1, no failed level yet), at its first
-// try in this process that fails. It is the first: the next is 20 s on. v1.220.2 did not keep that rise on file and
-// pushed it at the start as a new one, 20 s on after a failure; counted as the second, it waited 40 s. A hold that was
-// NEVER announced was kept on file by v1.220.2 too, and there the try of the start is the second (40 s, then 80 s; a
-// critical a minute apart): it keeps that count. Given the count of one as well, every try after its first retry came
-// 20 s later than on v1.220.2, and a critical that eased inside those seconds arrived only as "[High]".
+// `restored`: a hold put back at the start (failedSends 1, no failed level yet) that v1.220.2 would NOT have put back
+// (TrackedAlert.restoredFromOne), at its first try in this process that fails. It is the first: the next is 20 s on.
+// Two holds are of that kind: the failed rise of an announced alert, and a failed push whose alert stood below the push
+// tier when the add-on stopped. v1.220.2 pushed both after the start as new (a new rise, a new alert), 20 s on after a
+// failure; counted as the second, they waited 40 s.
+// A hold that v1.220.2 put back as well (never announced, at the push tier at the stop) keeps the count it has there,
+// where the try of the start is its second (40 s, then 80 s; a critical a minute apart). Counted as the first, its later
+// tries fell 20 s, 60 s and 120 s after the try of the start where v1.220.2 made them 40 s, 100 s and 160 s after it: a
+// channel back between two of them delivered a critical 20 s later than v1.220.2, or only as "[High]".
 function noteFailedTry(t: TrackedAlert, restored: boolean, nowMs: number): void {
   if (restored) { t.failedSends = 1; t.retryAtMs = nowMs + pushRetryDelayMs(1); }
   if (t.retryAtMs != null) t.retryAtMs -= PUSH_RETRY_EARLY_MS;
@@ -2015,6 +2023,39 @@ export function loadPushPending(path: string): Map<string, PushPendingState> | n
     return null; // unreadable: nothing is known, the seed stands as before
   }
 }
+/**
+ * v1.220.3 — THE `fromOne` LIST of the restart record. PURE. The ids filed 1 whose hold v1.220.2 would not have put back
+ * at the next start: the alert is already announced (the failed rise: v1.220.2 filed it 0), or below the push tier
+ * (v1.220.2 filed it 2), or its hold is itself one of these, put back in this process, of which no try has failed since
+ * (v1.220.2 has no failed push of it on its books). v1.220.2 pushed such an alert after the start as a new one, or as a new
+ * rise, so the first failed try of the next process is the hold's first (TrackedAlert.restoredFromOne). Every other 1 is
+ * a push that v1.220.2 filed 1 as well. An entry carried from the process before (its alert not evaluated since the
+ * start) keeps what that process said of it (`prior`).
+ */
+export function pushPendingFromOne(
+  state: ReadonlyMap<string, PushPendingState>,
+  tracked: ReadonlyMap<string, { notified: boolean; restoredFromOne?: boolean; failedSeverity?: Severity; alert: Pick<Alert, 'severity'> }>,
+  minSeverity: Severity,
+  prior: ReadonlySet<string>,
+): string[] {
+  return [...state].filter(([id, v]) => {
+    if (v !== 1) return false;
+    const t = tracked.get(id);
+    if (t == null) return prior.has(id);
+    return t.notified || !qualifies(t.alert.severity, minSeverity) || (t.restoredFromOne === true && t.failedSeverity == null);
+  }).map(([id]) => id).sort();
+}
+/** v1.220.3 — the `fromOne` list of the push-pending sidecar. Empty when the file is absent or unreadable, and for a file
+ *  written by v1.220.2, which has no list: every hold that version files 1 is one it puts back itself. v1.220.2 reads
+ *  `v` and `tracked` alone, so the list changes nothing for it. */
+export function loadPushPendingFromOne(path: string): Set<string> {
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8')) as { v?: unknown; fromOne?: unknown } | null;
+    return new Set(raw?.v === 1 && Array.isArray(raw.fromOne) ? raw.fromOne.filter((id): id is string => typeof id === 'string') : []);
+  } catch {
+    return new Set(); // absent or unreadable: nothing is listed
+  }
+}
 /** The serialized body, without its time: what is compared to decide whether the file is written again. */
 export function pushPendingBody(state: ReadonlyMap<string, PushPendingState>): string {
   return JSON.stringify(Object.fromEntries([...state].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
@@ -3239,6 +3280,7 @@ export function startAlertMonitor(
   // notify-state file, with no override of its own (no new environment read: test/processEnvRatchet.test.ts).
   const pushPendingPath = notifyStatePath.replace(/(\.json)?$/, '-pending.json');
   const priorPush = loadPushPending(pushPendingPath);
+  const priorPushFromOne = loadPushPendingFromOne(pushPendingPath); // v1.220.3 — which of its 1s v1.220.2 would not have put back as a failed hold
   let pushPendingOnDisk: string | null = null;
   // v1.187.0 (log review) — the on-peak idle-pool notice's once-per-day promise survives a restart:
   // the day it last fired is restored here and written on each change (peakGridDraw.ts).
@@ -4840,6 +4882,9 @@ export function startAlertMonitor(
           // v1.220.2 — a restored hold that was a push that FAILED is put back as it stood: owed its own push, whatever a
           // digest does meanwhile. Restored as a plain hold, a digest still due at the start settled it with no push.
           ...(unannounced && rehydratedHolds.has(a.id) ? { queued: true, failedSends: 1, retryAtMs: 0 } : {}),
+          // v1.220.3 — and marked when v1.220.2 would not have put it back (the record's `fromOne` list): only then is the
+          // first failed try of this process the hold's first (noteFailedTry).
+          restoredFromOne: (unannounced && rehydratedHolds.has(a.id) && priorPushFromOne.has(a.id)) || undefined,
           firstSeen: now,
           peakSeverity: a.severity,
           notified: seeded,
@@ -4960,11 +5005,8 @@ export function startAlertMonitor(
       const failedHold = existing.queued === true && (existing.failedSends ?? 0) > 0;
       const retried = a.pushInQuietHours === true || failedHold;
       const roseSinceFailure = failedHold && existing.failedSeverity != null && sevRank[a.severity] < sevRank[existing.failedSeverity];
-      // v1.220.3 — the failed rise of an announced alert, put back at the start, of which no try of this process has failed
-      // yet (noteFailedTry). `notified` is what the restore seeded from the delivery record (bootSeedNotified on an
-      // unannounced entry), and nothing sets it while a failed hold stands: the digest leaves a failed hold owed, and the
-      // quiet-hours hold clears failedSends first.
-      const restoredHold = failedHold && existing.failedSeverity == null && existing.notified;
+      const restoredHold = failedHold && existing.failedSeverity == null; // v1.220.3 — put back at the start, no try of this process has failed yet (noteFailedTry)
+      const restoredFromOne = restoredHold && existing.restoredFromOne === true; // a hold that v1.220.2 put back too keeps its count there
       const waitingToRetry = retried && !roseSinceFailure && now < (existing.retryAtMs ?? 0);
       // v0.76.0 — decision extracted to the pure decideAlertDispatch() (tested).
       const action = decideAlertDispatch({
@@ -5052,7 +5094,7 @@ export function startAlertMonitor(
           existing.failedSends = roseSinceFailure ? 1 : (existing.failedSends ?? 0) + 1; existing.retryAtMs = now + pushRetryDelayMs(existing.failedSends);
           if (a.severity === 'critical' && (existing.retryAtMs ?? 0) > now + PUSH_RETRY_CRITICAL_MAX_MS) existing.retryAtMs = now + PUSH_RETRY_CRITICAL_MAX_MS;
           existing.failedSeverity = a.severity;
-          noteFailedTry(existing, restoredHold, now);
+          noteFailedTry(existing, restoredFromOne, now);
         }
         if (outcome !== 'failed') {
           existing.notified = true;
@@ -5412,8 +5454,10 @@ export function startAlertMonitor(
       for (const [id, t] of tracked) state.set(id, pushPendingState(t, cfg.minSeverity));
       if (priorPush) for (const [id, v] of [...priorPush]) { if (state.has(id) || getAlertOnset(id) == null) priorPush.delete(id); else state.set(id, v); }
       const body = pushPendingBody(state);
-      if (body !== pushPendingOnDisk) {
-        try { atomicWriteFileSync(pushPendingPath, `{"v":1,"at":${now},"tracked":${body}}`); pushPendingOnDisk = body; } catch { /* best effort: the next start seeds as before */ }
+      // v1.220.3 — beside it, `fromOne`: which of the 1s v1.220.2 would not have put back as a failed hold (pushPendingFromOne).
+      const fromOne = JSON.stringify(pushPendingFromOne(state, tracked, cfg.minSeverity, priorPushFromOne));
+      if (body + fromOne !== pushPendingOnDisk) {
+        try { atomicWriteFileSync(pushPendingPath, `{"v":1,"at":${now},"tracked":${body},"fromOne":${fromOne}}`); pushPendingOnDisk = body + fromOne; } catch { /* best effort: the next start seeds as before */ }
       }
     }
 

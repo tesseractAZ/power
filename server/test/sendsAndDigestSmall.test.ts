@@ -21,7 +21,7 @@
  */
 import { test, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, existsSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Alert } from '../src/alerts.js';
@@ -143,6 +143,11 @@ function house(name: string) {
     pendingOnFile: (id: string): number | undefined => {
       const path = files.notify.replace(/(\.json)?$/, '-pending.json');
       return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')).tracked as Record<string, number>)[id] : undefined;
+    },
+    /** The restart record's `fromOne` list (v1.220.3): the ids filed 1 whose hold v1.220.2 would not have put back. */
+    fromOneOnFile: (): string[] => {
+      const path = files.notify.replace(/(\.json)?$/, '-pending.json');
+      return existsSync(path) ? ((JSON.parse(readFileSync(path, 'utf8')) as { fromOne?: string[] }).fromOne ?? []) : [];
     },
   };
   return h;
@@ -565,6 +570,188 @@ test('★★★ such a critical that eases a minute after the restart still reac
   await h.step(R + 3 * STEP_MS, ODD('warning')); // 14:01:09: the alert has eased
   await h.step(R + 4 * STEP_MS, ODD('warning'));
   assert.deepEqual(h.titles(), ['[Critical] Odd thing'], `★ tried at 14:00:29 and next at 14:01:09, it arrived only as "[High]" — tried: ${h.tries.map((t) => `${new Date(t.atMs - 7 * 3_600_000).toISOString().slice(11, 19)} ${t.title}`).join(' | ')}`);
+});
+
+// Which hold counts from one. v1.220.2 put back a hold of its own only for an alert that was never announced and stood at
+// the push tier when the add-on stopped, and there the first failed try of the new process is the hold's second. The two
+// holds that only v1.220.3 puts back (the failed rise above, and a failed push whose alert was below the tier at the stop)
+// are of alerts that v1.220.2 pushed after the start as new: there that try is the first. The restart record says which
+// is which (`fromOne`). The instants below are counted from the try of the start, which the clock of `start` does not fix.
+
+/** The steps (20 s each) from `t0` of the sends tried from the `from`-th on. */
+const stepsSince = (h: ReturnType<typeof house>, t0: number, from: number) => h.tries.slice(from).map((t) => Math.round((t.atMs - t0) / STEP_MS));
+const SOC = (severity: Alert['severity'] = 'warning') => alert('soc-low-COREXXX00XXX0001-2', 'Pack nearly empty', severity);
+
+test('★★★ a failed push of an alert that was never announced, put back after a restart, keeps the count it has on v1.220.2: its next try is 40 s after the try of the start, and a critical is on the phone then', { timeout: 60_000 }, async () => {
+  // Never announced: a critical at 14:10:00 with the channel down. The add-on restarts; the try of its start fails. The
+  // channel returns 30 s after that try. Counted as the hold's first, that try was followed by one 20 s on (the channel
+  // still down) and the next 60 s on: the critical reached the phone 20 s later than on v1.220.2.
+  const h = house('restored-never-announced');
+  await h.start(at(10));
+  h.failing = true;
+  await h.step(at(14, 10), ODD('critical'));
+  assert.equal(h.pendingOnFile('x-odd-thing'), 1, 'control: on the restart record as a push still to make');
+  assert.deepEqual(h.fromOneOnFile(), [], 'control: and not on its list: v1.220.2 puts this hold back as well');
+  h.stop();
+  const before = h.tries.length;
+  await h.start(at(14, 10, 0, 10), ODD('critical'));
+  assert.equal(h.tries.length - before, 1, 'control: the start tries it once, and that fails');
+  const s0 = h.tries[before].atMs;
+  await h.step(s0 + STEP_MS, ODD('critical'));
+  assert.equal(h.tries.length - before, 1, '★ no try 20 s after the one of the start: that one was the second of this hold');
+  h.failing = false; // the channel returns 30 s after the try of the start
+  await h.step(s0 + 2 * STEP_MS, ODD('critical'));
+  assert.deepEqual(h.titles(), ['[Critical] Odd thing'], `★ on the phone 40 s after the try of the start, not 60 s after it — tried at steps ${stepsSince(h, s0, before).join(', ')}`);
+});
+
+test('★★ and its waits go on from that count, as on v1.220.2: a critical is tried 40 s, 100 s and 160 s after the try of the start, a warning 40 s, 120 s and 280 s after it', { timeout: 60_000 }, async () => {
+  for (const [sev, want] of [['critical', [0, 2, 5, 8]], ['warning', [0, 2, 6, 14]]] as const) {
+    const h = house(`restored-never-announced-${sev}`);
+    await h.start(at(10));
+    h.failing = true;
+    await h.step(at(14, 10), ODD(sev));
+    h.stop();
+    const before = h.tries.length;
+    await h.start(at(14, 10, 0, 10), ODD(sev));
+    assert.equal(h.tries.length - before, 1, 'control: the start tries it once, and that fails');
+    const s0 = h.tries[before].atMs;
+    for (let k = 1; k <= want[want.length - 1]; k++) await h.step(s0 + k * STEP_MS, ODD(sev));
+    assert.deepEqual(stepsSince(h, s0, before), want, `★ ${sev}: the steps of its tries from the try of the start (counted as a first: 0, 1, 3, 6 and 0, 1, 3, 7, 15)`);
+    h.stop();
+  }
+});
+
+test('★★★ a failed push whose alert was below the push tier at the stop is not a hold that v1.220.2 put back: after the restart its next try is 20 s after the try of the start, as on v1.220.2', { timeout: 60_000 }, async () => {
+  // A warning at 14:10:00 with the channel down; an info at 14:10:20, when the add-on stops. v1.220.2 filed that "below
+  // the tier" and pushed the critical that stood at its start as a new alert: a try that fails there is the first.
+  const h = house('restored-below-tier');
+  await h.start(at(10));
+  h.failing = true;
+  await h.step(at(14, 10), ODD());
+  assert.deepEqual(h.fromOneOnFile(), [], 'control: at the push tier, its push failed: a hold that v1.220.2 puts back as well');
+  await h.step(at(14, 10, 0, 20), ODD('info'));
+  assert.equal(h.pendingOnFile('x-odd-thing'), 1, 'control: still a push to make (F1.3)');
+  assert.deepEqual(h.fromOneOnFile(), ['x-odd-thing'], '★ and now on the list, though the 1 did not change: v1.220.2 filed it 2');
+  h.stop();
+  const before = h.tries.length;
+  await h.start(at(14, 10, 0, 30), ODD('critical'));
+  assert.equal(h.tries.length - before, 1, 'control: the start tries the critical once, and that fails');
+  const s0 = h.tries[before].atMs;
+  assert.deepEqual(h.fromOneOnFile(), [], 'a try of this process has failed at the tier: from here v1.220.2 holds it too');
+  h.failing = false;
+  await h.step(s0 + STEP_MS, ODD('critical'));
+  assert.deepEqual(h.titles(), ['[Critical] Odd thing'], `★ on the phone 20 s after the try of the start, not 40 s after it — tried at steps ${stepsSince(h, s0, before).join(', ')}`);
+});
+
+test('guard: the waits of a failed rise put back after a restart double from its first failed try there: 20 s, then 40 s more, then a minute', { timeout: 60_000 }, async () => {
+  const h = house('restored-rise-waits');
+  await h.start(at(10));
+  await h.step(at(14, 0), ODD('warning'));
+  h.failing = true;
+  await h.step(at(14, 10), ODD('critical'));
+  assert.deepEqual(h.fromOneOnFile(), ['x-odd-thing'], 'control: the failed rise of an announced alert is on the list: v1.220.2 filed it 0');
+  h.stop();
+  const before = h.tries.length;
+  await h.start(at(14, 10, 0, 10), ODD('critical'));
+  assert.equal(h.tries.length - before, 1, 'control: the start tries it once, and that fails');
+  const s0 = h.tries[before].atMs;
+  for (let k = 1; k <= 6; k++) await h.step(s0 + k * STEP_MS, ODD('critical'));
+  assert.deepEqual(stepsSince(h, s0, before), [0, 1, 3, 6], '★ only the first failed try of the new process is a first: the second is not counted as one again');
+});
+
+test('★★ a second restart before the hold put back has been tried: it is still a hold v1.220.2 has no failed push of, and its first failed try counts as the first', { timeout: 60_000 }, async () => {
+  // "Pack nearly empty" waits five minutes before its push (SETTLE_PUSH_DEBOUNCE_MS): a dwell to restart in. Its push of
+  // 14:05 fails; it is an info when the add-on stops. Back as a warning at the start of 14:06 it is put back, inside its
+  // dwell, and the add-on restarts again at 14:07, where it is critical. v1.220.2 pushed that critical as a new alert,
+  // after the same dwell.
+  const h = house('restored-twice');
+  await h.start(at(10));
+  h.failing = true;
+  await h.go(at(14), SOC());
+  await h.go(at(14, 5, 0, 10), SOC());
+  assert.equal(h.tries.length, 1, 'control: its push after the dwell fails');
+  await h.go(at(14, 5, 0, 30), SOC('info'));
+  assert.deepEqual(h.fromOneOnFile(), [SOC().id], 'control: below the tier at the stop: on the list');
+  h.stop();
+  await h.start(at(14, 6), SOC());
+  assert.equal(h.tries.length, 1, 'control: put back inside its dwell: nothing is tried');
+  assert.equal(h.pendingOnFile(SOC().id), 1, 'control: a push still to make');
+  assert.deepEqual(h.fromOneOnFile(), [SOC().id], '★ at the tier again, and still on the list: no try of this process has failed');
+  h.stop();
+  await h.start(at(14, 7), SOC('critical'));
+  assert.equal(h.tries.length, 1, 'control: put back again, and inside its dwell again');
+  const s0 = at(14, 12, 0, 30); // its dwell of five minutes from the start of 14:07 is over
+  await h.step(s0, SOC('critical'));
+  assert.equal(h.tries.length, 2, 'control: its push after the dwell fails: the first failed try since the list named it');
+  h.failing = false;
+  await h.step(s0 + STEP_MS, SOC('critical'));
+  assert.deepEqual(h.titles(), ['[Critical] Pack nearly empty'], `★ on the phone 20 s after that try, not 40 s after it — tried at steps ${stepsSince(h, s0, 1).join(', ')}`);
+});
+
+test('★★ the `fromOne` list (pushPendingFromOne): the 1s of the restart record whose hold v1.220.2 would not have put back; its loader', () => {
+  const { pushPendingFromOne, loadPushPendingFromOne, loadPushPending } = monitorModule as Record<string, any>;
+  const state = new Map<string, number>([['never', 1], ['rise', 1], ['low', 1], ['untried', 1], ['tried', 1], ['carried', 1], ['carried-plain', 1], ['decided', 0], ['below', 2]]);
+  const tracked = new Map<string, unknown>([
+    ['never', { notified: false, alert: { severity: 'warning' } }],                                                     // v1.220.2 puts it back too
+    ['rise', { notified: true, alert: { severity: 'critical' } }],                                                      // v1.220.2 filed it 0
+    ['low', { notified: false, alert: { severity: 'info' } }],                                                          // v1.220.2 filed it 2
+    ['untried', { notified: false, restoredFromOne: true, alert: { severity: 'critical' } }],                           // put back from the list, no try has failed since
+    ['tried', { notified: false, restoredFromOne: true, failedSeverity: 'critical', alert: { severity: 'critical' } }], // a try has failed since: v1.220.2 holds it too
+    ['decided', { notified: true, alert: { severity: 'warning' } }],
+    ['below', { notified: false, alert: { severity: 'info' } }],
+  ]);
+  assert.deepEqual(pushPendingFromOne(state, tracked, 'warning', new Set(['carried', 'decided', 'gone'])), ['carried', 'low', 'rise', 'untried'],
+    '★ announced, below the tier, or put back from the list and not tried since; a carried entry keeps what was said of it; never a 0 or a 2; sorted');
+  assert.deepEqual(pushPendingFromOne(new Map([['never', 1]]), tracked, 'critical', new Set()), ['never'], 'the tier is the one in force: a warning is below "critical"');
+  const path = join(ROOT, 'from-one-pending.json');
+  assert.deepEqual([...loadPushPendingFromOne(path)], [], 'no file: nothing is listed');
+  writeFileSync(path, '{"v":1,"at":1,"tracked":{"a":1,"b":1},"fromOne":["b","a",3,null]}');
+  assert.deepEqual([...loadPushPendingFromOne(path)], ['b', 'a'], '★ the ids on the list; anything that is not an id is left out');
+  assert.deepEqual([...loadPushPending(path)], [['a', 1], ['b', 1]], 'the states are read as before');
+  writeFileSync(path, '{"v":1,"at":1,"tracked":{"a":1}}');
+  assert.deepEqual([...loadPushPendingFromOne(path)], [], 'a file of v1.220.2 has no list: every hold it files 1 is one it puts back');
+  writeFileSync(path, '{"v":1,"at":1,"tracked":{"a":1},"fromOne":"a"}');
+  assert.deepEqual([...loadPushPendingFromOne(path)], [], 'a list that is not a list');
+  writeFileSync(path, '{"v":2,"at":1,"tracked":{"a":1},"fromOne":["a"]}');
+  assert.deepEqual([...loadPushPendingFromOne(path)], [], 'another version of the file');
+  for (const text of ['{"v":1,"fromOne":["a"', 'null']) {
+    writeFileSync(path, text);
+    assert.deepEqual([...loadPushPendingFromOne(path)], [], `unreadable, or not a record: ${text}`);
+  }
+});
+
+test('by design: a second restart AFTER a try of the hold put back has failed: the try of that start counts as the second (40 s to the next), where v1.220.2, which had taken the alert as announced, tried its critical 20 s on', { timeout: 60_000 }, async () => {
+  // A warning at 14:10:00 with the channel down; an info at 14:10:20, when the add-on stops. Back as a warning at the
+  // start of 14:10:30, its hold is put back and tried, and that fails: a try v1.220.2 never made, since it left such a hold
+  // to the digest and took the alert as announced (F1.3). The add-on restarts again and a critical stands at the start.
+  // Here the hold is one whose try at the push tier has failed, which the list leaves out, so the try of this start is
+  // its second. On v1.220.2 that critical was a new rise of an alert taken as announced, tried again 20 s on. Telling the
+  // two apart would need v1.220.2's own books; the difference is recorded in the CHANGELOG ("Left as they are").
+  const h = house('second-restart-after-a-try');
+  await h.start(at(10));
+  h.failing = true;
+  await h.step(at(14, 10), ODD());
+  await h.step(at(14, 10, 0, 20), ODD('info'));
+  assert.deepEqual(h.fromOneOnFile(), ['x-odd-thing'], 'control: below the tier at the stop, so on the list');
+  h.stop();
+  const before2 = h.tries.length;
+  await h.start(at(14, 10, 0, 30), ODD());
+  for (let k = 1; k <= 2 && h.tries.length === before2; k++) await h.step(at(14, 10, 0, 30) + k * STEP_MS, ODD());
+  assert.ok(h.tries.length > before2, 'control: the second process tries the warning (v1.220.2 made no try of it)');
+  assert.ok(h.tries.slice(before2).every((t) => t.title.includes('[High] Odd thing')), 'control: as a warning');
+  assert.equal(h.pendingOnFile('x-odd-thing'), 1, 'control: still a push to make');
+  assert.deepEqual(h.fromOneOnFile(), [], 'control: and off the list: a try of this process has failed at the tier');
+  const stop2 = h.tries[h.tries.length - 1].atMs;
+  h.stop();
+  const before3 = h.tries.length;
+  await h.start(stop2 + 10_000, ODD('critical'));
+  assert.equal(h.tries.length - before3, 1, 'control: the third process tries the critical at its start, and that fails');
+  const s0 = h.tries[before3].atMs;
+  h.failing = false; // the channel is back before the next evaluation
+  await h.step(s0 + STEP_MS, ODD('critical'));
+  assert.deepEqual(h.titles(), [], 'no try 20 s after the try of the start (v1.220.2 made one there)');
+  await h.step(s0 + 2 * STEP_MS, ODD('critical'));
+  assert.deepEqual(h.titles(), ['[Critical] Odd thing'], `on the phone 40 s after the try of the start — tried at steps ${stepsSince(h, s0, before3).join(', ')}`);
 });
 
 /* ══ an end whose send failed: its wait at the edge of the quiet hours ══════════════════════════════ */
