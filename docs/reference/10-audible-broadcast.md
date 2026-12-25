@@ -854,7 +854,7 @@ when that tone is deleted.
   with the Cores' mean printing 100% while the age is counted in minutes (a
   critical of 288 characters), and another panel under a name of 25 characters
   or more with none of its Cores reporting, or of 33 to 35 or more with them
-  reporting (one to three more once the age is counted in hours or days). Another
+  reporting (either length one to three more once the age is counted in hours or days). Another
   panel's critical is not held to 345: its title names the panel, a critical
   says the title twice and the spoken form names it once more, which makes 369
   characters at 75 min and 40% for a twelve-character name (v1.220.2 read 398

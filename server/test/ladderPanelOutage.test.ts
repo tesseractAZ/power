@@ -597,10 +597,10 @@ test('★★★ another panel: the same rule by the length of its name — where
     [24, 'offline', 62, true, 405, 438], [25, 'offline', 62, false, 360, 360],  // none of its Cores reporting: spoken up to 24 characters
     [33, 18, 62, true, 432, 462], [34, 18, 62, false, 387, 387],                // its Cores' mean of two digits: up to 33
     [32, 100, 62, true, 429, 460], [33, 100, 62, false, 384, 384],              // of three digits: up to 32
-    [37, 5, 95, true, 441, 470], [38, 5, 95, false, 396, 396],                  // of one digit, the age in hours: up to 37
+    [37, 5, 95, true, 441, 470], [38, 5, 95, false, 396, 396],                  // of one digit, the age "2 h": up to 37
     [33, 99.5, 62, false, 384, 384], [33, 99.4, 62, true, 432, 462],            // a mean that is not a whole number counts as v1.220.2 printed it: "100%" and "99%"
     [34, 9.5, 62, false, 387, 387], [34, 9.4, 62, true, 435, 464],              // and "10%" and "9%" (the rig's second panel has one Core: its reading stands for a mean)
-    [27, 'offline', 95, true, 411, 444], [28, 'offline', 95, false, 366, 366],  // the age in hours is three characters shorter
+    [27, 'offline', 95, true, 411, 444], [28, 'offline', 95, false, 366, 366],  // the age "2 h" is three characters shorter than "62 min"
     [48, 18, 62, false, 429, 429], [48, 'offline', 62, false, 429, 429],        // the longest name: v1.220.2's in every state
   ];
   for (const [n, own, minutes, spoken, now, then] of rows) {

@@ -35,10 +35,14 @@ Object.assign(process.env, {
 for (const k of ['NOTIFY_CHANNEL', 'SUPERVISOR_TOKEN', 'NOTIFY_RESOLVED', 'NOTIFY_MIN_SEVERITY', 'CRITICAL_BREAKS_QUIET_HOURS', 'GRID_PRESENCE_ENTITY']) delete process.env[k];
 
 const realNow = Date.now.bind(Date);
-let offset = 0;
-/** Not null: the clock STANDS at this instant for every evaluation that runs meanwhile (the early-evaluation test). */
+/** The clock is SET, not measured: from the first start it STANDS at the instant of the last start or poll, and every
+ *  evaluation that runs until the next one reads that instant. An installed add-on's evaluations are 20 s apart and
+ *  each reads one instant; here three run 40 ms apart per poll. On a clock that flowed between them a wait tested
+ *  exactly at its bound was decided by which of the three came late: a stall of the event loop of 150 ms at one step
+ *  failed the unmutated code (the 30 minutes of F2.2), and a rule one evaluation late passed one run in three (F2.1,
+ *  the notice a millisecond early). Null until the first start: the modules load on the real clock. */
 let standsAt: number | null = null;
-Date.now = () => standsAt ?? realNow() + offset;
+Date.now = () => standsAt ?? realNow();
 after(() => { standsAt = null; Date.now = realNow; });
 
 const { makeRecorderStub } = await import('./helpers/recorderStub.js');
@@ -105,7 +109,7 @@ function house(name: string, coresOnline = true) {
   };
   /** The clock moves to `ms` and one poll lands: the device list and one panel body (null: the panel is listed offline and sends none). */
   const feed = (ms: number, q: Record<string, unknown> | null) => {
-    offset = ms - realNow(); notePollOk(Date.now());
+    standsAt = ms; notePollOk(Date.now());
     if (q == null) list(0); else { list(1); store.setDeviceQuota(PANEL, q, 'rest'); }
   };
   const h = {
@@ -118,7 +122,7 @@ function house(name: string, coresOnline = true) {
       mon?.stop();
       if (state) writeFileSync(files.notify, JSON.stringify(state));
       Object.assign(process.env, { NOTIFY_STATE_PATH: files.notify, DIGEST_STATE_PATH: files.digest, CLEARED_LOG_PATH: files.cleared, ALERT_ONSET_PATH: files.onset });
-      offset = ms - realNow(); notePollOk(Date.now());
+      standsAt = ms; notePollOk(Date.now());
       store = new SnapshotStore({ poolOutPath: null, poolEventsDir: null });
       if (q == null) list(0); else { list(1); store.setDeviceQuota(PANEL, q, 'rest'); }
       store.markFirstPollSettled();
@@ -175,7 +179,7 @@ async function thirtyMinutes(h: House, t0: number, q: () => Record<string, unkno
 /** When a send that fails at every try is made on those polls, by the waits of a failed push: at 0 s, then after 20, 40, 80,
  *  160 and 320 s (0, 20, 60, 140, 300, 620 s), which the one-a-minute polls reach at 660 s, then 600 s later. */
 const WAIT_SCHEDULE = [0, 20, 60, 140, 300, 660, 1260];
-/** A try is made at the first evaluation at or after its wait. The clock of a send is read when the send is made, and an
+/** A try is made at the evaluation its wait names (it is due half an evaluation early). The clock of a send is read when the send is made, and an
  *  evaluation under way when the test moves the clock reads the later one: each try is at its poll or the next (60 s at most). */
 function assertOnSchedule(got: number[], what: string) {
   assert.equal(got.length, WAIT_SCHEDULE.length, `★★★ ${what}: ${WAIT_SCHEDULE.length} tries in 30 minutes, at the waits of a failed push (${got.length} made, at ${got.join(', ')} s)`);
@@ -305,14 +309,14 @@ test('★★ F2.1 the hold-deadline notice is tried at the evaluation its wait n
     const t0 = at(14, 57, 0, 20);
     // Each evaluation a millisecond earlier on the grid than the one before: a wait of a whole number of intervals, tested
     // at-or-after, was then still running at the evaluation it names, and every try came one evaluation late.
-    // The clock STANDS at each instant while the step's three evaluations run: an installed add-on's evaluations are
-    // 20 s apart, and one of them reads one instant. On the flowing clock the three were 40 ms apart, so a try that the
-    // first refused for a millisecond was made by the next one inside the same step, and the two rules differed only
-    // by the delays that had added up at the last step: a run in which those were small did not tell them apart.
-    for (let k = 0; k <= 16; k++) { standsAt = t0 + k * 20_000 - k; await h.go(standsAt, OUT()); }
+    // The three evaluations of a step read the instant the step sets (the clock of this file stands). On a clock that
+    // flowed between them, 40 ms apart, a try that the first refused for a millisecond was made by the next one inside
+    // the same step, and the two rules differed only where the delays that had added up outran a step's three
+    // evaluations (at the last step, in the runs measured): a run in which those stayed small did not tell them apart.
+    for (let k = 0; k <= 16; k++) await h.go(t0 + k * 20_000 - k, OUT());
     assert.deepEqual(h.triedAt(ENDED_BARE, t0).map((s) => Math.round(s / 20)), [0, 1, 3, 7, 15], '★ after 20 s, 40 s, 80 s and 160 s, as its WARN line says (it was 0, 2, 5, 10)');
     assert.ok(h.logs.includes('notify: WARNING — the end notice of orphaned "Energy source error" failed — HTTP 502; it is tried again while its record is held: after 20 s, then at doubling waits up to 10 min (not in the quiet hours)'));
-  } finally { standsAt = null; h.stop(); }
+  } finally { h.stop(); }
 });
 
 test('F2.1 control: a hold-deadline notice whose send does not fail goes out at the deadline, with no failure line', { timeout: 60_000 }, async () => {
