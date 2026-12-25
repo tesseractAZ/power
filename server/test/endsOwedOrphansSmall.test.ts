@@ -36,8 +36,10 @@ for (const k of ['NOTIFY_CHANNEL', 'SUPERVISOR_TOKEN', 'NOTIFY_RESOLVED', 'NOTIF
 
 const realNow = Date.now.bind(Date);
 let offset = 0;
-Date.now = () => realNow() + offset;
-after(() => { Date.now = realNow; });
+/** Not null: the clock STANDS at this instant for every evaluation that runs meanwhile (the early-evaluation test). */
+let standsAt: number | null = null;
+Date.now = () => standsAt ?? realNow() + offset;
+after(() => { standsAt = null; Date.now = realNow; });
 
 const { makeRecorderStub } = await import('./helpers/recorderStub.js');
 const monitorMod = await import('../src/alertMonitor.js');
@@ -303,10 +305,14 @@ test('★★ F2.1 the hold-deadline notice is tried at the evaluation its wait n
     const t0 = at(14, 57, 0, 20);
     // Each evaluation a millisecond earlier on the grid than the one before: a wait of a whole number of intervals, tested
     // at-or-after, was then still running at the evaluation it names, and every try came one evaluation late.
-    for (let k = 0; k <= 16; k++) await h.go(t0 + k * 20_000 - k, OUT());
+    // The clock STANDS at each instant while the step's three evaluations run: an installed add-on's evaluations are
+    // 20 s apart, and one of them reads one instant. On the flowing clock the three were 40 ms apart, so a try that the
+    // first refused for a millisecond was made by the next one inside the same step, and the two rules differed only
+    // by the delays that had added up at the last step: a run in which those were small did not tell them apart.
+    for (let k = 0; k <= 16; k++) { standsAt = t0 + k * 20_000 - k; await h.go(standsAt, OUT()); }
     assert.deepEqual(h.triedAt(ENDED_BARE, t0).map((s) => Math.round(s / 20)), [0, 1, 3, 7, 15], '★ after 20 s, 40 s, 80 s and 160 s, as its WARN line says (it was 0, 2, 5, 10)');
     assert.ok(h.logs.includes('notify: WARNING — the end notice of orphaned "Energy source error" failed — HTTP 502; it is tried again while its record is held: after 20 s, then at doubling waits up to 10 min (not in the quiet hours)'));
-  } finally { h.stop(); }
+  } finally { standsAt = null; h.stop(); }
 });
 
 test('F2.1 control: a hold-deadline notice whose send does not fail goes out at the deadline, with no failure line', { timeout: 60_000 }, async () => {

@@ -184,7 +184,7 @@ async function belowTheTierAtTheStop(name: string, p: { first: Alert['severity']
 
 /* ══ the hold that stood below the push tier at the stop ════════════════════════════════════════════ */
 
-test('★★★ a failed push, its alert below the push tier at the stop: the critical that returns after the restart for 40 s, the channel back 6 s into it, is on the phone 20 s after its failed try, as without a restart and as on v1.220.2', { timeout: 60_000 }, async () => {
+test('★★★ a failed push, its alert below the push tier at the stop: the critical that returns after the restart for 40 s, the channel back before the next evaluation, is on the phone 20 s after its failed try, as without a restart and as on v1.220.2', { timeout: 60_000 }, async () => {
   const then: Alert['severity'][] = ['critical', 'critical', 'info', 'info'];
   const control = await belowTheTierAtTheStop('below-no-restart', { first: 'warning', restart: false, then, backAt: 1 });
   assert.deepEqual(shown(control), ['14:01:49 [Critical] Odd thing'], `control, no restart: tried at 14:01:29 (failed) and at 14:01:49 — ${tried(control)}`);

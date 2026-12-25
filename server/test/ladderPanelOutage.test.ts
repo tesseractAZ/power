@@ -17,8 +17,10 @@
  * how long the panel has been unread. It carries that form only where v1.220.2's voice reached its own sentence of
  * the ladder: where it read the lead alone the announcement is v1.220.2's, word for word (the two tests that hold the
  * new announcement against v1.220.2's). A critical says its title twice around it, and a spoken pass that outlasts its
- * limit is not played at all: every critical shape of the HOUSE panel is held inside the 345 characters one pass is
- * measured to hold. Another panel's is not (its title names the panel twice, and the spoken form a third time).
+ * limit is not played at all: every critical shape of the HOUSE panel that carries the spoken form is held inside the
+ * 345 characters one pass is measured to hold. Another panel's is not (its title names the panel twice, and the spoken
+ * form a third time). With no percent held the alarm has no spoken form and its critical is read from the detail as
+ * on v1.220.2: up to 399 characters for the house panel (370 with no Core reporting).
  *
  * Every case drives the REAL store, the REAL ladders and the REAL alert computation over one snapshot
  * (helpers/ladderOutageRig.ts), and reads what the ladder was FED from the baseline its engine saves: the sentence is
@@ -26,7 +28,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rig, core, PANEL, GARAGE, CORE9 } from './helpers/ladderOutageRig.js';
+import { rig, core, PANEL, GARAGE, CORE1, CORE2, CORE3, CORE9 } from './helpers/ladderOutageRig.js';
 
 const { socAlarmMessage } = await import('../src/batterySocAlarm.js');
 const { buildAlertMessage, SPOKEN_DETAIL_MAX_CHARS, shortenDetail, verbalizeForTts } = await import('../src/ttsService.js');
@@ -333,7 +335,7 @@ test('★★★ the announcement says that the ladder is not following the pool,
   }
 });
 
-test('★★★ the spoken message of every critical shape of the house panel fits one spoken pass: at most 345 characters, where the written sentence beside the lead made 424 to 426, and v1.220.2 spoke 399 with the Cores at 18 % and 370 with no Core reporting', async (t) => {
+test('★★★ the spoken message of every critical shape of the house panel that carries the spoken form fits one spoken pass: at most 345 characters, where the written sentence beside the lead made 424 to 426, and v1.220.2 spoke 399 with the Cores at 18 % and 370 with no Core reporting', async (t) => {
   assert.equal(ONE_PASS, 345);
   const en = (a: Parameters<typeof buildAlertMessage>[1][number]) => verbalizeForTts(buildAlertMessage('red', [a]));
   const lengths: number[] = [];
@@ -419,6 +421,25 @@ test('★★★ the house panel: no announcement of this alarm is longer than v1
   const h = await at(100, 100, 95);
   assert.equal(h.spokenDetail, `SHP2 backup-pool telemetry has been unreadable for 2 h. ${SAID(100)}`);
   assert.deepEqual([announced(h).length, announcedBefore(h, EARLIER(100)).length], [338, 397]);
+  // A mean that is not a whole number counts as v1.220.2 PRINTED it (toFixed(0)), not as it is: one Core a point down
+  // from full (99.67) printed "100%" and the voice read the lead alone; two a point down (99.33) printed "99%" and its
+  // sentence was spoken. The lengths of v1.220.2 are those of its own sources in these two states.
+  const uneven = async (...socs: [number, number, number]) => {
+    const cores = { [CORE1]: socs[0], [CORE2]: socs[1], [CORE3]: socs[2] };
+    const r = rig(t, { grid: () => ({ backstopping: false }) });
+    await r.polls(6, { panel: 100, cores });
+    await r.polls(62, { panel: 'offline', cores });
+    return r.blind()!;
+  };
+  const up = await uneven(100, 100, 99);
+  assert.ok(up.detail.includes('The home Cores listed online read a mean of 100%.'), `fixture: 99.67 prints 100% — ${up.detail}`);
+  assert.ok(!('spokenDetail' in up), 'a mean of 99.67 prints "100%": no spoken form, as at a mean of 100');
+  assert.equal(announced(up), announcedBefore(up, EARLIER(100)), 'word for word what v1.220.2 read');
+  assert.equal(announced(up).length, 288);
+  const down = await uneven(100, 99, 99);
+  assert.ok(down.detail.includes('The home Cores listed online read a mean of 99%.'), `fixture: 99.33 prints 99% — ${down.detail}`);
+  assert.equal(down.spokenDetail, `SHP2 backup-pool telemetry has been unreadable for 62 min. ${SAID(100)}`, 'a mean of 99.33 prints "99%": v1.220.2 spoke its sentence, and the spoken form replaces it');
+  assert.deepEqual([announced(down).length, announcedBefore(down, EARLIER(99)).length], [341, 399]);
   // Across the percent, the Cores' mean and the age: never longer; v1.220.2's own words where there is no spoken form,
   // and only there; shorter everywhere else.
   for (const kept of [9, 100]) {
@@ -574,18 +595,23 @@ test('★★★ another panel: the same rule by the length of its name — where
   const rows: Array<[number, number | 'offline', number, boolean, number, number]> = [
     [12, 18, 62, true, 369, 399], [12, 'offline', 62, true, 369, 402],          // its sentence was spoken: the new one is shorter
     [24, 'offline', 62, true, 405, 438], [25, 'offline', 62, false, 360, 360],  // none of its Cores reporting: spoken up to 24 characters
-    [33, 18, 62, true, 432, 462], [34, 18, 62, false, 387, 387],                // its Cores' mean: up to 33
+    [33, 18, 62, true, 432, 462], [34, 18, 62, false, 387, 387],                // its Cores' mean of two digits: up to 33
+    [32, 100, 62, true, 429, 460], [33, 100, 62, false, 384, 384],              // of three digits: up to 32
+    [37, 5, 95, true, 441, 470], [38, 5, 95, false, 396, 396],                  // of one digit, the age in hours: up to 37
+    [33, 99.5, 62, false, 384, 384], [33, 99.4, 62, true, 432, 462],            // a mean that is not a whole number counts as v1.220.2 printed it: "100%" and "99%"
+    [34, 9.5, 62, false, 387, 387], [34, 9.4, 62, true, 435, 464],              // and "10%" and "9%" (the rig's second panel has one Core: its reading stands for a mean)
     [27, 'offline', 95, true, 411, 444], [28, 'offline', 95, false, 366, 366],  // the age in hours is three characters shorter
     [48, 18, 62, false, 429, 429], [48, 'offline', 62, false, 429, 429],        // the longest name: v1.220.2's in every state
   ];
   for (const [n, own, minutes, spoken, now, then] of rows) {
     const c = await at(n, own, minutes);
     const where = `${n} characters, its Core ${own}, ${minutes} min`;
+    const printed = own === 'offline' ? own : Number(own.toFixed(0)); // as v1.220.2 printed the mean in its sentence
     assert.ok(c.detail.includes("Its SoC alarm ladder is reading the panel's last pool figure (40%), which is not live, so it is not following the pool."), `the push and the card say it at any name — ${c.detail}`);
     assert.equal('spokenDetail' in c, spoken, where);
-    assert.deepEqual([announced(c).length, announcedBefore(c, EARLIER_ITS(own)).length], [now, then], where);
+    assert.deepEqual([announced(c).length, announcedBefore(c, EARLIER_ITS(printed)).length], [now, then], where);
     if (spoken) assert.equal(c.spokenDetail, `${unread(c.detail)}. ${SAID(40, 'Its')}`, where);
-    else assert.equal(announced(c), announcedBefore(c, EARLIER_ITS(own)), `word for word what v1.220.2 read — ${where}`);
+    else assert.equal(announced(c), announcedBefore(c, EARLIER_ITS(printed)), `word for word what v1.220.2 read — ${where}`);
   }
 });
 
