@@ -1412,7 +1412,9 @@ function blindLadderFigure(
   if (pct == null) return null;
   const newestBodyNew = panel.contentNewAtMs != null && panel.contentNewAtMs === panel.lastQuotaAtMs;
   const readSinceListedOnline = (panel.onlineChangedAtMs ?? 0) <= (panel.lastQuotaAtMs ?? 0);
-  const bodyYoung = nowMs - (panel.lastQuotaAtMs ?? 0) <= RECORD_FRESH_MS;
+  // Either way, as the recorder counts it (heldSamples.projectionRecordable): a host clock set back makes the age
+  // negative, and a one-sided test then called the figure a possible reading for the step and three minutes more.
+  const bodyYoung = Math.abs(nowMs - (panel.lastQuotaAtMs ?? 0)) <= RECORD_FRESH_MS;
   const unconfirmed = panel.online && newestBodyNew && readSinceListedOnline && bodyYoung;
   return { pct: `${pct.toFixed(0)}%`, state: unconfirmed ? 'not confirmed as live' : 'not live', unconfirmed };
 }

@@ -832,8 +832,8 @@ when that tone is deleted.
   `ladderPanelOutage.test.ts` holds each shape at or under 345. Another panel's
   critical is not held to that figure: its title names the panel, a critical
   says the title twice and the spoken form names it once more, which makes 369
-  characters for a twelve-character name (v1.220.2 read 399 to 402 of it).
-  With no percent
+  characters at 75 min and 40% for a twelve-character name (v1.220.2 read 399
+  to 402 of it). With no percent
   held the alarm has no spoken form and is read from its detail as before: its
   critical runs to 370 characters with no Core reporting and to 399 with the
   Cores' mean, more than one pass is measured to hold.

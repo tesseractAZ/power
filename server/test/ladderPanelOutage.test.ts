@@ -229,6 +229,25 @@ test('★★ nor is it a possible reading for long: the quota failing after that
   assert.ok(r.blind()!.detail.includes(KEPT(35)), 'two hours on it is not called a possible reading');
 });
 
+test('★ a host clock set back after that one body does not make it a possible reading for longer: the age counts either way, as the recorder counts it', async (t) => {
+  const r = rig(t);
+  await r.polls(6, LIVE);
+  await r.polls(20, { panel: 'offline', cores: core(18) });
+  await r.polls(10, { panel: 'replay' });
+  await r.poll({ panel: 35 });
+  assert.ok(r.blind()!.detail.includes(UNCONFIRMED(35)), r.blind()!.detail);
+  r.advance(-10 * 60_000); // the host clock is set back ten minutes; the quota fails from here on, the panel still listed online
+  await r.poll({ panel: 'fails' });
+  const d = r.device(PANEL) as any;
+  assert.ok(d.online && d.contentNewAtMs === d.lastQuotaAtMs && (d.onlineChangedAtMs ?? 0) <= d.lastQuotaAtMs, 'control: listed online, the newest body brought new content, read since it was listed online');
+  const b = r.blind()!;
+  assert.ok(b, 'control: the alarm stands through the step');
+  assert.equal(keptPct(r), 35);
+  assert.ok(b.detail.includes(KEPT(35)) && !b.detail.includes(UNCONFIRMED(35)), `★ nine minutes "before" its body by the clock, it is not called a possible reading — ${b.detail}`);
+  assert.equal(fact(r, 'Alarm ladder reads'), "35% (the panel's last figure, not live)");
+  assert.equal(b.spokenDetail, `${unread(b.detail)}. ${SAID(35)}`);
+});
+
 test('★★ a panel that went dark at 0 %: a kept zero is a kept figure, and the alert names it (not the Cores\' mean, not "dark")', async (t) => {
   for (const cores of [18, 'offline'] as const) {
     const r = rig(t);
