@@ -180,6 +180,7 @@ test('★★ that figure is "not live" again once it cannot be a reading: the pa
   await r.polls(20, { panel: 'offline', cores: core(18) });
   await r.polls(10, { panel: 'replay' });
   await r.poll({ panel: 35 });
+  const bodyMinute = r.minute();
   assert.ok(r.blind()!.detail.includes(UNCONFIRMED(35)), r.blind()!.detail);
   // The status topic lists the panel offline in the second after that body (the flag has not changed since it was read).
   r.store.setDeviceOnline(PANEL, false);
@@ -187,13 +188,23 @@ test('★★ that figure is "not live" again once it cannot be a reading: the pa
   assert.ok(latched(r), 'the latch is as the last body left it');
   assert.ok(r.blind()!.detail.includes(`${KEPT(35)} The home Cores listed online read a mean of 18%.`), `listed offline, it is the last figure before an outage — ${r.blind()!.detail}`);
   assert.equal(fact(r, 'Alarm ladder reads'), "35% (the panel's last figure, not live)");
-  await r.polls(3, { panel: 'offline' });
+  await r.poll({ panel: 'offline' });
   assert.ok(r.blind()!.detail.includes(KEPT(35)));
-  await r.poll({ panel: 'flag' }); // listed online again, no body yet: the flag vouches for nothing
+  // Listed online again two minutes after that body, and no body yet. The body is still young enough to be a reading
+  // (three minutes), it brought new content and the panel is listed online: only "read since it was last listed
+  // online" tells that the flag vouches for nothing.
+  await r.poll({ panel: 'flag' });
   assert.equal((r.device(PANEL) as any).online, true);
   assert.ok(latched(r));
+  const d = r.device(PANEL) as any;
+  assert.equal(r.minute() - bodyMinute, 2, 'control: the body is two minutes old, inside the three minutes it counts as a reading');
+  assert.ok(d.contentNewAtMs === d.lastQuotaAtMs && d.onlineChangedAtMs > d.lastQuotaAtMs, 'control: the newest body brought new content, and the flag changed after it');
   assert.ok(r.blind()!.detail.includes(KEPT(35)), `the percent is the one of before the outage — ${r.blind()!.detail}`);
+  assert.equal(fact(r, 'Alarm ladder reads'), "35% (the panel's last figure, not live)");
   assert.equal(r.blind()!.spokenDetail, `${unread(r.blind()!.detail)}. ${SAID(35)}`);
+  // And it stays so when the flag has stood for longer than the body counts as a reading.
+  await r.polls(3, { panel: 'flag' });
+  assert.ok(r.blind()!.detail.includes(KEPT(35)));
 });
 
 test('★★ nor is it a possible reading for long: the quota failing after that one body, the panel still listed online, the figure is "not live" once it is older than the recorder asks of a reading (three minutes)', async (t) => {
