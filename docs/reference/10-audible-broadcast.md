@@ -829,7 +829,11 @@ when that tone is deleted.
   does not fit inside the cut beside the lead, and read whole it ran the
   critical to 425 characters; the house panel's critical is at most 341 at any
   age and percent (339 to 341 while the age is counted in minutes), and
-  `ladderPanelOutage.test.ts` holds each shape at or under 345. With no percent
+  `ladderPanelOutage.test.ts` holds each shape at or under 345. Another panel's
+  critical is not held to that figure: its title names the panel, a critical
+  says the title twice and the spoken form names it once more, which makes 369
+  characters for a twelve-character name (v1.220.2 read 399 to 402 of it).
+  With no percent
   held the alarm has no spoken form and is read from its detail as before: its
   critical runs to 370 characters with no Core reporting and to 399 with the
   Cores' mean, more than one pass is measured to hold.

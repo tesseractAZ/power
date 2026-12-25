@@ -591,6 +591,27 @@ test('control (C): a 3 on file never outweighs a delivery record — an alert th
   assert.deepEqual(h.titles(), ['[High] Plain 26'], 'the delivery record dedups it, whatever the restart record says');
 });
 
+test('control (C): a 3 on file never outweighs a hold on file — an alert held for the digest when the add-on stopped is settled by the digest, not pushed on its own as well', { timeout: 60_000 }, async () => {
+  const h = house('c-hold-wins');
+  await h.start(at(22));
+  await h.go(at(23, 30), P26); // it rises in the quiet hours: held for the digest
+  await h.go(at(23, 40), P26);
+  assert.deepEqual(h.titles(), [], 'control: quiet hours, nothing is pushed');
+  assert.deepEqual(h.queueOnFile(), [`${P26.id}/warning`], 'control: the hold is on file');
+  h.stop();
+  // The hold and the restart record are two files, written at different moments: a record left from before the hold says 3.
+  writeFileSync(h.pendingPath, JSON.stringify({ v: 1, at: at(23, 40), tracked: { [P26.id]: 3 } }));
+  await h.start(at(5, 20, 1), P26); // by day, the digest of 06:00 still due
+  await h.go(at(5, 30, 1), P26);
+  await h.go(at(5, 40, 1), P26);
+  assert.deepEqual(h.titles(), [], '★ the hold is the digest\'s: it is not marked "muted and never announced" and pushed on its own before it');
+  assert.deepEqual(h.logs.filter((l) => l.includes('is on file as muted and never announced before this start')), []);
+  await h.go(at(6, 0, 1), P26);
+  await h.go(at(6, 10, 1), P26);
+  assert.deepEqual(h.titles(), ['Morning digest (1 alert)'], 'announced once, by the digest');
+  assert.ok(h.pushes[0].body.includes('• [High] Plain 26'), h.pushes[0].body);
+});
+
 /* ── the pure rules, and the file ── */
 
 test('★★★ (C) rosterGuardHolds: an alert of a Core whose roster mute is unsettled, for ten minutes; never a critical, never on a clock set back', () => {

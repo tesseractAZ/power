@@ -389,6 +389,19 @@ test('★★★ another panel\'s pool: the voice reads its sentence too, and its
   assert.equal(u.spokenDetail, `${unread(u.detail)}. ${SAID_UNCONFIRMED(29, 'Its')}`);
   await r.poll({ garage: 28 });
   assert.equal(r.blind(GARAGE), undefined);
+  // Its critical is NOT held to one spoken pass: the title names the panel, a critical says the title twice, and the
+  // spoken form names it once more. Shorter than what v1.220.2 read of it, still more than one pass is measured to hold.
+  for (const [own, was] of [[18, 399], ['offline', 402]] as const) {
+    const c = rig(t, { garage: true, grid: () => ({ backstopping: false }) });
+    await c.polls(6, { panel: 60, garage: 40, cores: { ...core(60), [CORE9]: 40 } });
+    await c.polls(75, { garage: 'offline', cores: { [CORE9]: own } });
+    const red = c.blind(GARAGE)!;
+    assert.equal(red.severity, 'critical');
+    assert.equal(buildAlertMessage('red', [red]).length, 369, 'as docs/reference/10-audible-broadcast.md states, for the twelve characters of "Garage Panel"');
+    const before = buildAlertMessage('red', [{ ...red, spokenDetail: undefined, detail: `${lead(red.detail)} ${own === 18 ? 'Its SoC alarm ladder is running on its own Cores (mean 18%).' : 'None of its Cores is reporting either — its SoC alarm ladder is dark.'} If this persists, power-cycle the panel's network connection.` }]);
+    assert.equal(before.length, was, "what v1.220.2 read of it");
+    assert.ok(buildAlertMessage('red', [red]).length > ONE_PASS && before.length > ONE_PASS);
+  }
 });
 
 test('control ★★ another panel\'s pool that reads NULL: its ladder is on its own Cores, and the alert says "running on its own Cores"', async (t) => {
