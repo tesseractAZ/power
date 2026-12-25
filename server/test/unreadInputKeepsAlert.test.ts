@@ -432,16 +432,16 @@ test('(b) control: after a restart, the held "Source link issue" ends on the fir
   assert.equal(r.of(HW_PUSH).length, 1, 'once');
 });
 
-test('(b) control: a slot no body lists through the WHOLE hold after a restart: the record is dropped at the deadline with the warning that its card stands; neither "Resolved" nor "Ended" is sent', async () => {
+test('(b) a slot no body lists through the WHOLE hold after a restart: at the deadline its card is closed with "Ended" (v1.220.3; the record was dropped, and its card stood); never "Resolved"', async () => {
   const { r, minute, held } = await linkIssueThenRestart(POOL);
   for (let i = 0; i < 12; i++) await minute(POOL);
   assert.equal(held().length, 1, 'premise: held');
   offset += monitorMod.ORPHAN_HOLD_MAX_MS as number; // the hold deadline: 10 min warm-up + ORPHAN_HOLD_MAX_MS after the start
   await minute(POOL);
   await minute(POOL);
-  assert.deepEqual(r.of(HW_PUSH), [], 'nothing is said of a link that was not read');
-  assert.deepEqual(r.logs.filter((l) => l.includes('DROPPED at the hold deadline')),
-    ['notify: WARNING — orphan resolve DROPPED at the hold deadline — "Source link issue" was never observable; no "Resolved:" sent, its card stands']);
+  assert.deepEqual(r.of(HW_PUSH), ['Ended: Source link issue'], 'the card is closed, once, and not as "Resolved": the link was not read');
+  assert.match(r.bodies.at(-1)!, /the panel now answers without listing slot 1 \(neither as connected nor as disconnected\), so the link of that slot is not read\. This alert ended on that, not on a reading that shows the link restored/);
+  assert.deepEqual(r.logs.filter((l) => l.includes('DROPPED at the hold deadline')), [], 'not dropped');
   assert.deepEqual(Object.keys(notifyFile()), [], 'and the record is off the file');
 });
 
@@ -617,7 +617,7 @@ test('★★★ (c)(d) unread through the WHOLE hold after a restart: the card i
   assert.equal(r.pushes.length, 2, 'once');
 });
 
-test('★★ (c) a hold-deadline notice whose send fails is not the end of it: said once, the record stays on file, and the notice goes out when the channel is back', async () => {
+test('★★ (c) a hold-deadline notice whose send fails is not the end of it: each failed try is said, the record stays on file, and the notice goes out when the channel is back', async () => {
   const store = plant();
   const r = rig(store, { 'host-temp-warn': { ts: Date.now() - 30 * MIN, sent: true, sev: 'warning', title: 'Alarm host running hot' } });
   const onFile = () => Object.keys(JSON.parse(readFileSync(process.env.NOTIFY_STATE_PATH!, 'utf8')));
@@ -628,10 +628,14 @@ test('★★ (c) a hold-deadline notice whose send fails is not the end of it: s
   await step(monitorMod.ORPHAN_HOLD_MAX_MS as number);
   for (let i = 0; i < 3; i++) await step(1 * MIN);
   assert.deepEqual(r.pushes, []);
-  assert.equal(r.logs.filter((l) => l.includes('the end notice of orphaned "Alarm host running hot" failed — HTTP 502')).length, 1, `said once, not at every try\n${r.logs.slice(-8).join('\n')}`);
-  assert.deepEqual(r.logs.filter((l) => l.includes('the end notice of orphaned')),
-    ['notify: WARNING — the end notice of orphaned "Alarm host running hot" failed — HTTP 502; it is tried again at each evaluation outside the quiet hours'],
-    '★ and the line says when the notice is tried again, once');
+  assert.equal(r.logs.filter((l) => l.includes('the end notice of orphaned "Alarm host running hot" failed — HTTP 502')).length, 1, `the first failure is said once\n${r.logs.slice(-8).join('\n')}`);
+  // v1.220.3 — tried again at the waits of a failed push (20 s, 40 s, 80 s: the polls a minute apart make three tries, the
+  // fourth poll is inside the 80 s), and each failed try has its line.
+  assert.deepEqual(r.logs.filter((l) => l.includes('the end notice of orphaned')), [
+    'notify: WARNING — the end notice of orphaned "Alarm host running hot" failed — HTTP 502; it is tried again while its record is held: after 20 s, then at doubling waits up to 10 min (not in the quiet hours)',
+    'notify: WARNING — the end notice of orphaned "Alarm host running hot" failed again (2 sends so far) — HTTP 502; it is not tried again for 40 s',
+    'notify: WARNING — the end notice of orphaned "Alarm host running hot" failed again (3 sends so far) — HTTP 502; it is not tried again for 80 s',
+  ], '★ the first line says when the notice is tried again, a later one how long its wait is');
   assert.equal(r.logs.some((l) => l.includes('orphan resolve DROPPED at the hold deadline')), false, '★ not dropped: nothing else closes the card');
   assert.deepEqual(onFile(), ['host-temp-warn'], '★ the record stays on file while the notice is owed (a restart would send it)');
   r.channel.failing = false;

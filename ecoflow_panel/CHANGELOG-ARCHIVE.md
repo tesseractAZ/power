@@ -4,6 +4,110 @@ _Older releases, moved out of the add-on `CHANGELOG.md` so Home Assistant's Chan
 
 _Restored 2026-09-06: the v1.131.2 release commit truncated `CHANGELOG.md` to a single entry (`open(p,'w')` truncates before the `open(p).read()` in the same expression runs), destroying 145 entries — v1.22.0 through v1.131.1. Recovered from git history and re-archived here. Nothing was lost; it was recoverable because every prior revision is in the commit history._
 
+## 1.218.0
+
+### A solar forecast from the panel's own readings while the Cores are dark
+
+- **The forecast cards show solar from the panel's readings while no Core's PV is in the window.** With every Core's own solar record older than the forecast's 30-day window and none of the house panel's Cores read since the add-on started, the dashboard's 24-hour forecast and the Solar tab's day-ahead card read "Solar not forecast". They now show the solar from the panel's own per-slot readings, on the days the night plan's checks admitted (among them a 7-day energy balance and the panel's daily solar total), badged "Solar from N days of the panel's readings". N counts the days with a daylight hour that took the panel's reading.
+  - The solar, the typical day, the projected low and the Outlook come from those readings. The runway alarm's own figures stay beside them: the line under the tiles, the dashed "Alarm-basis SoC" line on the chart and the "Alarm-basis SoC" column in the hour table.
+  - The caption and the info popover say what each hour is built from: a response fitted on the panel's readings for the hours marked "model", and the typical-day production of those readings, scaled by the cloud forecast where it covers the hour, for the others. With no fitted hour, or no weather, they say only what applies. Where the response was fitted in part on hours when not every slot had a reading, the popover says its hours can read low.
+  - The Solar tab's learned-model card stays the Cores' own fit. Its lines now name the Cores' own PV; the takeaway and the line in place of the coefficient table also say what the forecast above uses.
+  - The runway card's PV tile reads "none counted · no panel-wired Core read since the add-on started" beside such a forecast, not "not forecast".
+  - The basis is built in the background, after the alarm reports in progress, and only from a fresh panel reading. While the panel's reading is not fresh (replayed, offline or old), the last basis is shown as long as the add-on holds it; once its day is not the forecast's own, the badge adds "as of" that day and the popover names the 30 days it read. A restart, or a reset of the add-on's cached reports, drops it: the cards then read "Solar not forecast" until it is rebuilt. With a Core read since the start, Core PV in the window or another panel listing a connected Core, the cards read as before. It writes nothing to `panel-pv-constants.json`.
+  - The runway alarm, the projected-dip and forecast-runtime alerts, Home Assistant's forecast and projected-low sensors and the night plan do not read it. `forecast_pv_next_24h_kwh` and `typical_pv_per_day_kwh` stay unknown in that state. Tests hold the runway and forecast reports and the night plan's planning layer to those of 1.216.7, every figure to ten digits, with and without it built.
+- **The alarm-basis line names whose solar the alarm counts.** It read "Runway alarm basis (reporting Cores only)". It now reads "Runway alarm basis (panel-wired Cores the add-on has read since it started)": the alarm counts each of those, reporting now or not.
+- **The projected-dip alert says what its projection counts, and no longer explains the dip by the average cloud cover alone.** By that average it put the dip down to the clouds or to the load; over 50% it also said the projection would stay above reserve under a clear sky, unchecked. With one of three Cores counted, or a Core just back from a long outage, the solar counted is small because Cores or recorded hours are missing. It now gives the solar counted over the next 24 h, whose it is (the panel-wired Cores the add-on has read since it started) and the average forecast cloud cover. With no Core counted, or only Cores with no solar production on record in the last 30 days, it says the projection counts no solar, and that the dip follows from the projected load and the battery's starting point.
+  - Its solar fact reads "Solar counted (runway alarm basis)". The "Clear-sky ceiling" fact is gone: it added up each clock hour's highest recorded output, which is no clear-sky figure for a Core with a few recorded hours.
+  - Only the wording changed: the trigger and the level are the same.
+- **An hour the weather forecast does not cover is no longer averaged as 0% cloud.** The "Avg cloud cover" of the projected-dip and low-solar alerts is averaged over the hours the weather forecast covers. With no weather forecast on hand the projected-dip alert reads "not known" instead of "0%".
+- **The Solar tab's runtime note names no cause for a low below the reserve.** It read "Consumption outpaces solar" whenever solar was forecast, also on a day whose solar is over its load, with the low before sunrise. It now says how far the pool is projected to fall and when.
+- **The hover text of the solar tiles names no source.** "Solar next 24h" said the figure came from the cloud forecast run through the learned array model, which is not so on the panel's readings or without weather. "Typical solar / day" was described as household load.
+
+### Verification
+
+8,067 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+
+- A golden capture taken from 1.216.7 holds the reports named above in four made-up worlds: every Core reporting, one of three
+  reporting, all dark for 19 days, and all dark for longer than the 30-day window. Each is checked with and without the new
+  basis built.
+- `scripts/mutate-panel-solar-display.mjs` (144 mutants) breaks each rule in turn; each is killed by a named test.
+
+## 1.217.0
+
+### The panel card says when its reading is not fresh
+
+- **The Smart Home Panel card now says when its reading is not fresh.** While the add-on does not count a panel's reading as fresh (the panel last known offline in the EcoFlow cloud, a replayed cloud copy, or no new reading inside the 5-minute window), its card carries a "stale" chip and a banner with the cause and the age of the last reading. The banner's second line says what is blanked and what is kept, on screen as well as in its tooltip. The backup %, reserve, stored energy and each slot's charge and temperature stay, dimmed, as the panel's latest reading on hand, and each says so in its tooltip; the pool's "Stored now (nameplate)" reads "Stored (nameplate)". Circuit and slot power and both backup timers read "—", circuit tiles lose their green and their load bar, and the last-hour charts give way to a "panel reading not fresh" note. Before, apart from the online/offline badge, the card drew such a panel like a fresh one, including a frozen "Remain" estimate while Home Assistant published both timer sensors as unknown. The verdict is the one the Core cards, the Battery tab and the Energy flow card already used.
+- **The verdict ages during an outage.** The dashboard's frame is rebuilt and sent to every open dashboard when none has gone to them all for 30 seconds, so a panel that stops reporting is flagged within about half a minute of the server counting its reading not fresh, even when nothing else changes. Before, a frame was built only when the snapshot changed, so the verdict could stay "fresh" through an outage. A refresh that fails is logged and tried again 30 seconds later; it does not stop the add-on.
+- **The header pill reads STALE once the server has counted a panel's reading not fresh for 30 seconds.** A shorter offline blip does not flip it. Its tooltip names the three causes.
+- **The grid line no longer says "Off-grid (islanded)" when the grid's presence is only unknown.** It reads "Grid: not known" when nothing reports the grid either way (no grid declaration or grid entity reporting it present or absent, no fresh panel grid status, no grid flow at or above the import threshold), and when the only evidence of absence is a panel's last grid reading that was not Grid OK; that line's tooltip says so, in place of "off-grid (no grid declared, no import)". In the same states the Energy flow card, when it has no grid flow to draw, reads "grid not known" in place of "off-grid" and "islanded". "Off-grid (islanded)" is shown on a fresh panel reading that is not Grid OK, or on the grid entity reporting the grid off. The strip with the "Grid is back — clear" button no longer reads "Off-grid from the panel's last reading": it says that the declared grid is not counted, because a panel's last grid reading was not Grid OK and no fresh reading has replaced it. Home Assistant's off-grid sensor and the alarm basis are unchanged.
+- **Slot badge and circuit pop-up.** A slot whose Core is offline in the cloud reads "counted in the panel's last reading" in place of "battery still counted" while the panel's own reading is not fresh. The circuit pop-up shows "Now" as "—" and notes that its peak, average, today and charts are recorded history that holds no reading newer than the panel's last one received. An open pop-up's "Now" follows each new panel reading; before, it kept the figure from when it was opened.
+
+### Verification
+
+8,011 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+
+- The card's layout is drawn in tests from its own source for a fresh panel and for each cause of a stale one, and the grid
+  sentences are checked against the real grid resolver.
+- `scripts/mutate-panel-card-stale.mjs` (158 mutants) breaks each rule in turn; each is killed by a named test.
+- The new bundle was rendered through a read-only proxy with the live panel shown as fresh, silent, replayed and offline.
+
+## 1.216.7
+
+### The GUI's figures say what they are
+
+On 2026-12-15 every tab's numbers, charts and captions were checked against the payloads they are drawn from, with all five Cores cloud-offline. The live readings were right: the backup pool, the load, the grid, the circuits, the slot readings, the runway arithmetic and the 24-hour chart. What was wrong was what many figures said about themselves: a nameplate figure with no label, a 0 where nothing had been computed, a sparkline drawn upside down, a caption naming a model that did not exist. This release fixes the display. No write, alarm level, plan or projection figure changes. On the server, two alert texts change and the runway payload gains one field.
+
+- **Capacity names its basis.** The panel's capacity figures are nameplate: 92.16 kWh for three Cores. The add-on's runway uses the packs' measured capacity where one is known, 84.7 kWh here. The panel card now reads "Nameplate capacity (full)" and "Stored now (nameplate)". Each slot reads "Remain (est, nameplate)", and the Battery tab's tile reads "Nameplate capacity". The slot banner no longer says the panel "measures it directly". The panel's own discharge timer reads "Remain (disch, panel's estimate)". On 2026-12-15 it showed 2d 3h, against the runway's about 36 h to the reserve, which counts the Cores' standby draw and the inverter loss.
+- **Not evaluated is not zero.** Some figures are computed only from the Cores' own telemetry. While no Core reports, they now show "—" with "not evaluated · Cores not reporting", where they showed 0. This covers:
+  - the Solar tab's live and peak PV, the HV/LV split, curtailment and the array response;
+  - the next-24-hour solar, once no Core has PV history in the 30-day window (until then the solar of Cores not read since the add-on started is restored from their own records, and the runway counts none of it);
+  - self-consumption;
+  - pack health, temperature, cell spread and balancing;
+  - round-trip efficiency;
+  - the end-of-life projection.
+  Curtailment showed a green "not curtailing" over zeros. Round-trip efficiency gave a reason that was not the cause.
+  - Where the panel measures the figure, the panel's figure is shown. Producing now is the panel's slot PV, labelled "via panel".
+  - With only some array Cores reporting, Producing now adds "· N of M Cores". Peak today adds it when its history read's peak summed fewer than all the array Cores, whether or not they all report now. Before its first read it shows "—" with no caption, where it showed "no peak yet".
+  - Curtailment totals the server computed from recorded hours stay on screen while the Cores are dark, marked "recorded hours only · Cores not reporting".
+- **Sparklines point the way the energy flows.** The panel reports a slot's power as negative while it discharges, so the slot and Core "via SHP2" sparklines drew discharge as a dip. They now draw output upward. Percent sparklines keep a span of at least 10 points, and points are spaced by their time, not by their index.
+- **Today adds up.** On the panel's basis, the battery tile reads "Into batteries (AC, net)" or "Out of batteries (AC, net)". Its figure is solar plus AC input less AC output: the AC-side figure, which includes the Cores' charging loss and standby draw. Today it read 37.94 kWh in, beside about 25.4 kWh actually stored. Where any daylight window's solar is inferred, a net in or out reads "solar inferred" (or "solar partly inferred") and its tooltip gives the bounds, give or take the 1% state-of-charge steps and the error in the packs' capacity figure, without calling the figure measured. The Solar tile reads "lower bound" on such a day even when the inferred windows booked 0 Wh. A new AC input tile shows the AC energy the slots took in. The panel load tile says how much of the load did not come from the Cores, beyond the meters' own mismatch.
+- **Forecasts claim a model only when there is one.** The Solar tab's info popover names the response model only for the hours it projected; every other hour's PV is based on the typical-day production. With no PV history, the forecast cards drop the "cloud-aware" badge, the model caption and the 0 W solar area. They read "Solar not forecast — no Core PV history (Cores not reporting)". This happens when every Core has been dark longer than the 30-day window.
+  - Each projected SoC is the state at the end of a one-hour step from the build, and the chart now draws it there, up to an hour later than before. Figures carry one decimal.
+  - A low at the last hour is captioned "by <time> · end of the 24-h window", not as a low point. A 0% low reads "by" the end of its step.
+  - Chart ticks fall on whole hours. The hour table's SoC column names the instant its values apply to.
+- **The runway card.**
+  - It says "no solar counted" while a forecast exists but no panel-wired Core has been read since the add-on started. The forecast's solar is then restored from the Cores' own records, as in the first 30 days of an outage, and the runway counts the solar only of panel-wired Cores read since the add-on started. It does not say "not forecast" there.
+  - A runway that counted solar is never labelled "no solar".
+  - The drain line names the load, the inverter loss (94% efficiency by default) and the Cores' fixed overhead (270 W here). /api/runway now serves the efficiency as `drainEfficiency`.
+  - A projection still falling at the horizon reads "the end of the 24-hour window", not a trough.
+- **Core cards.** A Core card with no telemetry of its own shows its panel slot's figures (state of charge, slot power, sparklines) only while that panel's reading is fresh. Otherwise it shows "—" and the header reads "no direct telemetry · SHP2 reading not fresh". A Core two panels list in a connected slot is read at the panel whose reading is fresh, as on the Battery tab; before, the last panel listed won.
+- **Battery and Strategy tabs.**
+  - The EMS temperature tiles go stale with the panel's reading, not with the Cores'.
+  - The pack matrix shows each wired Core's slot reading through the panel.
+  - The time-of-use schedule calls its windows "Active" only while the panel acts on them. Otherwise it calls them "Configured" and says what stops them (the task or its time-range gate disabled).
+  - The night-charge card shows why write readiness is blocked. It shows the mode in effect ("Auto write mode, in effect supervised (write readiness not met)"). It names every panel write a charge night may make: the reserve, the force-charge ceiling and Charge Now.
+- **The header's LIVE pill.** Its tooltip said every panel and Core reading is under 3 minutes old. It now names the set the check covers: each panel, and each online Core wired to a panel. A Core the cloud lists offline, or one the add-on has no reading of at all, is outside the check. A panel the add-on has not read since it started turns the pill STALE.
+- **Alerts.** Ids, levels, priorities and annunciation are unchanged.
+  - For a Core with no data since the add-on started, the offline hint covers one listed in a connected slot of a panel whose reading is current. It says the panel still reads that slot (state of charge, watts, temperature) and that the Core's own telemetry is what is missing. Not when the panel shows that slot with no hardware link, or while its Core-out-of-the-backup-pool alarm stands: then the hint keeps "check its power and its Wi-Fi".
+  - While that panel's reading is not current (offline, a stale reading or a replayed cloud shadow), the hint says there is no current reading of the slot either. It keeps "check its power and its Wi-Fi". With no hardware link or a standing pool-out alarm, the hint has only that sentence.
+  - A per-device telemetry gap of a Core a panel lists in a connected slot says the gap does not take the house load or the slot's readings with it. Sums from the Core's own telemetry in that window under-count; the round-trip efficiency, a ratio, may read high or low for those days or leave them out.
+  - "Since at least" ages round down, so they never state more than is known.
+- **Not in this release:**
+  - a solar forecast from the panel's own PV readings;
+  - a battery temperature alarm from the panel's slot temperatures;
+  - the server-side figures under three digest cards (self-consumption from the bridge ledger, the grid-to-battery split, a panel-basis R²);
+  - breaks in sparklines over missing history;
+  - Solar-tab times in the site's zone.
+
+### Verification
+
+7,949 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
+
+- Thirteen new test files pin the display texts and models: axisTicks, batteryTabTruth, dpuCardPanelFallback, forecastSolarBasisText, insightsDigestText, linkPillTitle, nightChargeWriteNote, runwayNotEvaluated, shp2PoolText, solarDisplayTruth, sparklineModel, strategyScheduleText and todayBatteryTile. Each display rule is checked in both states (Cores dark and Cores reporting), and where it applies also with some Cores reporting and with no panel.
+- `offlineSinceCarried.test.ts` and `offlineNoDataWording.test.ts` cover the offline hint's three cases. One test runs through the real snapshot store: the panel is listed offline and keeps its projection, and the hint changes while the id, severity and priority do not. `deviceGapAlerts.test.ts` covers a panel gap and a Core gap at once. `runwayDischargeEfficiency.test.ts` checks the served efficiency.
+- `scripts/mutate-gui-display-truth.mjs` (255 mutants) breaks each rule in turn; each is killed by a named test. Thirteen anchors in seven older harnesses moved with the code and are repointed. `check-mutant-anchors.mjs`: all 7,754 anchors resolve.
+- The new bundle was rendered against the live add-on through a read-only proxy, tab by tab.
+
 ## 1.216.6
 
 ### Three fixes from the 2026-12-15 log review

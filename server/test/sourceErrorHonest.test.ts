@@ -403,15 +403,16 @@ test('★★★ (b) the record of the end notice is on the file through every fa
     for (const m of [7, 8, 20, 36]) await h.go(at(14, m), OUT());
     h.failing = true;
     const from = h.tries.length;
-    await h.go(at(14, 38), OUT());                          // 30 min unread: the notice is tried at each evaluation, HTTP 502 each time
+    await h.go(at(14, 38), OUT());                          // 30 min unread: the notice is due, and gets HTTP 502
+    await h.go(at(14, 38) + 30_000, OUT());                 // v1.220.3 — tried again after its wait (20 s), HTTP 502 again
     const failed = h.tries.slice(from).filter((t) => t.title === `Power · ${ENDED}`);
-    assert.ok(failed.length >= 2, `control: the notice was tried at more than one evaluation (${failed.length})`);
+    assert.equal(failed.length, 2, `control: the notice was tried twice, the second time after its wait (${failed.length})`);
     for (const t of failed) {
       assert.equal(t.onFile['shp2-src-err-3']?.sent, true, '★★★ while the notice is being sent the push is on the file: a restart inside that send still finds the card to close');
       assert.equal(t.onFile['shp2-src-err-3']?.owed, undefined, 'and not as an owed "Resolved"');
     }
     h.failing = false;
-    await h.go(at(14, 39), OUT());
+    await h.go(at(14, 39) + 30_000, OUT());                 // past the wait after the second failure (40 s from 14:38:30)
     assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `14:39 ${ENDED}`], 'control: said once the channel is back');
     const tried = h.tries.filter((t) => t.title === `Power · ${ENDED}`);
     assert.equal(tried.length, failed.length + 1, 'control: one more send of the notice, the one that delivered it');
@@ -516,7 +517,9 @@ test('★★★ (b) across a restart: the boot sweep does not say "Resolved" for
 
 /** The sweep's titles carry no device (its records hold the bare title). */
 const ENDED_BARE = 'Ended: Energy source error no longer read';
-const NOTICE_FAILED = 'notify: WARNING — the end notice of orphaned "Energy source error" failed — HTTP 502; it is tried again at each evaluation outside the quiet hours';
+// v1.220.3 — the notice is tried again at the waits of a failed push, and each failed try has its line.
+const NOTICE_FAILED = 'notify: WARNING — the end notice of orphaned "Energy source error" failed — HTTP 502; it is tried again while its record is held: after 20 s, then at doubling waits up to 10 min (not in the quiet hours)';
+const NOTICE_FAILED_AGAIN = (sends: number, waitS: number) => `notify: WARNING — the end notice of orphaned "Energy source error" failed again (${sends} sends so far) — HTTP 502; it is not tried again for ${waitS} s`;
 const DROPPED = 'orphan resolve DROPPED at the hold deadline';
 /** The sends of the hold-deadline notice made so far, answered or not. */
 const noticeTries = (h: ReturnType<typeof house>) => h.tries.filter((t) => t.title === `Power · ${ENDED_BARE}`).length;
@@ -534,8 +537,8 @@ async function deadlineNoticeFailing(h: ReturnType<typeof house>) {
   h.failing = true;
   await h.go(at(14, 58), OUT());
   await h.go(at(14, 59), OUT());
-  assert.ok(noticeTries(h) >= 2, `premise: the notice was tried at more than one evaluation (${noticeTries(h)})`);
-  assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED], 'premise: the failure is said once, with when the notice is tried again');
+  assert.equal(noticeTries(h), 2, `premise: the notice was tried at both polls, each after its wait (${noticeTries(h)})`);
+  assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED, NOTICE_FAILED_AGAIN(2, 40)], 'premise: each failed try is said, the first with when the notice is tried again');
   assert.ok(h.record(), 'premise: the record is on file while the notice is owed');
   assert.equal(h.logs.some((l) => l.includes(DROPPED)), false, 'premise: not dropped');
   assert.ok(h.cards.has('shp2-src-err-3'), 'premise: the card is open');
@@ -564,11 +567,11 @@ for (const [name, key, firstMin, silent] of [
 
       await h.go(at(15, firstMin + 1), OUT());              // the panel answers again (the slot still unread); the channel still down
       assert.ok(noticeTries(h) > tried, `★★★ the retries did not end with the panel's silence: the notice is tried again (${noticeTries(h) - tried})`);
-      assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED], 'its failure is still said once');
+      assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED, NOTICE_FAILED_AGAIN(2, 40), NOTICE_FAILED_AGAIN(3, 80)], 'one line for this failed try too');
       assert.ok(h.record());
 
       h.failing = false;                                    // the channel is back
-      await h.go(at(15, firstMin + 2), OUT());
+      await h.go(at(15, firstMin + 2) + 30_000, OUT());     // past the wait after the third failure (80 s)
       const sent = `15:${String(firstMin + 2).padStart(2, '0')} ${ENDED_BARE}`;
       assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, sent], '★★★ the notice goes out, in its own words');
       const end = h.pushes.find((p) => p.title === `Power · ${ENDED_BARE}`)!;
@@ -584,7 +587,7 @@ for (const [name, key, firstMin, silent] of [
   });
 }
 
-test('★★★ (b) while the hold-deadline notice keeps failing the delivery file is not rewritten: no write of it over fifteen evaluations with one send tried at each; delivered, the record leaves the file', { timeout: 60_000 }, async () => {
+test('★★★ (b) while the hold-deadline notice keeps failing the delivery file is not rewritten: no write of it over fifteen evaluations and four failed sends; delivered, the record leaves the file', { timeout: 60_000 }, async () => {
   const h = house('deadline-notice-no-rewrite');
   // Every atomic replace (write a temp, rename it over) of THIS add-on's notify-state file.
   let writes = 0;
@@ -603,17 +606,19 @@ test('★★★ (b) while the hold-deadline notice keeps failing the delivery fi
     for (const [hh, m] of [[14, 58], [14, 59], [15, 0], [15, 1], [15, 2]] as const) await h.go(at(hh, m), OUT());
     const evals = h.evals() - e0, sends = noticeTries(h) - t0;
     assert.ok(evals >= 15, `premise: fifteen evaluations or more since the deadline (${evals})`);
-    // One send at each: the evaluation under way when either count was read may be in one count and not yet in the other.
-    assert.ok(Math.abs(sends - evals) <= 1, `★ the notice is tried at each evaluation, once (${sends} sends in ${evals} evaluations)`);
+    // v1.220.3 — at the waits of a failed push: the polls of 14:58, 14:59, 15:00 and 15:02 (the wait after the third failure, 80 s, covers 15:01).
+    assert.equal(sends, 4, `★ the notice is tried after each wait, not at each evaluation (${sends} sends in ${evals} evaluations)`);
     assert.equal(writes - w0, 0, `★★★ the delivery file was not written while the notice kept failing: nothing in it changed (${writes - w0} writes in ${evals} evaluations)`);
     assert.equal(readFileSync(h.files.notify, 'utf8'), onFile, 'and it holds what it held: the record of the push');
-    assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED], 'the failure is said once');
+    assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED, NOTICE_FAILED_AGAIN(2, 40), NOTICE_FAILED_AGAIN(3, 80), NOTICE_FAILED_AGAIN(4, 160)], 'each failed try is said');
     assert.equal(h.logs.some((l) => l.includes(DROPPED)), false);
 
     h.failing = false;                                      // the channel is back
     const w1 = writes;
     await h.go(at(15, 3), OUT());
-    assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `15:03 ${ENDED_BARE}`], '★ delivered once the channel is back');
+    assert.deepEqual(h.timed(), [`14:04 ${RAISED}`], 'inside the wait after the fourth failure (160 s from 15:02): not tried yet');
+    await h.go(at(15, 5), OUT());
+    assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `15:05 ${ENDED_BARE}`], '★ delivered at the first try after the channel is back');
     assert.equal(h.record(), undefined, '★ and the record is off the file');
     assert.ok(writes - w1 >= 1, `control: the count sees the write that took it off (${writes - w1})`);
     assert.equal(h.cards.size, 0);
@@ -637,8 +642,8 @@ test('★★ (b) a hold-deadline notice whose send failed is not tried inside th
     h.failing = true;
     for (const m of [31, 45, 59]) await h.go(at(22, m), OUT());
     const evening = noticeTries(h);
-    assert.ok(evening >= 6, `premise: tried at each evaluation from the deadline to 22:59 (${evening})`);
-    assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED], 'premise: its failure is said once, with when it is tried again');
+    assert.equal(evening, 3, `premise: tried at the polls of 22:31, 22:45 and 22:59, each after its wait (${evening})`);
+    assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED, NOTICE_FAILED_AGAIN(2, 40), NOTICE_FAILED_AGAIN(3, 80)], 'premise: each failed try is said, the first with when it is tried again');
     assert.ok(h.record(), 'premise: the record is on file');
 
     await h.go(at(23, 1), OUT());                           // the quiet hours
@@ -661,7 +666,7 @@ test('★★ (b) a hold-deadline notice whose send failed is not tried inside th
     assert.match(end.body, /Since the add-on restarted at 9:40 PM this alarm has not been raised again/);
     assert.equal(h.cards.has('shp2-src-err-3'), false);
     assert.equal(h.record(), undefined);
-    assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED], 'said once in all');
+    assert.deepEqual(noticeFailedLines(h), [NOTICE_FAILED, NOTICE_FAILED_AGAIN(2, 40), NOTICE_FAILED_AGAIN(3, 80)], 'the three failed tries of the evening, and no line in the night');
     assert.equal(h.logs.some((l) => l.includes(DROPPED)), false);
   } finally { h.stop(); }
 });
@@ -744,22 +749,44 @@ test('★★★ (c) the "Resolved" fails to send on the clear reading and the Co
   } finally { h.stop(); }
 });
 
-test('★★★ (c) the slot reads its fault again after the end (inside its debounce), then the Core leaves the slot: no "Resolved" at 05:00', { timeout: 60_000 }, async () => {
+test('★★★ (c) the slot reads its fault again after the end (inside its debounce), then the Core leaves the slot: no "Resolved" at 05:00; the card is closed with "Ended" (v1.220.3)', { timeout: 60_000 }, async () => {
   const h = house('owed-fault-read-again');
   try {
     await owedSince2320(h);
     await h.go(at(23, 50), ERR(533)());
     await h.go(at(23, 51), ERR(533)());
     assert.equal(h.onScreen(), undefined, 'control: two minutes of error, inside the debounce: not raised again');
-    for (const [hh, m, d] of [[23, 52, 0], [2, 0, 1], [4, 59, 1], [5, 0, 1], [5, 1, 1], [5, 31, 1]] as const) await h.go(at(hh, m, d), OUT());
-    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`], '★★★ the last reading of the slot was a fault: nothing says "Resolved" at 05:00 or after');
-    assert.ok(h.cards.has('shp2-src-err-3'), 'the card stays open');
-    assert.deepEqual([h.record()?.sent, h.record()?.owed], [false, true], 'and its end stays owed');
-    // A reading decides it: back in its slot with code 0.
+    for (const [hh, m, d] of [[23, 52, 0], [2, 0, 1], [4, 59, 1]] as const) await h.go(at(hh, m, d), OUT());
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`], 'nothing is said in the quiet hours');
+    assert.ok(h.cards.has('shp2-src-err-3'), 'the card is open through the night');
+    assert.deepEqual([h.record()?.sent, h.record()?.owed], [false, true], 'and its end is owed');
+    for (const [hh, m, d] of [[5, 0, 1], [5, 1, 1], [5, 31, 1]] as const) await h.go(at(hh, m, d), OUT());
+    // v1.220.3 — until then the card stood until a clear reading or a restart. The slot has been unread since 23:52 (over the
+    // 30 minutes of a standing alarm's unread end): the debt is closed at 05:00, in words that do not say "Resolved".
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:00 ${ENDED}`], '★★★ the last reading of the slot was a fault: nothing says "Resolved" at 05:00 or after; the card is closed with "Ended"');
+    assert.match(h.pushes.at(-1)!.body, /its "Resolved" was still to be sent when slot 3 reported an error code again\. Since 11:52 PM the panel has answered without an error code for slot 3/);
+    assert.equal(h.cards.size, 0, 'no card is left open');
+    assert.equal(h.record(), undefined, 'and the debt is off the file');
+    // Back in its slot with code 0 afterwards: nothing more is said.
     await h.go(at(5, 40, 1), OK());
-    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:40 ${RESOLVED}`], '★ "connected, code 0" is the end, said on that reading');
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:00 ${ENDED}`], 'once');
     assert.equal(h.cards.size, 0);
   } finally { h.stop(); }
+  // v1.220.3 — by day, inside those 30 minutes: the debt is held on the fault. No "Resolved" goes out though the channel
+  // is back and the slot is unread (at night the "Ended" above comes first, so the hold is shown here).
+  const g = house('owed-fault-read-again-day');
+  try {
+    await raised(g);
+    g.failing = true;
+    await g.go(at(14, 13), OK());                           // the end, and its send fails: owed
+    await g.go(at(14, 14), ERR(533)());                     // the slot reads its fault again, inside its debounce
+    g.failing = false;                                      // the channel is back
+    for (const m of [15, 16, 20, 44]) await g.go(at(14, m), OUT()); // the Core out of its slot from 14:15
+    assert.deepEqual(g.timed(), [`14:04 ${RAISED}`], '★★★ the last reading of the slot was a fault: no "Resolved" inside the 30 minutes, though the channel is back');
+    assert.ok(g.cards.has('shp2-src-err-3'), 'the card is open');
+    await g.go(at(14, 46), OUT());
+    assert.deepEqual(g.timed(), [`14:04 ${RAISED}`, `14:46 ${ENDED}`], 'closed with "Ended" once the slot has been unread 30 minutes');
+  } finally { g.stop(); }
 });
 
 test('★★★ (c) the fault read after the end was a blip and the slot reads clear again before the Core leaves it: "Resolved" at 05:00, in the night and by day', { timeout: 90_000 }, async () => {
@@ -788,13 +815,14 @@ test('★★★ (c) the fault read after the end was a blip and the slot reads c
     await g.go(at(14, 31), OUT());
     g.failing = false;
     await g.go(at(14, 32), OUT());
+    // v1.220.3 — at the first try after the channel is back: the fourth send failed at 14:30, and its wait (160 s) runs to 14:32:40.
     await g.go(at(14, 33), OUT());
-    assert.deepEqual(g.timed(), [`14:04 ${RAISED}`, `14:32 ${RESOLVED}`], '★★★ the same by day: said as soon as the channel is back');
+    assert.deepEqual(g.timed(), [`14:04 ${RAISED}`, `14:33 ${RESOLVED}`], '★★★ the same by day: said at the first try after the channel is back');
     assert.equal(g.cards.size, 0);
   } finally { g.stop(); }
 });
 
-test('★★★ (c) a new episode is raised in the night after the end and then goes unread: no "Resolved" at 05:00; the digest files the new one as ended unread', { timeout: 60_000 }, async () => {
+test('★★★ (c) a new episode is raised in the night after the end and then goes unread: no "Resolved" at 05:00, the earlier card is closed with "Ended" (v1.220.3); the digest files the new one as ended unread', { timeout: 60_000 }, async () => {
   const h = house('owed-new-episode-unread');
   try {
     await owedSince2320(h);
@@ -803,17 +831,19 @@ test('★★★ (c) a new episode is raised in the night after the end and then 
     await h.go(at(0, 29, 1), ERR(533)());
     // Out of its slot from 00:30: the held episode ends unread 30 minutes later, and the slot is still unread at 05:00.
     for (const [hh, m] of [[0, 30], [0, 45], [0, 59], [1, 1], [1, 2], [4, 59], [5, 0], [5, 1]] as const) await h.go(at(hh, m, 1), OUT());
-    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`], '★★★ 05:00: the last reading of the slot was a fault, and nothing says "Resolved"');
+    // v1.220.3 — the slot has been unread since 00:30: the card of the 21:00 alarm is closed at 05:00, with "Ended".
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:00 ${ENDED}`], '★★★ 05:00: the last reading of the slot was a fault, and nothing says "Resolved"');
+    assert.match(h.pushes.at(-1)!.body, /Since 12:30 AM the panel has answered without an error code for slot 3/);
     await h.go(at(6, 0, 1) + 20_000, OUT());
     await h.go(at(6, 1, 1), OUT());
     const digest = h.pushes.find((p) => p.title.includes('Morning digest'));
     assert.ok(digest, `the 06:00 digest is sent\n${h.titles().join('\n')}`);
     assert.match(digest.body, /Energy source error \(Smart Home Panel 2\) — fired 23:53, then at 01:01 Ended: Energy source error no longer read/, '★ the night\'s episode is filed as ended unread');
-    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`], '★★★ and no "Resolved" contradicts that line the same morning');
-    assert.deepEqual([h.record()?.sent, h.record()?.owed], [false, true], 'the end of the 21:00 push stays owed');
-    // A reading decides it: back in its slot with code 0.
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:00 ${ENDED}`], '★★★ and no "Resolved" contradicts that line the same morning');
+    assert.equal(h.record(), undefined, 'the debt of the 21:00 push is off the file');
+    // Back in its slot with code 0 afterwards: nothing more is said.
     await h.go(at(6, 10, 1), OK());
-    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `06:10 ${RESOLVED}`], '★ "connected, code 0" closes the card, on that reading');
+    assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:00 ${ENDED}`], 'once');
     assert.equal(h.cards.size, 0);
     assert.equal(h.record(), undefined);
   } finally { h.stop(); }

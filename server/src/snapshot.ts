@@ -208,6 +208,20 @@ export const FIRST_PIN_LISTS = 2;
  *  read-only /data made every projection a synchronous temp-file write and rename on the event loop
  *  that also evaluates the alarms — exactly while the host was already in trouble. */
 export const PACK_GHOSTS_RETRY_MS = 60_000;
+/** v1.220.3 — how long a slot's error clock is kept through panel bodies that say nothing of the slot's code, counted from
+ *  the first such body (trackShp2SrcErrOnsets). The alert monitor holds the standing alarm of an unread slot for
+ *  SRC_ERR_UNREAD_END_MS (alertMonitor.ts, 30 min) and then ends it; while it holds the alarm the store holds the clock,
+ *  and an error read after that is a new run with its own three minutes. test/debounceClocksSmall.test.ts holds this
+ *  figure at or above the monitor's. */
+export const SRC_ERR_ONSET_UNREAD_KEEP_MS = 30 * 60_000;
+/** v1.220.3 — the same, for a clock that had NOT stood longer than the alarm's three minutes when its slot went unread: no
+ *  alarm was raised on it, so the monitor holds none, and there is nothing for a kept clock to agree with. It is kept
+ *  through this long of unread bodies (an error whose every other body omits the slot is still alarmed) and no longer:
+ *  two readings in error as a Core left its slot and two readings of a reconnect code as it came back eight minutes later
+ *  added up to a critical push, with its "Resolved" a minute after, where neither run had stood three minutes. The
+ *  figure is the alarm's debounce window (alerts.ts DPU_ERR_DEBOUNCE_MS; test/debounceClocksSmall.test.ts holds the two
+ *  equal). */
+export const SRC_ERR_ONSET_UNRAISED_KEEP_MS = 3 * 60_000;
 
 /**
  * v1.187.4 — THE BACKUP POOL'S UNKNOWN ONSET SURVIVES A RESTART (pool-unknown.json).
@@ -391,6 +405,9 @@ export class SnapshotStore extends EventEmitter {
   /** v1.14.0 — per-SHP2-slot source-error onset (key `<sn>:<slot>`), mirroring
    *  dpuErrOnsetBySn for the shp2-src-err CRITICAL debounce. */
   private shp2SrcErrOnsetBySlot: Map<string, { count: number; sinceMs: number }> = new Map();
+  /** v1.220.3 — per slot with an onset above: when the panel's bodies began to say nothing of the slot's code (the first
+   *  such body since the last reading in error). Absent while the slot is read. See trackShp2SrcErrOnsets. */
+  private shp2SrcErrUnreadSinceBySlot: Map<string, number> = new Map();
   /** v1.174.0 — per-DPU MPPT string error onset, keyed `<sn>:hv` / `<sn>:lv`. The clock
    *  runs ONLY while the code is non-zero AND the string is producing — the exact
    *  condition alerts.ts fires on — so a benign standby code that stands all night at
@@ -1164,15 +1181,40 @@ export class SnapshotStore extends EventEmitter {
    *  full audible red + critical push; alerts.ts now debounces the
    *  `shp2-src-err-<slot>` CRITICAL on `now - sinceMs` with the same 3-min
    *  window. Cleared on a reading of 0 (a slot vanishing from `sources` clears too, so a
-   *  stale onset can't debounce a NEW fault later). v1.220.2: a change of code keeps the clock. */
+   *  stale onset can't debounce a NEW fault later). v1.220.2: a change of code keeps the clock.
+   *  v1.220.3: "a reading of 0" is a slot read as CONNECTED with code 0. A body that says nothing of the slot's code keeps
+   *  the clock and stops it (see below), for at most SRC_ERR_ONSET_UNREAD_KEEP_MS. */
   private trackShp2SrcErrOnsets(sn: string, proj: Projection | undefined): void {
     if (!proj || proj.kind !== 'shp2') return;
     const live = new Set<string>();
     for (const s of proj.sources) {
       const key = `${sn}:${s.slot}`;
       const count = s.errorCodeNum ?? 0;
+      // v1.220.3 — a body that says nothing of this slot's code is not a reading of code 0: the reply shape without the
+      // pd303_mc subtree, a body with no code for the slot, a slot not listed as connected (the monitor's 'unread',
+      // alertMonitor.ts srcErrSlotReading). It neither clears the clock nor runs it. Cleared, the standing critical was
+      // off the dashboard list and the API for three more minutes once the slot was listed in error again, and an error
+      // whose every other body omitted the slot was never alarmed. Only a slot read as connected with code 0 ends the run.
+      if (count === 0 && !(s.isConnected === true && s.errorCodeNum === 0) && this.shp2SrcErrOnsetBySlot.has(key)) {
+        if (!this.shp2SrcErrUnreadSinceBySlot.has(key)) this.shp2SrcErrUnreadSinceBySlot.set(key, this.now());
+        live.add(key);
+        continue;
+      }
+      const unreadSinceMs = this.shp2SrcErrUnreadSinceBySlot.get(key);
+      this.shp2SrcErrUnreadSinceBySlot.delete(key); // read again, as clear or in error: the unread stretch is over
       if (count === 0) { this.shp2SrcErrOnsetBySlot.delete(key); continue; }
       live.add(key);
+      // v1.220.3 — in error again after bodies that did not read the slot. That stretch is not counted: the clock moves on
+      // by its length, so a standing error is alarmed again at once and a fault read once has not stood meanwhile. Past
+      // SRC_ERR_ONSET_UNREAD_KEEP_MS the clock is dropped, and the lines below start it again at this reading.
+      const kept = this.shp2SrcErrOnsetBySlot.get(key);
+      if (kept && unreadSinceMs != null) {
+        const unreadMs = this.now() - unreadSinceMs;
+        if (unreadMs > SRC_ERR_ONSET_UNREAD_KEEP_MS) this.shp2SrcErrOnsetBySlot.delete(key);
+        // A clock that had raised no alarm when the slot went unread: SRC_ERR_ONSET_UNRAISED_KEEP_MS of unread bodies, then a new run.
+        else if (unreadSinceMs - kept.sinceMs <= SRC_ERR_ONSET_UNRAISED_KEEP_MS && unreadMs > SRC_ERR_ONSET_UNRAISED_KEEP_MS) this.shp2SrcErrOnsetBySlot.delete(key);
+        else this.shp2SrcErrOnsetBySlot.set(key, { count: kept.count, sinceMs: kept.sinceMs + unreadMs });
+      }
       const prev = this.shp2SrcErrOnsetBySlot.get(key);
       // v1.220.2 — the clock is the SLOT's: how long it has reported an error without a break. A change of code keeps it
       // (the record takes the new code). Restarted, the standing critical left the alert set for one debounce window: the
@@ -1804,6 +1846,8 @@ export class SnapshotStore extends EventEmitter {
   }
   /** v1.188.1 — each panel's previous body and the bodies since its content froze (advanceBodySeen),
    *  for `contentNewAtMs`. In memory only, like the latch. */
+  // v1.220.3 — but for its first `last`: loadContentFreshness takes it from the witness on file, so a restart does not make
+  // a replayed body new. The bodies since a latch are this process's alone.
   private bodySeen = new Map<string, import('./shp2Shadow.js').BodySeen>();
   private contentFreshnessPath: string | null = null;
 
@@ -1944,6 +1988,11 @@ export class SnapshotStore extends EventEmitter {
         if (v && typeof v.witness === 'string' && v.witness.length > 0) {
           // Witness only. Clock and count restart — see the note above.
           this.contentFreshness.set(sn, { witness: v.witness, firstSeenMs: nowMs, repeats: 1 });
+          // v1.220.3 — and it is the body before the panel's first one in this process (advanceBodySeen): that first body is
+          // new content only when it differs from it. Unseeded, the first body after every restart was new, and the cloud
+          // replaying the panel's body of before an outage ended a standing "Reserve alarm blind" with "Resolved" (alerts.ts
+          // poolBodyReplayed reads contentNewAtMs). No file, or no entry for the panel: its first body is new, as before.
+          this.bodySeen.set(sn, { last: v.witness, sinceLatch: null });
         }
       }
     } catch { /* absent or corrupt → start cold, which is the pre-v1.148.0 behaviour */ }

@@ -3,6 +3,7 @@ import type { DeviceSnapshot } from './snapshot.js';
 import type { DpuProjection, Shp2Projection, Shp2EnergySource } from './ecoflow/project.js';
 import { atomicWriteFileSync } from './atomicWrite.js';
 import { shp2ContentWitness } from './shp2Shadow.js';
+import { RECORD_FRESH_MS } from './heldSamples.js';
 import { activeSocBandWithHysteresis, socAlertSeverity } from './batterySocAlarm.js';
 
 /* v1.17.0 (engine-review F15) — held-band state for the on-screen backup-soc
@@ -52,6 +53,7 @@ import { liveHostTemp, lastHostTempSample, hostTempLevel, HOST_TEMP_WARN_C, HOST
 import { getAlertOnset } from './alertOnset.js';
 import { currentAssessment } from './selfVitals.js';
 import { ttsRenderHealth } from './audioRenderer.js';
+import { SPOKEN_DETAIL_MAX_CHARS } from './ttsService.js';
 import { siteYmdOrRaw, siteTimeZone } from './siteTime.js';
 
 // v1.42.0 — host-temp hysteresis level held across builds (module singleton,
@@ -358,9 +360,12 @@ export interface Alert {
   /**
    * v1.208.0 — what the broadcast reads after the title, in place of the first 200 characters of `detail`
    * (ttsService.buildAlertMessage / buildAlertMessageEs). `detail` is written for the push and the card, and its lead
-   * can be longer than one spoken pass has time for: a critical says the title twice around it. Set by two producers,
-   * `shp2-pool-out` (poolOut.ts poolOutSpoken) and, v1.219.0, `temp-slot-…` (panelSlotTemp.ts: the reading, and that it is
-   * the panel's one temperature for that battery, not the hottest cell); every other alert is spoken from its detail.
+   * can be longer than one spoken pass has time for: a critical says the title twice around it. Set by three producers:
+   * `shp2-pool-out` (poolOut.ts poolOutSpoken); v1.219.0, `temp-slot-…` (panelSlotTemp.ts: the reading, and that it is
+   * the panel's one temperature for that battery, not the hottest cell); and, v1.220.3, `reserve-alarm-blind` while the
+   * snapshot holds a pool percent for the panel (how long the panel has been unread, and that the SoC ladder holds its
+   * last reading: the written sentence does not fit inside the cut), and only where v1.220.2's voice reached its own
+   * sentence of the ladder (blindLadderWasSpoken). Every other alert is spoken from its detail.
    */
   spokenDetail?: string;
 }
@@ -1382,6 +1387,80 @@ export function standingReserveBlindSince(
 function poolBodyReplayed(panel: Pick<DeviceSnapshot, 'contentNewAtMs' | 'contentStaleSinceMs' | 'projection'>, sinceMs: number): boolean {
   if (panel.contentStaleSinceMs != null) return true;
   return shp2ContentWitness(panel.projection) != null && (panel.contentNewAtMs ?? 0) <= sinceMs;
+}
+
+/**
+ * v1.220.3 — THE PANEL FIGURE THE SoC LADDER IS FED while that panel's "Reserve alarm blind" stands, and what the alarm
+ * may say of it. The ladder takes the panel's pool percent whenever the snapshot holds one, and only without one the
+ * Cores' mean (socLadders.ts tick): with one held the alarm names it; null = the snapshot holds none.
+ * `state` is "not live" where the figure cannot be a reading of now: the panel is listed offline (no quota is asked of it,
+ * the percent is its last before the outage), its newest body repeats an earlier one, or its flag has come back with no
+ * body since (a flag vouches for nothing). It is "not confirmed as live" in the one state where it may be a reading: the
+ * panel is listed online and its newest body, read since it was last listed online, brought NEW content (contentNewAtMs
+ * carries the stamp of that body, lastQuotaAtMs). An alarm stands over such a body only while the replay latch is set: the
+ * latch releases at a second new body (shp2Shadow.ts SHP2_SHADOW_CLEAR_DISTINCT), so for that poll, and for as long as
+ * the cloud alternates old bodies and new ones, the ladder can be on a figure seconds old. "Not live, so it is not
+ * following the pool" was said of it, and repeated by the "Resolved" that followed. The store may be holding its last
+ * good figure against that body's own, so the figure is called neither new nor old there. And only while that body is
+ * as young as the recorder asks of a reading (heldSamples.ts RECORD_FRESH_MS, three minutes): where the quota fails after
+ * it, with the panel still listed online, no body follows and the same figure would go on being called a possible
+ * reading for hours. PURE.
+ */
+function blindLadderFigure(
+  panel: Pick<DeviceSnapshot, 'online' | 'onlineChangedAtMs' | 'projection' | 'contentNewAtMs' | 'lastQuotaAtMs'>,
+  nowMs: number,
+): { pct: string; state: 'not live' | 'not confirmed as live'; unconfirmed: boolean } | null {
+  const pct = panel.projection?.kind === 'shp2' ? panel.projection.backupBatPercent ?? null : null;
+  if (pct == null) return null;
+  const newestBodyNew = panel.contentNewAtMs != null && panel.contentNewAtMs === panel.lastQuotaAtMs;
+  const readSinceListedOnline = (panel.onlineChangedAtMs ?? 0) <= (panel.lastQuotaAtMs ?? 0);
+  // Either way, as the recorder counts a sample (heldSamples.projectionRecordable): after a host clock set back (an NTP
+  // resync can do that; the alert monitor clamps for the same) the age is negative, and a one-sided test called the
+  // figure a possible reading for the whole step and three minutes more. This BOUNDS it and is not exact, since the
+  // rule reads the host clock: the figure is a possible reading while the clock reads within three minutes of the
+  // body's stamp, before or after, which after a set-back can be later than three minutes after the body (a window of
+  // six minutes at most; test/ladderPanelOutage.test.ts, "a host clock set back"). An exact age needs a clock that
+  // cannot be set back.
+  const bodyYoung = Math.abs(nowMs - (panel.lastQuotaAtMs ?? 0)) <= RECORD_FRESH_MS;
+  const unconfirmed = panel.online && newestBodyNew && readSinceListedOnline && bodyYoung;
+  return { pct: `${pct.toFixed(0)}%`, state: unconfirmed ? 'not confirmed as live' : 'not live', unconfirmed };
+}
+
+/**
+ * v1.220.3 — the same, FOR THE VOICE: one short sentence. A critical says its title twice around what follows it, and
+ * the first of two spoken passes is measured to hold 345 characters at a 20 s pass limit (poolOut.ts
+ * POOL_OUT_SPOKEN_MESSAGE_MAX_CHARS; at the default 12 s a critical this long can still lose its pass): the written
+ * sentence beside the lead ran this alarm's critical to 424 to 426, where v1.220.2's ran to 370 and 399 with its own ladder
+ * sentence (288 where its voice did not reach that sentence: blindLadderWasSpoken, below), and a pass that
+ * outlasts its limit is not played at all (audioRenderer.ts). With the first clause of the lead before it this one
+ * makes at most 341 for the house panel, at any age and percent (test/ladderPanelOutage.test.ts holds each shape it builds).
+ * `its`: "The" for the house panel, "Its" for another, whose title names it. PURE.
+ */
+function blindLadderSpoken(its: 'The' | 'Its', fed: NonNullable<ReturnType<typeof blindLadderFigure>>): string {
+  return fed.unconfirmed
+    ? `${its} SoC alarm ladder reads the panel's last figure, ${fed.pct}, not confirmed as live.`
+    : `${its} SoC alarm ladder is not following the pool: it holds an older reading, ${fed.pct}.`;
+}
+
+/**
+ * v1.220.3 — WHERE the spoken form goes: only where the voice already reached a sentence about the ladder. With no
+ * spoken form the voice reads a detail cut at the last sentence end inside SPOKEN_DETAIL_MAX_CHARS (ttsService.ts
+ * shortenDetail), which is how v1.220.2 read this alarm in every state: the lead, and after it the sentence v1.220.2
+ * wrote of the ladder (`earlier`, word for word; the producers still write it with no percent held) only where that
+ * sentence ended inside the cut. Where it did not, the voice read the lead alone and the announcement was SHORT: 288
+ * characters of a critical for the house panel with the Cores' mean printing "100%" and the age in minutes
+ * (106 + 1 + 94 = 201), and the same of another panel with a long name (from 25 characters with none of its Cores
+ * reporting, from 33 to 35 with them). A spoken form there made the announcement LONGER than v1.220.2's (341 for 288;
+ * 409 for 360), and a pass that outlasts its limit is not played. So there the alarm carries none: the cut of its
+ * detail still ends after the lead (the written sentence on a figure is longer than the earlier one), and the
+ * announcement is v1.220.2's, word for word. Wherever this returns true the spoken form is shorter than what v1.220.2
+ * read (test/ladderPanelOutage.test.ts holds both). `mean`: of the pool's Cores listed online, null with none. PURE.
+ */
+function blindLadderWasSpoken(its: 'The' | 'Its', lead: string, mean: number | null): boolean {
+  const earlier = its === 'The'
+    ? (mean != null ? `The SoC alarm ladder is running on the Core-fleet fallback (mean ${mean.toFixed(0)}% across reporting Cores).` : 'No home Core is reporting either — the SoC alarm ladder is fully dark.')
+    : (mean != null ? `Its SoC alarm ladder is running on its own Cores (mean ${mean.toFixed(0)}%).` : 'None of its Cores is reporting either — its SoC alarm ladder is dark.');
+  return lead.length + 1 + earlier.length <= SPOKEN_DETAIL_MAX_CHARS;
 }
 
 /**
@@ -2940,7 +3019,19 @@ export function computeAlerts(
       // isConnected fell back to the stale spare literal here while the ladder used the remembered
       // roster, and the push named a mean ~20 points off the one the ladder ran on.
       const fallbackSoc = housePoolFallbackSoc(devices, lastKnownHomeRoster());
-      const fallbackTxt = fallbackSoc != null
+      // v1.220.3 — what the ladder is FED, by its own rule (socLadders.ts tick): the panel's pool percent while the
+      // snapshot holds one, and only without one the Cores' mean. A panel listed offline KEEPS its last percent, so the
+      // ladder went on reading that figure while this sentence said "running on the Core-fleet fallback (mean 18%)" —
+      // of a ladder that sat on the panel's 40 % and followed nothing. The sentence now says which figure the ladder
+      // reads; the Cores' mean is given beside it as a reading of the pool, not as the ladder's. What is said of the
+      // figure (not live, or not confirmed as live): blindLadderFigure.
+      const fed = blindLadderFigure(blindHouse, now);
+      const unread = `SHP2 backup-pool telemetry has been unreadable for ${fmtAge(blindMs)}`;
+      const lead = `${unread} — the reserve/runway alarms cannot see the pool.`;
+      const ladderSays = fed != null ? `The SoC alarm ladder is reading the panel's last pool figure (${fed.pct}), which is ${fed.state}${fed.unconfirmed ? '' : ', so it is not following the pool'}.` : '';
+      const fallbackTxt = fed != null
+        ? `${ladderSays} ${fallbackSoc != null ? `The home Cores listed online read a mean of ${fallbackSoc.toFixed(0)}%.` : 'No home Core is reporting either.'}`
+        : fallbackSoc != null
         ? `The SoC alarm ladder is running on the Core-fleet fallback (mean ${fallbackSoc.toFixed(0)}% across reporting Cores).`
         : 'No home Core is reporting either — the SoC alarm ladder is fully dark.';
       out.push({
@@ -2954,10 +3045,22 @@ export function computeAlerts(
         // takes over) — before, the id named no serial and the vanish pushed "Resolved".
         sourceSn: blindHouse.sn,
         title: critical ? 'Reserve alarm blind — off-grid' : 'Reserve alarm blind',
-        detail: `SHP2 backup-pool telemetry has been unreadable for ${fmtAge(blindMs)} — the reserve/runway alarms cannot see the pool. ${fallbackTxt}${offGrid ? '' : ' The grid is available as backup, so a low pool would transfer to mains.'} If this persists, power-cycle the SHP2 network connection.`,
+        detail: `${lead} ${fallbackTxt}${offGrid ? '' : ' The grid is available as backup, so a low pool would transfer to mains.'} If this persists, power-cycle the SHP2 network connection.`,
+        // The voice reads the first 200 characters of a detail, cut at a sentence end (ttsService.ts shortenDetail), and
+        // the ladder's sentence does not fit beside the lead: with a figure named the announcement ended after the lead
+        // and said nothing of the ladder, where v1.220.2 spoke its sentence. So this state carries its own spoken form,
+        // short enough for one spoken pass: how long the panel has been unread, and the ladder (blindLadderSpoken).
+        // The rest of the lead, the Cores' mean and the advice stay on the push and the card. Not where v1.220.2's
+        // voice read the lead alone (the Cores' mean printing "100%" while the age is in minutes): there the alarm
+        // carries no spoken form, and the announcement stays v1.220.2's instead of growing (blindLadderWasSpoken).
+        ...(blindLadderWasSpoken('The', lead, fallbackSoc) ? {
+          ...(fed != null ? { spokenDetail: `${unread}. ${blindLadderSpoken('The', fed)}` } : {}),
+        } : {}),
         facts: [
           { label: 'Blind for', value: fmtAge(blindMs) },
-          { label: 'Fallback ladder', value: fallbackSoc != null ? `${fallbackSoc.toFixed(0)}% (Core-fleet mean)` : 'unavailable' },
+          fed != null
+            ? { label: 'Alarm ladder reads', value: `${fed.pct} (the panel's last figure, ${fed.state})` }
+            : { label: 'Fallback ladder', value: fallbackSoc != null ? `${fallbackSoc.toFixed(0)}% (Core-fleet mean)` : 'unavailable' },
           { label: 'Escalates', value: offGrid ? `critical after ${fmtAge(RESERVE_BLIND_CRITICAL_MS)} blind` : 'suppressed while the grid is available as backup' },
         ],
       });
@@ -3127,6 +3230,10 @@ function secondaryPanelAlerts(
     // panel blind across a restart and still dark after it was absent 15 min, then a warning until
     // boot + 60, even when it had been critical.
     // v1.195.0 — darkPanelBlindSince, shared with the pending rule (darkPanelBlindRaised).
+    // v1.220.3 — and its standing alarm goes on the monitor's record (held.reserveBlind), as the dark house panel's does:
+    // the first body the cloud returns for it may be its body of before the restart, replayed, and that is not a reading
+    // of the pool (standingReserveBlindSince, at the projected leg below). The onset raised is unchanged.
+    standingReserveBlindSince(connectivity?.held, panel, darkPanelBlindSince(panel.sn, connectivity), now);
     pushReserveBlind(out, panel, devices, grid, darkPanelBlindSince(panel.sn, connectivity), now, sfx);
     return;
   }
@@ -3645,15 +3752,33 @@ function pushReserveBlind(
   if (blindSinceMs != null && blindMs >= RESERVE_BLIND_AFTER_MS) {
     const critical = !onGrid && blindMs >= RESERVE_BLIND_CRITICAL_MS;
     const fallbackSoc = panelMeanSoc(devices, panel);
+    // v1.220.3 — as the house panel's: its ladder is fed `own ?? panelMeanSoc` (socLadders.ts), its own percent while the
+    // snapshot holds one, kept or live. The same words of the figure, and the same spoken form (blindLadderFigure).
+    const fed = blindLadderFigure(panel, now);
+    const unread = `${name} backup-pool telemetry has been unreadable for ${fmtAge(blindMs)}`;
+    const lead = `${unread} — its reserve and runway alarms cannot see the pool.`;
+    const ladderSays = fed != null ? `Its SoC alarm ladder is reading the panel's last pool figure (${fed.pct}), which is ${fed.state}${fed.unconfirmed ? '' : ', so it is not following the pool'}.` : '';
+    const ladderTxt = fed != null
+      ? `${ladderSays} ${fallbackSoc != null ? `Its Cores listed online read a mean of ${fallbackSoc.toFixed(0)}%.` : 'None of its Cores is reporting either.'}`
+      : fallbackSoc != null
+      ? `Its SoC alarm ladder is running on its own Cores (mean ${fallbackSoc.toFixed(0)}%).`
+      : 'None of its Cores is reporting either — its SoC alarm ladder is dark.';
     out.push({
       id: `reserve-alarm-blind${sfx}`,
       severity: critical ? 'critical' : 'warning',
       category: 'Connectivity', device: name, sourceSn: panel.sn,
       title: critical ? `${name}: reserve alarm blind — off-grid` : `${name}: reserve alarm blind`,
-      detail: `${name} backup-pool telemetry has been unreadable for ${fmtAge(blindMs)} — its reserve and runway alarms cannot see the pool. ${fallbackSoc != null ? `Its SoC alarm ladder is running on its own Cores (mean ${fallbackSoc.toFixed(0)}%).` : 'None of its Cores is reporting either — its SoC alarm ladder is dark.'}${onGrid ? ' The grid is available as backup, so a low pool would transfer to mains.' : ''} If this persists, power-cycle the panel's network connection.`,
+      detail: `${lead} ${ladderTxt}${onGrid ? ' The grid is available as backup, so a low pool would transfer to mains.' : ''} If this persists, power-cycle the panel's network connection.`,
+      // Not where v1.220.2's voice read the lead alone, which begins with the panel's name (a long name): there the
+      // alarm carries no spoken form, and the announcement stays v1.220.2's (blindLadderWasSpoken).
+      ...(blindLadderWasSpoken('Its', lead, fallbackSoc) ? {
+        ...(fed != null ? { spokenDetail: `${unread}. ${blindLadderSpoken('Its', fed)}` } : {}),
+      } : {}),
       facts: [
         { label: 'Blind for', value: fmtAge(blindMs) },
-        { label: 'Fallback ladder', value: fallbackSoc != null ? `${fallbackSoc.toFixed(0)}% (this panel's Cores)` : 'unavailable' },
+        fed != null
+          ? { label: 'Alarm ladder reads', value: `${fed.pct} (the panel's last figure, ${fed.state})` }
+          : { label: 'Fallback ladder', value: fallbackSoc != null ? `${fallbackSoc.toFixed(0)}% (this panel's Cores)` : 'unavailable' },
         { label: 'Escalates', value: onGrid ? 'suppressed while the grid is available as backup' : `critical after ${fmtAge(RESERVE_BLIND_CRITICAL_MS)} blind` },
       ],
     });

@@ -490,7 +490,7 @@ full twelve-channel vector never held identical for even one minute. Staleness
 requires **both** a repeat count and an elapsed duration; an unmeasurable poll
 resets rather than accumulating. Release has hysteresis (v1.154.0): once latched,
 the panel must show `SHP2_SHADOW_CLEAR_DISTINCT` (2) distinct new witnesses before it
-reads live again (`advanceShadowLatch`), so one refreshed body that the cloud then replays stays one latch with its original onset; the frozen body reappearing starts the count over. The recorder does not wait for the release (v1.188.1): `contentNewAtMs` stamps the arrival of a body not seen since the content froze (`advanceBodySeen`), and the freshness gate writes that body as a reading (`latchedBodyNew`), while the alarm path still reads the latch. `computeHomeGridWatts` and
+reads live again (`advanceShadowLatch`), so one refreshed body that the cloud then replays stays one latch with its original onset; the frozen body reappearing starts the count over. The recorder does not wait for the release (v1.188.1): `contentNewAtMs` stamps the arrival of a body not seen since the content froze (`advanceBodySeen`), and the freshness gate writes that body as a reading (`latchedBodyNew`), while the alarm path still reads the latch. The memory of bodies seen starts from the witness the process before it saved (v1.220.3), so the body of before a restart, replayed, is not stamped as new. `computeHomeGridWatts` and
 `computeShp2GridConnected` then treat a shadowed panel exactly as v0.88.0 already
 treats an offline one. `sensor.ecoflow_panel_shp2_payload_frozen` publishes the
 held duration.
@@ -832,8 +832,9 @@ exclude spares. (The reference plant's own roster is recorded in
   `pvMeasuredW`.
 - **`isHomePoolDpu(sn, connectedOrDevices)`** — v1.92.0; is this DPU wired into the backup pool right now (SHP2 roster, the bench-spare floor only as the unknown-roster fallback).
 - **`homeFleetMeanSoc(devices)`** — reserve-alarm SHP2-blind fallback: mean SoC of home
-  cores still reporting (spares + offline cores excluded). Used when the SHP2 nulls
-  `backupBatPercent` while cloud-offline, so the audible reserve ladder keeps firing on
+  cores still reporting (spares + offline cores excluded). Used when the panel's
+  `backupBatPercent` is null (a panel listed offline keeps its last figure, and the ladder
+  reads that instead: [chapter 5](05-runway-and-soc-alarms.md)), so the audible reserve ladder keeps firing on
   the right side of a real depletion. Null when no home core reports.
 - **`aggregateFleetFlow(devices)`** — the shared power-flow aggregate consumed by both
   `/api/ha-state` and MQTT `buildState` (previously two byte-identical loops). Sums
