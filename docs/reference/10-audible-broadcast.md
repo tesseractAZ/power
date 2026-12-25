@@ -155,6 +155,19 @@ identical-message gate only, and a test arms neither. Both are set **only on ver
 error-free playback**, so a failed or unverified dispatch never blocks its own retry. A dedicated
 `consentNotice` (the supervised night-charge arm/cancel, v1.122.0) bypasses both gates. `stormSuppressedCount` is surfaced in `/api/broadcast/status`.
 
+**What the identical-message gate compares for `reserve-alarm-blind` (v1.220.3).** The gate
+compares whole messages. From 90 minutes into an outage the alarm's age is spoken in hours, so
+its words stand for an hour unless a figure in them changes. v1.220.2's words carried the
+Cores' mean: when a second red fell due within ten minutes of this alarm's announcement while
+this alarm was the one `pickPrimaryAlert` named (another critical arriving behind it, or this
+alarm turning critical again after the grid had been back for a few minutes), the red was
+spoken again, in this alarm's words, if the mean had moved a point, and refused as identical if
+it had not. The spoken form carries the panel's kept percent instead, which stands through an
+outage: with the Cores reporting that repeat is refused while the kept figure stands; with no
+Core reporting, where v1.220.2's words ("fully dark") never changed, it is spoken when the kept
+figure or what is said of it has changed (a first new body after repeated ones).
+`ladderPanelOutage.test.ts` holds both sets of words; the gate is unchanged.
+
 **Repeat-warning gate** (`sameWarningRepeat`, `SAME_WARNING_REPEAT_GAP_MS` = 30 min,
 v1.187.0). A warning's spoken detail carries its live reading, so the identical-message
 gate never matches a repeat of the same alert. Before a condition yellow is spoken, its
@@ -823,16 +836,28 @@ when that tone is deleted.
   `panelSlotTemp.test.ts` holds each at or under the same 345. `reserve-alarm-blind`
   (`alerts.ts` `blindLadderSpoken`, v1.220.3) sets it while the snapshot holds a
   pool percent for the panel: "SHP2 backup-pool telemetry has been unreadable for
-  75 min. The SoC alarm ladder is not following the pool: it holds the last
+  75 min. The SoC alarm ladder is not following the pool: it holds an older
   reading, 40%." (for a figure that may be a reading: "... reads the panel's
   last figure, 40%, not confirmed as live."). The written sentence on that figure
   does not fit inside the cut beside the lead, and read whole it ran the
-  critical to 425 characters; the house panel's critical is at most 341 at any
-  age and percent (339 to 341 while the age is counted in minutes), and
-  `ladderPanelOutage.test.ts` holds each shape at or under 345. Another panel's
-  critical is not held to that figure: its title names the panel, a critical
+  critical to 424 to 426 characters; with the spoken form the house panel's
+  critical is at most 341 at any age and percent (339 to 341 while the age is
+  counted in minutes), and `ladderPanelOutage.test.ts` holds each shape it
+  builds at or under 345. The 345 is the measure of the first of two passes at
+  a 20 s pass limit (section 4.2): at the default 12 s a critical of this alarm
+  can still lose its English pass, with the spoken form or without. The alarm
+  carries the spoken form only where v1.220.2's voice reached its own sentence
+  of the ladder (`blindLadderWasSpoken`: the lead, a space and that sentence
+  inside the 200 characters of the cut). Where it did not, v1.220.2 read the
+  lead alone and the alarm carries no spoken form, so the announcement is
+  v1.220.2's word for word and nowhere longer than it was: the house panel
+  with the Cores' mean printing 100% while the age is counted in minutes (a
+  critical of 288 characters), and another panel under a name of 25 characters
+  or more with none of its Cores reporting, or of 33 to 35 or more with them
+  reporting (two or three more once the age is counted in hours). Another
+  panel's critical is not held to 345: its title names the panel, a critical
   says the title twice and the spoken form names it once more, which makes 369
-  characters at 75 min and 40% for a twelve-character name (v1.220.2 read 399
+  characters at 75 min and 40% for a twelve-character name (v1.220.2 read 398
   to 402 of it). With no percent
   held the alarm has no spoken form and is read from its detail as before: its
   critical runs to 370 characters with no Core reporting and to 399 with the

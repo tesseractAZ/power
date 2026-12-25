@@ -14,8 +14,11 @@
  * Of the one figure that may be a reading (the first new body after repeated ones, on which the alarm still stands) it
  * says "not confirmed as live". And the voice says it: the written sentence does not fit inside the 200 characters the
  * broadcast reads of a detail, so the alert carries its own spoken form (Alert.spokenDetail), one short sentence after
- * how long the panel has been unread. A critical says its title twice around it, and a spoken pass that outlasts its
- * limit is not played at all: every critical shape is held inside the 345 characters one pass is measured to hold.
+ * how long the panel has been unread. It carries that form only where v1.220.2's voice reached its own sentence of
+ * the ladder: where it read the lead alone the announcement is v1.220.2's, word for word (the two tests that hold the
+ * new announcement against v1.220.2's). A critical says its title twice around it, and a spoken pass that outlasts its
+ * limit is not played at all: every critical shape of the HOUSE panel is held inside the 345 characters one pass is
+ * measured to hold. Another panel's is not (its title names the panel twice, and the spoken form a third time).
  *
  * Every case drives the REAL store, the REAL ladders and the REAL alert computation over one snapshot
  * (helpers/ladderOutageRig.ts), and reads what the ladder was FED from the baseline its engine saves: the sentence is
@@ -39,10 +42,20 @@ const lead = (detail: string) => /^.*? cannot see the pool\./.exec(detail)![0];
 /** Its first clause, how long the panel has been unread: what the spoken form opens with. */
 const unread = (detail: string) => /^(.*? backup-pool telemetry has been unreadable for \d+ (?:min|h|d)) — /.exec(detail)![1];
 /** The ladder's sentence FOR THE VOICE (alerts.ts blindLadderSpoken): short, for one spoken pass. */
-const SAID = (pct: number, its = 'The') => `${its} SoC alarm ladder is not following the pool: it holds the last reading, ${pct}%.`;
+const SAID = (pct: number, its = 'The') => `${its} SoC alarm ladder is not following the pool: it holds an older reading, ${pct}%.`;
 const SAID_UNCONFIRMED = (pct: number, its = 'The') => `${its} SoC alarm ladder reads the panel's last figure, ${pct}%, not confirmed as live.`;
 const latched = (r: ReturnType<typeof rig>, sn = PANEL) => ((r.device(sn) as any)?.contentStaleSinceMs ?? null) != null;
 const keptPct = (r: ReturnType<typeof rig>, sn = PANEL) => (r.device(sn) as any)?.projection?.backupBatPercent;
+type Blind = Parameters<typeof buildAlertMessage>[1][number];
+/** What the broadcast says of the alarm, at its level. */
+const announced = (a: Blind) => buildAlertMessage(a.severity === 'critical' ? 'red' : 'yellow', [a]);
+/** The sentence v1.220.2 wrote of the ladder in EVERY state (this release writes it only with no percent held), for the
+ *  house panel and for another. `mean`: what the Cores listed online read, as the sentence prints it. */
+const EARLIER = (mean: number | 'offline') => mean === 'offline' ? 'No home Core is reporting either — the SoC alarm ladder is fully dark.' : `The SoC alarm ladder is running on the Core-fleet fallback (mean ${mean}% across reporting Cores).`;
+const EARLIER_ITS = (mean: number | 'offline') => mean === 'offline' ? 'None of its Cores is reporting either — its SoC alarm ladder is dark.' : `Its SoC alarm ladder is running on its own Cores (mean ${mean}%).`;
+/** What v1.220.2 announced of the same alarm, off-grid: its detail was the lead, that sentence and the advice, read
+ *  through the cut (ttsService.ts shortenDetail). The lengths the tests name were measured on v1.220.2's own sources. */
+const announcedBefore = (a: Blind, earlier: string) => announced({ ...a, spokenDetail: undefined, detail: `${lead(a.detail)} ${earlier} ${/If this persists, .*$/.exec(a.detail)![0]}` });
 
 // ── the defect, and the sentence that is now true ────────────────────────────
 
@@ -229,23 +242,49 @@ test('★★ nor is it a possible reading for long: the quota failing after that
   assert.ok(r.blind()!.detail.includes(KEPT(35)), 'two hours on it is not called a possible reading');
 });
 
-test('★ a host clock set back after that one body does not make it a possible reading for longer: the age counts either way, as the recorder counts it', async (t) => {
-  const r = rig(t);
-  await r.polls(6, LIVE);
-  await r.polls(20, { panel: 'offline', cores: core(18) });
-  await r.polls(10, { panel: 'replay' });
-  await r.poll({ panel: 35 });
-  assert.ok(r.blind()!.detail.includes(UNCONFIRMED(35)), r.blind()!.detail);
-  r.advance(-10 * 60_000); // the host clock is set back ten minutes; the quota fails from here on, the panel still listed online
-  await r.poll({ panel: 'fails' });
-  const d = r.device(PANEL) as any;
-  assert.ok(d.online && d.contentNewAtMs === d.lastQuotaAtMs && (d.onlineChangedAtMs ?? 0) <= d.lastQuotaAtMs, 'control: listed online, the newest body brought new content, read since it was listed online');
-  const b = r.blind()!;
-  assert.ok(b, 'control: the alarm stands through the step');
-  assert.equal(keptPct(r), 35);
-  assert.ok(b.detail.includes(KEPT(35)) && !b.detail.includes(UNCONFIRMED(35)), `★ nine minutes "before" its body by the clock, it is not called a possible reading — ${b.detail}`);
-  assert.equal(fact(r, 'Alarm ladder reads'), "35% (the panel's last figure, not live)");
-  assert.equal(b.spokenDetail, `${unread(b.detail)}. ${SAID(35)}`);
+test('★★ a host clock set back after that one body: the figure is a possible reading only while the clock reads within three minutes of the body\'s stamp, either way (known limit: that can be later than three minutes after the body)', async (t) => {
+  // The first new body is read; the host clock is then set back (two minutes, ten minutes) and the quota fails from there
+  // on, the panel still listed online, so no body follows. The age is counted either way, as the recorder counts a
+  // sample: with the one-sided test (age <= three minutes) the figure stayed "not confirmed as live" for the whole step
+  // and three minutes more (13 polls after a step of ten minutes). KNOWN LIMIT, pinned below: the rule reads the host
+  // clock, so the figure is called a possible reading at every poll where the clock reads within three minutes of the
+  // body's stamp: five polls after a step of two minutes (two of them more than three minutes after the body), and the
+  // seven polls from minute 7 to minute 13 after a step of ten. A rule that refused a body dated ahead of the clock
+  // would say "not live" of a figure one minute old, and still call it a possible reading for four polls once the
+  // clock had caught up. An exact age needs a clock that cannot be set back.
+  for (const stepMin of [2, 10]) {
+    const r = rig(t);
+    await r.polls(6, LIVE);
+    await r.polls(20, { panel: 'offline', cores: core(18) });
+    await r.polls(10, { panel: 'replay' });
+    await r.poll({ panel: 35 });
+    const bodyAtMs = (r.device(PANEL) as any).lastQuotaAtMs as number;
+    assert.ok(r.blind()!.detail.includes(UNCONFIRMED(35)), r.blind()!.detail);
+    r.advance(-stepMin * 60_000); // the host clock is set back
+    const unconfirmedAt: number[] = [];
+    for (let k = 1; k <= stepMin + 6; k++) { // one poll a minute, every quota call failing
+      await r.poll({ panel: 'fails' });
+      const d = r.device(PANEL) as any;
+      assert.ok(d.online && d.lastQuotaAtMs === bodyAtMs && d.contentNewAtMs === bodyAtMs && (d.onlineChangedAtMs ?? 0) <= bodyAtMs, 'control: listed online, no body since, that one brought new content and was read since the panel was listed online');
+      assert.equal(Date.now() - bodyAtMs, (k - stepMin) * 60_000, 'control: the age of the body by the clock');
+      const b = r.blind()!;
+      assert.ok(b, 'control: the alarm stands through the step');
+      assert.equal(keptPct(r), 35);
+      if (b.detail.includes(UNCONFIRMED(35))) { // written, in the fact row and spoken alike
+        assert.equal(fact(r, 'Alarm ladder reads'), "35% (the panel's last figure, not confirmed as live)");
+        assert.equal(b.spokenDetail, `${unread(b.detail)}. ${SAID_UNCONFIRMED(35)}`);
+        unconfirmedAt.push(k);
+        continue;
+      }
+      assert.ok(b.detail.includes(`${KEPT(35)} The home Cores listed online read a mean of 18%.`), `minute ${k} after a step of ${stepMin} min — ${b.detail}`);
+      assert.equal(fact(r, 'Alarm ladder reads'), "35% (the panel's last figure, not live)");
+      assert.equal(b.spokenDetail, `${unread(b.detail)}. ${SAID(35)}`);
+    }
+    const within: number[] = [];
+    for (let k = Math.max(1, stepMin - 3); k <= stepMin + 3; k++) within.push(k);
+    assert.deepEqual(unconfirmedAt, within,
+      `★ a step of ${stepMin} min: "not confirmed as live" at the polls where the clock reads within three minutes of the body's stamp, and "not live" at every other`);
+  }
 });
 
 test('★★ a panel that went dark at 0 %: a kept zero is a kept figure, and the alert names it (not the Cores\' mean, not "dark")', async (t) => {
@@ -284,17 +323,17 @@ test('★★★ the announcement says that the ladder is not following the pool,
     assert.equal(shortenDetail(w.detail), lead(w.detail), 'fixture: cut as any other detail, only the lead is left');
     assert.equal(w.spokenDetail, `SHP2 backup-pool telemetry has been unreadable for 30 min. ${SAID(40)}`);
     assert.equal(buildAlertMessage('yellow', [w]),
-      'High priority alarm. Connectivity. Reserve alarm blind. smart panel backup-pool telemetry has been unreadable for 30 minutes. The state of charge alarm ladder is not following the pool: it holds the last reading, 40 percent.');
+      'High priority alarm. Connectivity. Reserve alarm blind. smart panel backup-pool telemetry has been unreadable for 30 minutes. The state of charge alarm ladder is not following the pool: it holds an older reading, 40 percent.');
     await r.polls(45, {});
     const c = r.blind()!;
     assert.equal(c.severity, 'critical');
     assert.equal(buildAlertMessage('red', [c]),
-      'Critical alarm. Critical alarm. Connectivity. Reserve alarm blind, off-grid. smart panel backup-pool telemetry has been unreadable for 75 minutes. The state of charge alarm ladder is not following the pool: it holds the last reading, 40 percent. Acknowledge at console. Repeat. Critical alarm. Critical alarm. Reserve alarm blind, off-grid.',
+      'Critical alarm. Critical alarm. Connectivity. Reserve alarm blind, off-grid. smart panel backup-pool telemetry has been unreadable for 75 minutes. The state of charge alarm ladder is not following the pool: it holds an older reading, 40 percent. Acknowledge at console. Repeat. Critical alarm. Critical alarm. Reserve alarm blind, off-grid.',
       'nor the sentence v1.220.2 spoke of a ladder that was reading the kept figure (the Core-fleet fallback, or "fully dark")');
   }
 });
 
-test('★★★ the spoken message of every critical shape fits one spoken pass: at most 345 characters, where the written sentence beside the lead made 425 and v1.220.2 spoke 370 and 399', async (t) => {
+test('★★★ the spoken message of every critical shape of the house panel fits one spoken pass: at most 345 characters, where the written sentence beside the lead made 424 to 426, and v1.220.2 spoke 399 with the Cores at 18 % and 370 with no Core reporting', async (t) => {
   assert.equal(ONE_PASS, 345);
   const en = (a: Parameters<typeof buildAlertMessage>[1][number]) => verbalizeForTts(buildAlertMessage('red', [a]));
   const lengths: number[] = [];
@@ -315,8 +354,10 @@ test('★★★ the spoken message of every critical shape fits one spoken pass:
         assert.ok(said.endsWith('Critical alarm. Critical alarm. Reserve alarm blind, off-grid.'), 'control: the critical frame says the title twice');
         // What the two earlier texts made of the same alarm: the written sentence read whole, and v1.220.2's cut.
         const whole = en({ ...c, spokenDetail: `${lead(c.detail)} ${KEPT(pct)}` });
+        assert.equal(whole.length, 423 + String(pct).length, 'the written sentence beside the lead: 424 to 426, by the digits of the percent');
         assert.ok(whole.length > ONE_PASS, `the written sentence beside the lead: ${whole.length}`);
         const before = en({ ...c, spokenDetail: undefined, detail: `${lead(c.detail)} ${cores === 18 ? 'The SoC alarm ladder is running on the Core-fleet fallback (mean 18% across reporting Cores).' : 'No home Core is reporting either — the SoC alarm ladder is fully dark.'} If this persists, power-cycle the SHP2 network connection.` });
+        assert.equal(before.length, cores === 18 ? 399 : 370, 'what v1.220.2 spoke in this state, as its own sources make it');
         assert.ok(said.length < before.length && before.length > ONE_PASS, `shorter than v1.220.2's ${before.length}, which did not fit`);
       }
     }
@@ -347,6 +388,53 @@ test('★★★ the spoken message of every critical shape fits one spoken pass:
   assert.equal(Math.max(...lengths), 341, 'as docs/reference/10-audible-broadcast.md states');
 });
 
+test('★★★ the house panel: no announcement of this alarm is longer than v1.220.2\'s — where its voice read the lead alone (the Cores\' mean printing 100 % while the age is counted in minutes) the alarm carries no spoken form, and the announcement is v1.220.2\'s word for word', async (t) => {
+  const at = async (kept: number, mean: number | 'offline', minutes: number) => {
+    const r = rig(t, { grid: () => ({ backstopping: false }) });
+    await r.polls(6, { panel: kept, cores: core(mean) });
+    await r.polls(minutes, { panel: 'offline', cores: core(mean) });
+    return r.blind()!;
+  };
+  // Batteries full when the outage begins, the usual state on grid: the panel dark at a kept 100 %, the Cores at 100 %.
+  // v1.220.2's sentence ended one character past the cut there (106 + 1 + 94 = 201), so its voice read the lead alone.
+  const c = await at(100, 100, 62);
+  assert.equal(c.severity, 'critical');
+  assert.ok(c.detail.includes(`${KEPT(100)} The home Cores listed online read a mean of 100%.`), `the push and the card say it as in every other state — ${c.detail}`);
+  assert.equal(c.facts?.find((f) => f.label === 'Alarm ladder reads')?.value, "100% (the panel's last figure, not live)");
+  assert.ok(!('spokenDetail' in c), 'no spoken form: it made this announcement 341 characters, where v1.220.2 read 288');
+  assert.equal(announced(c), 'Critical alarm. Critical alarm. Connectivity. Reserve alarm blind, off-grid. smart panel backup-pool telemetry has been unreadable for 62 minutes, the reserve/runway alarms cannot see the pool. Acknowledge at console. Repeat. Critical alarm. Critical alarm. Reserve alarm blind, off-grid.');
+  assert.equal(announced(c).length, 288);
+  assert.equal(announced(c), announcedBefore(c, EARLIER(100)), 'word for word what v1.220.2 read');
+  // The warning of the same state, for an install that has warnings spoken.
+  const w = await at(100, 100, 30);
+  assert.equal(w.severity, 'warning');
+  assert.equal(w.spokenDetail, undefined);
+  assert.equal(announced(w), 'High priority alarm. Connectivity. Reserve alarm blind. smart panel backup-pool telemetry has been unreadable for 30 minutes, the reserve/runway alarms cannot see the pool.');
+  assert.equal(announced(w), announcedBefore(w, EARLIER(100)));
+  // One point lower v1.220.2's sentence ended exactly at the cut (106 + 1 + 93 = 200) and was spoken: the spoken form replaces it.
+  const n = await at(100, 99, 62);
+  assert.equal(n.spokenDetail, `SHP2 backup-pool telemetry has been unreadable for 62 min. ${SAID(100)}`);
+  assert.deepEqual([announced(n).length, announcedBefore(n, EARLIER(99)).length], [341, 399]);
+  // From 90 minutes on the age is shorter ("2 h"): v1.220.2's sentence was spoken at any mean, and is replaced.
+  const h = await at(100, 100, 95);
+  assert.equal(h.spokenDetail, `SHP2 backup-pool telemetry has been unreadable for 2 h. ${SAID(100)}`);
+  assert.deepEqual([announced(h).length, announcedBefore(h, EARLIER(100)).length], [338, 397]);
+  // Across the percent, the Cores' mean and the age: never longer; v1.220.2's own words where there is no spoken form,
+  // and only there; shorter everywhere else.
+  for (const kept of [9, 100]) {
+    for (const mean of [5, 18, 99, 100, 'offline'] as const) {
+      for (const minutes of [62, 89, 95, 600]) {
+        const a = await at(kept, mean, minutes);
+        const [now, then] = [announced(a), announcedBefore(a, EARLIER(mean))];
+        const where = `kept ${kept} %, Cores ${mean}, ${minutes} min: ${now.length} against ${then.length}`;
+        assert.equal(a.spokenDetail === undefined, mean === 100 && minutes < 90, where);
+        if (a.spokenDetail === undefined) assert.equal(now, then, where);
+        else assert.ok(now.length < then.length, where);
+      }
+    }
+  }
+});
+
 test('control ★★ with no percent the voice reads the detail as before: the fallback sentence, or "fully dark"', async (t) => {
   const r = rig(t);
   await r.polls(6, LIVE);
@@ -358,6 +446,53 @@ test('control ★★ with no percent the voice reads the detail as before: the f
   await d.polls(40, { panel: { pool: null } });
   assert.equal(d.blind()!.spokenDetail, undefined);
   assert.ok(buildAlertMessage('yellow', [d.blind()!]).endsWith('No home Core is reporting either, the state of charge alarm ladder is fully dark.'), buildAlertMessage('yellow', [d.blind()!]));
+});
+
+test('accepted limit ★★ the words no longer change with the Cores\' mean: in an outage counted in hours a critical that returns a few minutes later is word for word the one before, where v1.220.2\'s words named the mean and differed when it had moved a point; and with no Core reporting a critical that returns with a new figure differs, where v1.220.2\'s said "fully dark" both times', async (t) => {
+  // What follows from the words is the broadcast's: it does not say the same words twice inside ten minutes
+  // (broadcast.ts SAME_MESSAGE_GAP_MS; test/stormGateRepeatAndAllClear.test.ts holds that gate), so the first pair is
+  // announced once where v1.220.2 announced it twice, and the last pair twice where v1.220.2 announced it once.
+  const twice = async (dark: number) => {
+    let gridUp = false;
+    const r = rig(t, { grid: () => ({ backstopping: gridUp }) });
+    await r.polls(6, LIVE);
+    await r.polls(dark, { panel: 'offline', cores: core(18) });
+    const first = r.blind()!;
+    gridUp = true;
+    await r.polls(4, { cores: core(17) }); // the grid is back for four minutes; the Cores go on discharging
+    assert.equal(r.blind()!.severity, 'warning', 'a warning again, which the broadcast does not speak by default');
+    gridUp = false;
+    await r.poll();
+    const second = r.blind()!;
+    assert.deepEqual([first.severity, second.severity], ['critical', 'critical']);
+    assert.ok(first.detail.includes('read a mean of 18%.') && second.detail.includes('read a mean of 17%.'), 'the push and the card carry the mean of each moment');
+    return { first, second };
+  };
+  // 125 and 130 minutes dark are both "2 h": the kept figure and the age have not moved, and the mean is not spoken.
+  const hours = await twice(125);
+  assert.equal(announced(hours.second), announced(hours.first), 'the same words');
+  assert.notEqual(announcedBefore(hours.second, EARLIER(17)), announcedBefore(hours.first, EARLIER(18)), 'v1.220.2\'s words differed by the mean');
+  // Under 90 minutes the age is counted in minutes and changes the words of both versions.
+  const minutes = await twice(70);
+  assert.notEqual(announced(minutes.second), announced(minutes.first));
+  assert.notEqual(announcedBefore(minutes.second, EARLIER(17)), announcedBefore(minutes.first, EARLIER(18)));
+  // The other way round, with no Core reporting: the panel is back and repeating its body while the grid is up, then
+  // sends ONE new body as the grid drops. The figure and what is said of it have changed, so the words have, and the
+  // critical is announced again; v1.220.2 said "fully dark" both times, and so once.
+  let gridUp = false;
+  const r = rig(t, { grid: () => ({ backstopping: gridUp }) });
+  await r.polls(6, { panel: 40, cores: core('offline') });
+  await r.polls(125, { panel: 'offline' });
+  const first = r.blind()!;
+  gridUp = true;
+  await r.polls(5, { panel: 'replay' });
+  gridUp = false;
+  await r.poll({ panel: 39 });
+  const second = r.blind()!;
+  assert.deepEqual([first.severity, second.severity], ['critical', 'critical']);
+  assert.equal(second.spokenDetail, `${unread(second.detail)}. ${SAID_UNCONFIRMED(39)}`);
+  assert.notEqual(announced(second), announced(first));
+  assert.equal(announcedBefore(second, EARLIER('offline')), announcedBefore(first, EARLIER('offline')));
 });
 
 // ── another panel's pool ─────────────────────────────────────────────────────
@@ -392,8 +527,9 @@ test('★★★ another panel\'s pool: the voice reads its sentence too, and its
   assert.match(b.detail, /^Garage Panel backup-pool telemetry has been unreadable for 30 min — its reserve and runway alarms cannot see the pool\. /);
   assert.equal(b.spokenDetail, `Garage Panel backup-pool telemetry has been unreadable for 30 min. ${SAID(40, 'Its')}`);
   const said = buildAlertMessage('yellow', [b]);
-  assert.ok(said.endsWith('Garage Panel backup-pool telemetry has been unreadable for 30 minutes. Its state of charge alarm ladder is not following the pool: it holds the last reading, 40 percent.'), said);
-  // Shorter than what v1.220.2 read of this alarm (its lead and "None of its Cores is reporting either…", or the Cores' mean).
+  assert.ok(said.endsWith('Garage Panel backup-pool telemetry has been unreadable for 30 minutes. Its state of charge alarm ladder is not following the pool: it holds an older reading, 40 percent.'), said);
+  // Shorter than what v1.220.2 read of this alarm at this twelve-character name (its lead and its Cores' mean). At a
+  // longer name v1.220.2's voice read the lead alone, and so does this release: the test of the name's length, below.
   assert.ok(b.spokenDetail!.length < shortenDetail(`${lead(b.detail)} Its SoC alarm ladder is running on its own Cores (mean 18%). If this persists, power-cycle the panel's network connection.`).length);
   await r.polls(10, { garage: 'replay' });
   assert.ok(latched(r, GARAGE));
@@ -420,6 +556,36 @@ test('★★★ another panel\'s pool: the voice reads its sentence too, and its
     const before = buildAlertMessage('red', [{ ...red, spokenDetail: undefined, detail: `${lead(red.detail)} ${own === 18 ? 'Its SoC alarm ladder is running on its own Cores (mean 18%).' : 'None of its Cores is reporting either — its SoC alarm ladder is dark.'} If this persists, power-cycle the panel's network connection.` }]);
     assert.equal(before.length, was, "what v1.220.2 read of it");
     assert.ok(buildAlertMessage('red', [red]).length > ONE_PASS && before.length > ONE_PASS);
+  }
+});
+
+test('★★★ another panel: the same rule by the length of its name — where v1.220.2\'s voice read its lead alone the announcement is v1.220.2\'s word for word, and on either side of each threshold and at the longest name it is never the longer', async (t) => {
+  const NAME = 'Smart Home Panel 2 Garage Workshop Annex Building'; // cut to n characters; a device name keeps 48 (snapshot.ts)
+  const at = async (n: number, own: number | 'offline', minutes: number) => {
+    const r = rig(t, { garage: true, garageName: NAME.slice(0, n), grid: () => ({ backstopping: false }) });
+    await r.polls(6, { panel: 60, garage: 40, cores: { ...core(60), [CORE9]: own } });
+    await r.polls(minutes, { garage: 'offline', cores: { [CORE9]: own } });
+    const c = r.blind(GARAGE)!;
+    assert.equal(c.severity, 'critical');
+    assert.equal(c.device, NAME.slice(0, n), 'fixture: the name is kept whole');
+    return c;
+  };
+  // [name length, its Core, minutes unread, a spoken form?, characters now, characters on v1.220.2 (its own sources)]
+  const rows: Array<[number, number | 'offline', number, boolean, number, number]> = [
+    [12, 18, 62, true, 369, 399], [12, 'offline', 62, true, 369, 402],          // its sentence was spoken: the new one is shorter
+    [24, 'offline', 62, true, 405, 438], [25, 'offline', 62, false, 360, 360],  // none of its Cores reporting: spoken up to 24 characters
+    [33, 18, 62, true, 432, 462], [34, 18, 62, false, 387, 387],                // its Cores' mean: up to 33
+    [27, 'offline', 95, true, 411, 444], [28, 'offline', 95, false, 366, 366],  // the age in hours is three characters shorter
+    [48, 18, 62, false, 429, 429], [48, 'offline', 62, false, 429, 429],        // the longest name: v1.220.2's in every state
+  ];
+  for (const [n, own, minutes, spoken, now, then] of rows) {
+    const c = await at(n, own, minutes);
+    const where = `${n} characters, its Core ${own}, ${minutes} min`;
+    assert.ok(c.detail.includes("Its SoC alarm ladder is reading the panel's last pool figure (40%), which is not live, so it is not following the pool."), `the push and the card say it at any name — ${c.detail}`);
+    assert.equal('spokenDetail' in c, spoken, where);
+    assert.deepEqual([announced(c).length, announcedBefore(c, EARLIER_ITS(own)).length], [now, then], where);
+    if (spoken) assert.equal(c.spokenDetail, `${unread(c.detail)}. ${SAID(40, 'Its')}`, where);
+    else assert.equal(announced(c), announcedBefore(c, EARLIER_ITS(own)), `word for word what v1.220.2 read — ${where}`);
   }
 });
 

@@ -65,6 +65,8 @@ export interface RigOptions {
   cores?: string[];
   /** A second panel with its own Core (CORE9); the house panel is pinned. */
   garage?: boolean;
+  /** The second panel's name (default "Garage Panel", twelve characters). Its alarm's title and lead begin with it. */
+  garageName?: string;
   grid?: (sn: string | undefined) => PoolGrid;
   /** The house-panel pin and the panels' rosters are kept on file across `restart()`, as the add-on keeps them
    *  (house-panel.json): a panel listed offline at a restart is the house panel from the new process's first list.
@@ -152,7 +154,7 @@ export function rig(t: TestContext, o: RigOptions = {}) {
     const answer = (sn: string): PanelAnswer => (sn === PANEL ? s.panel : s.garage) ?? 'offline';
     store.markDeviceListAttempt();
     store.setDeviceList([
-      ...panels.map((sn) => ({ sn, deviceName: NAMES[sn], productName: 'Smart Home Panel 2', online: answer(sn) === 'offline' ? 0 : 1 })),
+      ...panels.map((sn) => ({ sn, deviceName: sn === GARAGE ? o.garageName ?? NAMES[sn] : NAMES[sn], productName: 'Smart Home Panel 2', online: answer(sn) === 'offline' ? 0 : 1 })),
       ...allCores.map((sn) => ({ sn, deviceName: `Core ${sn.slice(-1)}`, productName: 'Delta Pro Ultra', online: (s.cores?.[sn] ?? 'offline') === 'offline' ? 0 : 1 })),
     ]);
     if (o.garage && store.housePanelState().sn !== PANEL) store.pinHousePanel(PANEL);
@@ -217,9 +219,11 @@ export function rig(t: TestContext, o: RigOptions = {}) {
     device: (sn: string) => store.get().devices[sn],
     // Not read by the tests of the text fix; kept for the tests of the ladder itself (the alarm change withdrawn from
     // v1.220.3, which waits for a release of its own): every alert of the last evaluation, the announcements with their
-    // minute, the ladders' log lines, the minute of the clock, and a step of the clock between two polls.
+    // minute, and the ladders' log lines.
     alerts, announced, logs,
+    /** The minute of the clock. Read by the flag-returns test, which holds a body's age against the three minutes. */
     minute: () => Math.round((clock - t0) / MIN),
+    /** A step of the clock between two polls. Read by the clock-set-back test, which steps it back two and ten minutes. */
     advance: (ms: number) => { clock += ms; },
     /** The add-on restarts: a new store (no projection of an offline device), new ladders on the same state files. */
     restart: () => {
