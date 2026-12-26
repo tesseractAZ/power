@@ -57,8 +57,8 @@ const MUTANTS = [
   {
     id: 'v. ★★★ the REST refresh path skips the rule',
     file: SNAP,
-    find: '    cur.projection = projectByProduct(cur.productName, raw);\n    this.hidePhantomPacks(sn, cur);',
-    to: '    cur.projection = projectByProduct(cur.productName, raw); /* MUTANT */',
+    find: '    if (cur.projection?.kind === \'dpu\') cur.stream = streamAfterBody(cur.stream, cur.projection.soc, this.dpuBodyIsNew(sn, cur.projection)); // v1.221.0 — a body can bear out a percent the stream carried, or deny it\n    this.hidePhantomPacks(sn, cur);',
+    to: '    if (cur.projection?.kind === \'dpu\') cur.stream = streamAfterBody(cur.stream, cur.projection.soc, this.dpuBodyIsNew(sn, cur.projection)); // v1.221.0 — a body can bear out a percent the stream carried, or deny it /* MUTANT */',
     why: 'Every five-minute REST refresh brings the ghost slot back until the next MQTT delta.',
   },
   {

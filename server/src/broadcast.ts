@@ -1011,6 +1011,8 @@ export function heldForImbalanceConfirm(
  *  - `audible:false` (v1.187.0 — card and push kept; e.g. a cell-spread warning: vdiff-warn since
  *    v1.187.12, the peer cell-spread outlier since v1.187.21);
  *  - a cell-imbalance warning still inside its speak hold (heldForImbalanceConfirm, v1.174.0).
+ * v1.221.0 — and before any of them, an alert whose card is louder than its voice is taken at the voice's severity
+ * (Alert.voiceSeverity): taken here, the level, the words, the replay gate and a retry all read the one severity.
  * `onsetOf` is the restart-persistent onset lookup (alertOnset.getAlertOnset in production).
  */
 export function speakableAlerts(
@@ -1019,6 +1021,7 @@ export function speakableAlerts(
   onsetOf: (id: string) => number | undefined,
 ): Alert[] {
   return alerts
+    .map((a) => (a.voiceSeverity ? { ...a, severity: a.voiceSeverity } : a))
     .filter((a) => isPriorityEnabled(priorityOf(a)))
     .filter((a) => a.audible !== false)
     .filter((a) => !heldForImbalanceConfirm(a, nowMs, onsetOf(a.id)));

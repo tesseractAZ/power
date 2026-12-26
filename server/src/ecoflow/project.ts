@@ -50,6 +50,10 @@ export function coherentBackupPool(
   return { pct, fullCapWh, remainWh };
 }
 
+/** v1.221.0 — the REST-schema key of a Core's (Delta Pro Ultra's) unit percent: what its projection's `soc` reads, and
+ *  what a stream message must carry to be a reading of that percent (snapshot.ts DeviceSnapshot.stream). */
+export const DPU_UNIT_SOC_KEY = 'hs_yj751_pd_appshow_addr.soc';
+
 /** v0.56.0 — grace-hold window for the backup-pool coherence gate. On a brief SHP2 cloud-reconnect
  *  blip the trio reads incoherent for 1–2 ticks; rather than flap the gauge to "unknown" ~10-15×/day,
  *  substitute the LAST coherent trio for up to this long. A SUSTAINED incoherence (real cloud-offline)
@@ -202,6 +206,10 @@ export interface DpuPack {
    *  freshness itself (VDIFF_KNEE_STREAM_FRESH_MS) and must fail toward NO charge evidence —
    *  absent or old ⇒ null ⇒ the cell-spread critical keeps only its balancing grace. */
   streamInputW?: { w: number; atMs: number };
+  /** v1.221.0 — ALARM INPUT, the pair of streamInputW: this pack's outputWatts exactly as the MQTT stream itself last
+   *  delivered it, at any age. Its one reader, gridState.ts coresMeasureDrain, judges the freshness of both itself. The
+   *  polled outputWatts cannot be read there: the cloud's REST body replays each pack's last NON-ZERO reading. */
+  streamOutputW?: { w: number; atMs: number };
   temp: number | null;
   cycles: number | null;
   remainTimeMin: number | null;
@@ -332,7 +340,7 @@ export function projectDpu(q: Quota): DpuProjection {
   const pvLow = num(q, 'hs_yj751_pd_appshow_addr.inLvMpptPwr');
   return {
     kind: 'dpu',
-    soc: num(q, 'hs_yj751_pd_appshow_addr.soc'),
+    soc: num(q, DPU_UNIT_SOC_KEY),
     packCount: num(q, 'hs_yj751_pd_appshow_addr.bpNum'),
     packs,
     pvHighWatts: pvHigh,

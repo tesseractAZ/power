@@ -3,11 +3,12 @@ import { readFileSync, writeFileSync, renameSync, unlinkSync, accessSync, readdi
 import { resolve, dirname, basename } from 'node:path';
 import { sanitizeDisplayName } from './logSanitize.js';
 import { ecoflow, DeviceListItem } from './ecoflow/rest.js';
-import { projectByProduct, Projection, backupPoolWithGraceHold, type BackupPoolHold, type DpuProjection } from './ecoflow/project.js';
+import { projectByProduct, Projection, backupPoolWithGraceHold, DPU_UNIT_SOC_KEY, type BackupPoolHold, type DpuProjection } from './ecoflow/project.js';
 import { shp2Panels, resolveHousePanel, poolOutHouseSn } from './shp2Membership.js';
+import { streamAfterBody, streamAfterMessage, type DeviceStream } from './coreStream.js';
 import { prunePhantomPacks, freshPackSlotHistory, parsePackGhosts, packFrozenPhrase, type PackSlotHistory, type PackGhost } from './packPresence.js';
 import { mpptProducing } from './mppt.js';
-import { shp2ContentWitness, advanceContentFreshness, isContentStale, advanceShadowLatch, advanceBodySeen, SHP2_SHADOW_CLEAR_DISTINCT } from './shp2Shadow.js';
+import { shp2ContentWitness, advanceContentFreshness, isContentStale, advanceShadowLatch, advanceBodySeen, advanceBodies, SHP2_SHADOW_CLEAR_DISTINCT, type BodyArrivals } from './shp2Shadow.js';
 import type { Alert } from './alerts.js';
 import { notePollOk, notePollFailed, notePollHealth } from './telemetryBlind.js';
 import { config } from './config.js';
@@ -144,6 +145,36 @@ export interface DeviceSnapshot {
    * v1.220.2, by the reserve-blind alarm (alerts.ts poolBodyReplayed); the latch itself is unchanged.
    */
   contentNewAtMs?: number;
+  /**
+   * v1.221.0 — SHP2 only: THE POOL PERCENT'S OWN CLOCK. The percent this panel's projection showed, and when, at its
+   * last REST body that was not a repeat (new content; or no witness to judge it by, which is believed, as
+   * shp2Shadow.ts believes it) AND whose own pool figure the store took (backupPoolWithGraceHold 'live'): not a body
+   * whose figure the store replaced with the one it holds. contentNewAtMs cannot say this. At the end of a long
+   * replay the first true body is new content while the store still shows its held percent for up to ten minutes;
+   * and under the replay latch one new body can be followed by the frozen one again. Read by the SoC ladders
+   * (ladderFeed.ts panelPoolFigureAtMs): the percent shown is a reading of this clock only while it is the percent
+   * stamped here. Where the store first shows a body's own percent on a REPEAT of that body (it held its last-good
+   * figure over the body when it arrived, and the hold ran out ten minutes later), the clock is set to the body's
+   * ARRIVAL, not to the repeat: the figure is as old as the body. That poll reads as new content to the content
+   * witness, which is taken over what the store shows (shp2Shadow.ts shp2ContentWitness), so the body's arrival
+   * is kept apart (poolBodies): its FIRST arrival, also where the cloud served another body in between. In memory: unset
+   * after a restart until such a body arrives.
+   */
+  poolRead?: { pct: number; atMs: number };
+  /** v1.221.0 — the panel's REST body now held is one the cloud has served before, and a newer one has arrived since
+   *  (shp2Shadow.ts advanceBodies): what it says of the grid is what the panel saw THEN. Read for what is KNOWN of the grid
+   *  (gridState.ts oldWord), by nothing else. Unset for a body that cannot be judged, and for the first of each after a start. */
+  bodyOlder?: true;
+  /**
+   * v1.221.0 — THE DEVICE'S OWN STREAM as this process has heard it (MQTT, every message; the fields: coreStream.ts
+   * DeviceStream). A REST body begins no run and keeps none alive; it can only bear out a Core's percent that a message
+   * carried. A Core's stream messages arrive as the device sends them, while the cloud's REST
+   * body can be the body of before, or an older one; and most stream messages carry no percent (pack power, PV). So
+   * "this Core's readings are changing" (contentChangedAtMs) does not say its PERCENT was read: one pack-power
+   * message after an hour of silence made an hour-old 9 % count as a reading of a pool that stood at 30 %. Read by
+   * the SoC ladders' stand-in (ladderFeed.ts coreStreamPercent). In memory.
+   */
+  stream?: DeviceStream;
   projection?: Projection;
   raw?: Record<string, unknown>; // included only if SNAPSHOT_INCLUDE_RAW=1
   // v0.37.0 — the SHP2 device carries its own grid backstop + off_grid flag for
@@ -395,6 +426,14 @@ export class SnapshotStore extends EventEmitter {
   // v0.56.0 — last-coherent backup-pool trio per SHP2 SN, for the grace-hold that smooths the
   // ~10-15/day reconnect blips that would otherwise flap the gauge to "unknown".
   private backupPoolHoldBySn: Map<string, BackupPoolHold | null> = new Map();
+  /** v1.221.0 — where each panel's pool figure came from at its last projection (backupPoolWithGraceHold): the body's
+   *  own ('live'), the store's held one ('held'), or none. Read where the body is stamped (DeviceSnapshot.poolRead). */
+  private poolTrioSource: Map<string, 'live' | 'held' | 'none'> = new Map();
+  /** v1.221.0 — each panel body's OWN pool figures, before the store's hold replaced them (applyBackupPoolGraceHold). */
+  private poolBodyOwn: Map<string, { pct: number | null; remainWh: number | null }> = new Map();
+  /** v1.221.0 — each panel's last BODIES by their own witness (its own pool figures, not the ones shown) and when each first
+   *  arrived (DeviceSnapshot.poolRead, bodyOlder). */
+  private poolBodies: Map<string, BodyArrivals> = new Map();
   // v1.11.0 (review F8) — per-DPU inverter-error onset: {code, sinceMs} for the
   // currently-standing nonzero sysErrCode, or null when clear. A cloud reconnect
   // blips sysErrCode nonzero for 20-160s then clears (07-02: two transient CRITICAL
@@ -628,8 +667,17 @@ export class SnapshotStore extends EventEmitter {
       // own detail line already reports "Last MQTT msg Xs ago" beside "no fresh telemetry
       // for Ym", which is exactly the chatter-without-telemetry diagnostic an operator needs.
       this.snap.generatedAt = Date.now();
-      if (this.snap.devices[sn]) this.emit('change', this.snap, sn);
+      const dev = this.snap.devices[sn];
+      if (dev) this.noteStream(dev, false, null); // v1.221.0 — the stream is heard; this message carried no percent
+      if (dev) this.emit('change', this.snap, sn);
     }
+  }
+
+  /** v1.221.0 — one stream message of a device (DeviceSnapshot.stream). `carriedSoc`: it carried a Core's unit percent,
+   *  which the projection shows now (so the two read one value by one parse). `shownBefore`: the percent the projection
+   *  showed until this message (coreStream.ts: what can bear the new one out). */
+  private noteStream(cur: DeviceSnapshot, carriedSoc: boolean, shownBefore: number | null): void {
+    cur.stream = streamAfterMessage(cur.stream, this.now(), carriedSoc && cur.projection?.kind === 'dpu' ? cur.projection.soc : null, shownBefore);
   }
 
   /** v1.186.2 — remember each pack flow field an MQTT delta carried, with its arrival time. */
@@ -663,6 +711,8 @@ export class SnapshotStore extends EventEmitter {
       // so this display window (STREAM_FLOW_WINDOW_MS) can change without moving that mute.
       const si = m.get(`hs_yj751_bms_slave_addr.${pk.num}.inputWatts`);
       if (si) pk.streamInputW = { w: si.v, atMs: si.atMs };
+      const so = m.get(`hs_yj751_bms_slave_addr.${pk.num}.outputWatts`); // v1.221.0 — its pair (DpuPack.streamOutputW)
+      if (so) pk.streamOutputW = { w: so.v, atMs: so.atMs };
       const fi = fresh(`hs_yj751_bms_slave_addr.${pk.num}.inputWatts`);
       const fo = fresh(`hs_yj751_bms_slave_addr.${pk.num}.outputWatts`);
       if (!fi && !fo) continue;
@@ -742,6 +792,9 @@ export class SnapshotStore extends EventEmitter {
         contentChangedAtMs: existing?.contentChangedAtMs, // v1.181.0 — same trap, same carry
         contentStaleSinceMs: existing?.contentStaleSinceMs,
         contentNewAtMs: existing?.contentNewAtMs, // v1.188.1 — same trap, same carry
+        poolRead: existing?.poolRead, // v1.221.0 — same trap, same carry
+        bodyOlder: existing?.bodyOlder, // v1.221.0 — same trap, same carry
+        stream: existing?.stream, // v1.221.0 — same trap, same carry
         onlineChangedAtMs: existing?.onlineChangedAtMs,
         onlineChangedVia: existing?.onlineChangedVia,
         lastGridReading: existing?.lastGridReading, // v1.178.0 — same trap, same carry
@@ -963,6 +1016,8 @@ export class SnapshotStore extends EventEmitter {
     const firstProjection = !this.backupPoolHoldBySn.has(sn);
     const { out, hold, source } = backupPoolWithGraceHold(live, this.backupPoolHoldBySn.get(sn) ?? null, this.now());
     this.backupPoolHoldBySn.set(sn, hold);
+    this.poolTrioSource.set(sn, source); // v1.221.0 — DeviceSnapshot.poolRead
+    this.poolBodyOwn.set(sn, { pct: live.pct, remainWh: live.remainWh });
     proj.backupBatPercent = out.pct;
     proj.backupFullCapWh = out.fullCapWh;
     proj.backupRemainWh = out.remainWh;
@@ -1717,6 +1772,7 @@ export class SnapshotStore extends EventEmitter {
     if (raw == null || Object.keys(raw).length === 0) return;
     this.rawBySn.set(sn, raw);
     cur.projection = projectByProduct(cur.productName, raw);
+    if (cur.projection?.kind === 'dpu') cur.stream = streamAfterBody(cur.stream, cur.projection.soc, this.dpuBodyIsNew(sn, cur.projection)); // v1.221.0 — a body can bear out a percent the stream carried, or deny it
     this.hidePhantomPacks(sn, cur);
     this.annotateStreamFlow(sn, cur); // v1.186.2 — liveFlow is display-only and the raw fields stay as polled; v1.187.0 streamInputW is the stream's own value, read by the vdiff knee
     this.applyBackupPoolGraceHold(sn, cur.projection);
@@ -1774,6 +1830,22 @@ export class SnapshotStore extends EventEmitter {
       const body = advanceBodySeen(this.bodySeen.get(sn), witness, latched);
       this.bodySeen.set(sn, body.seen);
       if (body.isNew) cur.contentNewAtMs = nowQ;
+      // v1.221.0 — the pool percent's own clock (DeviceSnapshot.poolRead): the percent shown is this body's own, not
+      // the one the store holds over it, and the poll is new content (or cannot be judged, which is believed).
+      // Stamped with the ARRIVAL OF THE BODY: the witness above is taken over what the store shows, so the poll on
+      // which a hold runs out and the store first shows a body's own percent reads as new content though the body is
+      // a repeat, ten minutes old. The body's own witness (its own pool figures in place of the ones shown) says
+      // since when this very body has been served, and whether a newer one has followed it (advanceBodies). A body
+      // that has no witness is believed as it comes, and what is known of the others stands.
+      const own = this.poolBodyOwn.get(sn);
+      const bodyWitness = shp2ContentWitness({ ...cur.projection, backupBatPercent: own?.pct ?? null, backupRemainWh: own?.remainWh ?? null });
+      const served = bodyWitness == null ? null : advanceBodies(this.poolBodies.get(sn), bodyWitness, nowQ);
+      if (served) this.poolBodies.set(sn, served.bodies);
+      cur.bodyOlder = served?.older ? true : undefined;
+      const poolPct = cur.projection.backupBatPercent;
+      if (poolPct != null && this.poolTrioSource.get(sn) === 'live' && (body.isNew || witness == null)) {
+        cur.poolRead = { pct: poolPct, atMs: served?.sinceMs ?? nowQ };
+      }
     }
     // v1.208.0 — the pool-out tracker reads this body: the RAW map (never the projection's held trio), stamped with
     // the body's own time, with the latch as it stands after this poll.
@@ -1907,6 +1979,17 @@ export class SnapshotStore extends EventEmitter {
     if (prev != null && prev !== w) cur.contentChangedAtMs = nowMs;
   }
 
+  /** v1.221.0 — the witness of each Core's last REST BODY, taken of the body alone. dpuWitness above cannot tell a body served
+   *  again: the stream's messages move the projection between two polls, and the old body moves it back. */
+  private dpuBodyWitness = new Map<string, string>();
+  /** v1.221.0 — is this Core's REST body another one than the last? False for the first of the process: nothing to tell it by. */
+  private dpuBodyIsNew(sn: string, body: Projection): boolean {
+    const w = dpuContentWitness(body);
+    const prev = this.dpuBodyWitness.get(sn);
+    if (w != null) this.dpuBodyWitness.set(sn, w);
+    return w != null && prev != null && prev !== w;
+  }
+
   private gridReadingDirty = false;
   private gridReadingWriteWarned = false;
 
@@ -2027,6 +2110,7 @@ export class SnapshotStore extends EventEmitter {
     Object.assign(merged, partial);
     this.rawBySn.set(sn, merged);
     if (source === 'mqtt') this.noteStreamPackFlow(sn, partial);
+    const percentBefore = cur.projection?.kind === 'dpu' ? cur.projection.soc : null; // v1.221.0 — noteStream, below
     cur.projection = projectByProduct(cur.productName, merged);
     this.hidePhantomPacks(sn, cur);
     this.annotateStreamFlow(sn, cur);
@@ -2038,6 +2122,7 @@ export class SnapshotStore extends EventEmitter {
     cur.lastUpdated = Date.now();
     cur.lastTelemetryAtMs = cur.lastUpdated; // v1.176.0 — content landed
     this.noteDpuContent(sn, cur, cur.lastUpdated); // v1.181.0
+    if (source === 'mqtt') this.noteStream(cur, DPU_UNIT_SOC_KEY in partial, percentBefore); // v1.221.0
     cur.lastError = undefined;
     this.lastSourceBySn.set(sn, source);
     this.snap.generatedAt = Date.now();

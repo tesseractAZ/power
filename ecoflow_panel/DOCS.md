@@ -105,7 +105,9 @@ Power speaks an alarm as a chime and then the words: once in each language when 
 up (above), otherwise `BROADCAST_REPEAT` times (default 2). An announcement whose delivery
 cannot be confirmed is retried after 30 seconds, 90 seconds and 3 minutes. The alert behind a
 charge level is pushed to your phone when it is a warning or a critical (see
-`NOTIFY_MIN_SEVERITY`); the Low levels are spoken and shown, never pushed. The runway's
+`NOTIFY_MIN_SEVERITY`); the Low levels are spoken and shown, never pushed. From ten minutes after
+the panel's last reading the spoken levels follow the batteries' own live readings down, while every
+battery unit sends them; the alert and its push stay on the panel's last figure. The runway's
 "Projected runtime … to reserve" alert is pushed only inside 6 hours.
 
 | You hear | It means | Do this |
@@ -119,7 +121,9 @@ charge level is pushed to your phone when it is a warning or a critical (see
 | Advisory, "backup pool at 10 / 8 / 4 / 2 percent … no action needed" (Low, P4) | A near-empty level, with the grid carrying the house. | Nothing. |
 
 These are the built-in charge levels; `BATTERY_SOC_LADDER` replaces them. Each is spoken once
-on the way down and re-arms when the pool recovers. A runway alarm repeats every
+on the way down and re-arms when the pool recovers; one that was spoken from the batteries' readings
+is spoken again when the panel reads it. A reading that falls through several speaks once, at the
+lowest, so a Medium can name 10 percent. A runway alarm repeats every
 `BATTERY_RUNWAY_ALARM_REANNOUNCE_MIN` minutes (default 60) while it lasts.
 When the grid is carrying the house, the near-empty levels are spoken as a calm advisory and the
 runway alarm stays silent; if the grid then drops while the pool is still low, the true priority
@@ -142,7 +146,7 @@ speak at every priority.
 
 **Quiet hours.** By default `BROADCAST_QUIET_HOURS` silences every spoken alarm and
 `NOTIFY_QUIET_HOURS` holds every push, critical included (both `22-06`). Silenced speech is not
-played later: a charge level crossed overnight is not spoken in the morning. A runway alarm that
+played later: a charge level the panel read overnight is not spoken in the morning. A runway alarm that
 still stands speaks at its next repeat, and a night-charge force charge that will not switch off
 is paged again. Held pushes arrive in one morning digest at `NOTIFY_DIGEST_HOUR`. Turn on
 `CRITICAL_BREAKS_QUIET_HOURS` to be woken: then a critical push, any critical spoken alarm and a

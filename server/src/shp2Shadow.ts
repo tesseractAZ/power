@@ -214,3 +214,30 @@ export function advanceBodySeen(
   }
   return { seen: { last: witness, sinceLatch }, isNew };
 }
+
+/** v1.221.0 — how many of a panel's last bodies are remembered (advanceBodies): an hour of polls. */
+export const SHP2_BODIES_KEPT = 64;
+
+/** v1.221.0 — a panel's last bodies by witness: when each FIRST arrived, and its number in the order of arrival. In the
+ *  order they were last served, the latest at the end. */
+export type BodyArrivals = ReadonlyMap<string, { sinceMs: number; n: number }>;
+
+/**
+ * v1.221.0 — SINCE WHEN IS THIS BODY SERVED, AND HAS A NEWER ONE FOLLOWED IT? The cloud answers a poll with what it has: the
+ * same body again, an old one once more after newer ones, or two old ones in turn. None of these is a reading. Compared
+ * with the body of the poll before alone, each was one: a panel whose last two bodies were served in turn at 80 % read as
+ * fresh for as long as that went on, and its SoC ladder said nothing while the pool ran empty behind it.
+ *
+ * `sinceMs`: the first arrival of this very body, or `nowMs` for one that is not among the last SHP2_BODIES_KEPT.
+ * `older`: another body has arrived since. Told by the order of arrival and not by the clock, which the host can set back:
+ * every true body after that would have read as older than those before it. PURE.
+ */
+export function advanceBodies(prev: BodyArrivals | undefined, witness: string, nowMs: number): { bodies: BodyArrivals; sinceMs: number; older: boolean } {
+  const bodies = new Map<string, { sinceMs: number; n: number }>(prev);
+  const newest = Math.max(0, ...[...bodies.values()].map((b) => b.n));
+  const body = bodies.get(witness) ?? { sinceMs: nowMs, n: newest + 1 };
+  bodies.delete(witness); // served now, so the last one to be forgotten
+  bodies.set(witness, body);
+  while (bodies.size > SHP2_BODIES_KEPT) bodies.delete(bodies.keys().next().value as string);
+  return { bodies, sinceMs: body.sinceMs, older: body.n < newest };
+}

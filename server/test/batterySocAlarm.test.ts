@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync } from 'node:fs';
+import { rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -14,7 +14,9 @@ import {
   activeSocBand,
   socAlertSeverity,
   type SocThreshold,
+  type SocAlarmCarry,
 } from '../src/batterySocAlarm.js';
+import type { AlarmPriority } from '../src/alertPriority.js';
 import { socLadderHarness, settle, house, HOUSE } from './helpers/socLadderHarness.js';
 
 // v0.12.0 — Unit tests for the backup-pool SoC audible alarm. Each test uses a
@@ -318,10 +320,13 @@ test('v0.75.0 — REGRESSION: grid-drop re-escalates ALL crossed emergency bands
   assert.deepEqual(h.messagesEs(), [socAlarmAdvisoryEs(4, undefined, true)], 'its Spanish second pass worded by the measured import too');
   // Despite the audible collapse, EVERY crossed emergency band is recorded for later re-escalation:
   assert.deepEqual([...h.ladders.houseDowngraded.keys()].sort((x, y) => y - x), [10, 8, 4]);
-  await tick(5); // partial recovery to 5%: climbs out 4 (5>4); 8/10 remain
-  assert.deepEqual([...h.ladders.houseDowngraded.keys()].sort((x, y) => y - x), [10, 8]);
+  await tick(5); // partial recovery to 5%: above the 4 % band, whose rung has NOT re-armed (that takes 6 %)
+  // v1.221.0 — a record lives exactly as long as its rung stays disarmed (socGridDispatch.ts reEscalateGridDrop). It
+  // was dropped here, at the first reading above the band, while the rung stayed spoken-as-an-advisory: a pool back
+  // at 4 % with the grid down then said nothing until 2 %.
+  assert.deepEqual([...h.ladders.houseDowngraded.keys()].sort((x, y) => y - x), [10, 8, 4]);
   backstopping = false; // GRID DROPS
-  await tick(5); // at 5% off-grid → re-escalate the still-active emergency bands
+  await tick(5); // at 5% off-grid → re-escalate the emergency bands the figure is in; 4 % is above its band: kept, not spoken
   // audit #24 — 10%/8% are priority='critical' in the ladder (reconciled to the reserve-floor classifier).
   assert.deepEqual(h.announced.slice(1), [
     { priority: 'critical', message: socAlarmMessage({ pct: 10, priority: 'critical' }) },
@@ -333,6 +338,486 @@ test('v0.75.0 — REGRESSION: grid-drop re-escalates ALL crossed emergency bands
   ], 'each re-escalation with its Spanish second pass');
   await tick(5);
   assert.equal(h.announced.length, 3, 'once each');
+  assert.deepEqual([...h.ladders.houseDowngraded.keys()], [4], 'the 4 % record waits: the figure reads above its band');
+  await tick(4); // back in the 4 % band with the grid still down: the critical owed since its advisory
+  assert.deepEqual(h.announced.slice(3), [{ priority: 'critical', message: socAlarmMessage({ pct: 4, priority: 'critical' }) }],
+    'v1.221.0 — the rung never re-armed, so the engine does not cross it again: only its record can speak it');
+  assert.equal(h.ladders.houseDowngraded.size, 0);
+  await tick(4);
+  assert.equal(h.announced.length, 4, 'once');
+});
+
+test('v1.221.0 — a record is dropped where its rung RE-ARMS: 6 % is out of the 4 % band, and the pool back at 4 % off the grid speaks it as a new crossing', async (t) => {
+  let backstopping = true;
+  const h = socLadderHarness(t, { hydrated: true, grid: () => ({ backstopping, importLive: true }) });
+  const tick = async (soc: number) => { h.store.change({ [HOUSE]: house(soc) }); await settle(); };
+  await tick(12);
+  await tick(3); // crosses 10/8/4 on the grid: one advisory, three records
+  await tick(6); // 6 = 4 + 2: the 4 % rung re-arms, and its record goes with it; 8 % (re-arms at 10) and 10 % (at 12) stay
+  assert.deepEqual([...h.ladders.houseDowngraded.keys()].sort((x, y) => y - x), [10, 8]);
+  backstopping = false;
+  await tick(6);
+  assert.deepEqual(h.announced.slice(1).map((a) => a.message), [
+    socAlarmMessage({ pct: 10, priority: 'critical' }), socAlarmMessage({ pct: 8, priority: 'critical' }),
+  ]);
+  await tick(4); // the re-armed rung crosses anew, off the grid: its own critical, once
+  assert.deepEqual(h.announced.slice(3), [{ priority: 'critical', message: socAlarmMessage({ pct: 4, priority: 'critical' }) }]);
+  assert.equal(h.ladders.houseDowngraded.size, 0, 'a crossing off the grid leaves no record');
+});
+
+/* ── v1.221.0 — a stand-in reading, and the consumer's state in the engine's file ──── */
+
+const tmpState = (tag: string): string => {
+  const sp = join(tmpdir(), `soc-${tag}-${process.pid}-${Date.now()}-${seq++}.json`);
+  tmpPaths.push(sp);
+  return sp;
+};
+const fileOf = (sp: string) => JSON.parse(readFileSync(sp, 'utf8')) as {
+  armed: Record<string, boolean>; lastSoc: number | null; lastSocAtMs: number | null;
+  downgraded?: number[]; told?: number[]; standIn?: { pct: number; atMs: number; beside: number; of: string }; taken?: number; early?: number[];
+};
+const armedAbove = (soc: number, override: Record<number, boolean> = {}): Record<string, boolean> =>
+  Object.fromEntries(BATTERY_SOC_THRESHOLDS.map((t) => [t.pct, override[t.pct] ?? soc > t.pct]));
+
+test('v1.221.0 — a STAND-IN reading is not held back by the implausible-drop guard; the panel\'s own figure still is, and is judged against the PANEL\'s last one', () => {
+  const fired: number[] = [];
+  const alarm = makeAlarm((t) => fired.push(t.pct));
+  alarm.update(63, 0);
+  alarm.update(30, 1 * MIN); // 63 → 30 between two readings of the panel: one false body, refused (v0.54.4)
+  assert.deepEqual(fired, []);
+  alarm.update(30, 2 * MIN, null);
+  assert.deepEqual(fired, [], 'said in so many words: read beside nothing, still refused');
+  // The same figure as the pool's stand-in, read beside the kept 63: every Core on its own stream, stood ninety seconds.
+  alarm.update(30, 3 * MIN, 63);
+  assert.deepEqual(fired, [30], 'crossed 50, 40 and 30: the deepest is announced');
+  // The baseline is still the panel's 63. A figure 38 points below it, and one no nearer than six to the Cores' 30:
+  alarm.update(24, 4 * MIN);
+  assert.deepEqual(fired, [30], 'refused: neither the panel\'s last figure nor the Cores bear it out');
+  alarm.update(4, 5 * MIN);
+  assert.deepEqual(fired, [30]);
+  alarm.update(4, 6 * MIN, 63);
+  assert.deepEqual(fired, [30, 4], 'and the stand-in at 4 % is taken');
+  // Nor is it where the kept figure beside it is itself one the guard is refusing: a body of 30 % after 63, and a restart,
+  // which forgets when that body came. The Cores say 29.
+  const again: number[] = [];
+  const restarted = makeAlarm((t) => again.push(t.pct));
+  restarted.update(63, 0);
+  restarted.update(30, 1 * MIN);
+  restarted.update(30, 2 * MIN);
+  assert.deepEqual(again, []);
+  restarted.update(29, 3 * MIN, 30);
+  assert.deepEqual(again, [30], 'every Core bears it out: not eight minutes later');
+});
+
+test('v1.221.0 — THE PANEL COMES BACK with one false zero after the Cores took the ladder down: refused as the version before refused it, and the true figure beside it is taken at once', () => {
+  // Kept figure, the Cores' mean the ladder stands on, and what the ladder would have said to a body of 0 % had the
+  // mean been its baseline (24 and 28 under the healthy floor of 30, 40 → 16 inside the 25 points).
+  for (const [kept, cores, falseBody, wrong] of [[80, 24, 0, 2], [80, 28, 5, 8], [80, 40, 16, 20]] as const) {
+    const fired: number[] = [];
+    const alarm = makeAlarm((t) => fired.push(t.pct));
+    alarm.update(kept, 0);
+    alarm.update(cores, 1 * MIN, kept);
+    const spoken = [...fired];
+    alarm.update(falseBody, 2 * MIN);
+    assert.deepEqual(fired, spoken, `${kept} kept, Cores at ${cores}: a body of ${falseBody} % must not say "at ${wrong} percent"`);
+    alarm.update(cores - 1, 3 * MIN); // the panel's own figure, a point under what the Cores read a minute ago
+    assert.equal(alarm.armed()[wrong], true);
+    alarm.update(falseBody, 4 * MIN); // and the false one again, after the true one
+    assert.deepEqual(fired, spoken, 'the figure borne out by the Cores did not end the guard');
+    assert.equal(alarm.armed()[wrong], true);
+  }
+});
+
+test('v1.221.0 — BORNE OUT is within five points below the figure last taken from the Cores, to the point', () => {
+  const at = (pct: number): number[] => {
+    const fired: number[] = [];
+    const alarm = makeAlarm((t) => fired.push(t.pct));
+    alarm.update(80, 0);
+    alarm.update(35, 1 * MIN, 80); // the Cores: 50 and 40 crossed, 40 announced
+    alarm.update(pct, 2 * MIN);
+    return fired;
+  };
+  assert.deepEqual(at(30), [40, 30], 'five points below: what the Cores say too');
+  assert.deepEqual(at(29.9), [40], 'further than five: refused');
+  // Each figure so taken is the next one's measure: the pool goes on falling under the panel's own figures.
+  const fired: number[] = [];
+  const alarm = makeAlarm((t) => fired.push(t.pct));
+  alarm.update(80, 0);
+  alarm.update(35, 1 * MIN, 80);
+  alarm.update(31, 2 * MIN);
+  alarm.update(27, 3 * MIN);
+  assert.deepEqual(fired, [40, 30], '27 is eight below 35, four below the 31 taken since');
+});
+
+test('v1.221.0 — the guard ends when it would have ended with no Core heard: ten minutes after the last tick beside the kept figure, whatever was borne out meanwhile', () => {
+  const run = (falseAtMs: number): number[] => {
+    const fired: number[] = [];
+    const alarm = makeAlarm((t) => fired.push(t.pct));
+    alarm.update(80, 0);
+    alarm.update(35, 1 * MIN, 80); // the last tick of the outage
+    for (let m = 2; m <= 10; m++) alarm.update(35, m * MIN); // the panel's own figure, borne out each time
+    alarm.update(0, falseAtMs);
+    return fired;
+  };
+  assert.deepEqual(run(11 * MIN), [40], 'ten minutes to the millisecond: refused');
+  assert.deepEqual(run(11 * MIN + 1), [40, 2], 'past them any figure is taken, as before this version');
+  // And from there the panel's figure is the baseline again: nothing of the Cores is left to bear anything out.
+  const fired: number[] = [];
+  const alarm = makeAlarm((t) => fired.push(t.pct));
+  alarm.update(80, 0);
+  alarm.update(35, 1 * MIN, 80);
+  alarm.update(60, 11 * MIN + 1); // the pool has recharged; the panel says so
+  alarm.update(31, 12 * MIN); // 29 below it, four below the Cores' last word of before
+  assert.deepEqual(fired, [40], 'refused: that word was used up with the first figure the guard took by itself');
+});
+
+/** One random history of a pool's ladder, twice: fed the panel's figure alone (the version before), and fed the lower of
+ *  that figure and a stand-in. Both restart at the same moments. */
+function twoLadders(seed: number, steps: number) {
+  let x = seed >>> 0;
+  const rnd = (): number => { x = (x + 0x6d2b79f5) >>> 0; let r = Math.imul(x ^ (x >>> 15), 1 | x); r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r; return ((r ^ (r >>> 14)) >>> 0) / 4294967296; };
+  const files = [tmpState(`alone-${seed}`), tmpState(`cores-${seed}`)];
+  const spoken: [number[], number[]] = [[], []];
+  const make = (i: 0 | 1) => createBatterySocAlarm({ statePath: files[i], onCross: (t) => { spoken[i].push(t.pct); } });
+  let alone = make(0);
+  let cores = make(1);
+  let atMs = 0;
+  let own = 20 + Math.round(rnd() * 80);
+  let mean: number | null = null;
+  const seen = { restarts: 0, sooner: 0, early: 0, refusedByBoth: 0, borneOut: 0, again: 0 };
+  for (let n = 0; n < steps; n++) {
+    atMs += Math.round((rnd() < 0.1 ? 11 : rnd() * 2) * MIN);
+    if (rnd() < 0.05) { alone = make(0); cores = make(1); seen.restarts++; }
+    // The panel's figure: mostly kept, now and then another one, a false zero among them.
+    if (rnd() < 0.3) own = rnd() < 0.2 ? 0 : Math.max(0, Math.min(100, Math.round(own + (rnd() - 0.55) * 60)));
+    // The stand-in: absent, or somewhere under or over the panel's figure; read beside it only where it is below.
+    if (rnd() < 0.1) mean = null;
+    else if (mean == null || rnd() < 0.05) mean = Math.round(rnd() * 100);
+    else mean = Math.max(0, Math.min(100, mean + Math.round((rnd() - 0.6) * 6)));
+    const below = mean != null && mean < own;
+    const [was, wasC, from] = [alone.armed(), cores.armed(), [spoken[0].length, spoken[1].length]];
+    alone.update(own, atMs);
+    cores.update(below ? mean : own, atMs, below ? own : null);
+    const [a, c] = [alone.armed(), cores.armed()];
+    const [fa, fc] = [fileOf(files[0]), fileOf(files[1])];
+    const where = `seed ${seed}, step ${n}`;
+    // AT THE SAME READING: what a ladder fed the panel's figure alone crosses, this one crosses, whatever it crossed before.
+    const [byAlone, byCores] = [spoken[0].slice(from[0]), spoken[1].slice(from[1])];
+    assert.deepEqual(byAlone.filter((pct) => !byCores.includes(pct)), [], `${where}: crossed by the ladder fed the panel's figure alone, not by the other`);
+    assert.deepEqual(byCores, [...new Set(byCores)].sort((x, y) => y - x), `${where}: each rung once, shallowest first`);
+    if (byAlone.length > 0 && !below) assert.deepEqual(byCores, byAlone, `${where}: a figure of the panel's own crosses no more than that`);
+    seen.again += byAlone.filter((pct) => !wasC[pct]).length;
+    for (const { pct } of BATTERY_SOC_THRESHOLDS) assert.ok(a[pct] || !c[pct], `${where}: ${pct} % disarmed for the ladder fed the panel's figure alone, armed for the other`);
+    assert.deepEqual([fc.armed, fc.lastSoc, fc.lastSocAtMs], [fa.armed, fa.lastSoc, fa.lastSocAtMs], `${where}: the arming map and the baseline on file`);
+    assert.deepEqual(fa.armed, Object.fromEntries(Object.entries(a)), `${where}: written at every change`);
+    assert.deepEqual(fc.early ?? [], BATTERY_SOC_THRESHOLDS.map((t) => t.pct).filter((pct) => a[pct] && !c[pct]), `${where}: the rungs the Cores brought alone`);
+    assert.equal('early' in fa || 'taken' in fa, false, `${where}: nothing new in the file of a ladder no Core was read for`);
+    if (fc.early) seen.early++;
+    const refused = own <= 50 && BATTERY_SOC_THRESHOLDS.some((t) => was[t.pct] && a[t.pct] && own <= t.pct);
+    if (refused && !below) { if (BATTERY_SOC_THRESHOLDS.some((t) => c[t.pct] && own <= t.pct)) seen.refusedByBoth++; else seen.borneOut++; }
+  }
+  seen.sooner = spoken[1].length - spoken[0].length;
+  return seen;
+}
+
+test('v1.221.0 — over random histories with restarts: every rung a ladder fed the panel\'s figure alone crosses is crossed AT THE SAME READING, and the arming map and the guard\'s baseline on file are that ladder\'s', () => {
+  const all = { restarts: 0, sooner: 0, early: 0, refusedByBoth: 0, borneOut: 0, again: 0 };
+  for (let seed = 1; seed <= 60; seed++) {
+    const seen = twoLadders(seed, 250);
+    for (const k of Object.keys(all) as Array<keyof typeof all>) all[k] += seen[k];
+  }
+  // Every state the claim is about was met.
+  for (const [k, n] of Object.entries(all)) assert.ok(n > 50, `${k}: ${n}`);
+});
+
+test('v1.221.0 — A RESTART: the guard stands no longer than it would have with no Core heard (a rung crossed on the Cores\' word does not make the baseline on file younger)', () => {
+  // The panel dark at 80 %; the Cores bring 50 % at 17 min and 40 % at 34; one falls silent (40 is held), the pool goes on
+  // to 10 %, and the add-on restarts at 36 min. The panel is back with its true 10 %.
+  const firstCritical = (stand: boolean): number => {
+    const sp = tmpState('restart-guard');
+    let at = -1;
+    const make = () => createBatterySocAlarm({ statePath: sp, onCross: (t) => { if (t.pct === 10) at = now; } });
+    let now = 0;
+    let alarm = make();
+    for (let m = 0; m <= 35; m++) {
+      now = m * MIN;
+      const mean = m < 17 ? 60 : m < 34 ? 50 : 40;
+      if (stand && m >= 10) alarm.update(mean, now, 80); else alarm.update(80, now);
+    }
+    alarm = make();
+    for (let m = 36; m <= 60 && at < 0; m++) { now = m * MIN; alarm.update(10, now); }
+    return at / MIN;
+  };
+  assert.equal(firstCritical(false), 46, 'the version before: ten minutes past its last save, at 35 min');
+  assert.equal(firstCritical(true), 46);
+});
+
+test('v1.221.0 — a restart keeps the panel\'s baseline and the Cores\' last word: a false zero right after it is refused, the true figure taken', () => {
+  const sp = tmpState('kept');
+  const fired: number[] = [];
+  const make = () => createBatterySocAlarm({ statePath: sp, onCross: (t, primary) => { if (primary) fired.push(t.pct); } });
+  let alarm = make();
+  alarm.update(80, 0);
+  alarm.update(24, 1 * MIN, 80); // crosses 50, 40 and 30: written at once, the baseline of the file left as it was
+  const f = fileOf(sp);
+  assert.deepEqual([f.lastSoc, f.lastSocAtMs, f.taken, f.early], [80, 0, 24, [50, 40, 30]]);
+  assert.deepEqual(f.armed, armedAbove(80), 'the map of a ladder fed the panel\'s figure alone');
+  alarm = make();
+  alarm.update(0, 2 * MIN);
+  assert.deepEqual(fired, [30], 'refused');
+  alarm.update(20, 3 * MIN);
+  assert.deepEqual(fired, [30, 20], 'four points under the Cores\' last word: taken');
+  assert.deepEqual([fileOf(sp).lastSoc, fileOf(sp).lastSocAtMs, fileOf(sp).taken], [80, 0, 20]);
+  // The panel's own figure once the guard has run out: an ordinary baseline again, and nothing of the Cores is left.
+  alarm.update(20, 11 * MIN);
+  const g = fileOf(sp);
+  assert.deepEqual([g.lastSoc, g.lastSocAtMs, 'taken' in g, 'early' in g], [20, 11 * MIN, false, false]);
+  assert.deepEqual(fired, [30, 20, 20], 'and the panel\'s own figure crosses what the Cores brought, as the version before crossed it here');
+  // Nothing of it is left to be crossed a third time, in memory or on file.
+  alarm = make();
+  alarm.update(20, 12 * MIN);
+  assert.deepEqual(fired, [30, 20, 20]);
+});
+
+test('v1.221.0 — A RUNG CROSSED ON THE CORES\' WORD IS CROSSED ONCE MORE when the panel\'s own figure crosses it, and no more than once', () => {
+  const lines: string[] = [];
+  const fired: Array<[number, boolean]> = [];
+  const alarm = createBatterySocAlarm({ statePath: tmpState('again'), onCross: (t, primary) => { fired.push([t.pct, primary]); }, log: (m) => lines.push(m) });
+  const step = (soc: number, m: number, beside: number | null = null) => { fired.length = 0; alarm.update(soc, m * MIN, beside); return [...fired]; };
+  step(60, 0);
+  assert.deepEqual(step(45, 11, 60), [[50, true]]);
+  assert.deepEqual(step(39, 20, 60), [[40, true]]);
+  assert.deepEqual(step(39, 21, 60), [], 'not again on the Cores\' word');
+  // The panel is back at 38 %: 22 points under its last figure, which the guard takes.
+  assert.deepEqual(step(38, 22), [[50, false], [40, true]], 'both, at the reading at which the version before crossed them');
+  assert.match(lines[lines.length - 1], /crossed 40% \(low\) — SoC 38\.0% \[collapsed 2 same-tick crossings: 50%\(low\)\/40%\(low\) → one announcement at most, for 40%\] \[50%\/40% crossed before on the Cores' word, and once more now\]$/);
+  assert.deepEqual(step(38, 23), []);
+  assert.deepEqual(step(37, 24, 38), [], 'nor on the next stand-in');
+  assert.deepEqual(step(30, 25), [[30, true]]);
+  assert.doesNotMatch(lines[lines.length - 1], /crossed before/);
+  // One reading that crosses a rung on the Cores' word and another on the panel's: one crossing each, the deepest primary.
+  step(60, 40);
+  assert.deepEqual(step(44, 41, 60), [[50, true]]);
+  assert.deepEqual(step(39, 42, 49), [[50, false], [40, true]], 'the panel\'s kept figure, 49 now, crosses 50; the Cores\' reading crosses 40');
+});
+
+test('v1.221.0 — the consumer is told of each rung whether the PANEL\'S OWN FIGURE crossed it: what it keeps of a downgraded one depends on that', () => {
+  const crossed: Array<[number, boolean]> = [];
+  const alarm = createBatterySocAlarm({ statePath: tmpState('own'), onCross: (t, _primary, own) => { crossed.push([t.pct, own]); } });
+  const step = (soc: number, m: number, beside: number | null = null) => { crossed.length = 0; alarm.update(soc, m * MIN, beside); return [...crossed]; };
+  step(60, 0);
+  assert.deepEqual(step(49, 1), [[50, true]]);
+  assert.deepEqual(step(39, 12, 49), [[40, false]], 'the Cores\' word alone');
+  // One body of the panel came between: its kept figure crosses 40 for itself, the Cores' reading crosses 30.
+  assert.deepEqual(step(29, 13, 39), [[40, true], [30, false]]);
+  assert.deepEqual(step(28, 14), [[30, true]]);
+});
+
+test('v1.221.0 — THE NIGHT NOBODY HEARD: every rung crossed on the Cores\' word is crossed again at the panel\'s return, after a restart too', () => {
+  // 62 % when the panel goes dark at 21:00; its Cores bring the ladder to 9 % by the morning (every announcement of it
+  // refused in quiet hours); the panel is back at 9 %, 53 points under its last figure: ten minutes later the guard is out.
+  for (const restart of [false, true]) {
+    const sp = tmpState('night');
+    const fired: number[] = [];
+    const make = () => createBatterySocAlarm({ statePath: sp, onCross: (t, primary) => { if (primary) fired.push(t.pct); } });
+    let alarm = make();
+    alarm.update(62, 0);
+    for (let m = 10; m <= 500; m++) alarm.update(Math.max(9, 62 - Math.floor(m / 9)), m * MIN, 62);
+    assert.deepEqual(fired, [50, 40, 30, 20, 15, 10]);
+    if (restart) alarm = make();
+    for (let m = 501; m <= 520; m++) alarm.update(9, m * MIN);
+    assert.deepEqual(fired, [50, 40, 30, 20, 15, 10, 10], `restart ${restart}: once more, for the deepest`);
+  }
+});
+
+test('v1.221.0 — forgetCores(): what was taken from one pool\'s Cores bears out no reading of another pool', () => {
+  const run = (forget: boolean): number[] => {
+    const fired: number[] = [];
+    const alarm = makeAlarm((t) => fired.push(t.pct));
+    alarm.update(80, 0);
+    alarm.update(5, 1 * MIN, 80); // the first pool's Cores
+    if (forget) alarm.forgetCores();
+    alarm.update(0, 2 * MIN); // the other panel's first figure
+    return fired;
+  };
+  assert.deepEqual(run(false), [8, 2], 'five points under the Cores\' last word: taken');
+  assert.deepEqual(run(true), [8], 'refused, as any fall of 80 points in a minute');
+});
+
+test('v1.221.0 — what the file says of the Cores is read only as what it is: a finite number, and rungs of the ladder', () => {
+  const start = (extra: object) => {
+    const sp = tmpState('cores-bad');
+    writeFileSync(sp, JSON.stringify({ armed: armedAbove(80, { 50: false, 40: false }), lastSoc: 80, lastSocAtMs: 0, ...extra }));
+    const fired: number[] = [];
+    const alarm = createBatterySocAlarm({ statePath: sp, onCross: (t) => { fired.push(t.pct); } });
+    alarm.update(30, 1 * MIN);
+    alarm.save();
+    return { fired, file: fileOf(sp) };
+  };
+  assert.deepEqual(start({ taken: 33 }).fired, [30], 'a figure three points under it is borne out');
+  for (const taken of ['33', null, {}, [33]]) assert.deepEqual(start({ taken }).fired, [], `not a finite number: ${JSON.stringify(taken)}`);
+  assert.deepEqual(start({ early: [40, 99, 20] }).file.early, [20], '99 is no rung, and 40 the panel\'s own figure has crossed');
+  assert.deepEqual(start({ early: [30], lastSoc: 40 }).fired, [30], 'a rung the Cores brought: crossed once more by the panel\'s own figure');
+  for (const early of ['50', 7, { 40: true }, null]) assert.equal('early' in start({ early }).file, false, `not a list: ${JSON.stringify(early)}`);
+});
+
+test('v1.221.0 — save() writes the consumer\'s state at once and leaves the BASELINE of the file as the engine last wrote it', () => {
+  const sp = tmpState('save');
+  const downgraded = new Map<number, AlarmPriority>();
+  const carry: SocAlarmCarry = { standIn: null };
+  const alarm = createBatterySocAlarm({ onCross: () => {}, statePath: sp, downgraded, carry });
+  // Never before the first reading: a file written then would carry a full arming map, and the next start would skip
+  // the rule that keeps a boot at 18 % from speaking 50, 40, 30 and 20.
+  carry.standIn = { pct: 55, atMs: 7, beside: 60, of: HOUSE };
+  alarm.save();
+  assert.equal(existsSync(sp), false);
+  carry.standIn = null;
+  alarm.update(63, 0); // the first reading: the engine writes its file (baseline 63 at 0)
+  alarm.update(60, 1 * MIN); // no crossing, inside the five-minute throttle: memory moves, the file does not
+  assert.deepEqual([fileOf(sp).lastSoc, fileOf(sp).lastSocAtMs], [63, 0]);
+  carry.standIn = { pct: 55, atMs: 1 * MIN, beside: 60, of: HOUSE };
+  downgraded.set(10, 'critical');
+  alarm.save();
+  const f = fileOf(sp);
+  assert.deepEqual(f.standIn, { pct: 55, atMs: 1 * MIN, beside: 60, of: HOUSE });
+  assert.deepEqual(f.downgraded, [10]);
+  // The file's own baseline: its age decides, at the next start, how long the plausibility guard still stands.
+  assert.deepEqual([f.lastSoc, f.lastSocAtMs], [63, 0]);
+  assert.deepEqual(f.armed, armedAbove(63));
+  // Emptied, the consumer's state leaves the file with the next save.
+  carry.standIn = null;
+  downgraded.clear();
+  alarm.save();
+  assert.equal('standIn' in fileOf(sp), false);
+  assert.deepEqual(fileOf(sp).downgraded, []);
+});
+
+test('v1.221.0 — save() does not put off the engine\'s own five-minute save of the baseline', () => {
+  const sp = tmpState('save-cadence');
+  const carry: SocAlarmCarry = { standIn: null };
+  const alarm = createBatterySocAlarm({ onCross: () => {}, statePath: sp, carry });
+  alarm.update(63, 0);
+  for (let m = 1; m <= 9; m++) {
+    alarm.update(62, m * MIN);
+    carry.standIn = m % 2 ? { pct: 61, atMs: m * MIN, beside: 62, of: HOUSE } : null; // what is held comes and goes: the consumer saves
+    alarm.save();
+  }
+  assert.deepEqual([fileOf(sp).lastSoc, fileOf(sp).lastSocAtMs], [62, 5 * MIN], 'older than that, a restart would take a drop the guard still refuses');
+});
+
+test('v1.221.0 — the engine\'s own saves carry the consumer\'s state: a crossing, its record and what is held are one write', () => {
+  const sp = tmpState('atomic');
+  const downgraded = new Map<number, AlarmPriority>();
+  const carry: SocAlarmCarry = { standIn: null };
+  const alarm = createBatterySocAlarm({
+    statePath: sp, downgraded, carry,
+    onCross: (t) => { downgraded.set(t.pct, t.priority); }, // the consumer records the rung inside the crossing
+  });
+  alarm.update(12, 0);
+  carry.standIn = { pct: 10, atMs: 1 * MIN, beside: 12, of: HOUSE };
+  alarm.update(10, 1 * MIN, 12);
+  const f = fileOf(sp);
+  assert.deepEqual([f.armed['10'], f.early], [true, [10]], 'spent on the Cores\' word');
+  assert.deepEqual(f.downgraded, [10], 'the record is on file with the rung it belongs to');
+  assert.deepEqual(f.standIn, { pct: 10, atMs: 1 * MIN, beside: 12, of: HOUSE });
+  assert.deepEqual([f.lastSoc, f.lastSocAtMs], [12, 0], 'and the baseline stays the panel\'s, as it was saved');
+  // The next start: the rung is spent, so its record comes back.
+  const back = new Map<number, AlarmPriority>();
+  const again = createBatterySocAlarm({ statePath: sp, downgraded: back, onCross: () => assert.fail('nothing to cross') });
+  assert.deepEqual([...back], [[10, 'critical']]);
+  again.update(10, 2 * MIN, 12);
+});
+
+test('v1.221.0 — THE VERSION BEFORE, PUT BACK, stands where it would have stood: its map and its baseline are in the file, and the rungs crossed on the Cores\' word are still its to speak', () => {
+  // The panel dark at 41 %, its Cores down to 9 %: 40 to 10 crossed on their word. Then the add-on goes back a version,
+  // which knows nothing of `early`, `taken`, `downgraded` and `standIn`, and the panel answers with its 9 %.
+  const sp = tmpState('rollback');
+  const alarm = createBatterySocAlarm({ statePath: sp, onCross: () => {} });
+  alarm.update(41, 0);
+  for (let m = 1; m <= 32; m++) alarm.update(41 - m, m * MIN, 41);
+  const f = fileOf(sp);
+  assert.deepEqual(f.early, [40, 30, 20, 15, 10]);
+  writeFileSync(sp, JSON.stringify({ armed: f.armed, lastSoc: f.lastSoc, lastSocAtMs: f.lastSocAtMs }));
+  const fired: number[] = [];
+  const before = createBatterySocAlarm({ statePath: sp, onCross: (t, primary) => { if (primary) fired.push(t.pct); } });
+  for (let m = 33; m <= 45; m++) before.update(9, m * MIN);
+  assert.deepEqual(fired, [10], 'the critical it owes: its rungs were never spent');
+});
+
+test('v1.221.0 — at a start the records come back only for rungs of the ladder that are DISARMED, each with its rung\'s own priority', () => {
+  const sp = tmpState('records');
+  // On file: 10 % and 4 % disarmed, 8 % armed (its record cannot be owed), 99 % is no rung of the ladder.
+  writeFileSync(sp, JSON.stringify({ armed: armedAbove(12, { 10: false, 8: true, 4: false }), lastSoc: 12, lastSocAtMs: 0, downgraded: [4, 8, 10, 99] }));
+  const downgraded = new Map<number, AlarmPriority>();
+  createBatterySocAlarm({ onCross: () => {}, statePath: sp, downgraded });
+  assert.deepEqual([...downgraded], [[10, 'critical'], [4, 'critical']]);
+  // A file of an earlier version has no such list: none on record, as after every restart before this version.
+  const old = tmpState('records-old');
+  writeFileSync(old, JSON.stringify({ armed: armedAbove(12, { 10: false }), lastSoc: 12, lastSocAtMs: 0 }));
+  const none = new Map<number, AlarmPriority>();
+  createBatterySocAlarm({ onCross: () => {}, statePath: old, downgraded: none });
+  assert.equal(none.size, 0);
+  // A list that is not a list is read as none.
+  const bad = tmpState('records-bad');
+  writeFileSync(bad, JSON.stringify({ armed: armedAbove(12, { 10: false }), lastSoc: 12, lastSocAtMs: 0, downgraded: { 10: 'critical' } }));
+  const noneBad = new Map<number, AlarmPriority>();
+  createBatterySocAlarm({ onCross: () => {}, statePath: bad, downgraded: noneBad });
+  assert.equal(noneBad.size, 0);
+});
+
+test('v1.221.0 — which records have been spoken on the Cores\' word is on file beside them, and comes back only with its record', () => {
+  const sp = tmpState('told');
+  const downgraded = new Map<number, AlarmPriority>([[10, 'critical'], [8, 'critical']]);
+  const told = new Set<number>();
+  const alarm = createBatterySocAlarm({ onCross: () => {}, statePath: sp, downgraded, told });
+  alarm.update(7, 0);
+  assert.equal('told' in fileOf(sp), false, 'none: nothing of it in the file');
+  told.add(10);
+  alarm.save();
+  assert.deepEqual(fileOf(sp).told, [10]);
+  const restart = (file?: Record<string, unknown>): [number[], number[]] => {
+    if (file) writeFileSync(sp, JSON.stringify({ armed: armedAbove(12, { 10: false }), lastSoc: 12, lastSocAtMs: 0, ...file }));
+    const back = { downgraded: new Map<number, AlarmPriority>(), told: new Set<number>() };
+    createBatterySocAlarm({ onCross: () => {}, statePath: sp, ...back });
+    return [[...back.downgraded.keys()], [...back.told]];
+  };
+  assert.deepEqual(restart(), [[10, 8], [10]]);
+  assert.deepEqual(restart({ downgraded: [10, 8], told: [10, 8, 99] }), [[10], [10]], 'the 8 % rung is armed: its record does not come back, and no mark waits for the next one');
+  for (const bad of [10, { 10: true }, null]) assert.deepEqual(restart({ downgraded: [10], told: bad }), [[10], []]);
+});
+
+test('v1.221.0 — with no state file, a first reading from the Cores sets the arming in silence, and bears out the panel\'s own figure after it', () => {
+  const fired: number[] = [];
+  const alarm = makeAlarm((t) => fired.push(t.pct));
+  alarm.update(24, 0, 80);
+  assert.deepEqual(fired, []);
+  alarm.update(20, 1 * MIN); // sixty points below the panel's last figure, four below the Cores'
+  assert.deepEqual(fired, [20]);
+});
+
+test('v1.221.0 — what the consumer held comes back only as three finite numbers and a serial, and only beside a COMPLETE arming state', () => {
+  const start = (state: object): SocAlarmCarry => {
+    const sp = tmpState('carry');
+    writeFileSync(sp, JSON.stringify(state));
+    const carry: SocAlarmCarry = { standIn: { pct: 1, atMs: 1, beside: 1, of: 'x' } }; // whatever the box held before is replaced
+    createBatterySocAlarm({ onCross: () => {}, statePath: sp, carry });
+    return carry;
+  };
+  const standIn = { pct: 31, atMs: 5 * MIN, beside: 40, of: HOUSE };
+  assert.deepEqual(start({ armed: armedAbove(40), lastSoc: 40, lastSocAtMs: 0, standIn }).standIn, standIn);
+  assert.deepEqual(start({ armed: armedAbove(40), lastSoc: 40, lastSocAtMs: 0, standIn: { ...standIn, extra: 'dropped' } }).standIn, standIn, 'only the four fields are taken');
+  assert.equal(start({ armed: armedAbove(40), lastSoc: 40, lastSocAtMs: 0 }).standIn, null, 'a file of an earlier version: nothing held');
+  for (const bad of [{ ...standIn, pct: '31' }, { ...standIn, atMs: null }, { pct: 31, atMs: 5, of: HOUSE }, { ...standIn, beside: Number.NaN }, { pct: 31, atMs: 5, beside: 40 }, { ...standIn, of: 7 }, 'x', 31, null]) {
+    assert.equal(start({ armed: armedAbove(40), lastSoc: 40, lastSocAtMs: 0, standIn: bad }).standIn, null, `not three finite numbers and a serial: ${JSON.stringify(bad)}`);
+  }
+  // An arming state that is not complete (a ladder whose rungs changed, or no file): the first reading sets the arming
+  // in silence, and that reading must be the figure the ladder read before it held anything of its own.
+  const partial = armedAbove(40);
+  delete partial['15'];
+  assert.equal(start({ armed: partial, lastSoc: 40, lastSocAtMs: 0, standIn }).standIn, null);
+  const noFile: SocAlarmCarry = { standIn: { pct: 1, atMs: 1, beside: 1, of: 'x' } };
+  createBatterySocAlarm({ onCross: () => {}, statePath: tmpState('carry-nofile'), carry: noFile });
+  assert.equal(noFile.standIn, null);
 });
 
 test('cleanup — remove tmp state files (best effort)', () => {

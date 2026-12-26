@@ -238,7 +238,7 @@ const MUTANTS = [
   {
     id: 'r9. ★★★ a pool\u2019s verdict is the plant\u2019s',
     file: GRID,
-    find: '  return liveGridBackstopOver(panelScopedDevices(devices, panel));',
+    find: '  return liveGridBackstopOver(panelScopedDevices(devices, panel), panel.sn, coresPct, atMostPct);',
     to: '  return liveGridBackstop(devices); /* MUTANT */',
     why: 'Every pool alarm is judged against the other panel\u2019s grid.',
   },
@@ -253,7 +253,7 @@ const MUTANTS = [
     id: 'r11. ★★ a dark second panel raises no reserve-blind alert',
     file: ALERTS,
     // v1.195.0 — re-pointed: the onset is darkPanelBlindSince, shared with the pending rule.
-    find: '    pushReserveBlind(out, panel, devices, grid, darkPanelBlindSince(panel.sn, connectivity), now, sfx);',
+    find: '    pushReserveBlind(out, panel, devices, { kept: grid, ladder: null }, darkPanelBlindSince(panel.sn, connectivity), now, sfx);',
     to: '    /* MUTANT */',
     why: 'A second pool dark since a restart is unmonitored with nothing on screen.',
   },
