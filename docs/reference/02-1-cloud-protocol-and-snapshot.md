@@ -283,6 +283,7 @@ below.
 ```ts
 { sn, deviceName, nameFallback?, productName, online, lastUpdated, lastError?, lastErrorAt?,
   lastQuotaAtMs?, lastTelemetryAtMs?, contentChangedAtMs?, contentStaleSinceMs?, contentNewAtMs?,
+  poolRead?, bodyOlder?, stream?,
   onlineChangedAtMs?, onlineChangedVia?, lastGridReading?, gridVetoClearedAtMs?,
   housePanel?, housePanelMissing?, lastRoster?,
   projection?, raw? /* only if SNAPSHOT_INCLUDE_RAW=1 */, grid?, off_grid?,
@@ -517,6 +518,31 @@ Core-import gate, `dpuContentFresh` and the recorder's gate for a Core read it) 
 SHP2, `contentNewAtMs` (a body not seen since the content froze, `advanceBodySeen`), which lets
 the recorder write the first new body under a shadow latch that the alarm path still holds.
 `setDeviceList` carries all three across its rebuild of each device.
+
+Two more clocks serve the SoC ladders (v1.221.0; [chapter 5](05-runway-and-soc-alarms.md),
+*SHP2-blind failover*). `poolRead {pct, atMs}`, on a panel, is the pool percent the projection
+showed at its last REST body that was not a repeat and whose own pool figure the store took,
+stamped with the arrival of that body. Where the store first shows a body's own percent on a
+repeat of it (it held its last-good figure over the body when it arrived, and the hold ran out
+ten minutes later), the stamp is the body's arrival: the content witness is taken over what the
+store shows and reads that poll as new content, so the body's own arrival is kept apart
+(`poolBodies`: a panel's last 64 bodies by witness, each with its first arrival, `advanceBodies`).
+An old body served again after another one, or two old ones served in turn, have therefore not
+arrived anew. `bodyOlder` is set while the body held is one that a newer one has followed: what it
+says of the grid is what the panel saw then (chapter 5, `oldWord`). `stream {lastAtMs, soc?, odd?}` is the device's own MQTT stream as this
+process has heard it (`coreStream.ts`): the newest message of the present unbroken run (a
+silence of more than `SHP2_READBACK_STALE_MS`, or a message stamped before the one before it,
+begins a new run and carries nothing over), and for a Core the unit percent a message of this
+run last carried and something bore out (`soc`), with the one its newest percent message
+carried beside it where nothing has yet (`odd`). A message that translates to nothing is still
+the stream being heard (`noteStream`). A REST body bears out an `odd` percent it agrees with
+within a point; one that shows the percent last taken instead, and is not the body of before
+served again, marks the odd one `denied` (`streamAfterBody`, `dpuBodyIsNew`: the Core's last body
+is remembered on its own, because the stream's messages move the projection between two polls and
+an old body moves it back). It neither begins a run nor keeps one alive. All three are in
+memory, and `setDeviceList` carries them. Each pack of a Core also carries the power its stream
+itself last sent, at any age, `streamInputW` (v1.187.0) and `streamOutputW` (v1.221.0), each with
+its time: the resolver's test for a measured drain reads the pair (chapter 5, *Signals combined*).
 
 > ★ `setDeviceList` rebuilds every device object from an explicit literal on each
 > 60 s poll and silently drops any field not named there. Every sticky clock must
@@ -833,8 +859,8 @@ exclude spares. (The reference plant's own roster is recorded in
 - **`isHomePoolDpu(sn, connectedOrDevices)`** — v1.92.0; is this DPU wired into the backup pool right now (SHP2 roster, the bench-spare floor only as the unknown-roster fallback).
 - **`homeFleetMeanSoc(devices)`** — reserve-alarm SHP2-blind fallback: mean SoC of home
   cores still reporting (spares + offline cores excluded). Used when the panel's
-  `backupBatPercent` is null (a panel listed offline keeps its last figure, and the ladder
-  reads that instead: [chapter 5](05-runway-and-soc-alarms.md)), so the audible reserve ladder keeps firing on
+  `backupBatPercent` is null (a panel listed offline keeps its last figure; what the ladder
+  reads beside that one: [chapter 5](05-runway-and-soc-alarms.md)), so the audible reserve ladder keeps firing on
   the right side of a real depletion. Null when no home core reports.
 - **`aggregateFleetFlow(devices)`** — the shared power-flow aggregate consumed by both
   `/api/ha-state` and MQTT `buildState` (previously two byte-identical loops). Sums

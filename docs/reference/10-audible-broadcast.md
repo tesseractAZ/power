@@ -108,7 +108,10 @@ These exclusions keep the standing chime/all-clear from double-announcing a
 crossing that a dedicated `announce()` path already owns.
 
 Additionally, on every tick the alert list passes through `speakableAlerts`
-*before* `conditionFromAlerts` and `messageFor` run. It drops alerts whose **ISA priority is
+*before* `conditionFromAlerts` and `messageFor` run. An alert that carries a `voiceSeverity` is
+taken at that severity here, whatever its card says (v1.221.0: "Reserve alarm blind", critical
+on the Cores' word alone, stays the warning it was: its own red would be the one alert named, in
+place of "Alarm system is blind"). It then drops alerts whose **ISA priority is
 silenced** on the Alert Settings page (`isPriorityEnabled(priorityOf(a))`), alerts carrying
 `audible: false`, and a cell-imbalance warning (`vdiff-warn-*`, `peer-voldiff-*`) that has not
 yet stood `IMBALANCE_SPEAK_HOLD_MS` (10 min, from the restart-persistent onset;
@@ -166,7 +169,11 @@ it had not. The spoken form carries the panel's kept percent instead, which stan
 outage: with the Cores reporting that repeat is refused while the kept figure stands; with no
 Core reporting, where v1.220.2's words ("fully dark") never changed, it is spoken when the kept
 figure or what is said of it has changed (a first new body after repeated ones).
-`ladderPanelOutage.test.ts` holds both sets of words; the gate is unchanged.
+`ladderPanelOutage.test.ts` holds both sets of words; the gate is unchanged. Where the ladder
+reads the pool's Cores, or holds a last mean of them below the kept figure (v1.221.0), the
+spoken form carries that mean as a whole percent: the words change when it moves a point, as
+v1.220.2's did, and when the ladder turns from reading the Cores to holding their last mean.
+A last mean at or above the kept figure is not spoken of, and the words are v1.220.3's.
 
 **Repeat-warning gate** (`sameWarningRepeat`, `SAME_WARNING_REPEAT_GAP_MS` = 30 min,
 v1.187.0). A warning's spoken detail carries its live reading, so the identical-message
@@ -861,7 +868,16 @@ when that tone is deleted.
   to 402 of it). With no percent
   held the alarm has no spoken form and is read from its detail as before: its
   critical runs to 370 characters with no Core reporting and to 399 with the
-  Cores' mean, more than one pass is measured to hold.
+  Cores' mean, more than one pass is measured to hold. Where the ladder reads
+  the pool's Cores beside the panel's kept figure, or holds a last mean of them
+  below it (v1.221.0, `blindLadderStandIn`; [chapter 8.1](08-1-alerts.md)), the
+  spoken form says what the ladder reads:
+  "... The SoC alarm ladder reads the mean of the pool's Cores, 19%.", "... is
+  not following the pool: it holds an old Core mean, 39%." or "... reads the
+  panel's last figure, 80%; Cores at 85%." Each uses whole percents and is
+  carried only where v1.220.3 carried its own. With one of them the house panel's
+  critical is 340 characters at the most (`ladderStandInOutage.test.ts`); where
+  the ladder holds no mean of the Cores the words are v1.220.3's, 341 at the most.
 
 #### 8.2 `verbalizeForTts(s)` — the normalizer
 

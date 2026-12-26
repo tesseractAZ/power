@@ -1024,7 +1024,7 @@ test('★★★ Home Assistant’s off_grid and the resolver are untouched: the 
   assert.ok(idx.includes('off_grid: !liveGridBackstop(snap.devices).present,'), 'the HA entity is still the resolver’s present');
   assert.ok(idx.includes('const grid = { ...liveGridBackstop(s.devices), entityAbsent: liveGridEntityAbsent() };') && idx.includes('const off_grid = !grid.present;'));
   const g = resolveGridBackstop({ devices: {}, gridEntity: null, gridEntityConfigured: false, gridAvailableFallback: false, gridEntityStale: false, nowMs: NOW });
-  assert.deepEqual(Object.keys(g).sort(), ['backstopping', 'declared', 'homeGridWatts', 'importLive', 'importWatts', 'panelFresh', 'presenceUnknown', 'present', 'reason', 'shp2GridConnected', 'vetoClearable']);
+  assert.deepEqual(Object.keys(g).sort(), ['backstopping', 'declared', 'homeGridWatts', 'importLive', 'importWatts', 'knownGone', 'oldWord', 'panelFresh', 'presenceUnknown', 'present', 'reason', 'shp2GridConnected', 'vetoClearable']);
   const gs = src('server/src/gridState.ts');
   const resolver = gs.slice(gs.indexOf('export function resolveGridBackstop('), gs.indexOf('function identityShp2s('));
   assert.ok(!resolver.includes('entityAbsent') && !resolver.includes('gridEntityReportsAbsent'), 'the resolver does not read the display flag');

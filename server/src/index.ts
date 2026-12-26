@@ -2803,6 +2803,8 @@ const socLadders = startSocLadders(store, {
   log: (m) => app.log.info(m),
   warn: (m) => app.log.warn(m),
 });
+// v1.221.0 — "Reserve alarm blind" says what a pool's ladder reads from the ladders themselves (the monitor starts first).
+monitor.setLadderFeedSource((panelSn) => socLadders.feedOf(panelSn));
 
 // v0.14.0 — projection-depletion audible alarm. Rides the off-grid runway
 // projection (forecast PV − forecast load over 24h): announces, with escalating

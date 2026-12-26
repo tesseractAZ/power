@@ -30,11 +30,12 @@
 
 import type { DeviceSnapshot } from './snapshot.js';
 import type { DpuProjection, Shp2Projection } from './ecoflow/project.js';
-import { aggregateFleetFlow, homeCoreCoverage, shp2ReadbackFresh, SHP2_READBACK_STALE_MS, allShp2s, findShp2, shp2Panels, panelRoster } from './shp2Membership.js';
+import { aggregateFleetFlow, homeCoreCoverage, shp2ReadbackFresh, SHP2_READBACK_STALE_MS, SLOT_UNMETERED_DRAW_W, allShp2s, findShp2, shp2Panels, panelRoster } from './shp2Membership.js';
 import type { CachedEntity } from './haStateCache.js';
 import * as haStateCache from './haStateCache.js';
 import type { AlarmPriority } from './alertPriority.js';
 import { isShp2Product } from './topology.js';
+import { getReserveArbitrageRaised, getOwnerReserveFloorPct } from './nightChargeActuator.js';
 
 /** acIn at/above this (W) is positive proof the grid is energized AND drawing. */
 export const GRID_IMPORT_WATTS = 5;
@@ -96,6 +97,21 @@ export interface GridBackstop {
    *  null instead of false. Evidence of absence: the panel's last reading not Grid OK (the
    *  declared-grid veto), a fresh not-OK panel reading, or a usable grid entity reading off. */
   presenceUnknown: boolean;
+  /** v1.221.0 — `backstopping` is false and the grid is KNOWN not to carry the pool: nothing reports it present and something
+   *  reports it absent now (the evidence of `presenceUnknown`, less an `oldWord`), or the Cores MEASURE a drain with the pool
+   *  known to stand at or under its reserve (`atReserve`), where a grid that was there would have taken the house over, and
+   *  no fresh reading of the panel says Grid OK. Without it "not backstopping" is the resolver's safe answer to nothing
+   *  heard: the panel is dark, or its first body since the start is not in; or the pool stands at its floor with no import
+   *  measured, and a drain can be neither seen nor ruled out. The last is so in the first poll after EVERY start of the
+   *  add-on (a Core's meter counts as fresh only once its content has changed in this process: snapshot.ts
+   *  noteDpuContent), and all the time where no Core reports. Read by the SoC ladders alone, for a critical they still owe
+   *  (socGridDispatch.ts reEscalateGridDrop): for every other reader "not backstopping" stands as it did. */
+  knownGone: boolean;
+  /** v1.221.0 — nothing reports the grid present, and all that reports it absent is a body of the panel that the cloud has
+   *  served again after a newer one (DeviceSnapshot.bodyOlder): "grid not detected" of an outage that may be over. Such a
+   *  body vetoes a declared grid as before (the veto keys on the last body, whatever its age), and it is no knowledge of
+   *  the grid now: a critical that waits for that knowledge goes on waiting (socGridDispatch.ts gridWord). */
+  oldWord: boolean;
   /** v1.179.0 — the server's verdict on the panel's reading: shp2ReadbackFresh (online, a REST
    *  quota within SHP2_READBACK_STALE_MS, not shadowed); null with no projected panel. When
    *  false, homeGridWatts and shp2GridConnected are already zeroed/unknown, so the dashboard
@@ -156,6 +172,42 @@ function coreContentFresh(d: DeviceSnapshot, nowMs: number): boolean {
   // Core body bumps lastTelemetryAtMs every poll, and a replayed acIn is not grid flow.
   const t = d.contentChangedAtMs;
   return typeof t === 'number' && Number.isFinite(t) && t > 0 && nowMs - t <= SHP2_READBACK_STALE_MS;
+}
+
+/** v1.221.0 — how old a pack's power may be, as its Core's stream sent it, and still say what the pack does now: two of the
+ *  full pack messages a Core sends every minute may be missed. Its own number, not the display's (snapshot.ts
+ *  STREAM_FLOW_WINDOW_MS), so that window can change without moving an alarm. */
+const DRAIN_STREAM_FRESH_MS = 150_000;
+
+/**
+ * v1.221.0 — DO THE HOME CORES MEASURE THE POOL DRAINING? Those whose own stream sends the power of every pack now give more
+ * than each draws from its packs for itself (SLOT_UNMETERED_DRAW_W: standby and conversion losses, 65-85 W a Core as
+ * measured); and where two or more are measured, two of them must give it: what one Core gives alone is a load on its own
+ * sockets, or another Core it charges. (Three Cores that carried the house shared it so in 98.8 % of 24,132 recorded minutes,
+ * and in 99.6 % at 30 % and below.) Stricter than the at-floor guard's own test (`poolDischargingObserved` below), which is fail-loud: a held pack
+ * figure, or the standby draw of three idle Cores, is reason enough not to TRUST a grid there; it is no proof that the
+ * grid is gone (`knownGone`). Nor is the polled power: the cloud's REST body goes on giving each pack's last NON-ZERO
+ * reading after a handover to the grid (project.ts DpuPack.liveFlow). Read here, a house on the grid with its batteries
+ * at 0 W "drained" at 2 kW, and a critical was spoken for it a minute after the panel's word was lost.
+ */
+function coresMeasureDrain(devices: Record<string, DeviceSnapshot>, nowMs: number): boolean {
+  const roster = new Set(allShp2s(devices).flatMap((p) => panelRoster(p)));
+  const now = (r: { w: number; atMs: number } | undefined): number | null => (r != null && nowMs - r.atMs >= 0 && nowMs - r.atMs <= DRAIN_STREAM_FRESH_MS ? r.w : null);
+  let cores = 0;
+  let giving = 0;
+  let watts = 0;
+  for (const sn of roster) {
+    const d = devices[sn];
+    if (d?.projection?.kind !== 'dpu') continue;
+    const net = (d.projection.packs ?? []).map((pk) => { const o = now(pk.streamOutputW); const i = now(pk.streamInputW); return o == null || i == null ? null : o - i; });
+    // Every pack, or the Core is not measured: two packs at rest can feed one another, and the one heard alone would drain.
+    if (net.length === 0 || net.includes(null)) continue;
+    const given = net.reduce<number>((sum, w) => sum + (w ?? 0), 0);
+    cores++;
+    watts += given;
+    if (given > SLOT_UNMETERED_DRAW_W) giving++;
+  }
+  return giving >= Math.min(2, cores) && watts > SLOT_UNMETERED_DRAW_W * cores;
 }
 
 /**
@@ -309,6 +361,11 @@ export interface GridBackstopInput {
    *  flow-less declaration remains a valid backstop (grid available, not yet
    *  needed). Resolved from the SHP2 SoC vs backupReserveSoc in liveGridBackstop. */
   atReserveFloor?: boolean;
+  /** v1.221.0 — the pool is KNOWN to stand at or under its reserve NOW: the reserve ITSELF, without the slack above it.
+   *  Between the two the panel has not handed the house over yet: with the grid there the pool goes on giving, as on every
+   *  evening. Read only for `knownGone`: a drain measured there is a grid that did not take the house. In the add-on's
+   *  history (27 August to 15 October 2026) a pool that reached its reserve on the grid gave 29 W a Core at the most. */
+  atReserve?: boolean;
   /** v1.179.0 — clock for the presence term's readback-freshness gate (defaults to
    *  Date.now(); tests pin it). */
   nowMs?: number;
@@ -482,6 +539,12 @@ export function resolveGridBackstop(input: GridBackstopInput): GridBackstop {
 
   const absenceEvidence = gridMeasuredAbsent || shp2GridConnected === false || (entityUsable && entityPresent === false);
   const presenceUnknown = !present && !absenceEvidence;
+  const oldWord = !present && absenceEvidence && persistedAbsent == null && !(entityUsable && entityPresent === false)
+    && idPanels.every((p) => !panelSaysNoGrid(p) || p.bodyOlder === true);
+  // v1.221.0 — a drain does not outweigh a fresh Grid OK of the panel here: the pool goes on giving for a moment while the
+  // panel hands the house over, and the ladder's own new crossings are judged by `backstopping` as before.
+  const knownGone = !backstopping && ((!present && absenceEvidence && !oldWord)
+    || (shp2GridConnected !== true && !!input.atReserve && coresMeasureDrain(input.devices, nowMs)));
   const panelFresh = panel ? shp2ReadbackFresh(panel, nowMs) : null;
   // v1.184.0 — offered only while the veto rests on a reading the panel is NOT refreshing (dark,
   // replaying, stale, or restored from before a restart). A panel freshly reporting no grid is not
@@ -489,7 +552,7 @@ export function resolveGridBackstop(input: GridBackstopInput): GridBackstop {
   // vetoing panel must be one that is not refreshing.
   const vetoClearable = declaredRaw && gridMeasuredAbsent
     && vetoers.every((p) => !(p.projection?.kind === 'shp2' && shp2ReadbackFresh(p, nowMs)));
-  return { present, backstopping, importLive, declared, importWatts, homeGridWatts, shp2GridConnected, reason, presenceUnknown, panelFresh, vetoClearable };
+  return { present, backstopping, importLive, declared, importWatts, homeGridWatts, shp2GridConnected, reason, presenceUnknown, knownGone, oldWord, panelFresh, vetoClearable };
 }
 
 /** v1.180.0 — the panels by identity (the shp2Panels test: projected, or named a smart home
@@ -498,6 +561,11 @@ function identityShp2s(devices: Record<string, DeviceSnapshot>): DeviceSnapshot[
   return Object.values(devices)
     .filter((d) => d.projection?.kind === 'shp2' || isShp2Product(d.productName))
     .sort((a, b) => (a.sn < b.sn ? -1 : a.sn > b.sn ? 1 : 0));
+}
+
+/** v1.221.0 — is this panel's last word on the grid that it is not there? The word panelVetoes reads, an operator's clear aside. */
+function panelSaysNoGrid(p: DeviceSnapshot): boolean {
+  return ((p.projection?.kind === 'shp2' ? (p.projection as Shp2Projection).gridConnected : null) ?? p.lastGridReading?.connected) === false;
 }
 
 /** v1.178.0 — does this panel's LAST reading veto a declared grid? The current projection's
@@ -572,7 +640,7 @@ export function liveGridBackstop(devices: Record<string, DeviceSnapshot>): GridB
   for (const sn of panels) {
     const pool = liveGridBackstopOver(panelScopedDevices(devices, devices[sn]));
     if (!pool.backstopping) {
-      return { ...plant, backstopping: false, reason: `${devices[sn]?.deviceName ?? sn}: ${pool.reason}` };
+      return { ...plant, backstopping: false, knownGone: pool.knownGone, oldWord: pool.oldWord, reason: `${devices[sn]?.deviceName ?? sn}: ${pool.reason}` };
     }
   }
   return plant;
@@ -582,11 +650,47 @@ export function liveGridBackstop(devices: Record<string, DeviceSnapshot>): GridB
  * v1.185.0 (review) — the verdict ONE pool's alarms are judged against: its panel's own grid
  * reading, main-line flow, Cores' ac_in, veto, floor and discharge. One panel (or an unknown
  * serial): the plant verdict, unchanged.
+ *
+ * v1.221.0 — `coresPct`: the pool's percent as its Cores read it, from a caller that reads them in place of a percent the
+ * panel is only keeping (ladderFeed.ts coresPctOf). The pool is then at its reserve floor by either
+ * figure. Read from the panel's kept 80 % alone, the floor was never reached in an outage: a grid that was only
+ * declared went on "backstopping", and a pool its Cores read at 10, 8, 4 and 2 % was announced as "the grid is
+ * available as backup, no action needed", where the same day with the panel reporting says "Restore charge
+ * immediately". Null (the default): the panel's own figure, as before.
+ *
+ * v1.221.0 — `atMostPct`: the percent the pool stands at NOW at the most, from a caller that knows it (ladderFeed.ts
+ * poolAtMostPct); null where it is not known. Read for `knownGone` alone: a drain says that the grid did not take the house
+ * over only with the pool at its reserve now, and a percent older than the drain's own readings does not say where it is now.
  */
-export function livePoolGridBackstop(devices: Record<string, DeviceSnapshot>, panelSn: string | undefined): GridBackstop {
+export function livePoolGridBackstop(
+  devices: Record<string, DeviceSnapshot>,
+  panelSn: string | undefined,
+  coresPct: number | null = null,
+  atMostPct: number | null = null,
+): GridBackstop {
   const panel = panelSn ? devices[panelSn] : undefined;
-  if (!panel || shp2Panels(devices).sns.length <= 1) return liveGridBackstop(devices);
-  return liveGridBackstopOver(panelScopedDevices(devices, panel));
+  if (!panel) return liveGridBackstop(devices);
+  if (shp2Panels(devices).sns.length <= 1) return liveGridBackstopOver(devices, panel.sn, coresPct, atMostPct);
+  return liveGridBackstopOver(panelScopedDevices(devices, panel), panel.sn, coresPct, atMostPct);
+}
+
+/**
+ * v1.221.0 — THE GRID VERDICT A POOL'S "RESERVE ALARM BLIND" CARD TAKES FROM ITS SoC LADDER (alerts.ts ConnectivityContext
+ * .ladderGridOf): the one that ladder goes by while it reads the pool's Cores (`coresPct`, ladderFeed.ts coresPctOf). Null
+ * where it reads the panel's figure: the card then goes by that figure, as before.
+ *
+ * Null too while the house pool rests on a reserve that the night-charge plan holds RAISED, and stands above the owner's own.
+ * The plan raises the reserve to as much as 50 % so that the grid carries the house, and a pool at that level is where it is
+ * meant to be. With the panel dark at 60 %, its Cores at 50 and a grid that is only declared, the card turned critical after
+ * its hour and was pushed; the version before had a warning there. From the owner's reserve down (and the slack every
+ * reserve floor has) the ladder's verdict counts again, and so it does where the owner's reserve is not known. The plan
+ * writes to the house panel alone: another panel's reserve is always its owner's.
+ */
+export function ladderCardGrid(devices: Record<string, DeviceSnapshot>, panelSn: string, coresPct: number | null): GridBackstop | null {
+  if (coresPct == null) return null;
+  const owners = getReserveArbitrageRaised() && findShp2(devices)?.sn === panelSn ? getOwnerReserveFloorPct() : null;
+  if (owners != null && coresPct > owners + floorSlackPct()) return null;
+  return livePoolGridBackstop(devices, panelSn, coresPct);
 }
 
 /** v1.185.0 — one panel and the Cores it lists (live sources, else its persisted roster). */
@@ -597,7 +701,10 @@ export function panelScopedDevices(devices: Record<string, DeviceSnapshot>, pane
   return out;
 }
 
-function liveGridBackstopOver(devices: Record<string, DeviceSnapshot>): GridBackstop {
+/** `coresPct`, `atMostPct`: the pool behind panel `poolSn` as its Cores read it, and at the most (livePoolGridBackstop). */
+function liveGridBackstopOver(
+  devices: Record<string, DeviceSnapshot>, poolSn?: string, coresPct: number | null = null, atMostPct: number | null = null,
+): GridBackstop {
   const entityId = gridPresenceEntityId();
   // v0.23.0 — getCacheAgeMs reports the age since the last SUCCESSFUL HA fetch
   // (a failed refresh does not advance it), so it's the right staleness signal:
@@ -624,8 +731,12 @@ function liveGridBackstopOver(devices: Record<string, DeviceSnapshot>): GridBack
         ? (backupRemainWh / backupFullCapWh) * 100
         : null;
     const reserveSoc = shp2.projection.backupReserveSoc ?? null;
+    // v1.221.0 — or by its Cores, where the caller reads them (livePoolGridBackstop).
+    if (shp2.sn === poolSn && coresPct != null && reserveSoc != null && coresPct <= reserveSoc + floorSlackPct()) return true;
     return socPct != null && reserveSoc != null && socPct <= reserveSoc + floorSlackPct();
   });
+  const pool = poolSn != null ? devices[poolSn]?.projection : undefined;
+  const reserve = pool?.kind === 'shp2' ? (pool as Shp2Projection).backupReserveSoc ?? null : null;
   return resolveGridBackstop({
     devices,
     persistedGridAbsent: persistedGridAbsentSource?.() ?? null,
@@ -634,6 +745,8 @@ function liveGridBackstopOver(devices: Record<string, DeviceSnapshot>): GridBack
     gridAvailableFallback: process.env.GRID_AVAILABLE === 'true',
     gridEntityStale: stale,
     atReserveFloor,
+    // v1.221.0 — without the slack, and by what is known of the pool now (GridBackstop.knownGone).
+    atReserve: atMostPct != null && reserve != null && atMostPct <= reserve,
   });
 }
 

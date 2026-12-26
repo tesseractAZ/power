@@ -11,7 +11,7 @@
  */
 import type { TestContext } from 'node:test';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startSocLadders, type PoolGrid } from '../../src/socLadders.js';
@@ -50,13 +50,17 @@ export const C2 = 'TESTCORE0002';
 export const C5 = 'TESTCORE0005';
 export const C9 = 'TESTCORE0009';
 
-/** A panel; `soc` undefined = no projection yet (its quota has not answered). */
+/** A panel; `soc` undefined = no projection yet (its quota has not answered). v1.221.0 — each slot gives its Core's
+ *  capacity and the pool is their sum, as in a panel's body: a pool the ladder may read by its Cores (ladderFeed.ts). */
 export function panel(sn: string, name: string, cores: string[], soc?: number | null): Any {
   return {
     sn, deviceName: name, productName: 'Smart Home Panel 2', online: true, lastUpdated: Date.now(),
     ...(sn === HOUSE ? { housePanel: true } : {}),
     ...(soc === undefined ? { lastRoster: cores } : {
-      projection: { kind: 'shp2', backupBatPercent: soc, sources: cores.map((c, i) => ({ slot: i + 1, sn: c, isConnected: true })) },
+      projection: {
+        kind: 'shp2', backupBatPercent: soc, backupFullCapWh: 30_720 * cores.length,
+        sources: cores.map((c, i) => ({ slot: i + 1, sn: c, isConnected: true, fullCap: 30_720 })),
+      },
     }),
   };
 }
@@ -96,9 +100,15 @@ export interface SocLadderHarnessOptions {
   /** The boot bound. Omitted ⇒ NOT passed, so startSocLadders applies its own default — as index.ts does. */
   maxMs?: number;
   roster?: string[];
-  /** Each pool's grid verdict, by panel serial; read at call time, so a test may flip it between ticks. */
-  grid?: (sn: string | undefined) => PoolGrid;
+  /** Each pool's grid verdict, by panel serial; read at call time, so a test may flip it between ticks. v1.221.0 —
+   *  `coresPct`: the pool's percent where its ladder reads it from the Cores (ladderFeed.ts coresPctOf); `atMostPct`:
+   *  where the pool stands now at the most (poolAtMostPct). */
+  grid?: (sn: string | undefined, coresPct: number | null, atMostPct: number | null) => PoolGrid;
+  /** v1.221.0 — what the broadcast answers an announcement with (default: played). */
+  announced?: (priority: AlarmPriority, message: string) => { ok: boolean; error?: string };
   isPriorityEnabled?: (p: AlarmPriority) => boolean;
+  /** v1.221.0 — what a tick waits for before it feeds the ladders (default: nothing). */
+  refreshGrid?: () => Promise<void>;
   enabled?: boolean;
   /** Start with the store already hydrated (the steady state after boot). */
   hydrated?: boolean;
@@ -126,10 +136,10 @@ export function socLadderHarness(t: TestContext, o: SocLadderHarnessOptions = {}
   let roster: ReadonlySet<string> = new Set(o.roster ?? [C1, C2, C5]);
   const ladders = startSocLadders(store, {
     enabled: o.enabled ?? true,
-    announce: async (priority, message, messageEs) => { announced.push({ priority, message }); announcedEs.push(messageEs); return { ok: true }; },
+    announce: async (priority, message, messageEs) => { announced.push({ priority, message }); announcedEs.push(messageEs); return o.announced?.(priority, message) ?? { ok: true }; },
     isPriorityEnabled: o.isPriorityEnabled ?? (() => true),
-    refreshGrid: async () => { calls.refreshGrid++; },
-    poolGrid: (_d, sn) => { calls.poolGrid++; return o.grid?.(sn) ?? { backstopping: false }; },
+    refreshGrid: async () => { calls.refreshGrid++; if (o.refreshGrid) await o.refreshGrid(); },
+    poolGrid: (_d, sn, coresPct, atMostPct) => { calls.poolGrid++; return o.grid?.(sn, coresPct, atMostPct) ?? { backstopping: false }; },
     noteLiveRoster: (r) => { calls.noted++; if (r.size > 0) roster = new Set(r); },
     lastKnownRoster: () => roster,
     log: (m) => logs.push(m),
@@ -143,6 +153,11 @@ export function socLadderHarness(t: TestContext, o: SocLadderHarnessOptions = {}
   return {
     store, announced, logs, warns, calls, ladders,
     messages: () => announced.map((a) => a.message),
+    /** v1.221.0 — a ladder's state file as it is on disk now. */
+    file: (sn: string): Any => {
+      const path = sn === HOUSE ? housePath : panelPath(sn);
+      return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
+    },
     /** The Spanish second pass of each announce, in `announced` order. */
     messagesEs: () => [...announcedEs],
     /** Time passes: the clock moves and any due timer (the boot bound) fires. */

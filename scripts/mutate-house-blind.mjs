@@ -87,8 +87,8 @@ const MUTANTS = [
   {
     id: 'H-iv. ★★ the plant grid verdict, not the house pool\'s own',
     file: AL, tests: [T_HOUSE],
-    find: '    const grid = darkHouse && poolGrid ? poolGrid(darkHouse.sn) : housePoolGrid;',
-    to: '    const grid = housePoolGrid; /* MUTANT */',
+    find: '    const poolGridNow = darkHouse && poolGrid ? poolGrid(darkHouse.sn) : housePoolGrid;',
+    to: '    const poolGridNow = housePoolGrid; /* MUTANT */',
     why: 'On a two-panel plant the garage panel\'s grid import holds the dark house pool\'s alarm at a warning: it never escalates off-grid.',
   },
   {

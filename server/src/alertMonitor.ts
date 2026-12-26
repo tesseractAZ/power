@@ -4,7 +4,8 @@ import { atomicWriteFileSync } from './atomicWrite.js';
 import { loadVendorEnergyState, vendorDigestLine, latestVendorDay, prevYmd } from './energyHistory.js';
 import { config, option } from './config.js';
 import { SnapshotStore, type DeviceSnapshot, type FleetSnapshot } from './snapshot.js';
-import { computeAlerts, outageAlerts, resolveOutageAlertOptions, envNum, isOutageEventFamily, isDeviceGapAlertId, isNeverMutedAlert, SEVERITY_ORDER, type Alert, type Severity, CELL_SPREAD_MUTE_TEXT, packSnTail, MUTE_REASON_BENCH_SPARE, MUTE_REASON_OFF_PANEL, MUTE_REASON_REMEDIATION, restoreVdiffKneeSessions, persistVdiffKneeSessions, type ConnectivityContext, newHeldVerdicts, debouncedOnsetsPending, BOOT_RESET_ONSET_DEBOUNCE_MS, restoreHostPressureEpisode, persistHostPressureEpisode, hostPressureCarryPendingHeldAt } from './alerts.js';
+import { coresPctOf, type LadderFeed } from './ladderFeed.js';
+import { computeAlerts, outageAlerts, resolveOutageAlertOptions, envNum, isOutageEventFamily, isDeviceGapAlertId, isNeverMutedAlert, SEVERITY_ORDER, type Alert, type Severity, CELL_SPREAD_MUTE_TEXT, packSnTail, MUTE_REASON_BENCH_SPARE, MUTE_REASON_OFF_PANEL, MUTE_REASON_REMEDIATION, restoreVdiffKneeSessions, persistVdiffKneeSessions, type ConnectivityContext, newHeldVerdicts, ladderOnCores, debouncedOnsetsPending, BOOT_RESET_ONSET_DEBOUNCE_MS, restoreHostPressureEpisode, persistHostPressureEpisode, hostPressureCarryPendingHeldAt } from './alerts.js';
 import { broadcastHealthAlert, broadcastDegradedAlert, getBroadcastHealth } from './broadcastHealth.js';
 // v0.93.0 (audit #1 phase-2) — message-rate-floor collapses → real push alerts.
 import { rateFloorAlerts, getRateFloorCollapses, rateFloorIdleHeldIds, rateFloorIdleHeldSns } from './messageRateFloorAlert.js';
@@ -65,7 +66,7 @@ import * as haStateCache from './haStateCache.js';
 import { liveHostTemp } from './hostThermal.js';
 import { liveHostPower } from './hostPower.js';
 import { shp2ContentWitness } from './shp2Shadow.js';
-import { liveGridBackstop, livePoolGridBackstop, gridPresenceEntityId } from './gridState.js';
+import { liveGridBackstop, livePoolGridBackstop, ladderCardGrid, gridPresenceEntityId } from './gridState.js';
 import { POOL_OUT_ALERT_ID, type PoolObservation } from './poolOut.js';
 import { readingEndNotice } from './endNotices.js';
 import { STORM_ID_PREFIX, stormSuccessor } from './stormHandoff.js';
@@ -2963,6 +2964,10 @@ export interface AlertMonitor {
   history: () => ClearedAlert[];
   incidents: () => Incident[];
   telemetry: () => AlertActionStats[];
+  /** v1.221.0 — where "Reserve alarm blind" reads what a pool's SoC ladder was last fed (socLadders.ts feedOf; index.ts
+   *  binds it once the ladders exist, which is after the monitor). Until it is set the alarm words the ladder by the
+   *  snapshot alone. */
+  setLadderFeedSource: (feedOf: ((panelSn: string) => LadderFeed | null) | null) => void;
 }
 
 /* ─── v0.15.21 — notified-state persistence across restarts ──────────────
@@ -3161,6 +3166,9 @@ export function startAlertMonitor(
   // body: the same resolver the reserve alarms read, on the store's live map.
   store.setPoolOutGridSource((sn) => poolOutGridVerdict(livePoolGridBackstop(store.get().devices, sn)));
   let cfg = loadNotifyConfig();
+  // v1.221.0 — the ladders' own account of what each reads, for the alert that says it (ConnectivityContext.ladderFeedOf).
+  // Set by setLadderFeedSource: the ladders start after the monitor.
+  let ladderFeedOf: ((panelSn: string) => LadderFeed | null) | null = null;
   const send = deps.send ?? sendNotification;
   const channelConfigured = (): boolean => deps.send != null || isConfigured(cfg);
   const tracked = new Map<string, TrackedAlert>();
@@ -4270,6 +4278,9 @@ export function startAlertMonitor(
       hostPressureCarriedHeldAtMs: hostPressureCarryPendingHeldAt(),
       // v1.208.0 — each panel's standing "Core out of the backup pool" alarm, from the store's tracker.
       poolOutBySn: store.poolOutAlerts(Date.now()),
+      // v1.221.0 — what each pool's SoC ladder was last fed, as the ladders report it, and the grid verdict its card takes
+      // from it where it reads the pool's Cores.
+      ...(ladderFeedOf ? { ladderFeedOf, ladderGridOf: (sn: string) => ladderCardGrid(snap.devices, sn, coresPctOf(ladderFeedOf?.(sn))) } : {}),
       // v1.220.2 — the last verdict of an alert whose input cannot be read on this pass.
       held: heldVerdicts,
     };
@@ -4434,6 +4445,17 @@ export function startAlertMonitor(
         // v1.154.0 — which panel the failure names and who is still reporting, so a
         // stale panel is not announced as "the alarm system is blind".
         const blindAlerts = telemetryBlindAlerts(verdict, blindNowMs, blindAlertContext(blindDevices, verdict.failure, blindNowMs, { isOutsideHomePool: (sn) => isOutsideHomePool(sn, blindDevices) }));
+        // v1.221.0 — and what each pool's SoC ladder reads meanwhile, where it reads the pool's Cores (ladderOnCores).
+        for (const sn of shp2Panels(blindDevices).sns) {
+          const reads = ladderOnCores(blindDevices[sn], ladderFeedOf?.(sn), sn === poolOutHouseSn(blindDevices), blindNowMs);
+          if (reads != null) for (const a of blindAlerts) {
+            // With every poll failing the alarm says that no other one can fire. A ladder that hears its Cores' own streams can.
+            const still = reads.reading && a.detail.includes('they cannot fire while this is true');
+            const lead = a.detail.includes(' One alarm can still fire: ') ? 'And one more' : 'One alarm can still fire';
+            a.detail += still ? ` ${lead}: ${reads.says.replace(/^The /, 'the ')}` : ` ${reads.says}`;
+            (a.facts ??= []).push({ label: 'Alarm ladder reads', value: reads.fact });
+          }
+        }
         // v1.166.0 — REMEDIATE FIRST, ALARM ONLY IF IT FAILS (blindRemediation.ts). In
         // THIS tick, so the hold can never lag the alert: a first tick that escaped the
         // hold would speak. Held = non-annunciating (no voice, no push), still on-screen.
@@ -5726,6 +5748,7 @@ export function startAlertMonitor(
 
   return {
     stop: () => { clearInterval(timer); clearTimeout(hydrationTimer); store.off('hydrated', onHydrated); },
+    setLadderFeedSource: (feedOf) => { ladderFeedOf = feedOf; },
     getConfig: () => cfg,
     sendTest: async () => {
       cfg = loadNotifyConfig();

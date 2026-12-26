@@ -765,8 +765,10 @@ export function homeCoreCoverage(
  * v1.8.0 (review F3) — reserve-alarm SHP2-blind fallback SoC.
  *
  * The reserve/SoC/runway alarm chain reads ONLY the SHP2 backup-pool % via
- * `shp2.projection.backupBatPercent`, which the SHP2 nulls when it goes
- * cloud-offline. The 30-day engine review found two blackouts (42.2h, 25.8h) in
+ * `shp2.projection.backupBatPercent`, which is null where the store has no pool
+ * figure for the panel (dark since a restart, or a body whose pool figures are
+ * missing; the store KEEPS the last percent of a panel that goes cloud-offline:
+ * ladderFeed.ts). The 30-day engine review found two blackouts (42.2h, 25.8h) in
  * which the pool physically crossed 50/40/30/20% while every reserve classifier
  * sat dark for 17.8–20.8h because that one field was null.
  *
@@ -911,6 +913,25 @@ export function housePoolFallbackCoverage(
     return s != null && Number.isFinite(s);
   }).length;
   return { reporting, roster: roster.length };
+}
+
+/**
+ * v1.221.0 — THE HOUSE POOL'S CORES, WHERE THEY ARE KNOWN: the roster the house ladder's stand-in must find complete
+ * (ladderFeed.ts poolCoresMeanNow). The same resolution as housePoolFallbackSoc, without its last tier: one panel — its
+ * live connected sources, else the remembered roster; several panels — the house panel's own roster. With no roster
+ * known the fallback averages every Core that is not a bench spare; a stand-in is not read from a guess, so: none.
+ */
+export function housePoolRoster(
+  devices: Record<string, DeviceSnapshot>,
+  lastKnownRoster?: ReadonlySet<string> | null,
+): string[] {
+  if (housePoolIsOnePanel(devices)) {
+    const live = shp2ConnectedDpuSns(devices);
+    return live.size > 0 ? [...live] : lastKnownRoster && lastKnownRoster.size > 0 ? [...lastKnownRoster] : [];
+  }
+  const sn = houseSnOf(devices);
+  const house = sn ? devices[sn] : undefined;
+  return house ? panelRoster(house) : [];
 }
 
 export function aggregateFleetFlow(devices: Record<string, DeviceSnapshot>): {
