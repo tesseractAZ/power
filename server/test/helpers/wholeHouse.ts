@@ -25,14 +25,19 @@ import { fileURLToPath } from 'node:url';
 /** What changes, and for how many minutes the clock then runs on. What a step leaves out stays as it was. */
 export interface NightStep {
   min: number;
-  /** The house panel's cloud copy: a new body each poll; listed offline; a quota that fails; its last body served again. */
-  panel?: 'ok' | 'offline' | 'fails' | 'replay';
+  /** The house panel's cloud copy: a new body each poll; listed offline; a quota that fails; its last body served again.
+   *  v1.223.0 — 'no-pool': a new body each poll with no pool figure in it. 'older': the body before its last one, served again. */
+  panel?: 'ok' | 'no-pool' | 'offline' | 'fails' | 'replay' | 'older';
+  /** v1.223.0 — the Cores: listed online, with their bodies and streams; or listed offline and silent (the plant with none reporting). */
+  cores?: 'ok' | 'dark';
   /** The pool: every Core's percent, and the panel's own while it answers. */
   pool?: number;
   /** The pool falls (or rises) to this percent over the step's minutes, a point at a time. */
   to?: number;
   /** What the panel's bodies say of the grid (1 Grid OK, 0 not detected). */
   gridSta?: 0 | 1;
+  /** v1.223.0 — watts the house takes from the grid (0 unless a step says so). */
+  importW?: number;
   /** Watts each Core's packs give. */
   outW?: number;
   /** The house's internet line: with it down no poll is answered and no Core streams. */
@@ -79,7 +84,7 @@ const MIN = 60_000;
 const MARK = 'WORDS:';
 
 /** What the panel, the Cores and the line are doing now. */
-interface World { panel: 'ok' | 'offline' | 'fails' | 'replay'; pool: number; gridSta: 0 | 1; outW: number; line: 'up' | 'down' }
+interface World { panel: NonNullable<NightStep['panel']>; cores: 'ok' | 'dark'; pool: number; gridSta: 0 | 1; importW?: number; outW: number; line: 'up' | 'down' }
 /** What outlives the add-on's process: the clock, the world, and the body the cloud last gave of each device. */
 interface Kept { t0: number; now: number; seq: number; world: World; last: Array<[string, Record<string, unknown>]> }
 
@@ -105,7 +110,7 @@ async function child(): Promise<void> {
     BROADCAST_QUIET_HOURS: '', ...plan.env,
   });
 
-  const world: World = kept?.world ?? { panel: 'ok', pool: 60, gridSta: 1, outW: 700, line: 'up' };
+  const world: World = kept?.world ?? { panel: 'ok', cores: 'ok', pool: 60, gridSta: 1, outW: 700, line: 'up' };
   const reserve = plan.reserve;
 
   /* ── EcoFlow's REST, and Home Assistant ── */
@@ -119,10 +124,10 @@ async function child(): Promise<void> {
     seq += 1; // a new body is new content: the twelve channels move
     const wh = CORES.length * CORE_WH;
     const body: Record<string, unknown> = {
-      'loadInfo.hall1Watt': [seq % 700, 134 + (seq % 91), 104, 302, 341, 70, 287, 70, 512, 88, 240, 60], 'wattInfo.gridWatt': 0,
-      backupReserveSoc: reserve, 'pd303_mc.masterIncreInfo.gridSta': world.gridSta, 'backupIncreInfo.backupBatPer': world.pool,
-      'backupIncreInfo.backupFullCap': wh, 'backupIncreInfo.backupDischargeRmainBatCap': Math.round((world.pool / 100) * wh),
+      'loadInfo.hall1Watt': [seq % 700, 134 + (seq % 91), 104, 302, 341, 70, 287, 70, 512, 88, 240, 60], 'wattInfo.gridWatt': world.importW ?? 0,
+      backupReserveSoc: reserve, 'pd303_mc.masterIncreInfo.gridSta': world.gridSta, 'backupIncreInfo.backupFullCap': wh,
     };
+    if (world.panel !== 'no-pool') Object.assign(body, { 'backupIncreInfo.backupBatPer': world.pool, 'backupIncreInfo.backupDischargeRmainBatCap': Math.round((world.pool / 100) * wh) });
     CORES.forEach((sn, i) => {
       const slot = `pd303_mc.backupIncreInfo.Energy${i + 1}Info.`;
       Object.assign(body, { [`${slot}isConnect`]: 1, [`${slot}hwConnect`]: 1, [`${slot}devInfo.modelInfo.sn`]: sn, [`${slot}devInfo.fullCap`]: CORE_WH });
@@ -147,13 +152,17 @@ async function child(): Promise<void> {
     if (url.pathname.endsWith('/device/list')) {
       return { statusCode: 200, responseOptions: json, data: after(250, () => success([
         { sn: PANEL, deviceName: 'House Panel', productName: 'Smart Home Panel 2', online: world.panel === 'offline' ? 0 : 1 },
-        ...CORES.map((sn, i) => ({ sn, deviceName: `Core ${i + 1}`, productName: 'Delta Pro Ultra', online: 1 })),
+        ...CORES.map((sn, i) => ({ sn, deviceName: `Core ${i + 1}`, productName: 'Delta Pro Ultra', online: world.cores === 'dark' ? 0 : 1 })),
       ])) };
     }
     const sn = url.searchParams.get('sn') ?? '';
     if (sn === PANEL && world.panel === 'fails') return { statusCode: 200, responseOptions: json, data: after(420, () => JSON.stringify({ code: '1020', message: 'Request frequency too fast', data: null })) };
-    if (sn !== PANEL || world.panel !== 'replay' || !last.has(sn)) last.set(sn, sn === PANEL ? panelBody() : coreBody());
-    const body = last.get(sn);
+    const again = sn === PANEL && last.has(sn) && (world.panel === 'replay' || world.panel === 'older');
+    if (!again) {
+      if (sn === PANEL && last.has(sn)) last.set('older', last.get(sn)!);
+      last.set(sn, sn === PANEL ? panelBody() : coreBody());
+    }
+    const body = last.get(again && world.panel === 'older' && last.has('older') ? 'older' : sn);
     return { statusCode: 200, responseOptions: json, data: after(sn === PANEL ? 420 : 300 + 60 * CORES.indexOf(sn), () => success(body)) };
   }).persist();
 
@@ -237,7 +246,7 @@ async function child(): Promise<void> {
   CORES.forEach((sn, i) => {
     let n = 0;
     const send = (cmdId: number, param: Record<string, unknown>): void => {
-      if (world.line === 'up' && store.get().devices[sn]) store.setMqttMessage(sn, cmdId, param, translateDpuMqtt(cmdId, param, store.getRaw(sn)));
+      if (world.line === 'up' && world.cores === 'ok' && store.get().devices[sn]) store.setMqttMessage(sn, cmdId, param, translateDpuMqtt(cmdId, param, store.getRaw(sn)));
     };
     setTimeout(() => {
       setInterval(() => { n += 1; send(1, { soc: world.pool, wattsOutSum: world.outW + (n % 40) }); }, 20_000);

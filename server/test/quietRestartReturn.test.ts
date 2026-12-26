@@ -39,8 +39,10 @@ process.env.ALERT_ONSET_PATH = join(ROOT, 'alert-onset.json');
 for (const k of ['NOTIFY_CHANNEL', 'SUPERVISOR_TOKEN', 'NOTIFY_RESOLVED', 'NOTIFY_MIN_SEVERITY', 'CRITICAL_BREAKS_QUIET_HOURS', 'GRID_PRESENCE_ENTITY']) delete process.env[k];
 
 const realNow = Date.now.bind(Date);
-let offset = 0;
-Date.now = () => realNow() + offset;
+/** The clock is SET, it does not run on: evaluations follow one another within milliseconds of real time, and a wait tested at its exact bound was
+ *  otherwise decided by how busy the machine is. */
+let standsAt = realNow();
+Date.now = () => standsAt;
 
 const { makeRecorderStub } = await import('./helpers/recorderStub.js');
 const monitorModule = await import('../src/alertMonitor.js');
@@ -50,7 +52,7 @@ const { notePollOk } = await import('../src/telemetryBlind.js');
 const { resetAlertOnsetCacheForTests } = await import('../src/alertOnset.js');
 
 const at = (h: number, m = 0, day = 0) => Date.UTC(2026, 11, 21 + day, h + 7, m, 0);
-const setClock = (ms: number) => { offset = ms - realNow(); notePollOk(Date.now()); };
+const setClock = (ms: number) => { standsAt = ms; notePollOk(ms); };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const hhmm = (ms: number) => new Date(ms - 7 * 3_600_000).toISOString().slice(11, 16);
 
@@ -253,6 +255,25 @@ test('★★ back at the first evaluation after the quiet hours: pushed as a new
 });
 
 /* ══ guards: what was right before and must stay ════════════════════════════════════════════════════════════════════ */
+
+test('★★★ v1.223.0 announced, taken over by the worse alert across a restart in the night, and back that night when the worse one ends: the digest lists it, as it does without the restart', { timeout: 60_000 }, async () => {
+  const BAND = alert('backup-soc-20', 'Backup pool low — 20%'), WORSE = alert('shp2-below-reserve', 'Backup pool below reserve');
+  for (const restart of [true, false]) {
+    const h = house(`taken-over-${restart}`);
+    await h.start(at(20));
+    await h.go(at(22), BAND);
+    assert.deepEqual(h.timed(), ['22:00 [High] Backup pool low — 20%'], 'premise: announced');
+    if (restart) await h.start(at(0, 10, 1), WORSE); else await h.go(at(0, 10, 1), WORSE);
+    await h.go(at(0, 25, 1), WORSE);
+    if (restart) assert.deepEqual(h.logs.filter((l) => l.includes('read as ended')), ['notify: "Backup pool low — 20%" is on record as pushed and is not in the alert set after the restart — read as ended; "shp2-below-reserve" stands in its place']);
+    await h.go(at(1, 30, 1), BAND);
+    await h.go(at(1, 45, 1), BAND);
+    assert.ok(h.heldOnFile().includes('backup-soc-20'), `★ held for the digest (restart: ${restart}): ${h.heldOnFile().join(', ')}`);
+    await h.go(at(6, 0, 1), BAND);
+    assert.match(h.digest()?.body ?? '', /^• \[High\] Backup pool low — 20%/m, `restart: ${restart}`);
+    assert.equal(h.resolved().filter((x) => x.includes('low')).length, 0, 'and no "Resolved" of a pool that is still low');
+  }
+});
 
 test('guard: gone at the start and not back: nothing in the night, the file untouched, and the sweep\'s own "Resolved" once the quiet hours are over', { timeout: 60_000 }, async () => {
   const h = house('not-back');

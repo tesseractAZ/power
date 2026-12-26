@@ -20,6 +20,28 @@ export function stormAlertId(event: string): string {
   return `${STORM_ID_PREFIX}${event}`.replace(/[^a-zA-Z0-9-]/g, '_').slice(0, 96);
 }
 
+/** The hazards of the products, in the words the Weather Service itself uses in Spanish (weather.gov/mfl/EngSpaDict: its list of
+ *  products, and for a hard freeze and blowing dust its words for the thing); Extreme Heat, Extreme Cold and Tropical Storm by the
+ *  same pattern. */
+const HAZARD_ES: Readonly<Record<string, string>> = {
+  Tornado: 'Tornado', 'Severe Thunderstorm': 'Tormenta Severa', 'Flash Flood': 'Inundaciones Repentinas', Flood: 'Inundaciones',
+  'Winter Storm': 'Tormenta Invernal', Blizzard: 'Ventisca', 'Ice Storm': 'Tormenta de Hielo', 'Lake Effect Snow': 'Nieve por Efecto Lago',
+  'High Wind': 'Vientos Fuertes', 'Extreme Wind': 'Viento Extremo', Hurricane: 'Huracán', 'Tropical Storm': 'Tormenta Tropical',
+  'Excessive Heat': 'Calor Excesivo', 'Extreme Heat': 'Calor Extremo', Heat: 'Calor', Freeze: 'Congelación', 'Dust Storm': 'Tormenta de Polvo',
+  'Red Flag': 'Bandera Roja', 'Fire Weather': 'Incendios', 'Snow Squall': 'Turbonada de Nieve', 'Extreme Cold': 'Frío Extremo',
+  'Wind Chill': 'Sensación Térmica', 'Hard Freeze': 'Congelación Fuerte', 'Blowing Dust': 'Ventisca de Polvo',
+};
+const LEVEL_ES: Readonly<Record<string, string>> = { Warning: 'Aviso', Watch: 'Vigilancia', Advisory: 'Advertencia' };
+
+/** v1.223.0 — the Spanish title of a storm alert. It names the EVENT, as the English one does ("Aviso de Tornado"): the title is
+ *  the one part of the Spanish pass that is in Spanish, and a critical's is said again at its end. A product with no name here is
+ *  given in English, as the weather services and the phone print it, never as an unnamed alert. */
+export function stormTitleEs(event: string): string {
+  const m = /^(.+) (Warning|Watch|Advisory)$/.exec(event);
+  const hazard = m && Object.hasOwn(HAZARD_ES, m[1]) ? HAZARD_ES[m[1]] : null;
+  return `${m && hazard ? `${LEVEL_ES[m[2]]} de ${hazard}` : `Alerta meteorológica, ${event}`}, se recomienda cargar el respaldo`;
+}
+
 /**
  * The upgrades whose names do not say so. Every other upgrade keeps the hazard's name and changes the last word (Freeze
  * Watch to Freeze Warning, Extreme Heat Watch to Extreme Heat Warning), which `sameHazardWarning` below reads.

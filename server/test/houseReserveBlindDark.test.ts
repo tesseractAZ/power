@@ -336,7 +336,7 @@ test('★★ two panels: the dark house panel reads its OWN pool\'s grid verdict
   const houseOffGrid = at((sn) => (sn === PANEL ? OFF_GRID : ON_GRID));
   assert.deepEqual(houseOffGrid.map((a) => `${a.id} ${a.severity}`), ['reserve-alarm-blind critical'],
     '★ the house pool is not backstopped though the plant verdict says the grid is: critical');
-  assert.match(houseOffGrid[0].detail, /mean 70%/, 'the house panel\'s own Cores (its persisted roster), never the union');
+  assert.match(houseOffGrid[0].detail, /mean of the pool's Cores (?:listed online )?\(70%\)/, 'the house panel\'s own Cores (its persisted roster), never the union');
   assert.equal(houseOffGrid[0].device, 'House Panel');
   assert.equal(at(() => ON_GRID)[0].severity, 'warning', 'its own pool backstopped: a warning');
   assert.deepEqual([...darkPanelBlindRaised(devices, conn, NOW)], [PANEL], 'the projected garage panel is not dark');

@@ -1,4 +1,4 @@
-import { test, type TestContext } from 'node:test';
+import { after, test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, utimesSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { renderAnnouncement, prewarmTerminatorCache, pruneRenderCache, _resetResidentVoiceForTest, _resetTerminatorCacheForTest } from '../src/audioRenderer.js';
 import { OPTIONS } from '../src/config.js';
 import { pcmToWav } from '../src/wyomingTts.js';
+import { verbalizeForTts } from '../src/ttsService.js';
 import { generateAudioAssets } from '../src/audioAssets.js';
 
 /* v1.47.4 — bilingual render reliability. Piper keeps one voice resident and
@@ -22,11 +23,19 @@ function fakeWav(ms: number): Buffer {
   return pcmToWav(Buffer.alloc(samples * 2), 22050, 2, 1);
 }
 
+/** The tones, made once for the file: the renderer only reads them. */
+let klaxons: Promise<string> | undefined;
+const klaxonsOnce = (): Promise<string> => klaxons ??= (async () => {
+  const dir = mkdtempSync(resolve(tmpdir(), 'ef-klaxon-'));
+  await generateAudioAssets(dir, () => {});
+  return dir;
+})();
+after(async () => { if (klaxons) rmSync(await klaxons, { recursive: true, force: true }); });
+
 async function withDirs(fn: (klaxonDir: string, cacheDir: string) => Promise<void>) {
-  const klaxonDir = mkdtempSync(resolve(tmpdir(), 'ef-klaxon-'));
+  const klaxonDir = await klaxonsOnce();
   const cacheDir = mkdtempSync(resolve(tmpdir(), 'ef-cache-'));
-  try { await generateAudioAssets(klaxonDir, () => {}); await fn(klaxonDir, cacheDir); }
-  finally { rmSync(klaxonDir, { recursive: true, force: true }); rmSync(cacheDir, { recursive: true, force: true }); }
+  try { await fn(klaxonDir, cacheDir); } finally { rmSync(cacheDir, { recursive: true, force: true }); }
 }
 
 const baseOpts = (klaxonDir: string, cacheDir: string) => ({
@@ -413,12 +422,12 @@ test('v1.48.0 — pre-warm halts on the first failure (no follow-up request at a
 /* ── v1.207.2 — the limit of a spoken pass is an add-on option, and a pass still to render keeps a reserve ───────
  * On 2026-11-17 a critical alarm lost its English pass to the 12 s limit: the sentence took longer to render, so
  * the tones and the Spanish pass were all that played. The limit (BROADCAST_TTS_PASS_TIMEOUT_MS, 3000..60000) is
- * an option now and its default stays 12000. Nothing plays until the spoken phase ends, so a longer limit is a
- * longer wait for the first sound when the engine stalls; and without a guard a long first pass would take the
- * time the other language needs. With the limit set above 12000, the limit handed to the engine for an attempt,
- * with m passes still to render after this one and R ms left of the 25 s budget, is
+ * an option now; unset it is 12000, and more for a long text with no pass behind it (v1.222.0, below). Nothing plays until
+ * the spoken phase ends, so a longer limit is a longer wait for the first sound when the engine stalls; and without a guard
+ * a long first pass would take the time the other language needs. With the option set above 12000, the limit handed to the
+ * engine for an attempt, with m passes still to render after this one and R ms left of the 25 s budget, is
  *       min(limit, R, max(R − m × 8000, 3000))
- * (audioRenderer.ts attemptLimitMs). At 12000 or under, and wherever m is 0, it is min(limit, R): what v1.207.1
+ * (audioRenderer.ts attemptLimitMs). Set to 12000 or under, and wherever m is 0, it is min(limit, R): what v1.207.1
  * handed. A terminator is rendered after the passes, with m = 0. */
 
 /** INVARIANT 1's table. `given` is what v1.207.1 hands the engine on each path: measured by driving this same
@@ -468,10 +477,157 @@ const UNSET_CASES: Array<{ path: string; opts: Record<string, unknown>; steps: S
     want: { given: [12_000, 0], voices: ['en', 'en'], ok: false, partial: false, elapsedMs: 32_900 } },
 ];
 
-test('★★★ v1.207.2 INVARIANT 1 — with the option unset, every limit handed to the speech engine is the one v1.207.1 handed it (one language, two, and three passes; every path)', async (t) => {
+test('★★★ v1.207.2 INVARIANT 1 — with the option unset, every limit handed to the speech engine for a text of up to 210 characters is the one v1.207.1 handed it (one language, two, and three passes; every path)', async (t) => {
   const got: Record<string, Spoken> = {};
   for (const c of UNSET_CASES) got[c.path] = await speak(t, c.opts, c.steps);
   assert.deepEqual(got, Object.fromEntries(UNSET_CASES.map((c) => [c.path, c.want])));
+});
+
+/* ── v1.222.0 — with the option unset a long sentence has the time it needs, and takes none from the other language ───────
+ * Measured of the English voice in service: up to 44 ms a character with the voice resident (318 characters in 13.9 s), and
+ * 1.1 to 1.6 s more after a change of voice. At a flat 12 s a critical of that length lost its English pass on every install
+ * that had not set the option. Unset, the LAST pass to render, or the only one, has 1.5 s and 50 ms a character where that is
+ * more than 12 s, 20 s at the most. A pass with another behind it keeps its 12 s: a first draft gave it up to 17, and on an
+ * engine twice as slow both languages were lost where one had been spoken. */
+const sentence = (chars: number): string => `Critical alarm. ${'x'.repeat(chars - 17)}.`; // exactly `chars` characters, normalized or not
+const both = (en: number, es: number) => ({
+  message: sentence(en),
+  messages: [{ text: sentence(en), voice: EN_VOICE, lang: 'en' as const }, { text: sentence(es), voice: ES_VOICE, lang: 'es' as const }],
+});
+/** The last announcement ended on the Spanish voice: Spanish is rendered first. */
+const spanishResident = async (klaxonDir: string, cacheDir: string): Promise<void> => {
+  const r = await renderAnnouncement({
+    ...baseOpts(klaxonDir, cacheDir), message: 'Earlier.',
+    messages: [{ text: 'Earlier.', voice: EN_VOICE, lang: 'en' as const }, { text: 'Antes.', voice: ES_VOICE, lang: 'es' as const }],
+    renderTts: async () => ({ ok: true as const, wav: fakeWav(200), durationMs: 5 }),
+  } as any);
+  assert.equal(r.ok, true);
+};
+
+test('★★★ v1.222.0 — with the option unset the 2026-11-17 sentence of 318 characters is spoken where nothing waits behind it: 17.4 s, for the 15.5 s it takes after a change of voice', async (t) => {
+  const takes = 13_900 + 1_600; // the slower of the two renders measured, and the slowest change of voice
+  const alone = await speak(t, { message: sentence(318), wyomingVoice: EN_VOICE }, [{ takes, ends: 'ok' }]);
+  assert.deepEqual([alone.given, alone.ok], [[17_400], true], 'one language: 318 × 50 ms and 1.5 s; at a flat 12 s the tones played alone');
+  const last = await speak(t, both(318, 330), [{ takes: 4_000, ends: 'ok' }, { takes, ends: 'ok' }], {}, spanishResident);
+  assert.deepEqual([last.voices, last.given], [['es', 'en'], [12_000, 17_400]]);
+  assert.deepEqual([last.ok, last.partial, last.elapsedMs], [true, false, 19_500], 'both languages are spoken');
+  // Rendered first, it has the 12 s it had and is lost as before; the other language is spoken, as before.
+  const first = await speak(t, both(318, 330), [{ takes: 13_900, ends: 'ok' }, { takes: 4_000, ends: 'ok' }]);
+  assert.deepEqual([first.voices, first.given, first.ok, first.partial, first.elapsedMs], [['en', 'es'], [12_000, 13_000], true, true, 16_000]);
+});
+
+test('★★★ v1.222.0 — with the option unset the last pass\'s limit follows the length of its text: 12 s up to 210 characters, 1.5 s and 50 ms each above, 20 s from 370', async (t) => {
+  const one = async (chars: number, env: Record<string, string> = {}) =>
+    (await speak(t, { message: sentence(chars) }, [{ takes: 'limit', ends: 'timeout' }], env)).given;
+  const table: Array<[number, number]> = [[20, 12_000], [209, 12_000], [210, 12_000], [211, 12_050], [300, 16_500], [345, 18_750], [369, 19_950], [370, 20_000], [371, 20_000], [600, 20_000]];
+  for (const [chars, ms] of table) assert.deepEqual(await one(chars), [ms], `${chars} characters`);
+  // An install that set the option chose its trade: the same at every length, a limit under 12 s included.
+  for (const set of ['5000', '12000', '20000']) for (const chars of [20, 345]) assert.deepEqual(await one(chars, { BROADCAST_TTS_PASS_TIMEOUT_MS: set }), [Number(set)], `${set} set, ${chars} characters`);
+  // A value that is not a limit is no setting: the length decides.
+  for (const bad of ['', 'null', 'abc', '2999', '60001']) assert.deepEqual(await one(345, { BROADCAST_TTS_PASS_TIMEOUT_MS: bad }), [18_750], JSON.stringify(bad));
+});
+
+test('★★ v1.222.0 — the length counted is that of the text handed to the engine, with units and names said in words, not of the text as written', async (t) => {
+  const written = `Critical alarm. ${'SHP2 SoC 12%, 3 kWh. '.repeat(5)}`.trim();
+  const handed = verbalizeForTts(written);
+  assert.ok(written.length < 210 && handed.length > 210 && handed.length < 370, `${written.length} characters written, ${handed.length} handed`);
+  const o = await speak(t, { message: written }, [{ takes: 'limit', ends: 'timeout' }]);
+  assert.deepEqual(o.given, [1_500 + handed.length * 50]);
+});
+
+test('★★★ v1.222.0 — a long pass with another language behind it keeps to 12 s, and the last has what is left: nothing returning, 12 s then 13 s, and the tones at 25 s', async (t) => {
+  const none = await speak(t, both(345, 345), [{ takes: 'limit', ends: 'timeout' }, { takes: 'limit', ends: 'timeout' }]);
+  assert.deepEqual(none.given, [12_000, 13_000], '18.75 s asked for by the last, 13 s left');
+  assert.equal(none.ok, false);
+  assert.equal(none.elapsedMs, 25_000, 'the bound of the whole spoken phase');
+  // The retry after a dropped socket: 12 s again while the other waits, and for the last pass what its text needs.
+  const retry = await speak(t, both(345, 345), [{ takes: 2_900, ends: 'socket' }, { takes: 'limit', ends: 'timeout' }, { takes: 4_000, ends: 'ok' }]);
+  assert.deepEqual(retry.given, [12_000, 12_000, 9_800]);
+  assert.equal(retry.ok, true, 'the other language is spoken');
+  const lastRetried = await speak(t, both(345, 345), [{ takes: 1_000, ends: 'ok' }, { takes: 2_900, ends: 'socket' }, { takes: 'limit', ends: 'timeout' }]);
+  assert.deepEqual(lastRetried.given, [12_000, 18_750, 18_750]);
+  // Each pass by its own text: a short last pass has 12 s, not the first one's limit.
+  const short = await speak(t, both(345, 100), [{ takes: 5_000, ends: 'ok' }, { takes: 'limit', ends: 'timeout' }]);
+  assert.deepEqual(short.given, [12_000, 12_000]);
+  // One language: what a long sentence on a stalled engine costs is up to 8 s more of silence before the tones.
+  const one = await speak(t, { message: sentence(345) }, [{ takes: 'limit', ends: 'timeout' }]);
+  assert.deepEqual([one.given, one.elapsedMs], [[18_750], 18_750]);
+  // Three passes: only the last is measured by its text.
+  const three = await speak(t, { message: sentence(345), messages: [...both(345, 345).messages, { text: sentence(345), voice: 'third-voice', lang: 'en' as const }] },
+    [{ takes: 3_000, ends: 'ok' }, { takes: 3_000, ends: 'ok' }, { takes: 'limit', ends: 'timeout' }]);
+  assert.deepEqual(three.given, [12_000, 12_000, 18_750]);
+});
+
+/** What the rule before v1.222.0 speaks with the option unset: every attempt has min(12 s, what is left), a failure in under
+ *  3 s is tried once more after 0.3 s while more than 3 s are left, and nothing is attempted on a spent budget. `drop`: that
+ *  pass's first attempt loses its socket after so many ms. */
+function spokenBefore(budgetMs: number, passes: Array<{ v: string; needs: number; drop?: number }>): string[] {
+  let left = budgetMs;
+  const heard: string[] = [];
+  for (const { v, needs, drop } of passes) {
+    if (left <= 0) continue;
+    if (drop != null) {
+      left -= Math.min(drop, 12_000, left);
+      if (left <= 3_000) continue;
+      left -= 300;
+    }
+    const limit = Math.min(12_000, left);
+    if (needs <= limit) heard.push(v);
+    left -= Math.min(needs, limit);
+  }
+  return heard;
+}
+
+test('★★★ v1.222.0 INVARIANT 3 — with the option unset no language that a flat 12 s spoke is lost, at any speed of either voice, in either order, with a dropped socket or a short budget; and the first sound never waits past the budget', async (t) => {
+  const never = 1e9;
+  const times = [3_000, 7_900, 9_000, 11_900, 12_000, 13_900, 18_000, never];
+  const lost: string[] = [];
+  let gained = 0, runs = 0;
+  const lengths: Array<[number, number]> = [[318, 330], [345, 200]];
+  const shapes: Array<{ budget?: string; drop?: 'first' | 'last' }> = [{}, { drop: 'first' }, { drop: 'last' }, { budget: '15000' }];
+  for (const [en, es] of lengths) for (const shape of shapes) for (const order of [['en', 'es'], ['es', 'en']]) for (const e of times) for (const s of times) {
+    const needs: Record<string, number> = { en: e, es: s };
+    const passes = order.map((v, i) => ({ v, needs: needs[v], ...(shape.drop === (i === 0 ? 'first' : 'last') ? { drop: 2_900 } : {}) }));
+    const before = spokenBefore(Number(shape.budget ?? 25_000), passes);
+    const steps: Step[] = passes.flatMap((p) => [...(p.drop != null ? [{ takes: p.drop, ends: 'socket' as const }] : []), { takes: p.needs, ends: 'ok' as const }]);
+    const now = await speak(t, both(en, es), steps, shape.budget ? { BROADCAST_TTS_TOTAL_BUDGET_MS: shape.budget } : {}, order[0] === 'es' ? spanishResident : undefined);
+    const where = `EN ${en} characters needs ${e} ms, ES ${es} needs ${s}, ${order[0]} first, ${JSON.stringify(shape)}: given ${JSON.stringify(now.given)}`;
+    runs++;
+    // Which passes were heard: the ones whose step returned inside the limit it was handed.
+    const heard: string[] = [];
+    for (let i = 0; i < now.given.length; i++) if (steps[i]?.ends === 'ok' && (steps[i].takes as number) <= now.given[i]) heard.push(now.voices[i]);
+    assert.equal(now.ok, heard.length > 0, where);
+    assert.equal(now.partial, heard.length === 1, where);
+    if (before.some((v) => !heard.includes(v))) lost.push(`${where}: ${before.join('+')} before, ${heard.join('+') || 'THE TONES ALONE'} now`);
+    if (heard.length > before.length) gained++;
+    assert.ok(now.elapsedMs <= Number(shape.budget ?? 25_000), `the bound: ${where} took ${now.elapsedMs}`);
+  }
+  assert.deepEqual(lost, [], `${lost.length} of ${runs} announcements lost a language`);
+  assert.deepEqual([runs, gained], [1_024, 27], 'and sentences are gained: rendered last, needing 12 to 20 s, with that much left');
+});
+
+test('★★ v1.48.0 — the pre-render of a terminator at the start has its own 8 s, whatever the option says: an alarm may wait behind it', async () => {
+  const saved = process.env.BROADCAST_TTS_PASS_TIMEOUT_MS;
+  try {
+    for (const set of [undefined, '20000']) {
+      if (set === undefined) delete process.env.BROADCAST_TTS_PASS_TIMEOUT_MS; else process.env.BROADCAST_TTS_PASS_TIMEOUT_MS = set;
+      await withDirs(async (_klaxonDir, cacheDir) => {
+        _resetTerminatorCacheForTest();
+        const given: number[] = [];
+        await prewarmTerminatorCache({
+          cacheDir, host: 'x', port: 1, log: () => {}, entries: [{ lang: 'en', voice: EN_VOICE, phrase: 'End of message' }],
+          renderTts: (async (o: { timeoutMs: number }) => { given.push(o.timeoutMs); return { ok: true as const, wav: fakeWav(200), durationMs: 5 }; }) as any,
+        });
+        assert.deepEqual(given, [8_000], `${set ?? 'unset'}`);
+      });
+    }
+  } finally { if (saved === undefined) delete process.env.BROADCAST_TTS_PASS_TIMEOUT_MS; else process.env.BROADCAST_TTS_PASS_TIMEOUT_MS = saved; }
+});
+
+test('★★ v1.47.5 — a dropped socket is not tried again with 3 s of the budget left or less', async (t) => {
+  const at = async (budget: string) => (await speak(t, ONE, [{ takes: 2_000, ends: 'socket' }, { takes: 100, ends: 'ok' }], { BROADCAST_TTS_TOTAL_BUDGET_MS: budget })).given;
+  assert.deepEqual(await at('5000'), [5_000], '3 s left: the tones, not a second wait');
+  assert.deepEqual(await at('5001'), [5_001, 2_701], 'a hair more: tried once more, with what is left after the pause');
 });
 
 test('★★★ v1.207.2 — at 20000 the 2026-11-17 shape keeps both languages: English OK at 14 s inside a 17 s limit, Spanish OK at 4 s', async (t) => {
@@ -595,7 +751,7 @@ test('★★ v1.207.2 — a terminator has the limit or what is left, and no res
   assert.equal(twenty.partial, true, 'the terminator was lost: served, not cached as complete');
 });
 
-test('★★ v1.207.2 — a value outside 3000..60000, or not a number, reads as 12000; the option row reads what the renderer reads', async (t) => {
+test('★★ v1.207.2 — a value outside 3000..60000, or not a number, reads as 12000 for a short text; the option row reads what the renderer reads', async (t) => {
   // The budget is raised so that a limit up to 60000 is handed whole (one language: no reserve).
   const handed = async (raw: string | undefined) => (await speak(t, ONE, [{ takes: 0, ends: 'timeout' }],
     { BROADCAST_TTS_TOTAL_BUDGET_MS: '120000', ...(raw === undefined ? {} : { BROADCAST_TTS_PASS_TIMEOUT_MS: raw }) })).given;

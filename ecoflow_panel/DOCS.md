@@ -130,7 +130,8 @@ runway alarm stays silent; if the grid then drops while the pool is still low, t
 is announced.
 
 **When speech is slow.** Nothing sounds until the words have been rendered. Each spoken pass
-has 12 seconds to render (`BROADCAST_TTS_PASS_TIMEOUT_MS`), and the spoken part as a whole 25. A pass
+has 12 seconds to render, a long sentence that no other language waits behind up to 20
+(`BROADCAST_TTS_PASS_TIMEOUT_MS` sets one limit for all), and the spoken part as a whole 25. A pass
 that is not ready in time is dropped: with two languages the other can still be spoken, and
 when no pass is ready the tones play alone. A longer limit keeps a long sentence on a slow
 voice, and makes the first sound of the alarm wait longer whenever the speech engine stalls.

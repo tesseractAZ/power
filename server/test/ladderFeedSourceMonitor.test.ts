@@ -28,7 +28,7 @@ const GARAGE = 'PANEXXX00XXX0002';
 let rig: Rig | null = null;
 after(() => { rig?.stop(); closeRig(); });
 
-const READS_KEPT = /The SoC alarm ladder is reading the panel's last pool figure \(80%\), which is not live, so it is not following the pool\. The home Cores listed online read a mean of 19%\./;
+const READS_KEPT = /The SoC alarm ladder is reading the panel's last pool figure \(80%\), which is not live, so it is not following the pool\. The pool's Cores listed online read a mean of 19%\./;
 const READS_CORES = /The SoC alarm ladder is reading the mean of the pool's Cores \(19%\), which is below the panel's last pool figure \(80%, not live\)\./;
 
 test('★★★ the monitor asks the source it was given what the panel\'s ladder reads, on every evaluation, and words the alarm by the snapshot alone when it has none', async () => {

@@ -217,8 +217,8 @@ const MUTANTS = [
   {
     id: 'S-i. ★★★ the resolve qualifies the alert\'s last-tick severity, not the dispatched one',
     file: AM,
-    find: '    qualifies(t.notifiedSeverity ?? t.alert.severity, minSeverity)',
-    to: '    qualifies(t.alert.severity, minSeverity) /* MUTANT */',
+    find: '    (t.listedCritical === true || qualifies(t.notifiedSeverity ?? t.alert.severity, minSeverity))',
+    to: '    (t.listedCritical === true || qualifies(t.alert.severity, minSeverity)) /* MUTANT */',
     why: 'A peer outlier that reads info on its last tick strands the card its warning push opened.',
   },
   {

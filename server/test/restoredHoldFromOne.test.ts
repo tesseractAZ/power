@@ -43,10 +43,10 @@ process.env.ALERT_SETTINGS_PATH = join(ROOT, 'alert-settings.json');
 for (const k of ['NOTIFY_CHANNEL', 'SUPERVISOR_TOKEN', 'NOTIFY_RESOLVED', 'NOTIFY_MIN_SEVERITY', 'CRITICAL_BREAKS_QUIET_HOURS', 'GRID_PRESENCE_ENTITY']) delete process.env[k];
 
 const realNow = Date.now.bind(Date);
-let offset = 0;
-/** Not null: the clock stands at this instant (`step`). */
-let standsAt: number | null = null;
-Date.now = () => standsAt ?? realNow() + offset;
+/** The clock is SET, it does not run on: evaluations follow one another within milliseconds of real time, and a wait tested at its exact bound was
+ *  otherwise decided by how busy the machine is. */
+let standsAt = realNow();
+Date.now = () => standsAt;
 
 const { makeRecorderStub } = await import('./helpers/recorderStub.js');
 const monitorModule = await import('../src/alertMonitor.js');
@@ -58,20 +58,20 @@ const { updateAlertSettings } = await import('../src/alertSettings.js');
 
 /** A time at the site (UTC−7) on 2026-12-21. */
 const at = (h: number, m = 0, s = 0) => Date.UTC(2026, 11, 21, h + 7, m, s);
-const setClock = (ms: number) => { standsAt = null; offset = ms - realNow(); notePollOk(Date.now()); };
+const setClock = (ms: number) => { standsAt = ms; notePollOk(ms); };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const stops: Array<() => void> = [];
 beforeEach(() => {
   for (const s of stops.splice(0)) s();
-  standsAt = null;
+  standsAt = realNow();
   resetAlertOnsetCacheForTests();
   if (existsSync(process.env.ALERT_ONSET_PATH!)) unlinkSync(process.env.ALERT_ONSET_PATH!);
   updateAlertSettings({ priorityEnabled: { high: true, critical: true } }, 'test');
 });
 after(() => {
   for (const s of stops.splice(0)) s();
-  standsAt = null;
+  standsAt = realNow();
   clearInterval(keepAlive);
   rmSync(ROOT, { recursive: true, force: true });
 });
@@ -98,7 +98,7 @@ function house(name: string) {
     cold: [] as string[],
     stop: () => { for (const s of stops.splice(0)) s(); },
     passes: async (_n: number) => {},
-    /** The clock is set to `ms` and flows on; four evaluations run. */
+    /** The clock stands at `ms` at once; four evaluations run. */
     go: async (ms: number, ...standing: Alert[]) => { h.next = null; h.standing = standing; setClock(ms); await h.passes(4); },
     /** The clock stands at `ms` from the next evaluation on, which takes `standing` with it; at least one whole evaluation runs there. */
     step: async (ms: number, ...standing: Alert[]) => { h.next = { ms, standing }; notePollOk(ms); await h.passes(2); },

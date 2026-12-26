@@ -28,8 +28,8 @@ const DEFAULT_MINUTES = 120;
 /** The server's STILL_SOUNDS (the start push carries the same list). */
 const STILL_SOUNDS: readonly string[] = [
   'the reserve floor and near-reserve alarms',
-  'the runway',
-  'the battery-level ladder',
+  'the runway (unless switched off)',
+  'the battery-level ladder (unless switched off)',
   'the reserve-alarm and telemetry blind alarms',
   'grid loss and every other plant-level alarm',
   'an overheating pack, a cell at the over-voltage line or a confirmed-defective pack on this Core',

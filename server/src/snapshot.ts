@@ -8,7 +8,7 @@ import { shp2Panels, resolveHousePanel, poolOutHouseSn } from './shp2Membership.
 import { streamAfterBody, streamAfterMessage, type DeviceStream } from './coreStream.js';
 import { prunePhantomPacks, freshPackSlotHistory, parsePackGhosts, packFrozenPhrase, type PackSlotHistory, type PackGhost } from './packPresence.js';
 import { mpptProducing } from './mppt.js';
-import { shp2ContentWitness, advanceContentFreshness, isContentStale, advanceShadowLatch, advanceBodySeen, advanceBodies, SHP2_SHADOW_CLEAR_DISTINCT, type BodyArrivals } from './shp2Shadow.js';
+import { shp2ContentWitness, advanceContentFreshness, isContentStale, advanceShadowLatch, advanceBodySeen, advanceBodies, advanceRounds, SHP2_SHADOW_CLEAR_DISTINCT, type BodyArrivals, type BodyRounds } from './shp2Shadow.js';
 import type { Alert } from './alerts.js';
 import { notePollOk, notePollFailed, notePollHealth } from './telemetryBlind.js';
 import { config } from './config.js';
@@ -142,7 +142,7 @@ export interface DeviceSnapshot {
    * freshness gate (heldSamples.projectionRecordable) writes a latched panel's reading while its
    * newest body is new: the latch releases only after SHP2_SHADOW_CLEAR_DISTINCT distinct new
    * bodies (its hysteresis), and the first of them is a reading. Read by the recorder's gate and, since
-   * v1.220.2, by the reserve-blind alarm (alerts.ts poolBodyReplayed); the latch itself is unchanged.
+   * v1.223.0, by the reserve-blind alarm (alerts.ts standingPoolRead); the latch itself is unchanged.
    */
   contentNewAtMs?: number;
   /**
@@ -152,8 +152,9 @@ export interface DeviceSnapshot {
    * whose figure the store replaced with the one it holds. contentNewAtMs cannot say this. At the end of a long
    * replay the first true body is new content while the store still shows its held percent for up to ten minutes;
    * and under the replay latch one new body can be followed by the frozen one again. Read by the SoC ladders
-   * (ladderFeed.ts panelPoolFigureAtMs): the percent shown is a reading of this clock only while it is the percent
-   * stamped here. Where the store first shows a body's own percent on a REPEAT of that body (it held its last-good
+   * (ladderFeed.ts panelPoolFigureAtMs) and, since v1.223.0, by the reserve-blind alarm (alerts.ts: what ends it, and what
+   * it calls the figure; alertMonitor.ts reserveBlindOrphanReplayed): the percent shown is a reading of this clock only
+   * while it is the percent stamped here. Where the store first shows a body's own percent on a REPEAT of that body (it held its last-good
    * figure over the body when it arrived, and the hold ran out ten minutes later), the clock is set to the body's
    * ARRIVAL, not to the repeat: the figure is as old as the body. That poll reads as new content to the content
    * witness, which is taken over what the store shows (shp2Shadow.ts shp2ContentWitness), so the body's arrival
@@ -165,6 +166,10 @@ export interface DeviceSnapshot {
    *  (shp2Shadow.ts advanceBodies): what it says of the grid is what the panel saw THEN. Read for what is KNOWN of the grid
    *  (gridState.ts oldWord), by nothing else. Unset for a body that cannot be judged, and for the first of each after a start. */
   bodyOlder?: true;
+  /** v1.223.0 — SHP2 only: the last poll at which this panel, AT REST, sent a body it had sent before (shp2Shadow.ts advanceRounds): its
+   *  pool is being read, though none of its bodies is new and poolRead stands still. Read by what ends "Reserve alarm blind" (alerts.ts
+   *  poolReadAtMs; alertMonitor.ts reserveBlindOrphanReplayed) and by nothing else: for the SoC ladders a figure is as old as its body. */
+  poolAtRestAtMs?: number;
   /**
    * v1.221.0 — THE DEVICE'S OWN STREAM as this process has heard it (MQTT, every message; the fields: coreStream.ts
    * DeviceStream). A REST body begins no run and keeps none alive; it can only bear out a Core's percent that a message
@@ -434,6 +439,8 @@ export class SnapshotStore extends EventEmitter {
   /** v1.221.0 — each panel's last BODIES by their own witness (its own pool figures, not the ones shown) and when each first
    *  arrived (DeviceSnapshot.poolRead, bodyOlder). */
   private poolBodies: Map<string, BodyArrivals> = new Map();
+  /** v1.223.0 — each panel's unbroken run of answers, and which of its bodies came round again in it (DeviceSnapshot.poolAtRestAtMs). */
+  private poolRounds: Map<string, BodyRounds> = new Map();
   // v1.11.0 (review F8) — per-DPU inverter-error onset: {code, sinceMs} for the
   // currently-standing nonzero sysErrCode, or null when clear. A cloud reconnect
   // blips sysErrCode nonzero for 20-160s then clears (07-02: two transient CRITICAL
@@ -794,6 +801,7 @@ export class SnapshotStore extends EventEmitter {
         contentNewAtMs: existing?.contentNewAtMs, // v1.188.1 — same trap, same carry
         poolRead: existing?.poolRead, // v1.221.0 — same trap, same carry
         bodyOlder: existing?.bodyOlder, // v1.221.0 — same trap, same carry
+        poolAtRestAtMs: existing?.poolAtRestAtMs, // v1.223.0 — same trap, same carry
         stream: existing?.stream, // v1.221.0 — same trap, same carry
         onlineChangedAtMs: existing?.onlineChangedAtMs,
         onlineChangedVia: existing?.onlineChangedVia,
@@ -1846,6 +1854,12 @@ export class SnapshotStore extends EventEmitter {
       if (poolPct != null && this.poolTrioSource.get(sn) === 'live' && (body.isNew || witness == null)) {
         cur.poolRead = { pct: poolPct, atMs: served?.sinceMs ?? nowQ };
       }
+      // v1.223.0 — a panel at rest sends the same few bodies in turn, and none of them is new (advanceRounds).
+      const poolIsBodys = cur.projection.backupBatPercent != null && this.poolTrioSource.get(sn) === 'live';
+      const { rounds, atRest } = advanceRounds(this.poolRounds.get(sn),
+        poolIsBodys && !latched && bodyWitness != null && served != null ? { witness: bodyWitness, cameRound: body.isNew && served.sinceMs !== nowQ } : null, nowQ);
+      if (rounds) this.poolRounds.set(sn, rounds); else this.poolRounds.delete(sn);
+      if (atRest && body.isNew) cur.poolAtRestAtMs = nowQ;
     }
     // v1.208.0 — the pool-out tracker reads this body: the RAW map (never the projection's held trio), stamped with
     // the body's own time, with the latch as it stands after this poll.
@@ -2074,7 +2088,7 @@ export class SnapshotStore extends EventEmitter {
           // v1.220.3 — and it is the body before the panel's first one in this process (advanceBodySeen): that first body is
           // new content only when it differs from it. Unseeded, the first body after every restart was new, and the cloud
           // replaying the panel's body of before an outage ended a standing "Reserve alarm blind" with "Resolved" (alerts.ts
-          // poolBodyReplayed reads contentNewAtMs). No file, or no entry for the panel: its first body is new, as before.
+          // standingReserveBlindSince: a repeat stamps no poolRead). No file, or no entry for the panel: its first body is new, as before.
           this.bodySeen.set(sn, { last: v.witness, sinceLatch: null });
         }
       }

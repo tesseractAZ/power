@@ -450,7 +450,7 @@ test('★★ REVIEW: a second panel with NO projection is still watched — its 
   const conn: Any = { lastDeviceListAttemptAt: NOW, lastDeviceListSuccessAt: NOW, perDevice: new Map(), panelFirstListedBySn: new Map([['AGARAGE', NOW - 20 * 60_000]]) };
   const blind = computeAlerts(d, conn, { present: false, backstopping: false }).find((x) => x.id === 'reserve-alarm-blind-AGARAGE');
   assert.ok(blind);
-  assert.match(blind!.detail, /mean 30%/);
+  assert.match(blind!.detail, /mean of its Cores listed online \(30%\)/);
 });
 
 test('REVIEW: a missing pin raises the house-panel alert even with one panel on the account', () => {

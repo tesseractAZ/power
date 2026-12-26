@@ -523,7 +523,7 @@ test('★★ the start push: warning, the Core and its end, what still sounds �
   assert.equal(m.severity, 'warning');
   assert.equal(m.dedupId, `maintenance_${C3}`);
   assert.equal(m.title, 'Power · Maintenance: Core 3 alarms shelved until 12:00');
-  assert.match(m.body, /Still sounds: the reserve floor and near-reserve alarms; the runway; the battery-level ladder;/);
+  assert.match(m.body, /Still sounds: the reserve floor and near-reserve alarms; the runway \(unless switched off\); the battery-level ladder \(unless switched off\);/);
   assert.match(m.body, /Note: pack swap slot 3\./);
   assert.ok(!m.title.includes(C3) && !m.body.includes(C3), 'no serial in the text');
   assert.equal(renderStartPush(W3s(), true, hm).title, 'Power · Maintenance: Core 3 alarms shelved, now until 12:00');

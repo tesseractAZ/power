@@ -247,16 +247,17 @@ test('the config.yaml schema block carries one section heading per lane for the 
 
 const PASS_LIMIT = 'BROADCAST_TTS_PASS_TIMEOUT_MS';
 
-test('★★ v1.207.2 — BROADCAST_TTS_PASS_TIMEOUT_MS reaches the process: schema-only int(3000,60000)?, exported only while set, an option row that reads 12000 when absent', () => {
+test('★★ v1.207.2 — BROADCAST_TTS_PASS_TIMEOUT_MS reaches the process: schema-only int(3000,60000)?, exported only while set, an option row that reads 12000 when absent (the renderer gives a long last pass more)', () => {
   // The renderer has read this variable since v1.47.5; until now no option set it, so on the add-on it was
   // always absent. Each side of the bridge is named here, so that removing one of them fails by name.
   assert.equal(bridge.schemaKeys(CONFIG).get(PASS_LIMIT), 'int(3000,60000)?', 'config.yaml schema');
-  assert.ok(!bridge.optionKeys(CONFIG).has(PASS_LIMIT), 'no options: default — while unset the variable is absent and the renderer keeps its 12 s');
+  assert.ok(!bridge.optionKeys(CONFIG).has(PASS_LIMIT), 'no options: default — while unset the variable is absent and the renderer\'s own limits stand');
   assert.ok(RUN.split('\n').includes(bridge.hasValueLine(PASS_LIMIT)), 'the run script exports it on its one has_value line, at column 0');
   assert.deepEqual(bridge.strayReferences(RUN, PASS_LIMIT), []);
   assert.deepEqual(bridge.placementViolations(RUN, PASS_LIMIT), []);
   const row = OPTIONS[PASS_LIMIT];
   assert.ok(row, 'config.ts OPTIONS row');
+  assert.ok(readFileSync(resolve(import.meta.dirname, '../.env.example'), 'utf8').includes(`# ${row.doc}\n# ${PASS_LIMIT}=\n`), '.env.example says of it what config.ts says');
   assert.equal(row.source, 'option');
   assert.equal(row.exportForm, 'has_value');
   assert.equal(row.parse(undefined, { get: () => undefined }), 12_000, 'absent reads as the 12 s default');

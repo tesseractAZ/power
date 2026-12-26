@@ -358,9 +358,9 @@ const MUTANTS = [
   {
     id: 'T-i. ★★★ the default limit of a spoken pass is 20 s',
     file: AR,
-    find: '  return Number.isFinite(v) && v >= 3000 && v <= 60000 ? v : 12000;',
-    to: '  return Number.isFinite(v) && v >= 3000 && v <= 60000 ? v : 20000; /* MUTANT */',
-    why: 'An install that never set the option waits 20 s for the tones where it waited 12, and its second language keeps 8 s. Held by: INVARIANT 1 (with the option unset, every limit is v1.207.1\'s).',
+    find: 'const DEFAULT_PASS_MS = 12_000;',
+    to: 'const DEFAULT_PASS_MS = 20_000; /* MUTANT */',
+    why: 'An install that never set the option waits 20 s for the tones of a short text where it waited 12, and its second language keeps 8 s. Held by: INVARIANT 1 (with the option unset, every limit of a short text is v1.207.1\'s).',
   },
   {
     id: 'T-ii. ★★★ an attempt is not held to what is left of the budget',
@@ -393,8 +393,8 @@ const MUTANTS = [
   {
     id: 'T-vi. ★★★ the retry is not held to the reserve',
     file: AR,
-    find: '      r = await render({ host, port, text, voice, timeoutMs: attemptLimitMs(remaining(), passesAfter) });',
-    to: '      r = await render({ host, port, text, voice, timeoutMs: attemptLimitMs(remaining(), 0) }); /* MUTANT */',
+    find: '      r = await render({ host, port, text, voice, timeoutMs: attemptLimitMs(remaining(), passesAfter, text) });',
+    to: '      r = await render({ host, port, text, voice, timeoutMs: attemptLimitMs(remaining(), 0, text) }); /* MUTANT */',
     why: 'A socket drop then a stalled retry: at 20 s the retry takes 20 s and the other language has 1.8 s. Held by: the retry test (17000, 13800, 8000).',
   },
   {

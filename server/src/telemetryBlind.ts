@@ -245,21 +245,24 @@ export const TELEMETRY_BLIND_ALERT_ID = 'telemetry-blind';
  * text is the accurate one and is kept. Severity, id and priority are identical
  * in both branches, so escalation and audibility do not change.
  */
-const PANEL_FAILURE_TEXT: Record<PollFailureCause, { title: string; clause: string; grid: string; cause: string }> = {
+const PANEL_FAILURE_TEXT: Record<PollFailureCause, { title: string; /** v1.223.0 — the same title for the Spanish pass. */ titleEs: string; clause: string; grid: string; cause: string }> = {
   'shp2-content-frozen': {
     title: 'Panel data is stale — grid presence unknown',
+    titleEs: 'Datos del panel sin actualizar, no se sabe si hay red eléctrica',
     clause: "the fetch succeeds, but the EcoFlow cloud is replaying a stale copy of the panel's data",
     grid: 'Grid presence from the panel is being treated as UNKNOWN.',
     cause: 'cloud replaying a stale copy of the panel',
   },
   'shp2-fetch-failed': {
     title: 'Panel is not answering — grid presence unconfirmed',
+    titleEs: 'El panel no responde, red eléctrica sin confirmar',
     clause: 'fetching the panel is failing',
     grid: 'Grid presence cannot be confirmed from the panel.',
     cause: 'panel fetch failing',
   },
   'shp2-not-polled': {
     title: 'Panel is offline to the cloud — grid presence unconfirmed',
+    titleEs: 'Panel desconectado de la nube, red eléctrica sin confirmar',
     clause: 'the EcoFlow cloud reports the panel offline, so it is not being polled',
     grid: 'Grid presence cannot be confirmed from the panel.',
     cause: 'cloud reports the panel offline',
@@ -341,6 +344,7 @@ export function telemetryBlindAlerts(v: BlindVerdict, nowMs: number, ctx?: Blind
     device: 'Power add-on',
     priority: 'critical' as const,
     title: panel ? panel.title : 'Alarm system is blind — no telemetry',
+    ...(panel ? { spokenTitleEs: panel.titleEs } : {}), // else the family's (ttsService.ts ES_TITLE_BY_ID_PREFIX)
     detail: panel
       ? `The alarm path has had no current data from ${panelName} for ${mins} minute${mins === 1 ? '' : 's'}: `
         + `${panel.clause}. ${panel.grid} Its other readings, including the backup reserve level, are not current either. `

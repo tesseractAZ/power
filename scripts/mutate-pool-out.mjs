@@ -2619,8 +2619,8 @@ const MUTANTS = [
   {
     id: "PO-Z-xxxiv. ★★ the Spanish message is built from the cut of the detail",
     file: TS, tests: [T_ALERT],
-    find: "  // Detail tail falls back to the English original (verbalized) — by design.\n  const detail = verbalizeForTts(primary.spokenDetail ?? shortenDetail(primary.detail));",
-    to: "  // Detail tail falls back to the English original (verbalized) — by design.\n  const detail = verbalizeForTts(shortenDetail(primary.detail)); /* MUTANT */",
+    find: "    : verbalizeForTts(primary.spokenDetail ?? shortenDetail(primary.detail));",
+    to: "    : verbalizeForTts(shortenDetail(primary.detail)); /* MUTANT */",
     why: "The two passes say different things.",
   },
   {

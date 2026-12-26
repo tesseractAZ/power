@@ -73,12 +73,14 @@ test('★★★ an empty quota never replaces a good one (the false "pack resolv
 
 test('★★★ a failed push is held for the morning digest, not dropped', () => {
   const i = AM.indexOf("const outcome = await dispatch(a, 'new');");
-  const block = AM.slice(i, i + 2600);
+  const block = AM.slice(i, AM.indexOf('the tick\'s dispatches are decided', i));
+  assert.ok(block.length > 1000 && block.length < 6000, `the whole of what follows the send, and no more (${block.length})`);
   assert.ok(block.includes("if (outcome === 'failed') {"), 'the failure has its own branch');
   assert.ok(block.includes('existing.queued = true;'), 'held for the digest');
   // v1.220.1 — the queue is written by one helper for both holds (quiet hours, a failed send).
   assert.ok(block.includes('holdForDigest(a);') && block.includes('persistDigestState();'), 'and it survives a restart');
-  assert.ok(AM.includes('    if (queuedAt >= 0) quietQueue[queuedAt] = a;\n    else quietQueue.push(a);\n'), 'one entry per id');
+  // v1.223.0 — and of two entries of one id the more severe stays.
+  assert.ok(AM.includes('    if (queuedAt < 0) quietQueue.push(a);\n    else if (sevRank[a.severity] <= sevRank[quietQueue[queuedAt]!.severity]) quietQueue[queuedAt] = a;\n'), 'one entry per id');
   assert.ok(block.indexOf("if (outcome === 'failed') {") < block.indexOf("if (outcome !== 'failed') {"),
     'the hold runs before the success bookkeeping');
   // The retry contract is unchanged: nothing advances on failure.

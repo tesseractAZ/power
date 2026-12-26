@@ -512,9 +512,9 @@ const ROWS: readonly OptionRow[] = [
     doc: 'Display names by serial, as a JSON object; merged over <dataRoot>/device-aliases.json, which is merged over the image file. Unreadable JSON is skipped and raises a repair item. Unset or blank: the files alone.',
     parse: trimmedOrNull() }),
 
-  // ── Audible (v1.207.2): schema-only, exported under has_value — absent unless set, so unset = the 12 s default ──
+  // ── Audible (v1.207.2): schema-only, exported under has_value — absent unless set, so unset = the renderer's default ──
   row({ name: 'BROADCAST_TTS_PASS_TIMEOUT_MS', source: 'option', exportForm: 'has_value', canonicalReader: 'audioRenderer.ts:passTimeoutMs',
-    doc: 'The longest one attempt at a spoken alarm pass (or a terminator) may take to render, in ms. A number in 3000..60000; absent, blank, not a number or outside the range reads as 12000 (nothing is clamped). Each attempt is also held to what is left of the 25 s spoken phase, and with two languages and a limit above 12000 the pass rendered first leaves 8 s for the other.',
+    doc: 'The longest one attempt at a spoken alarm pass (or a terminator) may take to render, in ms. A number in 3000..60000 holds for every text; absent, blank, not a number or outside the range (nothing is clamped): 12000, and for an announcement\'s only pass or its last 1500 plus 50 for each character where that is more, 20000 at the most (v1.222.0). Each attempt is also held to what is left of the 25 s spoken phase, and with two languages and a set limit above 12000 the pass rendered first leaves 8 s for the other.',
     parse: inRangeOr(12_000, 3000, 60_000) }),
 
   // ── Deployment constants (the image and the run script set these; never the user) ──
@@ -596,7 +596,7 @@ export const DECLARED_DIVERGENCES: readonly DeclaredDivergence[] = [
   { key: 'LOAD_SHEDDING_SHED_ENTITIES', kind: 'null', code: "'null'", yaml: '""', reason: `${NULL_LITERAL}; loadShedRegistry drops the entry because it has no dot` },
   { key: 'ECOFLOW_DEVICE_REACHABILITY', kind: 'null', code: "'null'", yaml: '""', reason: `${NULL_LITERAL}; deviceLink.ts parses JSON null as an empty map` },
   { key: 'WRITE_DEBUG_TOKEN', kind: 'null', code: "'null'", yaml: '""', reason: `${NULL_LITERAL}; the debug write endpoint unlocks with that token` },
-  { key: 'BROADCAST_TTS_PASS_TIMEOUT_MS', kind: 'clamp', code: '3000..60000, else 12000', yaml: 'int(3000,60000)?', reason: 'the renderer accepts the same range but does not clamp to it: a hand-set value outside 3000..60000 falls back to the 12000 default (the v1.47.5 rule, kept as it is); Home Assistant validates the form' },
+  { key: 'BROADCAST_TTS_PASS_TIMEOUT_MS', kind: 'clamp', code: '3000..60000, else as unset (12000, more for a long last pass)', yaml: 'int(3000,60000)?', reason: 'the renderer accepts the same range but does not clamp to it: a hand-set value outside 3000..60000 counts as unset; Home Assistant validates the form' },
   // Schema ranges the code does not enforce (HA validates the form; a hand-set environment is not clamped).
   ...(['FORECAST_LAT', 'FORECAST_LON', 'ARB_OUTAGE_CUSHION_PCT', 'ARB_OUTAGE_CUSHION_HOURS', 'ARB_ISLANDED_LOAD_SAFETY', 'ARB_COST_MAX_SOC_PCT',
     'ARB_MIN_BUY_KWH', 'ARB_CHARGE_CAP_KW', 'ARB_GRID_INPUT_CAP_KW', 'ARB_LOAD_P90_FACTOR', 'LOAD_SHEDDING_RUNWAY_THRESHOLD_H', 'LOAD_SHEDDING_RESTORE_MARGIN_H'] as const)

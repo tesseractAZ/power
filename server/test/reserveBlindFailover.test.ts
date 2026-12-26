@@ -124,7 +124,7 @@ test('reserve-alarm-blind — WARNING after 15 min of pool-null, carrying the fa
   const a = blind(alerts);
   assert.ok(a, 'fires after sustained blindness');
   assert.equal(a!.severity, 'warning');
-  assert.match(a!.detail, /Core-fleet fallback \(mean 50%/, 'tells the operator the ladder is on the DPU fallback');
+  assert.match(a!.detail, /running on the mean of the pool's Cores listed online \(50%\)/, 'tells the operator what the ladder is on');
 });
 
 test('reserve-alarm-blind — escalates to CRITICAL after 60 min while the grid is NOT backstopping', () => {

@@ -90,10 +90,11 @@ test('★★★ EN — a hyphen-minus is a range only when it clearly is one', (
 test('★★★ ES — the same ranges read "a"; a prose dash stays a pause', () => {
   const a = peakGridDraw();
   assert.equal(verbalizeForTtsEs(a.title), 'Charging the battery from the grid during On-Peak (4 a 7pm Mon a Fri)');
-  // The Spanish pass reads the English title for this family (no Spanish title), through the English
+  // The Spanish pass has its own title for this family (v1.223.0) and reads the English detail, through the English
   // normalizer, and the renderer normalizes the whole Spanish message again.
   const spoken = verbalizeForTtsEs(buildAlertMessageEs('yellow', [a]));
-  assert.match(spoken, /On-Peak 4 to 7pm Mon to Fri\./);
+  assert.match(spoken, /\. Carga de las baterías desde la red en horas pico\. /);
+  assert.match(spoken, /On-Peak 4 to 7pm Mon to Fri rate/);
   assert.doesNotMatch(spoken, /4, 7pm|Mon, Fri/, spoken);
   assert.equal(verbalizeForTtsEs('Horario punta (4–7pm lun–vie)'), 'Horario punta (4 a 7pm lun a vie)');
   assert.equal(verbalizeForTtsEs('de 20-30%'), 'de 20 a 30 por ciento');
