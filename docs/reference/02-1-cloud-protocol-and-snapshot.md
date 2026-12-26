@@ -528,7 +528,21 @@ ten minutes later), the stamp is the body's arrival: the content witness is take
 store shows and reads that poll as new content, so the body's own arrival is kept apart
 (`poolBodies`: a panel's last 64 bodies by witness, each with its first arrival, `advanceBodies`).
 An old body served again after another one, or two old ones served in turn, have therefore not
-arrived anew. `bodyOlder` is set while the body held is one that a newer one has followed: what it
+arrived anew. A standing "Reserve alarm blind" ends on this clock too (v1.223.0,
+`standingReserveBlindSince`), and on one more. A panel AT REST (its pool standing still, one
+small load on it) has a handful of bodies to send, each sent within the hour: none is new, and
+`poolRead` stands still over a pool that is read every minute. `poolAtRestAtMs` (v1.223.0,
+`advanceRounds`) is the last poll at which such a panel sent a body it had sent before. It is
+stamped once the panel has answered for 30 minutes without a break (no pause of more than three
+minutes, no replay latch, the pool figure of each body its own) and at least three different
+bodies have come round in those minutes. Two served in turn never stamp it: that is what a
+replaying cloud does, and the longest replay on record lasted 16 minutes. (A panel at rest with
+no more than two bodies to send therefore reads as blind after an outage of fifteen minutes,
+until a third one comes.) The alarm ends on the later of the two clocks (`poolReadAtMs`), and
+nothing else reads this one: to the ladders a figure is as old as its body. With the HOST clock
+set back while the alarm stands, its onset goes back by the same step, so its age and its level
+stay, and a reading is told by the panel's own marks (`standingPoolRead`): one that was not there
+at the last evaluation, not one that merely lies ahead of the clock. `bodyOlder` is set while the body held is one that a newer one has followed: what it
 says of the grid is what the panel saw then (chapter 5, `oldWord`). `stream {lastAtMs, soc?, odd?}` is the device's own MQTT stream as this
 process has heard it (`coreStream.ts`): the newest message of the present unbroken run (a
 silence of more than `SHP2_READBACK_STALE_MS`, or a message stamped before the one before it,
@@ -539,7 +553,7 @@ the stream being heard (`noteStream`). A REST body bears out an `odd` percent it
 within a point; one that shows the percent last taken instead, and is not the body of before
 served again, marks the odd one `denied` (`streamAfterBody`, `dpuBodyIsNew`: the Core's last body
 is remembered on its own, because the stream's messages move the projection between two polls and
-an old body moves it back). It neither begins a run nor keeps one alive. All three are in
+an old body moves it back). It neither begins a run nor keeps one alive. All of these are in
 memory, and `setDeviceList` carries them. Each pack of a Core also carries the power its stream
 itself last sent, at any age, `streamInputW` (v1.187.0) and `streamOutputW` (v1.221.0), each with
 its time: the resolver's test for a measured drain reads the pair (chapter 5, *Signals combined*).

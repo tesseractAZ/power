@@ -241,3 +241,33 @@ export function advanceBodies(prev: BodyArrivals | undefined, witness: string, n
   while (bodies.size > SHP2_BODIES_KEPT) bodies.delete(bodies.keys().next().value as string);
   return { bodies, sinceMs: body.sinceMs, older: body.n < newest };
 }
+
+/** v1.223.0 — a panel AT REST (advanceRounds): for how long it has to have answered without a break, how many different bodies have to
+ *  have come round again in that time, and the longest pause between two of its answers that is no break (two missed polls). The longest
+ *  replay of a panel in 106 days on record was 16 minutes, and of ONE body. */
+export const SHP2_AT_REST_MS = 30 * 60_000;
+export const SHP2_AT_REST_BODIES = 3;
+export const SHP2_AT_REST_GAP_MS = 3 * 60_000;
+
+/** v1.223.0 — a panel's unbroken run of answers (advanceRounds): since when, the last one, and the bodies that came round again in it,
+ *  each with the last time it did. */
+export interface BodyRounds { sinceMs: number; lastMs: number; back: ReadonlyMap<string, number> }
+
+/**
+ * v1.223.0 — A PANEL AT REST SENDS THE SAME FEW BODIES IN TURN. Its pool stands still and one small load runs on it, so the twelve circuit
+ * watts take a handful of values, and each has been sent within the hour. None of them is new by advanceBodies, and "Reserve alarm blind",
+ * which ends on a new one, stood for hours over a pool that was read every minute. The cloud serving old bodies looks the same for a
+ * while: it is told apart by how long it goes on, and by how many bodies take part (two served in turn is what a replay does).
+ *
+ * `body`: this poll's, with whether it came ROUND (another body was served since it was last), or null for an answer that shows nothing of
+ * this kind: the replay latch is set, the store did not take the pool figure of the body, or it has no witness. Such an answer ends the
+ * run, as a pause does and a clock set back. `atRest`: the run is long enough and has enough bodies that came round. PURE.
+ */
+export function advanceRounds(prev: BodyRounds | undefined, body: { witness: string; cameRound: boolean } | null, nowMs: number): { rounds: BodyRounds | undefined; atRest: boolean } {
+  if (body == null) return { rounds: undefined, atRest: false };
+  const goesOn = prev != null && nowMs >= prev.lastMs && nowMs - prev.lastMs <= SHP2_AT_REST_GAP_MS;
+  const back = new Map([...(goesOn ? prev.back : [])].filter(([, atMs]) => nowMs - atMs < SHP2_AT_REST_MS));
+  if (body.cameRound) back.set(body.witness, nowMs);
+  const rounds = { sinceMs: goesOn ? prev.sinceMs : nowMs, lastMs: nowMs, back };
+  return { rounds, atRest: nowMs - rounds.sinceMs >= SHP2_AT_REST_MS && back.size >= SHP2_AT_REST_BODIES };
+}

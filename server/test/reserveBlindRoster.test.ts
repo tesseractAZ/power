@@ -13,7 +13,8 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeAlerts, type Alert } from '../src/alerts.js';
 import {
-  SPARE_DPU_SNS, housePoolFallbackSoc, lastKnownHomeRoster, setLastKnownHomeRoster, resetLastKnownHomeRoster,
+  SPARE_DPU_SNS, homeFleetMeanSoc, housePoolFallbackNewestAtMs, housePoolFallbackSoc, lastKnownHomeRoster, panelMeanNewestAtMs, panelMeanSoc,
+  setLastKnownHomeRoster, resetLastKnownHomeRoster,
 } from '../src/shp2Membership.js';
 import type { DeviceSnapshot } from '../src/snapshot.js';
 
@@ -73,9 +74,9 @@ test('★★★ connected sources empty, bench Core online: the pushed figure is
   const a = blind(computeAlerts(d, conn(now - 61 * MIN), { backstopping: false } as any));
   assert.ok(a, 'reserve-alarm-blind fires');
   assert.equal(a!.severity, 'critical', 'off-grid and blind past an hour');
-  assert.match(a!.detail, /Core-fleet fallback \(mean 30% across reporting Cores\)/, a!.detail);
-  assert.ok(!/mean 52%/.test(a!.detail), 'not the literal\'s mean (bench Core 3 in, wired Core 5 out)');
-  assert.equal(a!.facts?.find((f) => f.label === 'Fallback ladder')?.value, '30% (Core-fleet mean)');
+  assert.match(a!.detail, /running on the mean of the pool's Cores listed online \(30%\)/, a!.detail);
+  assert.ok(!/52%/.test(a!.detail), 'not the literal\'s mean (bench Core 3 in, wired Core 5 out)');
+  assert.equal(a!.facts?.find((f) => f.label === 'Fallback ladder')?.value, "30% (mean of the pool's Cores listed online)");
 });
 
 test('★★ only the wired Core the literal calls a spare is reporting: the push names its SoC, not "fully dark"', () => {
@@ -84,7 +85,7 @@ test('★★ only the wired Core the literal calls a spare is reporting: the pus
   assert.equal(housePoolFallbackSoc(d, ROSTER), 28, 'the ladder runs on Core 5');
   const a = blind(computeAlerts(d, conn(now - 20 * MIN)));
   assert.ok(a);
-  assert.match(a!.detail, /mean 28% across reporting Cores/, a!.detail);
+  assert.match(a!.detail, /mean of the pool's Cores listed online \(28%\)/, a!.detail);
   assert.ok(!/fully dark/.test(a!.detail));
 });
 
@@ -93,5 +94,30 @@ test('no roster known yet: the alert and the ladder both fall back to the litera
   const ladder = housePoolFallbackSoc(d, new Set()); // index.ts's roster before any is learned
   const a = blind(computeAlerts(d, conn(now - 20 * MIN)));
   assert.ok(a);
-  assert.match(a!.detail, new RegExp(`mean ${ladder!.toFixed(0)}% across`));
+  assert.match(a!.detail, new RegExp(`listed online \\(${ladder!.toFixed(0)}%\\)`));
+});
+
+test('★★★ v1.222.0 — the age of the fallback mean is that of the newest change of the Cores IN the mean: not of a bench Core, one listed offline or one with no percent, however new', () => {
+  const at = (d: DeviceSnapshot, changedAt: number | undefined, soc?: number | null): DeviceSnapshot => {
+    const c = { ...d, contentChangedAtMs: changedAt } as DeviceSnapshot;
+    if (soc !== undefined) c.projection = { ...(c.projection as any), soc };
+    return c;
+  };
+  const panel = { ...blindPanel(), projection: { ...(blindPanel().projection as any), sources: [CORE1, CORE2, CORE5].map((sn, i) => ({ slot: i + 1, isConnected: true, sn })) } } as DeviceSnapshot;
+  const pool = (one: number | undefined, two: number | undefined) => devices(
+    panel, at(dpu(CORE1, 30), one), at(dpu(CORE2, 50), two), at(dpu(CORE5, 28), now - 1_000, null), at(dpu(CORE3, 95), now),
+  );
+  const d = pool(now - 40 * MIN, now - 25 * MIN);
+  assert.equal(housePoolFallbackSoc(d, ROSTER), 40, 'fixture: the mean is of Cores 1 and 2');
+  assert.equal(housePoolFallbackNewestAtMs(d, ROSTER), now - 25 * MIN, 'of the two that count, the newer');
+  assert.equal(housePoolFallbackNewestAtMs(pool(now - 5 * MIN, now - 25 * MIN), ROSTER), now - 5 * MIN);
+  assert.equal(housePoolFallbackNewestAtMs(pool(undefined, now - 25 * MIN), ROSTER), now - 25 * MIN, 'a Core that has brought nothing new since the start has no time of its own');
+  assert.equal(housePoolFallbackNewestAtMs(pool(undefined, undefined), ROSTER), null);
+  assert.equal(panelMeanSoc(d, panel), 40);
+  assert.equal(panelMeanNewestAtMs(d, panel), now - 25 * MIN);
+  assert.equal(panelMeanNewestAtMs(devices(panel, at(dpu(CORE1, 30, false), now)), panel), null, 'listed offline: in no mean');
+  // The figures themselves are those of before.
+  assert.equal(homeFleetMeanSoc(d, ROSTER), 40);
+  assert.equal(housePoolFallbackSoc(devices(panel), ROSTER), null);
+  assert.equal(housePoolFallbackNewestAtMs(devices(panel), ROSTER), null);
 });

@@ -69,8 +69,11 @@ const listed = (panelOnline: 0 | 1, cores: Cores) => [
 
 /* ── clock ── */
 const realNow = Date.now.bind(Date);
+/** The clock is SET, it does not run on: evaluations follow one another within milliseconds of real time, and a wait tested at its exact bound was
+ *  otherwise decided by how busy the machine is. */
+const T0 = realNow();
 let offset = 0;
-Date.now = () => realNow() + offset;
+Date.now = () => T0 + offset;
 
 /* ── Home Assistant: nothing configured; every request is answered ── */
 const agent = new MockAgent();
@@ -664,9 +667,11 @@ test('(unit) reserveBlindOrphanReplayed: a delivered "Reserve alarm blind" is he
   const rec = { ts: 1_000, sent: true };
   assert.equal(replayed('reserve-alarm-blind', rec, { projection: witnessedProjection }), true, 'a witnessed body, nothing new in this process');
   assert.equal(replayed(`reserve-alarm-blind-${PANEL}`, rec, { projection: witnessedProjection }), true, 'a secondary panel\'s id too');
-  assert.equal(replayed('reserve-alarm-blind', rec, { projection: witnessedProjection, contentNewAtMs: 5_000, contentStaleSinceMs: 4_000 }), true, 'the latch is set');
-  assert.equal(replayed('reserve-alarm-blind', rec, { projection: witnessedProjection, contentNewAtMs: 5_000 }), false, 'new content landed in this process: read');
-  assert.equal(replayed('reserve-alarm-blind', rec, { projection: witnessedProjection, contentNewAtMs: 5_000, contentStaleSinceMs: null }), false);
+  const poolRead = { pct: 80, atMs: 5_000 }; // the store's own clock of the pool (DeviceSnapshot.poolRead)
+  assert.equal(replayed('reserve-alarm-blind', rec, { projection: witnessedProjection, contentNewAtMs: 5_000, poolRead, contentStaleSinceMs: 4_000 }), true, 'the latch is set');
+  assert.equal(replayed('reserve-alarm-blind', rec, { projection: witnessedProjection, contentNewAtMs: 5_000, poolRead }), false, 'the pool was read in this process');
+  assert.equal(replayed('reserve-alarm-blind', rec, { projection: witnessedProjection, contentNewAtMs: 5_000, poolRead, contentStaleSinceMs: null }), false);
+  assert.equal(replayed('reserve-alarm-blind', rec, { projection: witnessedProjection, contentNewAtMs: 5_000 }), true, '★ v1.223.0: new content, but no body whose own pool figure the store took: the percent shown is a held one');
   assert.equal(replayed('reserve-alarm-blind', rec, { projection: bare }), false, 'no witness: cannot be judged a replay, believed as before');
   assert.equal(replayed('reserve-alarm-blind', rec, { projection: undefined }), false, 'no projection: the evidence gate decides, as before');
   assert.equal(replayed('reserve-alarm-blind', rec, undefined), false, 'no such device');
@@ -713,7 +718,7 @@ for (const cores of CORES) {
     assert.deepEqual(p2.set(BLIND), [], 'premise: the alarm is not in the set yet (the pool\'s unknown clock restarted)');
     assert.deepEqual(p2.of(BLIND_PUSH), [], '★ the sweep has run and said nothing of the blind alarm');
     assert.equal(p2.held().length, 1, 'one HELD line');
-    assert.match(p2.held()[0], /answers without a pool percent: the pool has not been read since the restart; not a recovery/, 'which names the reason that is true');
+    assert.match(p2.held()[0], /answers without a pool percent: the pool cannot be read now; not a recovery/, 'which names the reason that is true');
     assert.equal(notifyFile(dir)['reserve-alarm-blind']?.sent, true, 'the record stays on file');
     for (let i = 13; i <= 18; i++) await p2.minute(noPool(seed + i));
     assert.deepEqual(p2.set(BLIND), ['reserve-alarm-blind warning'], 'the alarm stands again');
@@ -747,7 +752,13 @@ test('(unit) reserveBlindOrphanReplayed: held as well while the panel\'s project
   const readPool = { kind: 'shp2', backupBatPercent: 80, circuits: [{ ch: 1, watts: 120 }] };
   assert.equal(held('reserve-alarm-blind', rec, { projection: unreadPool, contentNewAtMs: 5_000 }), true, '★ new content, and no pool percent in it');
   assert.equal(held(`reserve-alarm-blind-${PANEL}`, rec, { projection: unreadPool, contentNewAtMs: 5_000 }), true, 'a secondary panel\'s id too');
-  assert.equal(held('reserve-alarm-blind', rec, { projection: readPool, contentNewAtMs: 5_000 }), false, 'control: the pool reads: resolved as before');
+  assert.equal(held('reserve-alarm-blind', rec, { projection: readPool, contentNewAtMs: 5_000, poolRead: { pct: 80, atMs: 5_000 } }), false, 'control: the pool reads: resolved as before');
+  // v1.223.0 — each half of the rule alone. No percent NOW, though the pool was read earlier in this process; and no percent in a body that no witness can judge.
+  assert.equal(held('reserve-alarm-blind', rec, { projection: unreadPool, contentNewAtMs: 5_000, poolRead: { pct: 80, atMs: 5_000 } }), true, '★ read once since the restart, and unread again');
+  assert.equal(held('reserve-alarm-blind', rec, { projection: { kind: 'shp2', backupBatPercent: null, circuits: [] }, contentNewAtMs: 5_000 }), true, '★ a body with neither circuit watts nor a pool percent');
+  // …and the other half: a percent is shown and the pool was not read in this process, unless the panel is at rest and a body of it came round.
+  assert.equal(held('reserve-alarm-blind', rec, { projection: readPool, contentNewAtMs: 5_000 }), true, '★ the percent of before the restart');
+  assert.equal(held('reserve-alarm-blind', rec, { projection: readPool, contentNewAtMs: 5_000, poolAtRestAtMs: 5_000 }), false, 'a panel at rest: its pool is read');
   assert.equal(held('reserve-alarm-blind', { ts: 1_000, sent: false, owed: true }, { projection: unreadPool, contentNewAtMs: 5_000 }), false, 'an owed end was read before the restart');
   assert.equal(held('shp2-near-reserve', rec, { projection: unreadPool, contentNewAtMs: 5_000 }), false, 'not this alarm (the evidence gate holds that one)');
 });

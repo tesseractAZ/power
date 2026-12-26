@@ -285,7 +285,7 @@ if bashio::config.has_value 'OPPORTUNISTIC_LOADS'; then export OPPORTUNISTIC_LOA
 if bashio::config.has_value 'BATTERY_SOC_LADDER'; then export BATTERY_SOC_LADDER="$(bashio::config 'BATTERY_SOC_LADDER')"; fi
 
 # --- lane audible --- (v1.207.2) schema-only optional key: exported only when set, so an unset key
-# leaves the variable absent and a spoken alarm pass keeps its 12 s limit.
+# leaves the variable absent and the renderer's own limits stand (12 s; more for a long last pass).
 if bashio::config.has_value 'BROADCAST_TTS_PASS_TIMEOUT_MS'; then export BROADCAST_TTS_PASS_TIMEOUT_MS="$(bashio::config 'BROADCAST_TTS_PASS_TIMEOUT_MS')"; fi
 
 # --- lane devices --- (v1.191.0) schema-only optional keys: exported only when set, so an unset key

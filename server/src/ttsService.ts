@@ -286,6 +286,9 @@ export function verbalizeForTts(s: string): string {
     .replace(/(\d+(?:\.\d+)?)\s*min(?:ute)?s?\b/g, '$1 minutes')
     .replace(/\b(\d+)s\b/g, '$1 seconds') // v1.187.10 — an alert age ("last data 31s ago"), glued only
     .replace(/(\d+(?:\.\d+)?)\s*mo\b/g, '$1 months')
+    // v1.222.0 — an age in days ("unreadable for 3 d"), read as the letter before. As fmtAge prints it and no wider: one
+    // space, a small d, nothing word-like after it. "3d printer", "Barn 2d", "Unit 4-2D" and "Nave 3 días" are names.
+    .replace(/\b(\d+) d(?![\p{L}\p{N}'’])/gu, '$1 days')
     // temperature & percent
     .replace(/°F/g, ' degrees Fahrenheit')
     .replace(/°C/g, ' degrees Celsius')
@@ -452,6 +455,33 @@ const ES_TITLE_BY_ID_PREFIX: ReadonlyArray<readonly [string, string]> = [
   ['cloud-session-stale', 'Sesión de la nube de EcoFlow inactiva'],
   ['offline', 'Dispositivo desconectado'],
   ['stale', 'Telemetría sin actualizar'],
+  // v1.223.0 — the families whose title the Spanish pass still read in English. Where the English title names a part, a circuit or an
+  // event ("Core 3 · Pack 2 cells overheating"), the Spanish one names the family: the priority and the location are spoken before
+  // it, the part and its reading after it. A family whose English title varies has its Spanish title from its producer
+  // (Alert.spokenTitleEs). test/spanishTitles.test.ts walks the source: a new family is listed there, spoken or not.
+  ['telemetry-blind', 'Sistema de alarma a ciegas, sin telemetría'],
+  ['tts-render-degraded', 'Fallas en la voz de la alarma'],
+  ['host-temp-crit', 'Equipo de la alarma sobrecalentado'],
+  ['host-temp-warn', 'Equipo de la alarma caliente'],
+  ['host-pressure-crit', 'Equipo de la alarma sobrecargado al límite'],
+  ['host-pressure-warn', 'Equipo de la alarma sobrecargado'],
+  ['host-power-undervoltage', 'Bajo voltaje en el equipo de la alarma'],
+  ['pack-defective', 'Batería defectuosa, requiere servicio'],
+  ['temp-slot', 'Temperatura alta de batería, según el panel'],
+  ['temp-cell', 'Temperatura alta en las celdas de la batería'],
+  ['temp-mos', 'Temperatura alta en los transistores de la batería'],
+  ['temp-board', 'Temperatura alta en la tarjeta de la batería'],
+  ['temp-shunt', 'Temperatura alta en el sensor de corriente de la batería'],
+  ['temp-cold', 'Batería fría'],
+  ['mppt-hv-temp', 'Temperatura alta en el MPPT de alto voltaje'],
+  ['mppt-lv-temp', 'Temperatura alta en el MPPT de bajo voltaje'],
+  ['forecast-soc-dip', 'Se prevé el respaldo por debajo de la reserva'],
+  ['forecast-imbalance', 'Desequilibrio de celdas en aumento'],
+  ['peer-temp', 'Temperatura distinta de la de las demás baterías'],
+  ['peer-soh', 'Salud distinta de la de las demás baterías'],
+  ['peer-soc', 'Carga distinta de la de las demás baterías'],
+  ['baseline', 'Lectura fuera de lo habitual para esta hora'],
+  ['peak-grid-draw', 'Carga de las baterías desde la red en horas pico'],
 ];
 
 function esTitleFor(id: string): string | null {
@@ -475,8 +505,9 @@ function esTitleOf(alert: Pick<Alert, 'id' | 'fault'>): string | null {
  * Spanish (Latin American) mirror of buildAlertMessage — the SECOND broadcast
  * pass. Same primary-alert selection as the English pass (reuses pickPrimaryAlert)
  * so both passes describe the same condition. Framing is fully Spanish; the title
- * is translated when the family is known (esTitleFor), else the English title is
- * read; the detail tail is the English original (verbalized) by design.
+ * is the alert's own Spanish one (spokenTitleEs), else its family's (esTitleFor),
+ * else the English title; the detail tail is the alert's own Spanish form
+ * (spokenDetailEs) where it has one, else the English original (verbalized).
  */
 export function buildAlertMessageEs(level: 'red' | 'yellow' | 'green', alerts: Alert[]): string {
   if (level === 'green') {
@@ -497,10 +528,12 @@ export function buildAlertMessageEs(level: 'red' | 'yellow' | 'green', alerts: A
   const prefix = priorityAnnouncementPrefixEs(priorityOf(primary));
   const cat = categoryEs(primary.category);
   const loc = locationEs(primary.coreNum, primary.packNum);
-  // Spanish title when the family is known; otherwise the English title (verbalized).
-  const title = esTitleOf(primary) ?? verbalizeForTts(primary.title);
-  // Detail tail falls back to the English original (verbalized) — by design.
-  const detail = verbalizeForTts(primary.spokenDetail ?? shortenDetail(primary.detail));
+  // Spanish title when the alert carries one (v1.222.0) or the family is known; otherwise the English title (verbalized).
+  const title = primary.spokenTitleEs != null ? verbalizeForTtsEs(primary.spokenTitleEs) : esTitleOf(primary) ?? verbalizeForTts(primary.title);
+  // Detail tail: the alert's own Spanish spoken form (v1.222.0), else the English original (verbalized) — by design.
+  const detail = primary.spokenDetailEs != null
+    ? verbalizeForTtsEs(primary.spokenDetailEs)
+    : verbalizeForTts(primary.spokenDetail ?? shortenDetail(primary.detail));
 
   const head = loc
     ? `${prefix} ${cat} ${loc}. ${title}.`

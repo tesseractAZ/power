@@ -40,7 +40,7 @@ const HOUSE = (b: Blind, sentence: string) => `${unread(b.detail)} — the reser
 const OTHER = (b: Blind, sentence: string) => `${unread(b.detail)} — its reserve and runway alarms cannot see the pool. ${sentence} If this persists, power-cycle the panel's network connection.`;
 /** What the broadcast says of the alarm, at its level, as the voice reads it. */
 const spoken = (a: Blind) => verbalizeForTts(buildAlertMessage(a.severity === 'critical' ? 'red' : 'yellow', [a]));
-/** v1.220.3's sentence for the voice, which stands wherever the ladder holds no stand-in (alerts.ts blindLadderSpoken). */
+/** v1.220.3's sentence for the voice, which stands wherever the ladder holds no stand-in (blindAlarmVoice.ts ladderEn). */
 const SAID_BEFORE = (pct: number, its = 'The') => `${its} SoC alarm ladder is not following the pool: it holds an older reading, ${pct}%.`;
 /** The same alarm with v1.220.3's spoken form in place of this version's. */
 const before = (a: Blind, pct: number, its = 'The'): Blind => ({ ...a, spokenDetail: `${unread(a.detail)}. ${SAID_BEFORE(pct, its)}` });
@@ -106,7 +106,7 @@ test('★★★ control: with no Core heard on its own stream the ladder is fed 
     }
     assert.deepEqual(r.said(), []);
     const b = r.blind()!;
-    assert.equal(b.detail, HOUSE(b, 'The SoC alarm ladder is reading the panel\'s last pool figure (80%), which is not live, so it is not following the pool. The home Cores listed online read a mean of 19%.'));
+    assert.equal(b.detail, HOUSE(b, 'The SoC alarm ladder is reading the panel\'s last pool figure (80%), which is not live, so it is not following the pool. The pool\'s Cores listed online read a mean of 19%.'));
     assert.equal(b.spokenDetail, `${unread(b.detail)}. ${SAID_BEFORE(80)}`);
     assert.equal(fact(r), '80% (the panel\'s last figure, not live)');
   }
@@ -163,7 +163,7 @@ test('★★★ the house panel\'s alarm in each state of the stand-in: reading 
   await r.poll();
   b = r.blind()!;
   assert.deepEqual([r.feed()?.reads, heldAgo(r)], ['held-below', '2 min']);
-  assert.equal(b.detail, HOUSE(b, 'The SoC alarm ladder is holding the last mean it read of the pool\'s Cores (19%, 2 min ago), which is below the panel\'s last pool figure (80%, not live): it is not following the pool. The home Cores listed online read a mean of 19%.'));
+  assert.equal(b.detail, HOUSE(b, 'The SoC alarm ladder is holding the last mean it read of the pool\'s Cores (19%, 2 min ago), which is below the panel\'s last pool figure (80%, not live): it is not following the pool. The pool\'s Cores listed online read a mean of 19%.'));
   assert.equal(b.spokenDetail, `${unread(b.detail)}. The SoC alarm ladder is not following the pool: it holds an old Core mean, 19%.`);
   assert.equal(fact(r), '19% (the last mean of the pool\'s Cores, read 2 min ago; the panel\'s last figure is 80%, not live)');
   lengths.push(spoken(b).length);
@@ -171,10 +171,10 @@ test('★★★ the house panel\'s alarm in each state of the stand-in: reading 
   // The Cores' REST bodies go on arriving, and the pool goes on falling: the alarm says what they read beside what the
   // ladder holds. (Without that sentence the 9 % stood nowhere in it, where v1.220.3 printed it beside every figure.)
   await r.polls(20, { cores: core(9) });
-  assert.match(r.blind()!.detail, / \(19%, 22 min ago\), which is below the panel's last pool figure \(80%, not live\): it is not following the pool\. The home Cores listed online read a mean of 9%\. /);
+  assert.match(r.blind()!.detail, / \(19%, 22 min ago\), which is below the panel's last pool figure \(80%, not live\): it is not following the pool\. The pool's Cores listed online read a mean of 9%\. /);
   assert.deepEqual(r.said(), [say(20)], 'held, the ladder says nothing more: the alert is what tells it');
   await r.poll({ cores: core('offline') });
-  assert.match(r.blind()!.detail, / \(19%, 23 min ago\), .*: it is not following the pool\. No home Core is reporting either\. /);
+  assert.match(r.blind()!.detail, / \(19%, 23 min ago\), .*: it is not following the pool\. It has no mean of the pool's Cores to read now\. /);
 
   // The streams are heard again, at 85 %: the pool has been recharged. UP is read at once, on the first complete
   // reading, with no ninety seconds to wait: forty seconds into the minute, at the third Core's SECOND message (a first
@@ -197,14 +197,14 @@ test('★★★ the house panel\'s alarm in each state of the stand-in: reading 
   await r.polls(6, { cores: core(84), streams: stream('silent') });
   b = r.blind()!;
   assert.deepEqual([r.feed()?.reads, r.feed()?.soc, r.feed()?.standIn?.pct, heldAgo(r)], ['kept', 80, 85, '2 min']);
-  assert.equal(b.detail, HOUSE(b, 'The SoC alarm ladder is reading the panel\'s last pool figure (80%), which is not live, so it is not following the pool. The home Cores listed online read a mean of 84%.'));
+  assert.equal(b.detail, HOUSE(b, 'The SoC alarm ladder is reading the panel\'s last pool figure (80%), which is not live, so it is not following the pool. The pool\'s Cores listed online read a mean of 84%.'));
   assert.equal(b.spokenDetail, `${unread(b.detail)}. ${SAID_BEFORE(80)}`, 'v1.220.3\'s spoken form: a ladder on a kept figure is not following the pool');
   assert.equal(fact(r), '80% (the panel\'s last figure, not live)');
   lengths.push(spoken(b).length);
   for (const n of lengths) assert.ok(n <= ONE_PASS, `${n} characters`);
 });
 
-test('★★★ no announcement of the house panel\'s critical is longer with a stand-in than v1.220.3\'s longest (341 characters): 340 at the most, and none where v1.220.3 had none', async (t) => {
+test('★★★ no announcement of the house panel\'s critical is longer with a stand-in than v1.220.3\'s longest (341 characters): 340 at the most', async (t) => {
   const at = async (kept: number, cores: number) => {
     const r = rig(t, { grid: () => ({ backstopping: false }) });
     await r.polls(6, { panel: kept, ...live(kept) });
@@ -226,16 +226,15 @@ test('★★★ no announcement of the house panel\'s critical is longer with a 
   const made = [below.reading, below.holding, above.reading, above.holding].map((a) => spoken(a).length);
   assert.deepEqual(made, [322, 340, 338, 340]);
   for (const n of made) assert.ok(n <= ONE_PASS);
-  // With the Cores' mean printing "100%" and the age in minutes, v1.220.2's voice read the lead alone, and so does
-  // this version's: no spoken form (alerts.ts blindLadderWasSpoken), with a stand-in as without.
+  // With the Cores' mean printing "100%" and the age in minutes, where the voice had read the lead alone until v1.222.0.
   const full = await at(100, 100);
-  assert.equal(full.reading.spokenDetail, undefined);
-  assert.equal(full.holding.spokenDetail, undefined);
-  assert.equal(spoken(full.reading).length, 288);
+  assert.match(full.reading.spokenDetail!, /reads the panel's last figure, 100%; Cores at 100%\.$/);
+  assert.match(full.holding.spokenDetail!, /it holds an older reading, 100%\.$/);
+  assert.deepEqual([spoken(full.reading).length, spoken(full.holding).length], [340, 341]);
   assert.match(full.reading.detail, /is reading the panel's last pool figure \(100%\), which is not live; the pool's Cores read a mean of 100%, and the ladder takes the lower of the two\./);
 });
 
-test('★★★ another panel\'s alarm says the same of ITS ladder and ITS Cores, and no spoken form is longer than v1.220.3\'s of the same alarm', async (t) => {
+test('★★★ another panel\'s alarm says the same of ITS ladder and ITS Cores, and its critical fits one spoken pass', async (t) => {
   const r = rig(t, { garage: true, grid: () => ({ backstopping: false }) });
   const garage = (pct: number) => ({ cores: { [CORE9]: pct }, streams: { [CORE9]: pct } });
   await r.polls(6, { panel: 60, garage: 45, cores: { ...core(60), [CORE9]: 45 }, streams: { [CORE9]: 45 } });
@@ -253,24 +252,24 @@ test('★★★ another panel\'s alarm says the same of ITS ladder and ITS Cores
   await r.polls(6, { streams: { [CORE9]: 'silent' } });
   b = r.blind(GARAGE)!;
   assert.equal(b.detail, OTHER(b, 'Its SoC alarm ladder is holding the last mean it read of its Cores (38%, 2 min ago), which is below the panel\'s last pool figure (45%, not live): it is not following the pool. Its Cores listed online read a mean of 38%.'));
-  assert.equal(b.spokenDetail, `${unread(b.detail)}. Its SoC alarm ladder is not following the pool: it holds an old Core mean, 38%.`);
-  assert.equal(spoken(b).length, spoken(before(b, 45, 'Its')).length);
+  assert.equal(b.spokenDetail, 'Its pool has been unreadable for 78 min. Its SoC alarm ladder is not following the pool: it holds an old Core mean, 38%.', 'its title names the panel twice: the shorter wording');
+  assert.ok(spoken(b).length <= ONE_PASS);
   await r.poll({ cores: { [CORE9]: 9 } });
   assert.match(r.blind(GARAGE)!.detail, /it is not following the pool\. Its Cores listed online read a mean of 9%\. /);
   await r.poll({ cores: { [CORE9]: 'offline' } });
-  assert.match(r.blind(GARAGE)!.detail, /it is not following the pool\. None of its Cores is reporting either\. /);
+  assert.match(r.blind(GARAGE)!.detail, /it is not following the pool\. It has no mean of its Cores to read now\. /);
 
   await r.poll(garage(52));
   b = r.blind(GARAGE)!;
   assert.equal(b.detail, OTHER(b, 'Its SoC alarm ladder is reading the panel\'s last pool figure (45%), which is not live; its Cores read a mean of 52%, and the ladder takes the lower of the two.'));
-  assert.equal(b.spokenDetail, `${unread(b.detail)}. Its SoC alarm ladder reads the panel's last figure, 45%; Cores at 52%.`);
-  assert.ok(spoken(b).length <= spoken(before(b, 45, 'Its')).length);
+  assert.equal(b.spokenDetail, `Its pool has been unreadable for ${/for (\d+ min)/.exec(b.detail)![1]}. Its SoC alarm ladder reads the panel's last figure, 45%; Cores at 52%.`);
+  assert.ok(spoken(b).length <= ONE_PASS);
 
   await r.polls(6, { cores: { [CORE9]: 51 }, streams: { [CORE9]: 'silent' } });
   b = r.blind(GARAGE)!;
   assert.deepEqual([r.feed(GARAGE)?.reads, r.feed(GARAGE)?.standIn?.pct], ['kept', 52]);
   assert.equal(b.detail, OTHER(b, 'Its SoC alarm ladder is reading the panel\'s last pool figure (45%), which is not live, so it is not following the pool. Its Cores listed online read a mean of 51%.'));
-  assert.equal(b.spokenDetail, `${unread(b.detail)}. ${SAID_BEFORE(45, 'Its')}`);
+  assert.equal(b.spokenDetail, `Its pool has been unreadable for ${/for (\d+ (?:min|h))/.exec(b.detail)![1]}. ${SAID_BEFORE(45, 'Its')}`);
   assert.equal(fact(r, GARAGE), '45% (the panel\'s last figure, not live)');
 });
 
@@ -317,7 +316,7 @@ test('★★★ the alert takes the ladder\'s own account only where it is an ac
   await r.polls(16, { panel: 'offline', ...live(19) });
   const feed = r.feed()!;
   assert.equal(feed.reads, 'cores-below');
-  const earlier = (b: Blind) => HOUSE(b, 'The SoC alarm ladder is reading the panel\'s last pool figure (80%), which is not live, so it is not following the pool. The home Cores listed online read a mean of 19%.');
+  const earlier = (b: Blind) => HOUSE(b, 'The SoC alarm ladder is reading the panel\'s last pool figure (80%), which is not live, so it is not following the pool. The pool\'s Cores listed online read a mean of 19%.');
   // The ladder was last fed beside another figure (the snapshot has moved since its tick).
   const behind = r.blind(undefined, () => ({ ...feed, kept: 79 }))!;
   assert.equal(behind.detail, earlier(behind));
@@ -341,7 +340,7 @@ test('★★★ the alert takes the ladder\'s own account only where it is an ac
   // with every Core silent. The ladder is holding it, and the words give no age.
   for (const ahead of [1, 60_000, 3 * 3_600_000]) {
     const f = aged(-ahead);
-    assert.equal(f.detail, HOUSE(f, 'The SoC alarm ladder is holding the last mean it read of the pool\'s Cores (19%), which is below the panel\'s last pool figure (80%, not live): it is not following the pool. The home Cores listed online read a mean of 19%.'), `${ahead} ms ahead`);
+    assert.equal(f.detail, HOUSE(f, 'The SoC alarm ladder is holding the last mean it read of the pool\'s Cores (19%), which is below the panel\'s last pool figure (80%, not live): it is not following the pool. The pool\'s Cores listed online read a mean of 19%.'), `${ahead} ms ahead`);
     assert.equal(f.spokenDetail, `${unread(f.detail)}. The SoC alarm ladder is not following the pool: it holds an old Core mean, 19%.`);
     assert.equal(f.facts?.find((x) => x.label === 'Alarm ladder reads')?.value, '19% (the last mean of the pool\'s Cores; the panel\'s last figure is 80%, not live)');
   }
@@ -629,7 +628,7 @@ test('★★★ where the panel\'s percent is of ANOTHER set of Cores than its r
   await out.polls(30, { panel: 'offline' });
   assert.deepEqual(out.feed(), { soc: 70, reads: 'kept', kept: 70, standIn: null, restored: false });
   assert.deepEqual(out.said(), [], 'averaged in, the third Core made a pool of 50 %, and the 50 % rung was spoken for one that stood at 70');
-  assert.match(out.blind()!.detail, /is reading the panel's last pool figure \(70%\), which is not live, so it is not following the pool\. The home Cores listed online read a mean of 50%\./, 'the alarm is v1.220.3\'s');
+  assert.match(out.blind()!.detail, /is reading the panel's last pool figure \(70%\), which is not live, so it is not following the pool\. The pool's Cores listed online read a mean of 50%\./, 'the alarm is v1.220.3\'s');
 
   // The last body before the outage gives one slot no capacity: nothing says how that Core counts.
   const mix = { cores: { [CORE1]: 20, [CORE2]: 50, [CORE3]: 50 }, streams: { [CORE1]: 20, [CORE2]: 50, [CORE3]: 50 } };

@@ -662,14 +662,39 @@ export function panelMeanSoc(
   devices: Record<string, DeviceSnapshot>,
   panel: DeviceSnapshot,
 ): number | null {
-  const socs: number[] = [];
+  return meanSocOf(panelCores(devices, panel));
+}
+
+/** v1.222.0 — one Core counted in a pool's mean: its percent, and when it last brought something new (contentChangedAtMs;
+ *  undefined: nothing new since the process started). The mean and its age are taken of the same list. */
+type CountedCore = { soc: number; changedAtMs: number | undefined };
+function meanSocOf(cores: readonly CountedCore[]): number | null {
+  if (cores.length === 0) return null;
+  return cores.reduce((a, c) => a + c.soc, 0) / cores.length;
+}
+function newestChangeOf(cores: readonly CountedCore[]): number | null {
+  const at = cores.map((c) => c.changedAtMs).filter((x): x is number => x != null);
+  return at.length ? Math.max(...at) : null;
+}
+/** The Cores panelMeanSoc averages. */
+function panelCores(devices: Record<string, DeviceSnapshot>, panel: DeviceSnapshot): CountedCore[] {
+  const cores: CountedCore[] = [];
   for (const sn of panelRoster(panel)) {
     const d = devices[sn];
     if (!d || !d.online || d.projection?.kind !== 'dpu') continue;
     const s = d.projection.soc;
-    if (s != null && Number.isFinite(s)) socs.push(s);
+    if (s != null && Number.isFinite(s)) cores.push({ soc: s, changedAtMs: d.contentChangedAtMs });
   }
-  return socs.length ? socs.reduce((a, b) => a + b, 0) / socs.length : null;
+  return cores;
+}
+/**
+ * v1.222.0 — WHEN ONE OF THE CORES panelMeanSoc AVERAGES LAST BROUGHT SOMETHING NEW. The mean counts every Core the device
+ * list calls online, and the list goes on calling one online while its polls fail or its old body is served again: the mean
+ * then stands still, the SoC ladder is fed it all the same, and "reads the mean of the Cores listed online, 80 percent" said
+ * nothing of a reading three hours old. Null: no Core is counted, or none has brought anything new since the process started.
+ */
+export function panelMeanNewestAtMs(devices: Record<string, DeviceSnapshot>, panel: DeviceSnapshot): number | null {
+  return newestChangeOf(panelCores(devices, panel));
 }
 
 /**
@@ -828,6 +853,14 @@ export function homeFleetMeanSoc(
   devices: Record<string, DeviceSnapshot>,
   lastKnownRoster?: ReadonlySet<string> | null,
 ): number | null {
+  return meanSocOf(homeFleetCores(devices, lastKnownRoster));
+}
+
+/** The Cores homeFleetMeanSoc averages. */
+function homeFleetCores(
+  devices: Record<string, DeviceSnapshot>,
+  lastKnownRoster?: ReadonlySet<string> | null,
+): CountedCore[] {
   // v1.92.0 — membership comes from the SHP2's OWN connected-source roster, not
   // from the static SPARE_DPU_SNS literal (which only describes the bench at the
   // time it was written). On 2026-08-20 the plant was physically reconfigured:
@@ -840,16 +873,15 @@ export function homeFleetMeanSoc(
   // Same roster resolution as homeCoreCoverage above: trust the panel, and fall
   // back to the literal only when the roster is unknown (empty).
   const roster = shp2ConnectedDpuSns(devices);
-  const socs: number[] = [];
+  const cores: CountedCore[] = [];
   for (const d of Object.values(devices)) {
     if (d.projection?.kind !== 'dpu') continue;
     if (!isHomePoolDpu(d.sn, roster, lastKnownRoster)) continue; // only DPUs actually wired into the backup pool
-    if (!d.online) continue;               // only Cores currently reporting fresh telemetry
+    if (!d.online) continue;               // only Cores the device list calls online: how fresh they are is housePoolFallbackNewestAtMs
     const s = d.projection.soc;
-    if (s != null && Number.isFinite(s)) socs.push(s);
+    if (s != null && Number.isFinite(s)) cores.push({ soc: s, changedAtMs: d.contentChangedAtMs });
   }
-  if (socs.length === 0) return null;
-  return socs.reduce((a, b) => a + b, 0) / socs.length;
+  return cores;
 }
 
 /**
@@ -874,14 +906,31 @@ export function housePoolFallbackSoc(
   devices: Record<string, DeviceSnapshot>,
   lastKnownRoster?: ReadonlySet<string> | null,
 ): number | null {
-  if (housePoolIsOnePanel(devices)) return homeFleetMeanSoc(devices, lastKnownRoster);
+  return meanSocOf(housePoolFallbackCores(devices, lastKnownRoster));
+}
+
+/** v1.222.0 — when one of the Cores housePoolFallbackSoc averages last brought something new: panelMeanNewestAtMs, for the
+ *  house pool. */
+export function housePoolFallbackNewestAtMs(
+  devices: Record<string, DeviceSnapshot>,
+  lastKnownRoster?: ReadonlySet<string> | null,
+): number | null {
+  return newestChangeOf(housePoolFallbackCores(devices, lastKnownRoster));
+}
+
+/** The Cores housePoolFallbackSoc averages. */
+function housePoolFallbackCores(
+  devices: Record<string, DeviceSnapshot>,
+  lastKnownRoster?: ReadonlySet<string> | null,
+): CountedCore[] {
+  if (housePoolIsOnePanel(devices)) return homeFleetCores(devices, lastKnownRoster);
   // v1.185.0 (review) — two panels: ONLY the house pool's own Cores, even while the house panel has
   // no projection (restart while dark: its persisted roster). Never the union — that would be the
   // other pool's Cores, holding the house ladder above rungs its own pool has crossed. No roster
-  // known: null, and reserve-blind is the signal.
+  // known: no Core, no mean, and reserve-blind is the signal.
   const sn = houseSnOf(devices);
   const house = sn ? devices[sn] : undefined;
-  return house ? panelMeanSoc(devices, house) : null;
+  return house ? panelCores(devices, house) : [];
 }
 
 /**

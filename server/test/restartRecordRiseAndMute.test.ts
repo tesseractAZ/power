@@ -44,8 +44,10 @@ process.env.DEFECTIVE_PACK_LATCH_PATH = join(ROOT, 'latch.json');
 for (const k of ['NOTIFY_CHANNEL', 'SUPERVISOR_TOKEN', 'NOTIFY_RESOLVED', 'NOTIFY_MIN_SEVERITY', 'CRITICAL_BREAKS_QUIET_HOURS', 'GRID_PRESENCE_ENTITY']) delete process.env[k];
 
 const realNow = Date.now.bind(Date);
-let offset = 0;
-Date.now = () => realNow() + offset;
+/** The clock is SET, it does not run on: evaluations follow one another within milliseconds of real time, and a wait tested at its exact bound was
+ *  otherwise decided by how busy the machine is. */
+let standsAt = realNow();
+Date.now = () => standsAt;
 
 const { makeRecorderStub } = await import('./helpers/recorderStub.js');
 const monitorModule = await import('../src/alertMonitor.js');
@@ -56,7 +58,7 @@ const { resetAlertOnsetCacheForTests } = await import('../src/alertOnset.js');
 
 /** A time at the site (UTC−7) on 2026-12-21; `day` 1 is the next day. */
 const at = (h: number, m = 0, day = 0, s = 0) => Date.UTC(2026, 11, 21 + day, h + 7, m, s);
-const setClock = (ms: number) => { offset = ms - realNow(); notePollOk(Date.now()); };
+const setClock = (ms: number) => { standsAt = ms; notePollOk(ms); };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const stops: Array<() => void> = [];

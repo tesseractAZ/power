@@ -123,8 +123,8 @@ const MUTANTS = [
   {
     id: 'xiv. ★★ the house blind fallback averages both pools',
     file: MEMB,
-    find: '  if (housePoolIsOnePanel(devices)) return homeFleetMeanSoc(devices, lastKnownRoster);',
-    to: '  return homeFleetMeanSoc(devices, lastKnownRoster); /* MUTANT */',
+    find: '  if (housePoolIsOnePanel(devices)) return homeFleetCores(devices, lastKnownRoster);',
+    to: '  return homeFleetCores(devices, lastKnownRoster); /* MUTANT */',
     why: 'A full garage bank holds the house ladder above its critical rungs while the house pool empties.',
   },
   {
@@ -203,8 +203,8 @@ const MUTANTS = [
   {
     id: 'r5. ★★★ the house fallback falls back to the union when its roster is unknown',
     file: MEMB,
-    find: '  return house ? panelMeanSoc(devices, house) : null;',
-    to: '  return house ? panelMeanSoc(devices, house) : homeFleetMeanSoc(devices, lastKnownRoster); /* MUTANT */',
+    find: '  return house ? panelCores(devices, house) : [];',
+    to: '  return house ? panelCores(devices, house) : homeFleetCores(devices, lastKnownRoster); /* MUTANT */',
     why: 'The house ladder is fed the garage pool: none of the house rungs can fire.',
   },
   {

@@ -330,6 +330,26 @@ test('F2.1 control: a hold-deadline notice whose send does not fail goes out at 
   } finally { h.stop(); }
 });
 
+test('★★ v1.223.0 the hold-deadline notice is tried at the last evaluation before the quiet hours, though its wait runs past 23:00: its card does not stand all night with the channel back', { timeout: 60_000 }, async () => {
+  const h = house('deadline-quiet-edge');
+  try {
+    await raised(h);
+    await h.start(at(22, 8), OUT());                       // the deadline: 22:58
+    for (const m of [9, 13, 17, 18, 19, 30, 45, 57]) await h.go(at(22, m), OUT());
+    assert.deepEqual(h.ours(), [RAISED], 'premise: held to the deadline, nothing said');
+    h.failing = true;
+    for (const s of [20, 40, 80]) await h.go(at(22, 58, 0, s), OUT());
+    const tried = () => h.triedAt(ENDED_BARE, at(22, 58));
+    assert.deepEqual(tried(), [20, 40, 80], 'premise: three tries; the next one is due at 23:00:40, where no end is sent');
+    h.failing = false;
+    await h.go(at(22, 59, 0, 40), OUT());
+    assert.deepEqual(tried(), [20, 40, 80], 'control: inside the wait, and not yet the last evaluation');
+    await h.go(at(23) - 30, OUT());                        // the next evaluation is 40 ms on, in the quiet hours
+    assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `22:59 ${ENDED_BARE}`], '★ sent');
+    assert.equal(h.cards.size, 0, 'and its card is closed');
+  } finally { h.stop(); }
+});
+
 test('★★★ F2.1 the "Ended" notice of a standing alarm whose slot went unread, while its send keeps failing: tried at the waits of a failed push, one WARN line per try', { timeout: 120_000 }, async () => {
   const h = house('unread-notice-waits');
   try {

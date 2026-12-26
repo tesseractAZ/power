@@ -69,13 +69,13 @@ const MUTANTS = [
   },
   {
     id: 'v. online filter dropped (a stale SoC enters the mean)',
-    find: '    if (!d.online) continue;               // only Cores currently reporting fresh telemetry',
+    find: '    if (!d.online) continue;               // only Cores the device list calls online: how fresh they are is housePoolFallbackNewestAtMs',
     to: '    /* MUTANT */',
     why: "A Core that went dark hours ago would contribute its last-known SoC, masking a real drawdown.",
   },
   {
     id: 'vi. null-guard removed (fabricates a number when nothing is reporting)',
-    find: '  if (socs.length === 0) return null;',
+    find: '  if (cores.length === 0) return null;',
     to: '  if (false) return null; /* MUTANT */',
     why: 'Returns NaN instead of null; the ladder would act on a fabricated reading rather than fall through to the reserve-blind warning.',
   },

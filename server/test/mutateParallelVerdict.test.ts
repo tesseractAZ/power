@@ -19,6 +19,7 @@ interface Verdict { killed: boolean; by: string[]; note: string | null }
 const lib = (await import(pathToFileURL(resolve(ROOT, 'scripts/lib/mutateParallel.mjs')).href)) as {
   KNOWN_FLAKY_TEST_FILES: readonly string[];
   failingTestsWithFiles(out: string): Array<{ file: string; name: string }>;
+  baselineFailures(runs: Run[]): string[];
   fullSuiteVerdict(first: Run, o: { confirm(files: string[]): Promise<Run>; rerunFull(): Promise<Run>; flaky?: readonly string[] }): Promise<Verdict>;
 };
 
@@ -38,6 +39,29 @@ test('failingTestsWithFiles reads each failing test with its file, once', () => 
     { file: 'test/b.test.ts', name: 'two' },
   ]);
   assert.deepEqual(lib.failingTestsWithFiles('ℹ fail 0'), []);
+});
+
+test('★★★ v1.223.0 — a baseline that fails names the test, its file and the copies it failed in; a copy that names none gives its last lines', () => {
+  const runs: Run[] = [PASS, failRun([['test/a.test.ts', 'one'], ['test/b.test.ts', 'two']]), failRun([['test/a.test.ts', 'one']]), { ok: false, out: 'x\n\n  Error: worker exited\n    at y\n' }];
+  assert.deepEqual(lib.baselineFailures(runs), [
+    '✖ test/a.test.ts: one (in 2 of 4 copies: 2, 3)',
+    '✖ test/b.test.ts: two (in 1 of 4 copies: 2)',
+    'copy 4 failed and named no test; its last lines: x | Error: worker exited | at y',
+  ]);
+  assert.deepEqual(lib.baselineFailures([PASS, PASS]), []);
+  assert.deepEqual(lib.baselineFailures([{ ok: false, out: '' }]), ['copy 1 failed and named no test; its last lines: (none)']);
+});
+
+test('★★★ v1.223.0 — two runs of a harness compared: another verdict, or another killer, is a difference; a run that names only its first killers is not compared', async () => {
+  const cmp = (await import(pathToFileURL(resolve(ROOT, 'scripts/compare-mutation-runs.mjs')).href)) as {
+    parseRun(text: string): Map<string, { verdict: string; by: string[]; cut: boolean }>;
+    compareRuns(a: Map<string, unknown>, b: Map<string, unknown>): { lines: string[]; cut: string[] };
+  };
+  const A = cmp.parseRun(['x: 4 mutants against their named tests', '', '  KILLED   M1-a', '           ✖ one', '           ✖ two', '  SURVIVED M2-b', '           ↳ why it matters', '  KILLED   M3-c', '           ✖ one', '  KILLED   M4-d', '           ✖ one', '           … and 3 more', '', '3/4 mutants killed (9 s, 1 worker(s))', '           ✖ not a killer'].join('\n'));
+  assert.deepEqual([...A], [['M1-a', { verdict: 'KILLED', by: ['one', 'two'], cut: false }], ['M2-b', { verdict: 'SURVIVED', by: [], cut: false }], ['M3-c', { verdict: 'KILLED', by: ['one'], cut: false }], ['M4-d', { verdict: 'KILLED', by: ['one'], cut: true }]]);
+  assert.deepEqual(cmp.compareRuns(A, A), { lines: [], cut: ['M4-d'] });
+  const B = cmp.parseRun(['  KILLED   M1-a', '           ✖ two', '           ✖ three', '  KILLED   M2-b', '           ✖ one', '  KILLED   M4-d', '           ✖ one'].join('\n'));
+  assert.deepEqual(cmp.compareRuns(A, B), { lines: ['M1-a: killed by "one" in run A only', 'M1-a: killed by "three" in run B only', 'M2-b: SURVIVED in run A, KILLED in run B', 'M3-c: only in run A'], cut: ['M4-d'] });
 });
 
 test('★★★ a failure only in a known teardown flake is never a kill (the review saw refusedRetryRepresent kill TA01, WL2, WL3, WL8)', async () => {

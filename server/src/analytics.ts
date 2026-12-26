@@ -35,7 +35,7 @@ import {
   curtailmentDaySettled, frozenCurtailmentDay, freezeCurtailmentDay, pruneFrozenCurtailmentDays, persistFrozenCurtailmentDays,
   curtailmentMembershipSound, curtailmentMembershipHistory,
 } from './curtailmentFreeze.js';
-import { stormAlertId } from './stormHandoff.js';
+import { stormAlertId, stormTitleEs } from './stormHandoff.js';
 // v1.196.0 — the forecast-skill hindcast measures each past day on that day's recorded Cores.
 import { membershipsDuring, membershipConfirmedDuring, latestSlotOf, standInCores, type MembershipHistory } from './membershipHistory.js';
 // v1.204.0 — the panel-measured solar basis (the planning layer, getPlanningForecast).
@@ -10049,6 +10049,7 @@ export async function stormPrepAlerts(_devices: Record<string, DeviceSnapshot>):
       source: 'learned',
       device: 'System',
       title: `${a.event} — pre-charge recommended`,
+      spokenTitleEs: stormTitleEs(a.event), // v1.223.0 — the event, in the Spanish pass too
       // Charge advice must not say "before it begins" for an event already in
       // effect (whenStr = "now …"); use present-tense advice in that case.
       detail: `NWS has issued a ${a.event} for ${a.areaDesc ?? 'your area'}, in effect ${whenStr}. ${

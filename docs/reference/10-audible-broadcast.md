@@ -159,7 +159,7 @@ error-free playback**, so a failed or unverified dispatch never blocks its own r
 `consentNotice` (the supervised night-charge arm/cancel, v1.122.0) bypasses both gates. `stormSuppressedCount` is surfaced in `/api/broadcast/status`.
 
 **What the identical-message gate compares for `reserve-alarm-blind` (v1.220.3).** The gate
-compares whole messages. From 90 minutes into an outage the alarm's age is spoken in hours, so
+compares whole messages. From 90 minutes into an outage the alarm's age is spoken in hours (90 to 149 minutes are "2 hours"), so
 its words stand for an hour unless a figure in them changes. v1.220.2's words carried the
 Cores' mean: when a second red fell due within ten minutes of this alarm's announcement while
 this alarm was the one `pickPrimaryAlert` named (another critical arriving behind it, or this
@@ -173,7 +173,10 @@ figure or what is said of it has changed (a first new body after repeated ones).
 reads the pool's Cores, or holds a last mean of them below the kept figure (v1.221.0), the
 spoken form carries that mean as a whole percent: the words change when it moves a point, as
 v1.220.2's did, and when the ladder turns from reading the Cores to holding their last mean.
-A last mean at or above the kept figure is not spoken of, and the words are v1.220.3's.
+A last mean at or above the kept figure is not spoken of, and the words are those of a kept
+figure. With no percent held (v1.222.0) the words carry the mean of the Cores listed online,
+or say that the ladder is dark, which does not change. Whether such a repeat should be refused at all while the
+set of standing criticals has grown is open: the gate compares words, and a red names one alert.
 
 **Repeat-warning gate** (`sameWarningRepeat`, `SAME_WARNING_REPEAT_GAP_MS` = 30 min,
 v1.187.0). A warning's spoken detail carries its live reading, so the identical-message
@@ -486,21 +489,28 @@ only then does the assembled announcement go to the outputs. Render time is alar
 | Limit | Default | Set by |
 |---|---|---|
 | The whole spoken phase (passes and terminators) | 25 s | `BROADCAST_TTS_TOTAL_BUDGET_MS`, environment only, 5000..120000 |
-| One attempt at a pass or a terminator | 12 s | the add-on option `BROADCAST_TTS_PASS_TIMEOUT_MS`, 3000..60000; unset, not a number or outside the range reads as 12000 |
-| The reserve for each pass still to render | 8 s | fixed (`PASS_RESERVE_MS`); held only by a limit above 12 s |
+| One attempt at a pass or a terminator | 12 s; for the only pass of an announcement, or its last, 1.5 s and 50 ms for each character where that is more, 20 s at the most (v1.222.0) | the add-on option `BROADCAST_TTS_PASS_TIMEOUT_MS`, 3000..60000, which then holds for every pass and text; not a number or outside the range counts as unset |
+| The reserve for each pass still to render | 8 s | fixed (`PASS_RESERVE_MS`); held only by an option set above 12 s |
 
-With *R* of the budget left and *m* spoken passes still to render after the one in hand, an
-attempt is handed `min(limit, R)` when *m* is 0 or the limit is 12 s or under, and
-`min(limit, R, max(R − m × 8 s, 3 s))` otherwise (`attemptLimitMs`); the speech client's own
-timer runs on that figure. *m* is 0 for a one-language announcement, for the last pass and for
+With *R* of the budget left and *m* spoken passes still to render after the one in hand, and
+the option unset, an attempt is handed `min(12 s, R)` when *m* is above 0, and when it is 0
+`min(L, R)` with *L* the 12 s or more of the table, by the length of the text handed to the
+engine (units and names said in words). With the option set it is handed `min(limit, R)` when
+*m* is 0 or the limit is 12 s or under, and `min(limit, R, max(R − m × 8 s, 3 s))` otherwise
+(`attemptLimitMs`); the speech client's own timer runs on that figure. *m* is 0 for a one-language announcement, for the last pass and for
 every terminator. The 3 s floor (or *R*, when less is left) applies where the reserve would
 leave under 3 s, so while any budget is left an attempt is never handed zero or a negative
 limit, and never more than the budget has. An item reached with the budget spent is not
 attempted; a retry whose pause outlasted the budget is handed 0 and ends at once.
 
-At a limit of 12 s or under no reserve is held: every attempt is handed `min(limit, R)`, the
-rule since v1.47.5, on every path. That is the default, and so every install that has not set
-the option. A limit above 12 s holds the reserve on a first try and on the retry alike.
+Unset, every pass but the last is handed what it was handed before v1.222.0, so the passes
+start with the same budget, and the last has as much time as before or more: no language that
+was spoken then is lost, at any speed of the engine. That is why a long pass with another
+behind it is not given more. In the draft it had 17 s and left the other 8: on an engine about
+twice as slow as the one measured below the first was lost all the same, and with it the other,
+which needed 8 to 12 s and had had 12. Set to 12 s or under no reserve is held either: every
+attempt is handed `min(limit, R)`. A limit set above 12 s holds the reserve on a first try and
+on the retry alike.
 
 What happens when a pass is late or lost:
 
@@ -510,12 +520,16 @@ What happens when a pass is late or lost:
   more than 3 s of budget are left, under the same rule.
 - **One language** (the shipped default). The tones wait for the pass. If it never returns, the
   render fails at the limit and the tones play alone (the chime-only fallback in section 4.7):
-  at 12 s by default, at 20 s with the option at 20000, and at 25 s from 25000 up.
-- **Two languages.** Passes render resident-voice-first. By default each has 12 s; with neither
-  returning, the tones play alone at 24 s. With the option at 20000 the pass rendered first has
-  17 s and the other the 8 s or more that are left: with neither returning, the tones play alone
-  at 25 s; with the first lost and the second rendered, one language is spoken once the 17 s and
-  the second's render time have passed.
+  at 12 s by default (18.75 s for a text of 345 characters), at 20 s with the option at 20000,
+  and at 25 s from 25000 up.
+- **Two languages.** Passes render resident-voice-first. By default the first has 12 s and the
+  other 12 s, or up to the 13 s then left where its text is long (up to 20 s when the first was
+  ready early): with neither returning, the tones play alone at 24 or 25 s. A long English
+  sentence is spoken where the Spanish pass is rendered first, which is when the Spanish voice
+  is the resident one; rendered first itself, it can lose its 12 s, and the other is spoken. With
+  the option at 20000 the pass rendered first has 17 s and the other the 8 s or more that are
+  left: with neither returning, the tones play alone at 25 s; with the first lost and the second
+  rendered, one language is spoken once the 17 s and the second's render time have passed.
 - **A terminator that never returns** holds the speech for its own limit as well, inside the
   budget. After a pass ready at 1 s, the speech, without that terminator, is ready at 13 s by
   default and at 21 s with the option at 20000. While no English voice is named (the shipped
@@ -530,9 +544,12 @@ its voice resident the English voice took 0.67 to 0.80 s to render each second o
 six renders. A 318-character critical (18.4 s of audio) took 12.8 and 13.9 s, a 289-character
 critical 11.2 s, a 173-character notice 6.8 s, and a charge-level sentence 0.85 s, or 2.2 s
 after a change of voice. The Spanish voice rendered about 23 s of audio in 2.9 s resident and
-in 4.0 s after a change of voice. Both renders of the 318-character critical exceed 12 s, so
-at the default its English pass is lost (seen in service on 2026-11-17: the tones and the
-Spanish pass played); 20000 leaves it 17 s.
+in 4.0 s after a change of voice. A change of voice cost 1.1 to 1.6 s. Both renders of the
+318-character critical exceed 12 s, so at the flat 12 s of v1.221.0 and earlier its English pass
+was lost unless the option was raised (seen in service on 2026-11-17: the tones and the Spanish
+pass played). The slower of the two is 44 ms a character with the voice resident; the default
+for a last pass gives 50, and 1.5 s for the change of voice, so that sentence has 17.4 s for
+the 15.5 s it can take.
 
 #### 4.3 "End of message" terminator (per-language)
 
@@ -557,7 +574,7 @@ broadcast makes remaining entries yield instantly, and a failed entry halts the
 pre-warm rather than sending more requests to a struggling server. After any
 voice change or cache wipe the cost is paid once at boot, never during an
 alarm. Because Piper holds one voice model resident and a model switch costs
-~4 s regardless of quality tier, a fresh bilingual alarm with warmed
+time (about 4 s measured in v1.47.6, 1.1 to 1.6 s on 2026-11-18), a fresh bilingual alarm with warmed
 terminators performs at most **one** voice switch — passes render
 resident-voice-first (tracking updates only on real renders, never on cache
 hits), and message passes always take budget priority over terminators.
@@ -832,52 +849,51 @@ when that tone is deleted.
   rate measured for v1.207.2: 318 characters in 12.8 to 13.9 s, about 1.5 s
   more after a change of voice). The critical shapes the tests build are 253
   to 341 characters, and `poolOutAlert.test.ts` holds every one at or under
-  `POOL_OUT_SPOKEN_MESSAGE_MAX_CHARS` (345). At the default 12 s limit a
-  critical of this alarm can still lose its English pass on a slow engine:
-  the frame alone, with the title twice, is 182 to 234 characters. The
+  `POOL_OUT_SPOKEN_MESSAGE_MAX_CHARS` (345). With the limit unset the first
+  of two passes has 12 s, and a critical of this alarm can lose its English
+  pass there on a slow engine: the frame alone, with the title twice, is 182
+  to 234 characters. The only pass, or the last, has 14.2 to 18.6 s. The
   panel-slot battery temperature alarm (`temp-slot-`, `panelSlotTemp.ts`,
   v1.219.0) reads "The panel read 118°F for Core 2, not the hottest cell." (a
   battery with no name of its own: "Smart Home Panel 2 read 118°F for slot 2,
   ..."), and "Held: no reading counted since." after it while no reading is
   counted. The critical shapes its tests build are 276 to 341 characters, and
   `panelSlotTemp.test.ts` holds each at or under the same 345. `reserve-alarm-blind`
-  (`alerts.ts` `blindLadderSpoken`, v1.220.3) sets it while the snapshot holds a
-  pool percent for the panel: "SHP2 backup-pool telemetry has been unreadable for
-  75 min. The SoC alarm ladder is not following the pool: it holds an older
-  reading, 40%." (for a figure that may be a reading: "... reads the panel's
-  last figure, 40%, not confirmed as live."). The written sentence on that figure
-  does not fit inside the cut beside the lead, and read whole it ran the
-  critical to 424 to 426 characters; with the spoken form the house panel's
-  critical is at most 341 at any age and percent (339 to 341 while the age is
-  counted in minutes), and `ladderPanelOutage.test.ts` holds each shape it
-  builds at or under 345. The 345 is the measure of the first of two passes at
-  a 20 s pass limit (section 4.2): at the default 12 s a critical of this alarm
-  can still lose its English pass, with the spoken form or without. The alarm
-  carries the spoken form only where v1.220.2's voice reached its own sentence
-  of the ladder (`blindLadderWasSpoken`: the lead, a space and that sentence
-  inside the 200 characters of the cut). Where it did not, v1.220.2 read the
-  lead alone and the alarm carries no spoken form, so the announcement is
-  v1.220.2's word for word and nowhere longer than it was: the house panel
-  with the Cores' mean printing 100% while the age is counted in minutes (a
-  critical of 288 characters), and another panel under a name of 25 characters
-  or more with none of its Cores reporting, or of 33 to 35 or more with them
-  reporting (either length one to three more once the age is counted in hours or days). Another
-  panel's critical is not held to 345: its title names the panel, a critical
-  says the title twice and the spoken form names it once more, which makes 369
-  characters at 75 min and 40% for a twelve-character name (v1.220.2 read 398
-  to 402 of it). With no percent
-  held the alarm has no spoken form and is read from its detail as before: its
-  critical runs to 370 characters with no Core reporting and to 399 with the
-  Cores' mean, more than one pass is measured to hold. Where the ladder reads
-  the pool's Cores beside the panel's kept figure, or holds a last mean of them
-  below it (v1.221.0, `blindLadderStandIn`; [chapter 8.1](08-1-alerts.md)), the
-  spoken form says what the ladder reads:
-  "... The SoC alarm ladder reads the mean of the pool's Cores, 19%.", "... is
-  not following the pool: it holds an old Core mean, 39%." or "... reads the
-  panel's last figure, 80%; Cores at 85%." Each uses whole percents and is
-  carried only where v1.220.3 carried its own. With one of them the house panel's
-  critical is 340 characters at the most (`ladderStandInOutage.test.ts`); where
-  the ladder holds no mean of the Cores the words are v1.220.3's, 341 at the most.
+  (`blindAlarmVoice.ts`) sets it in every state of the alarm since v1.222.0: how
+  long the pool has been unread, then what the SoC alarm ladder is doing
+  meanwhile. "SHP2 backup-pool telemetry has been unreadable for 75 min. The SoC
+  alarm ladder ..." and one of: "is not following the pool: it holds an older
+  reading, 40%."; "reads the panel's last figure, 40%, not confirmed as live.";
+  "reads the mean of the pool's Cores, 19%."; "is not following the pool: it
+  holds an old Core mean, 39%."; "reads the panel's last figure, 80%; Cores at
+  85%."; with no percent of the panel held, "reads the mean of the pool's Cores
+  listed online, 18%.", or the sentence on an old Core mean where none of them
+  has brought anything new for ten minutes, or "is dark: it has no Core to
+  read."; with the ladder switched off (`BATTERY_SOC_ALARM_ENABLED`), "is
+  switched off." Percents are whole, as the card prints them. The wording is
+  chosen by measure: the whole announcement is built with the functions of this
+  section, in each language, and the first of a few wordings (longest first)
+  that makes it at most 345 characters is carried. For the house panel the first
+  one always fits: its critical is at most 341 characters in English and 343 in
+  Spanish, its warning 225 and 207. Another panel's title names it, and a critical says the title
+  twice: a name of twelve characters leaves room for "Its pool has been
+  unreadable for 75 min." in place of the full lead (343 characters), a longer
+  one for "Its alarm ladder holds an older reading, 40%." after that, and from
+  there on the age gives way before the ladder does. What the ladder reads is
+  said at any length. A critical fits one pass for names of up to 55 characters
+  in English, as they are spoken ("200A" is said "200 amps"), and 36 in Spanish
+  (a device name keeps 48).
+  Where the card is critical on the Cores' word alone, the voice takes it as a
+  warning (`voiceSeverity`): the wording is measured as that warning's, and the
+  Spanish title does not say that the grid is out.
+  `blindAlarmVoice.test.ts` holds every state at every age, percent and name
+  length; `ladderPanelOutage.test.ts` and `ladderStandInOutage.test.ts` hold the
+  words in real outages. Until v1.222.0 the alarm carried a spoken form only
+  where v1.220.2's voice had reached its own sentence of the ladder: with no
+  percent held its critical was read from the detail (370 and 399 characters),
+  with the Cores' mean printing 100% in the first 89 minutes, and under a long
+  panel name, the voice said the lead alone and nothing of the ladder, and
+  another panel's critical ran to 369 characters and more.
 
 #### 8.2 `verbalizeForTts(s)` — the normalizer
 
@@ -896,23 +912,36 @@ Rules (order matters — longest token first):
 - **v1.187.23** — a range is read "to" (`readRanges`, first in the chain): an em/en dash with no space on either side between two numbers (the left one may carry a unit, am/pm or `%`; the right one may start with `$` or a weekday name) or between two weekday names (`On-Peak (4–7pm Mon–Fri)` → `On-Peak 4 to 7pm Mon to Fri`, read "On-Peak 4, 7pm Mon, Fri" on every spoken `peak-grid-draw` before; `23:00–Tue 05:00` → `23:00 to Tue 05:00`); a hyphen-minus between two weekday names, or between two numbers only when the right one carries am/pm, `%` or a unit (`4-7pm`, `36-38%`, `5-10 min`) and the left one does not follow a word character, `.`, `:` or a hyphen — so a negative number (`-3%`), a date (`2026-10-12`), a serial or alert id (`XXX0015-2`) or a version is never read as a range. The hyphen rule's unit list holds every unit spelling a unit rule matches (`min` and `mins` alike) and every word the unit rules expand it to, which keeps the function idempotent (`ttsRangeRead.test.ts` walks every spelling, spaced and glued);
 - em/en dash, middot → a spoken pause; parens dropped. A **spaced** dash is always a pause, between numbers too (`Core 3 — 45%` → `Core 3, 45 percent`): prose dashes are written spaced;
 - energy/power/electrical units, **number-anchored** (`(\d…)\s*UNIT\b`): `kWh`→"kilowatt hours", `Wh`, `kWp`, `kW`, `W`→"watts", `mAh`, `Ah`, `mA`, `A`→"amps", `mV`, `kV`, `V`→"volts";
-- time units: `h`/`hr`/`hrs`/`hours`→"hours", `min`→"minutes", `mo`→"months", combo `3h 7m`→"3 hours 7 minutes"; **v1.187.10** a glued seconds age `31s`→"31 seconds" (the alert ages, `fmtAge`);
+- time units: `h`/`hr`/`hrs`/`hours`→"hours", `min`→"minutes", `mo`→"months", combo `3h 7m`→"3 hours 7 minutes"; **v1.187.10** a glued seconds age `31s`→"31 seconds" (the alert ages, `fmtAge`); **v1.222.0** an age in days, `2 d`→"2 days" (from 48 hours on; it was read as the letter);
 - `°F`/`°C`→degrees, `%`→"percent";
 - domain abbreviations: `SoC`→"state of charge", `SoH`→"state of health", `IR`→"internal resistance", `EVSE`→"charger" (before `EV`), `RTE`, `TOU`, `PV`→"solar", `MPPT`→"M P P T", `BMS`/`EMS`, `HV`/`LV`, `EV`→"E V", `SHP2`→"smart panel", `DPU`→"D P U";
 - singularize the realistic `1 <time>s` cases (`in 1 hours` → `1 hour`; `second` too since v1.187.10);
 - collapse whitespace runs, tidy space-before-punctuation.
 
 Unit rules are number-anchored so device SNs (`XXX0015`), error codes, and prose
-("a breaker") are never corrupted. en_US only.
+("a breaker") are never corrupted. A name that ends in a number and a unit's letter is read as a measure
+("Shop 2 A" → "Shop 2 amps"). en_US only.
 
 #### 8.3 Spanish second pass
 
 `buildAlertMessageEs` mirrors the English builder with fully Spanish framing
 (`priorityAnnouncementPrefixEs`, `categoryEs`, `locationEs`, `numberWordEs`). The
 **title** is translated for broadcast-eligible families via `ES_TITLE_BY_ID_PREFIX`
-(an id-prefix map, longer prefixes first; `shp2-pool-out` reads "Core fuera del respaldo", and with two or three Cores out the count latched in its `fault` token is read in front of the plural, "2 Cores fuera del respaldo", v1.208.0), else the English title is read; the
+(an id-prefix map, longer prefixes first; `shp2-pool-out` reads "Core fuera del respaldo", and with two or three Cores out the count latched in its `fault` token is read in front of the plural, "2 Cores fuera del respaldo", v1.208.0), else the English title is read. Since v1.223.0 every family the voice can name has a Spanish title (until then the blind
+alarm system, the alarm host, a pack's temperatures, the weather and the learned alerts were read with their English
+one), and `spanishTitles.test.ts` walks the source for a family without. The
 free-form **detail tail** falls back to the English original (verbalized) — by
-design, no translation API on the alarm path. `verbalizeForTtsEs` is the light
+design, no translation API on the alarm path. An alert that carries its own Spanish
+words is read with them (`spokenTitleEs`, `spokenDetailEs`, v1.222.0): title and detail for `reserve-alarm-blind`
+alone, "Alarma de reserva a ciegas, sin red eléctrica. La reserva de respaldo lleva 75
+minutos sin lectura. La alarma de carga no sigue la reserva: conserva una lectura
+anterior, 40 por ciento." Its Spanish pass had read the English title and detail. The title alone (v1.223.0) for the
+families whose English title varies under one id or names something: `dpu-err-…` (codes 500 to 599 are "Falla de protección
+de la batería"; the pass had called them an inverter error), `telemetry-blind` where it concerns the panel,
+`shp2-multi-panel`, `shp2-near-reserve-…` of a second panel (its name in front), and `storm-…`, which names the event in the
+words the Weather Service uses in Spanish ("Aviso de Tornado", "Vigilancia de Huracán"; `stormTitleEs`), or in English where
+there is none.
+`verbalizeForTtsEs` is the light
 Spanish normalizer (templates are authored spoken-ready, so it only converts
 stray symbols). **v1.187.23** — it reads ranges by the same rules with "a"
 (`4–7pm lun–vie` → `4 a 7pm lun a vie`, `20-30%` → `20 a 30 por ciento`; Spanish
@@ -1036,7 +1065,7 @@ enabled/volume). Booleans accept `true`/`1`.
 | `BROADCAST_END_OF_MESSAGE_PHRASE` | `End of message` | English terminator (blank disables). |
 | `BROADCAST_END_OF_MESSAGE_PHRASE_ES` | `Fin del mensaje` | Spanish terminator. |
 | `BROADCAST_END_OF_MESSAGE_GAP_MS` | `700` | Pre-terminator gap, clamped 0..5000. |
-| `BROADCAST_TTS_PASS_TIMEOUT_MS` | unset (`12000`) | The longest one attempt at a spoken pass or a terminator may take, 3000..60000 ms; an add-on option, read by `audioRenderer.ts` at each attempt. Outside the range or not a number: 12000 ([time limits](#time-limits-of-the-spoken-phase)). |
+| `BROADCAST_TTS_PASS_TIMEOUT_MS` | unset (`12000`, more for a long last pass) | The longest one attempt at a spoken pass or a terminator may take, 3000..60000 ms; an add-on option, read by `audioRenderer.ts` at each attempt. Outside the range or not a number: as unset ([time limits](#time-limits-of-the-spoken-phase)). |
 | `BROADCAST_TTS_TOTAL_BUDGET_MS` | unset (`25000`) | The budget of the whole spoken phase, 5000..120000 ms; environment only, read by `audioRenderer.ts` once per announcement. |
 | `BROADCAST_BOOT_WARMUP_MS` | `600000` (10 min) | Restart-continuation + boot phantom-red + red-replay window. |
 | `BROADCAST_RED_REPLAY_MIN_GAP_MS` | unset (`Infinity`, v1.78.0) | Unset: an unchanged, verifiably announced standing red never replays at boot. A positive value restores the v1.64.0 timed reminder (that many ms of silence per announcement). A changed or new fault, or an escalation, ignores it. |

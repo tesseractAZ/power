@@ -114,16 +114,29 @@ export function _resetTtsHealthForTest(): void {
  *      wedged or starved — retrying just burns the budget a second time and
  *      adds another aborted socket, and aborted sockets are what crash Piper
  *      (observed: 55 BrokenPipeError, 3 "Server stopped" in one afternoon). */
-/** The limit one attempt at a spoken item (a pass or a terminator) is given, in ms: BROADCAST_TTS_PASS_TIMEOUT_MS
- *  when it is a number in 3000..60000, else 12000 (v1.47.5).
- *  v1.207.2 — an add-on option of the same name sets it, and the default stays 12 s. On 2026-11-17 a critical
+/** The limit with the option unset: 12 s (v1.47.5). v1.222.0 — and for the last pass to render, or the only one, what its
+ *  text needs where that is more, 20 s at the most. Measured of the English voice in service (2026-11-18, reference
+ *  install): up to 44 ms a character with the voice resident (318 characters in 13.9 s), and 1.1 to 1.6 s more after a
+ *  change of voice. So 50 ms a character and 1.5 s. At a flat 12 s that sentence lost its English pass; a text of up to 210
+ *  characters has the 12 s it had. The length is that of the text handed to the engine, units and names said in words. */
+const DEFAULT_PASS_MS = 12_000;
+const DEFAULT_PASS_MAX_MS = 20_000;
+const DEFAULT_PASS_MS_PER_CHAR = 50;
+const DEFAULT_PASS_VOICE_CHANGE_MS = 1_500;
+function lastPassMs(text: string): number {
+  return Math.min(DEFAULT_PASS_MAX_MS, Math.max(DEFAULT_PASS_MS, DEFAULT_PASS_VOICE_CHANGE_MS + text.length * DEFAULT_PASS_MS_PER_CHAR));
+}
+/** The limit one attempt at a spoken item (a pass or a terminator) is given, in ms, as the option sets it:
+ *  BROADCAST_TTS_PASS_TIMEOUT_MS when it is a number in 3000..60000, else null (unset: the defaults above).
+ *  v1.207.2 — an add-on option of the same name sets it. On 2026-11-17 a critical
  *  alarm lost its English pass to this limit: the voice in service rendered the sentence in more than 12 s, so
  *  the tones and the second language were all that played. Nothing plays until the spoken phase ends, so a
- *  longer limit is a longer wait for the first sound whenever the engine stalls; an install chooses that trade.
+ *  longer limit is a longer wait for the first sound whenever the engine stalls; an install that sets the option
+ *  chooses that trade, whatever the length of the text.
  *  Read at each attempt, not once at import, so a test can set it. */
-function passTimeoutMs(): number {
+function passTimeoutMs(): number | null {
   const v = Number(process.env.BROADCAST_TTS_PASS_TIMEOUT_MS);
-  return Number.isFinite(v) && v >= 3000 && v <= 60000 ? v : 12000;
+  return Number.isFinite(v) && v >= 3000 && v <= 60000 ? v : null;
 }
 /** Whole-spoken-phase budget (passes + terminators), in ms: BROADCAST_TTS_TOTAL_BUDGET_MS when it is a number in
  *  5000..120000, else 25000. Bounds alarm latency. Read once per announcement (v1.207.2; at import before). */
@@ -136,28 +149,36 @@ function spokenBudgetMs(): number {
  *  voice, and 8 s is twice that. The English voice in service is slower (a 173-character notice took 6.8 s with
  *  the voice resident), so a long English sentence rendered second can need more than the reserve alone. */
 const PASS_RESERVE_MS = 8000;
-/** v1.207.2 — the reserve is held only by a limit ABOVE this one: 12 s, the default since v1.47.5. At 12 s or
- *  under an attempt is handed min(limit, what is left), which is what v1.207.1 handed it, on every path. */
+/** v1.207.2 — the reserve is held only where the option is set ABOVE this: 12 s, the default. Set to 12 s or
+ *  under, an attempt is handed min(limit, what is left), which is what v1.207.1 handed it, on every path. */
 const PASS_RESERVE_ABOVE_MS = 12000;
 /** v1.207.2 — the least an attempt is handed while that much budget is left: the least the limit itself can be
  *  set to. On the same install a charge-level sentence rendered in 2.2 s after a change of voice. */
 const PASS_FLOOR_MS = 3000;
 /**
- * v1.207.2 — THE RESERVATION RULE: the limit handed to the engine for one attempt (a first try or the retry).
- * A pass given a limit above 12 s may not use time that a pass still to render needs. With `remainingMs` (R) of
- * the budget left, `passesAfter` (m) spoken passes still to render after this one and L = passTimeoutMs():
+ * THE LIMIT HANDED TO THE ENGINE for one attempt (a first try or the retry). A pass given more than 12 s may not use time
+ * that a pass still to render needs. With `remainingMs` (R) of the budget left and `passesAfter` (m) spoken passes still
+ * to render after this one:
  *
- *     m = 0, or L ≤ 12000:   limit = min( L, R )                                          (the v1.47.5 rule)
+ *   the option unset:
+ *     m > 0:                 limit = min( 12000, R )                                      (the v1.47.5 rule)
+ *     m = 0:                 limit = min( lastPassMs(text), R )                           (v1.222.0)
+ *   the option set to L — v1.207.2, THE RESERVATION RULE:
+ *     m = 0, or L ≤ 12000:   limit = min( L, R )
  *     m > 0 and L > 12000:   limit = min( L, R, max( R − m × PASS_RESERVE_MS, PASS_FLOOR_MS ) )
  *
- * - m = 0 is one language, the last pass and every terminator: nothing is behind them, and they are handed
- *   what v1.207.1 handed them.
- * - L ≤ 12000 is an install that has not set the option, and one that set it to 12 s or under: no reserve is
- *   held, so every attempt is handed what v1.207.1 handed it (audioRendererBilingual.test.ts, INVARIANT 1).
+ * - Unset, no language that v1.221.0 spoke is lost, whatever the engine's speed: every pass but the last is handed what it
+ *   was handed there, so each starts with the same R, and the last is handed as much or more (audioRendererBilingual.test.ts
+ *   drives a grid of speeds). Only a terminator, rendered after them, may find less left. A long pass with another behind it
+ *   is NOT given more: at 17 s for the one and 8 s for the other, an engine twice as slow as the one measured lost the first
+ *   all the same, and with it the second, which needs 8 to 12 s there and had 12. So with two languages a long sentence has
+ *   its time where it is rendered last, which is when the other language's voice is the resident one.
+ * - m = 0 is one language, the last pass and every terminator: nothing is behind them.
+ * - L ≤ 12000: no reserve is held, so every attempt is handed what v1.207.1 handed it.
  *   Were the reserve held at 12 s it would not bind on a first try of two passes (25 − 8 = 17 ≥ 12), but it
  *   would on a retry that starts with under 20 s left (its 0.3 s pause fired 1.7 s late or more), on a budget
- *   set under 20 s, and with three passes: each a change for an install that set nothing.
- * - The limit at 20 s with two passes: the first-rendered pass has 17 s, and the other the 8 s or more that
+ *   set under 20 s, and with three passes: each a change for an install that chose 12 s.
+ * - L at 20 s with two passes: the first-rendered pass has 17 s, and the other the 8 s or more that
  *   are left when it ends. A retry follows a failure of under 3 s and a 0.3 s pause: it has what is left less
  *   the 8 s (13.8 s after a failure at 2.9 s).
  * - The floor. Where the reserve would leave under 3 s (R − m × 8000 < 3000: a budget nearly spent, or a small
@@ -169,9 +190,10 @@ const PASS_FLOOR_MS = 3000;
  * - R ≤ 0 reaches this function only from the retry, whose pause can outlast the budget: the result is then 0,
  *   as in v1.47.5 (the client ends that attempt at once). A first try is not made on a spent budget.
  */
-function attemptLimitMs(remainingMs: number, passesAfter: number): number {
+function attemptLimitMs(remainingMs: number, passesAfter: number, text: string): number {
   if (remainingMs <= 0) return 0;
   const limit = passTimeoutMs();
+  if (limit == null) return Math.min(passesAfter > 0 ? DEFAULT_PASS_MS : lastPassMs(text), remainingMs);
   const withinBudget = Math.min(limit, remainingMs);
   if (passesAfter <= 0 || limit <= PASS_RESERVE_ABOVE_MS) return withinBudget;
   return Math.min(withinBudget, Math.max(remainingMs - passesAfter * PASS_RESERVE_MS, PASS_FLOOR_MS));
@@ -212,7 +234,7 @@ async function renderWithinBudget(
     return null;
   }
   const t0 = Date.now();
-  let r = await render({ host, port, text, voice, timeoutMs: attemptLimitMs(left, passesAfter) });
+  let r = await render({ host, port, text, voice, timeoutMs: attemptLimitMs(left, passesAfter, text) });
   if (!r.ok || !r.wav) {
     const elapsed = Date.now() - t0;
     // A timeout is identified BOTH ways — by the wall clock and by the reported
@@ -223,7 +245,7 @@ async function renderWithinBudget(
     if (fastFail && remaining() > FAST_FAIL_MS) {
       log(`audioRenderer: ${label} failed fast (${r.error ?? 'unknown'}) after ${elapsed}ms — retrying once`);
       await new Promise((res) => setTimeout(res, PASS_RETRY_DELAY_MS));
-      r = await render({ host, port, text, voice, timeoutMs: attemptLimitMs(remaining(), passesAfter) });
+      r = await render({ host, port, text, voice, timeoutMs: attemptLimitMs(remaining(), passesAfter, text) });
     } else if (timedOut) {
       log(`audioRenderer: ${label} timed out after ${elapsed}ms — NOT retrying (server wedged/starved; retry would double the delay and abort another socket)`);
     }
@@ -234,7 +256,7 @@ async function renderWithinBudget(
 /**
  * v1.47.6 — PERSISTENT terminator cache. The "End of message" / "Fin del
  * mensaje" phrases NEVER change, yet every fresh announcement re-rendered them
- * — and each one costs a full voice switch (~4.2 s measured; Piper keeps one
+ * — and each one costs a full voice switch (~4.2 s measured in v1.47.6, 1.1 to 1.6 s on 2026-11-18; Piper keeps one
  * model resident, so the cost is the model load, not the phrase length). A
  * bilingual alarm therefore paid up to FOUR loads. Caching the terminator PCM
  * on disk removes two of them permanently: after the first render the
@@ -765,7 +787,8 @@ export async function renderAnnouncement(opts: RenderOptions): Promise<RenderRes
     if (renderedPcm.has(k) || failedKeys.has(k)) continue;
     // v1.207.2 — the passes still to render after this one: the distinct passes later in the render order that
     // have neither rendered nor failed (a repeat of this pass, or of one already tried, is not rendered again).
-    // With the limit above 12 s, each holds PASS_RESERVE_MS of the budget back from this pass (attemptLimitMs).
+    // With the option set above 12 s each holds PASS_RESERVE_MS of the budget back from this pass; with it unset, this one
+    // keeps to 12 s while there is any (attemptLimitMs).
     const passesAfter = new Set(renderOrder.slice(i + 1).map(passKey).filter((x) => x !== k && !renderedPcm.has(x) && !failedKeys.has(x))).size;
     const spokenText = spec.lang === 'es' ? verbalizeForTtsEs(spec.text) : verbalizeForTts(spec.text);
     const r = await renderWithinBudget(doRender, wyomingHost, wyomingPort, spokenText, spec.voice, spokenDeadline, log, `spoken pass (lang=${spec.lang} voice=${spec.voice ?? 'default'})`, passesAfter);

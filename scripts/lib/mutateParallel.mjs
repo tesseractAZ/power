@@ -124,6 +124,28 @@ export async function fullSuiteVerdict(first, { confirm, rerunFull, flaky = KNOW
   return { killed: false, by: [], note: `the full-suite failure did not reproduce in its own file(s): ${real.map((f) => `${f.name} (${f.file})`).join('; ')} — not a kill` };
 }
 
+/**
+ * What failed on the unmutated tree, a line a test: its file, its name and in which copies (from 1) it failed; for a copy that failed and
+ * named no test, the last lines it printed. `runs`: the baseline of every copy, in order. PURE.
+ */
+export function baselineFailures(runs) {
+  const where = new Map();
+  const lines = [];
+  runs.forEach((r, i) => {
+    if (r.ok) return;
+    const failed = failingTestsWithFiles(r.out);
+    if (failed.length === 0) {
+      const last = r.out.split('\n').map((l) => l.trim()).filter(Boolean).slice(-5);
+      lines.push(`copy ${i + 1} failed and named no test; its last lines: ${last.join(' | ') || '(none)'}`);
+    }
+    for (const f of failed) {
+      const key = `${f.file}: ${f.name}`;
+      where.set(key, [...(where.get(key) ?? []), i + 1]);
+    }
+  });
+  return [...[...where].map(([key, copies]) => `✖ ${key} (in ${copies.length} of ${runs.length} copies: ${copies.join(', ')})`), ...lines];
+}
+
 /** The failing test names from the spec reporter's summary (deduplicated). */
 function failingTests(out) {
   const at = out.lastIndexOf('failing tests:');
@@ -156,6 +178,7 @@ function failingTests(out) {
  */
 export async function runMutantsParallel({ name, mutants, subset = [], root, perMutantTests = false, typecheck = false, knownSurvivor = null, fullSuite = true, concurrency = null, nameEveryKiller = false }) {
   root = resolve(root);
+  if (process.env.MUTATE_NAME_ALL === '1') nameEveryKiller = true; // for scripts/compare-mutation-runs.mjs
   const originals = new Map();
   for (const m of mutants) if (!originals.has(m.file)) originals.set(m.file, readFileSync(m.file, 'utf8'));
   for (const [f, s] of originals) {
@@ -188,9 +211,12 @@ export async function runMutantsParallel({ name, mutants, subset = [], root, per
     // The baseline runs in EVERY worker at once, under the same load the mutants will see: a
     // timing-sensitive case that fails under load would otherwise count a mutant as killed and
     // hide a survivor. Any failure aborts (lower MUTATE_CONCURRENCY, or fix the flaky case).
-    const base = await Promise.all(workers.map((w) => runOk('node', testArgs(baseFiles), join(w, 'server'))));
-    if (base.some((ok) => !ok)) {
-      console.error(`\nABORT: the ${perMutantTests ? 'named tests fail' : 'subset fails'} on the UNMUTATED tree in ${base.filter((ok) => !ok).length}/${n} parallel worker(s). ${n > 1 ? 'Under parallel load it is not a reliable kill signal — lower MUTATE_CONCURRENCY or fix the flaky case.' : 'Fix the baseline first.'}`);
+    // Every copy's output is kept, so an abort names the test: it said only in how many copies "the named tests" failed, and
+    // the one test out of hundreds, in one copy out of seven, had to be found again by hand under the same load.
+    const base = await Promise.all(workers.map((w) => runCapture('node', ['--import', 'tsx', '--test', '--test-reporter=spec', ...baseFiles], join(w, 'server'))));
+    if (base.some((r) => !r.ok)) {
+      console.error(`\nABORT: the ${perMutantTests ? 'named tests fail' : 'subset fails'} on the UNMUTATED tree in ${base.filter((r) => !r.ok).length}/${n} parallel worker(s). ${n > 1 ? 'Under parallel load it is not a reliable kill signal — lower MUTATE_CONCURRENCY or fix the flaky case.' : 'Fix the baseline first.'}`);
+      for (const line of baselineFailures(base)) console.error(`  ${line}`);
       cleanup(); process.exit(2);
     }
     console.log(`${name}: ${selected.length} mutants against ${perMutantTests ? 'their named tests' : subset.join(' + ')} — ${n} parallel worker(s)\n`);
