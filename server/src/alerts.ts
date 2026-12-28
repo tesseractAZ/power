@@ -4,7 +4,7 @@ import type { DpuProjection, Shp2Projection, Shp2EnergySource } from './ecoflow/
 import { atomicWriteFileSync } from './atomicWrite.js';
 import { option } from './config.js';
 import { RECORD_FRESH_MS } from './heldSamples.js';
-import { activeSocBandWithHysteresis, socAlertSeverity } from './batterySocAlarm.js';
+import { activeSocBand, activeSocBandWithHysteresis, REARM_MARGIN_PCT, socAlertSeverity, type SocThreshold } from './batterySocAlarm.js';
 
 /* v1.17.0 (engine-review F15) — held-band state for the on-screen backup-soc
  * alert's re-arm hysteresis. computeAlerts has exactly one production call site
@@ -21,6 +21,22 @@ const heldSocBandBySn = new Map<string, number | null>();
  */
 export function gridBackupClause(grid: { importLive?: boolean } | undefined): string {
   return grid?.importLive === true ? 'drawing from grid power' : 'the grid is available as backup';
+}
+
+/** The grid verdict the alert engine reads: a part of gridState.GridBackstop. Only `backstopping` has to be there; a rule that needs another
+ *  field takes the loud side where that field is missing. */
+export type AlertGrid = { present?: boolean; backstopping: boolean; reason?: string; importLive?: boolean; okUndisputed?: boolean };
+
+/** v1.226.0 — how near the owner's floor a pool under a reserve this add-on raised is a warning: the width of the "approaching reserve" card's
+ *  own band. */
+export const RESERVE_NEAR_BAND_PCT = 10;
+/** v1.226.0 — is this pool low by the level ladder itself, wherever the owner's floor is? The level card gives way to the reserve's within RESERVE_NEAR_BAND_PCT
+ *  of the reserve the panel reports. Under our own raise that is every level up to 60 %, so what it says there of a band of medium or worse (20 % in the
+ *  built-in ladder) the reserve's card has to say: over an owner's floor of 10 % a pool at 20 was a notice. Up to REARM_MARGIN_PCT over the band, for
+ *  which that card is held on the way up. Null: it is not. */
+function lowBandOf(pool: number): SocThreshold | null {
+  const band = activeSocBand(pool - REARM_MARGIN_PCT);
+  return band != null && socAlertSeverity(band.priority).severity !== 'info' ? band : null;
 }
 
 export function resetOnScreenSocBandForTesting(): void {
@@ -49,7 +65,7 @@ import { coreNumber, isDpuProduct, isShp2Product } from './topology.js';
 import { MAINS_V, SOH_WARN_PCT, SOH_CRIT_PCT } from './hwSpec.js';
 import { liveHostPower } from './hostPower.js';
 import { mpptProducing } from './mppt.js';
-import { getReserveArbitrageRaised } from './nightChargeActuator.js';
+import { getReserveArbitrageRaised, getChargeWriteHold, ownRaiseFloorPct } from './nightChargeActuator.js';
 import { confirmDefectivePack, markPackPresent, getConfirmedRecord, retireAbsentPacks } from './defectivePackLatch.js';
 import { liveHostTemp, lastHostTempSample, hostTempLevel, HOST_TEMP_WARN_C, HOST_TEMP_CRIT_C, type HostTempLevel } from './hostThermal.js';
 import { getAlertOnset } from './alertOnset.js';
@@ -2126,10 +2142,10 @@ export function computeAlerts(
    *  v0.43.0 — also carries `present` (the GridBackstop resolver's grid-availability
    *  signal) so the off-grid alert can use the same source of truth as
    *  binary_sensor.off_grid / /api/ha-state instead of the obsolete acIn<5 heuristic. */
-  grid?: { present?: boolean; backstopping: boolean; reason?: string; importLive?: boolean },
+  grid?: AlertGrid,
   /** v1.185.0 — each pool's own grid verdict (gridState.livePoolGridBackstop), supplied only on a
    *  multi-panel plant; the pool alarms read it instead of the plant verdict. */
-  poolGrid?: (panelSn: string) => { present?: boolean; backstopping: boolean; reason?: string; importLive?: boolean },
+  poolGrid?: (panelSn: string) => AlertGrid,
 ): Alert[] {
   const out: Alert[] = [];
   // v1.21.0 (F28) — vdiff keys observed (non-null reading) this cycle; held
@@ -3112,6 +3128,9 @@ export function computeAlerts(
   // second panel exists (poolGrid; the plant verdict is `grid`). Shadowed into each house-pool block
   // below so the plant-level uses of `grid` (the off-grid advisory) are untouched.
   const housePoolGrid = shp2 && poolGrid ? poolGrid(shp2.sn) : grid;
+  // v1.226.0 — the house panel reads Grid OK now with nothing against it, by its own verdict and by the plant's: a second panel that reports no
+  // grid disputes it too. One panel: the same verdict twice.
+  const houseGridOk = housePoolGrid?.okUndisputed === true && grid?.okUndisputed === true;
   if (shp2?.online && shp2.projection) {
     // v1.185.0 — this pool's OWN grid verdict (its panel alone) on a multi-panel plant; one panel: `grid`.
     const grid = housePoolGrid;
@@ -3120,6 +3139,8 @@ export function computeAlerts(
     // v1.113.0 — true only while OUR night-charge write is holding the reserve
     // up (applied, not yet reverted); persisted across restarts by the actuator.
     const arbitrageRaised = getReserveArbitrageRaised();
+    // v1.226.0 — the floor the owner keeps, while the reserve the panel reports is our own raise above it. Null at every other time.
+    const raisedFrom = arbitrageRaised ? ownRaiseFloorPct(reserve, getChargeWriteHold()) : null;
     if (sp.backupBatPercent != null) {
       // v1.17.0 (engine-review F14) — INCLUSIVE floor comparison, matching
       // runwayAlarm.belowReserveFloor's `<=`. The pool pins at EXACTLY the
@@ -3133,6 +3154,17 @@ export function computeAlerts(
         // its reserve floor just transfers to mains; downgrade critical → info
         // (still visible) so it doesn't push/chime as an emergency.
         const onGrid = grid?.backstopping === true;
+        // v1.226.0 — A READING WITHOUT A MEASURED IMPORT UNDER OUR OWN RAISE IS NOT AN OUTAGE. At the floor, with no Core reporting, the grid counts
+        // as carrying the house only on a measured import (gridState.ts). At the floor the owner keeps that loud answer is the right one. Under a
+        // reserve this add-on raised over a pool that stands above that floor, it makes a critical of the reading taken while the panel hands the
+        // house to the grid, and of every reading in which the sun carries the house. So where the panel itself reads Grid OK and nothing disputes
+        // it, the pool is judged against the OWNER's floor: a notice on screen; a warning within the "approaching" band of that floor, or where the level
+        // ladder has one (lowBandOf); the critical at it. Every other state keeps the critical: a panel that is not being read, a grid that anything reports absent, a drain the Cores
+        // measure, a reserve that is not our raise. (The one critical on record under a raise, 2026-11-16 at 04:22 with the pool at 49 %, is of the
+        // first kind: the cloud repeated one answer for ten minutes.)
+        const raisedUnmeasured = !onGrid && houseGridOk && raisedFrom != null && sp.backupBatPercent > raisedFrom;
+        const nearOwnerFloor = raisedFrom != null && sp.backupBatPercent < raisedFrom + RESERVE_NEAR_BAND_PCT;
+        const lowBand = lowBandOf(sp.backupBatPercent);
         out.push({
           id: 'shp2-below-reserve',
           // v1.81.0 (08-05 queue #3) — the ON-GRID floor touch was 'info', so the
@@ -3148,7 +3180,7 @@ export function computeAlerts(
           // floor sat below 15; raising the floor to 20 for MORE buffer would
           // have silently reclassified a genuine breach as arbitrage filling
           // and dropped the push. See isReserveArbitrageRaised.
-          severity: onGrid ? (arbitrageRaised ? 'info' : 'warning') : 'critical',
+          severity: onGrid ? (arbitrageRaised ? 'info' : 'warning') : raisedUnmeasured ? (nearOwnerFloor || lowBand != null ? 'warning' : 'info') : 'critical',
           ...(onGrid && !arbitrageRaised ? { priority: 'medium' as const } : {}),
           category: 'SHP2',
           device: shp2.deviceName,
@@ -3164,15 +3196,20 @@ export function computeAlerts(
           // the phone; the TEXT still read like a problem to anyone glancing at
           // the panel. An operator should not have to know the actuator's
           // posture to interpret the alert it caused.
+          // v1.226.0 — a title can stand for the whole episode in the history and in the morning digest ("fired 23:01, self-resolved 05:01"):
+          // nothing in it is true of one reading only. What this reading measured is in the detail.
           title: arbitrageRaised && onGrid
             ? 'Backup filling to arbitrage reserve'
-            : onGrid ? 'Backup at reserve — on grid' : 'Backup at or below reserve',
+            : onGrid ? 'Backup at reserve — on grid' : raisedUnmeasured ? 'Backup at or below raised reserve' : 'Backup at or below reserve',
           detail: arbitrageRaised && onGrid
             ? `Backup pool ${sp.backupBatPercent}% is under the ${reserve}% floor because the night-charge plan raised it — this is the charge window filling, not a shortfall. It clears when the plan reverts the floor.`
             : onGrid
               // v1.186.3 — "drawing from grid power" only while grid import is measured.
               ? `Backup pool ${sp.backupBatPercent}% is at or under the ${reserve}% reserve floor — ${gridBackupClause(grid)}, no action needed (${grid?.reason ?? 'grid present'}).`
-              : `Backup pool ${sp.backupBatPercent}% is at or under the ${reserve}% reserve floor.`,
+              : raisedUnmeasured
+                // v1.226.0 — what is read now, and nothing of what the plan or the panel does next.
+                ? `Backup pool ${sp.backupBatPercent}% is at or under the ${reserve}% reserve, which the night-charge plan raised from ${raisedFrom}%${nearOwnerFloor ? `, and within ${RESERVE_NEAR_BAND_PCT} points of that ${raisedFrom}%` : lowBand != null ? `, and ${sp.backupBatPercent > lowBand.pct ? 'near' : 'at or below'} the ${lowBand.pct}% ${lowBand.priority}-priority threshold` : ''}. The panel reports the grid connected; the grid is not measured carrying the house now.`
+                : `Backup pool ${sp.backupBatPercent}% is at or under the ${reserve}% reserve floor.`,
         });
       } else if (sp.backupBatPercent < reserve + 10) {
         // v0.43.0 — grid-aware, mirroring shp2-below-reserve above: while the grid
@@ -3180,16 +3217,21 @@ export function computeAlerts(
         // so downgrade warning → info (still visible, no chime/push). A real outage
         // (grid absent ⇒ backstopping false) keeps it 'warning'.
         const onGrid = grid?.backstopping === true;
+        // v1.226.0 — just over a reserve we raised the pool is judged against the owner's floor too. The resolver counts the point over the reserve as
+        // the floor (GRID_FLOOR_SLACK_PCT), so at 51 % this card was a warning while the card above is a notice at 50.
+        const overOurRaise = !onGrid && houseGridOk && raisedFrom != null && sp.backupBatPercent >= raisedFrom + RESERVE_NEAR_BAND_PCT && lowBandOf(sp.backupBatPercent) == null;
         out.push({
           id: 'shp2-near-reserve',
-          severity: onGrid ? 'info' : 'warning',
+          severity: onGrid || overOurRaise ? 'info' : 'warning',
           category: 'SHP2',
           device: shp2.deviceName,
           sourceSn: shp2.sn,
           title: 'Backup approaching reserve',
           detail: onGrid
             ? `Backup pool ${sp.backupBatPercent}% is close to the ${reserve}% reserve floor — ${gridBackupClause(grid)}, no action needed (${grid?.reason ?? 'grid present'}).`
-            : `Backup pool ${sp.backupBatPercent}% is close to the ${reserve}% reserve floor.`,
+            : overOurRaise
+              ? `Backup pool ${sp.backupBatPercent}% is close to the ${reserve}% reserve, which the night-charge plan raised from ${raisedFrom}%. The panel reports the grid connected.`
+              : `Backup pool ${sp.backupBatPercent}% is close to the ${reserve}% reserve floor.`,
         });
       }
     }

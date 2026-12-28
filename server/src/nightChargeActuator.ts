@@ -2065,8 +2065,10 @@ export function revertDeadlineSpoken(o: {
  * outage protection. A restore of ours that did not take leaves OUR target standing as the
  * panel's reserve, and against it those detectors read "near the reserve" and stay silent while
  * the panel refills to our value at the peak rate. While that holds they measure against the
- * prior floor instead. The runway and below-reserve alarms are untouched: they keep the live
- * value, the conservative side for safety.
+ * prior floor instead. The runway alarms are untouched by it: they read the owner's floor until a restore
+ * has been accepted and for five minutes after (ownerReserveFloorPct), then the live value, the
+ * conservative side for safety. The below-reserve card keeps the live value, but for one state of it
+ * (v1.226.0, ownRaiseFloorPct).
  *
  * chargeWriteHold is the record's half (PURE): an applied write whose restore has not read back
  * and has not settled as someone else's, with a valid prior that differs from the target, the
@@ -2132,6 +2134,21 @@ export function moneyDetectorReservePct(
     return { reservePct: hold.priorPct, heldByChargeWrite: true };
   }
   return { reservePct: liveReservePct, heldByChargeWrite: false };
+}
+
+/**
+ * v1.226.0 — the floor the OWNER keeps, for the reserve alarm, while the reserve the panel REPORTS is this add-on's own raise above it.
+ * PURE. Null with no hold on record; and for a reserve somebody else set during one (the vendor app, Storm Guard): that is a floor of
+ * theirs, and the alarm stands at it.
+ *
+ * Narrower than readsOwnRaise on purpose: exactly the value written, on a night the panel granted in full. On a partly granted night that test
+ * takes every value inside what the night asked for as the raise, so that a restore is never given up; a value set by hand in that span reads
+ * the same (and one set within minutes of a write that never landed is adopted as the granted part). A restore must not miss such a value;
+ * an alarm must not go quiet on it.
+ */
+export function ownRaiseFloorPct(liveReservePct: number, hold: ChargeWriteHold | null): number | null {
+  if (hold == null || hold.requestedPct != null || hold.priorPct >= hold.targetPct) return null;
+  return liveReservePct === hold.targetPct ? hold.priorPct : null;
 }
 
 /** Publisher (same set/get pattern as the owner floor): index.ts sets it on every actuation-state

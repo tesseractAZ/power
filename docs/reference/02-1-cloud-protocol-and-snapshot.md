@@ -283,7 +283,7 @@ below.
 ```ts
 { sn, deviceName, nameFallback?, productName, online, lastUpdated, lastError?, lastErrorAt?,
   lastQuotaAtMs?, lastTelemetryAtMs?, contentChangedAtMs?, contentStaleSinceMs?, contentNewAtMs?,
-  poolRead?, bodyOlder?, olderBodyPct?, shownBodySinceMs?, stream?,
+  poolRead?, bodyOlder?, olderBodyPct?, shownBodySinceMs?, gridWordAtMs?, stream?,
   onlineChangedAtMs?, onlineChangedVia?, lastGridReading?, gridVetoClearedAtMs?,
   housePanel?, housePanelMissing?, lastRoster?,
   projection?, raw? /* only if SNAPSHOT_INCLUDE_RAW=1 */, grid?, off_grid?,
@@ -542,6 +542,16 @@ An answer without a mark cannot be told from another: it is taken as it comes, a
 too (in v1.221.0 to v1.223.0 one of the last hour was known by its figures), and the log says so once
 for each panel in a process. It says so as well where the time in the mark stands still
 (`markStandsStill`): an older answer is known then only while the count in its mark tells it from the newest.
+
+`gridWordAtMs` (v1.226.0) is when the panel sent the grid word on show, on the host's clock. The word is in the message
+with the mark (`pd303_mc`), the pool and the watts are in others: an answer in which only those move is a new one, and
+its grid word is as old as the mark (`gridWordAfter`, asked of each newest marked answer: its word, its mark and the time
+of the first answer that came with it; the memory of answers alone loses that time where the same figures come once more
+under one mark). An answer without a mark, or an older one that is on show, has that time only where it says the same of
+the grid as the newest marked one, and none otherwise. One reader: `okUndisputed`
+([chapter 5](05-runway-and-soc-alarms.md)). A host clock set forward by 220 to 300 s makes the word pass its five minutes
+between two polls until the distance of the clocks is known again, a second an answer; and a cloud behind by a constant
+time of more than five minutes is taken for a clock that was set, from the fifth answer on (`panelGoesOn`).
 
 From the first older or late body to the next new one:
 
@@ -997,7 +1007,8 @@ restart and without it and compares the alarm minute by minute.
 
 Since v1.225.0 `shadow-witness.json` carries, beside each panel's last witness, the bodies of its last hour
 (the mark of each with a digest, its first arrival, its number and, where it is known, when the panel
-sent it) and the last reading of its pool (`bodiesToFile`, `bodiesFromFile`). With the arrival alone an
+sent it) and the last reading of its pool (`bodiesToFile`, `bodiesFromFile`); since v1.226.0 also what the newest
+marked one said of the grid, with the time of its mark (`gridWordFromFile`). With the arrival alone an
 answer that had come some minutes late and was served again after a restart was one "sent" when it
 came, and confirmed a write of the minutes between (`settingsReadAtMs`); and the next one after it
 counted as sent that much later than it was. A body of before the restart, served again, is known by it, an upload of

@@ -117,6 +117,11 @@ export interface GridBackstop {
    *  along, which is what the cloud still answers with once both are back. No night ends on it, as none starts on an old Grid OK: to
    *  the night charge the grid is unknown then (index.ts gridPresent), as with `presenceUnknown`. Every other reader takes it as before. */
   staleWord: boolean;
+  /** v1.226.0 — the panel says Grid OK NOW (panelSaysGridOkNow), and nothing else read here disputes it: no panel's last word is an absent grid (the
+   *  declared-grid veto), a usable presence entity does not read off, and the Cores do not measure the pool draining. It says that the grid is THERE in
+   *  a reading that measured no import, never that the grid carries the house (`backstopping`). False whenever the panel is not being read. Read by
+   *  the reserve alarm alone, and only under a reserve this add-on raised itself (alerts.ts shp2-below-reserve, shp2-near-reserve). */
+  okUndisputed: boolean;
   /** v1.179.0 — the server's verdict on the panel's reading: shp2ReadbackFresh (online, a REST
    *  quota within SHP2_READBACK_STALE_MS, not shadowed); null with no projected panel. When
    *  false, homeGridWatts and shp2GridConnected are already zeroed/unknown, so the dashboard
@@ -299,7 +304,11 @@ export function computeHomeGridWatts(
  * drops to 0/2 the instant the utility is lost or goes out-of-spec (the SHP2 must
  * island in ms). TRUE is used additively (a positive present-signal), never a sole mute
  * gate, and — in resolveGridBackstop — is still SUBJECT to the pool-discharge guard so a
- * wedged/stale "connected" can't mute a net-discharging at-floor outage. The v1.178.0
+ * wedged/stale "connected" can't mute a net-discharging at-floor outage. v1.226.0 — with one
+ * exception, `okUndisputed`: under a reserve this add-on raised itself this word, with nothing
+ * against it, takes the reserve critical back while the pool stands above the owner's floor. A
+ * panel that says Grid OK with the grid gone is told there by the falling pool alone, where no
+ * Core reports: a warning ten points above that floor, the critical at it. The v1.178.0
  * declared-grid veto reads the projection's gridConnected directly (the LAST reading, not
  * this online-gated value), so changing what projectShp2 maps to false changes when a
  * declaration is trusted in an outage.
@@ -412,7 +421,8 @@ export function resolveGridBackstop(input: GridBackstopInput): GridBackstop {
   // reading itself). It is
   // NOT folded into importLive (which would unconditionally bypass
   // the poolDischarging guard); it gets its own term below that is still subject to
-  // poolDischarging, so a wedged/stale "connected" can't mute a net-discharging outage.
+  // poolDischarging, so a wedged/stale "connected" can't mute a net-discharging outage
+  // (but for okUndisputed, v1.226.0: computeShp2GridConnected).
   const shp2GridConnected = computeShp2GridConnected(input.devices, nowMs);
 
   // Declared presence: a configured entity is authoritative (unknown ⇒ NOT
@@ -552,6 +562,8 @@ export function resolveGridBackstop(input: GridBackstopInput): GridBackstop {
   // panel hands the house over, and the ladder's own new crossings are judged by `backstopping` as before.
   const knownGone = !backstopping && ((!present && absenceEvidence && !oldWord)
     || (shp2GridConnected !== true && !!input.atReserve && coresMeasureDrain(input.devices, nowMs)));
+  // v1.226.0 — here a measured drain does outweigh a fresh Grid OK: this verdict takes a critical back, and `knownGone` above only keeps one.
+  const okUndisputed = panelSaysGridOkNow(input.devices, nowMs) && !absenceEvidence && !coresMeasureDrain(input.devices, nowMs);
   const panelFresh = panel ? shp2ReadbackFresh(panel, nowMs) : null;
   // v1.184.0 — offered only while the veto rests on a reading the panel is NOT refreshing (dark,
   // replaying, stale, or restored from before a restart). A panel freshly reporting no grid is not
@@ -559,7 +571,7 @@ export function resolveGridBackstop(input: GridBackstopInput): GridBackstop {
   // vetoing panel must be one that is not refreshing.
   const vetoClearable = declaredRaw && gridMeasuredAbsent
     && vetoers.every((p) => !(p.projection?.kind === 'shp2' && shp2ReadbackFresh(p, nowMs)));
-  return { present, backstopping, importLive, declared, importWatts, homeGridWatts, shp2GridConnected, reason, presenceUnknown, knownGone, oldWord, staleWord, panelFresh, vetoClearable };
+  return { present, backstopping, importLive, declared, importWatts, homeGridWatts, shp2GridConnected, reason, presenceUnknown, knownGone, oldWord, staleWord, okUndisputed, panelFresh, vetoClearable };
 }
 
 /** v1.180.0 — the panels by identity (the shp2Panels test: projected, or named a smart home
@@ -568,6 +580,14 @@ function identityShp2s(devices: Record<string, DeviceSnapshot>): DeviceSnapshot[
   return Object.values(devices)
     .filter((d) => d.projection?.kind === 'shp2' || isShp2Product(d.productName))
     .sort((a, b) => (a.sn < b.sn ? -1 : a.sn > b.sn ? 1 : 0));
+}
+
+/** v1.226.0 — does a panel say Grid OK on a fresh answer, in a message of its own that is no older than such an answer may be? The cloud puts its answer
+ *  together from several messages of the panel's: the pool can move beside a grid word of hours ago (DeviceSnapshot.gridWordAtMs). A word whose
+ *  age nothing tells is none of now here: this verdict takes a critical back. */
+function panelSaysGridOkNow(devices: Record<string, DeviceSnapshot>, nowMs: number): boolean {
+  return allShp2s(devices).some((p) => p.projection.gridConnected === true && shp2ReadbackFresh(p, nowMs)
+    && p.gridWordAtMs != null && Math.abs(nowMs - p.gridWordAtMs) <= SHP2_READBACK_STALE_MS);
 }
 
 /** v1.221.0 — is this panel's last word on the grid that it is not there? The word panelVetoes reads, an operator's clear aside. */
