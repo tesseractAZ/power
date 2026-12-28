@@ -8,7 +8,7 @@ import { shp2Panels, resolveHousePanel, poolOutHouseSn, RESERVE_BLIND_AFTER_MS }
 import { streamAfterBody, streamAfterMessage, type DeviceStream } from './coreStream.js';
 import { prunePhantomPacks, freshPackSlotHistory, parsePackGhosts, packFrozenPhrase, type PackSlotHistory, type PackGhost } from './packPresence.js';
 import { mpptProducing } from './mppt.js';
-import { shp2ContentWitness, shp2BodyKey, shp2UploadMark, markStandsStill, advanceContentFreshness, isContentStale, advanceShadowLatch, advanceBodySeen, advanceBodies, newestBodyNumber, bodiesToFile, bodiesFromFile, placeOnFile, SHP2_SHADOW_CLEAR_DISTINCT, SHP2_SHADOW_MIN_MS, type BodyArrivals, panelSilentSinceMs } from './shp2Shadow.js';
+import { shp2ContentWitness, shp2BodyKey, shp2UploadMark, markStandsStill, gridWordAfter, gridWordFromFile, advanceContentFreshness, isContentStale, advanceShadowLatch, advanceBodySeen, advanceBodies, newestBodyNumber, bodiesToFile, bodiesFromFile, placeOnFile, SHP2_SHADOW_CLEAR_DISTINCT, SHP2_SHADOW_MIN_MS, type BodyArrivals, type GridWord, panelSilentSinceMs } from './shp2Shadow.js';
 import type { Alert } from './alerts.js';
 import { notePollOk, notePollFailed, notePollHealth } from './telemetryBlind.js';
 import { config } from './config.js';
@@ -184,6 +184,11 @@ export interface DeviceSnapshot {
    *  two old bodies came in turn. The replay latch does not see that: it compares each answer with the one before. Set, too, from a body
    *  that was late, which is as old as its upload, to the next new one. */
   shownBodySinceMs?: number;
+  /** v1.226.0 — SHP2 only: when the panel sent the message that carries its grid word, told by the upload mark in it (shp2Shadow.ts gridWordAfter):
+   *  the word's own age. An answer is put together from several messages, and one whose pool and watts move is a fresh one with a grid word of hours
+   *  ago in it, should that message stand still. Unset where no answer with a mark bears the word on show out: then nothing tells how old it is.
+   *  Read by gridState.ts okUndisputed alone. */
+  gridWordAtMs?: number;
   /** v1.225.0 — the percent of the pool in that older body. It is not shown, and read for one thing alone: what the SoC ladder's pass over the criticals still owed goes by (ladderFeed.ts olderPct). */
   olderBodyPct?: number;
   /**
@@ -478,6 +483,8 @@ export class SnapshotStore extends EventEmitter {
   /** v1.221.0 — each panel's last BODIES (v1.225.0 — by shp2BodyKey) and when each first arrived (DeviceSnapshot.poolRead,
    *  bodyOlder). */
   private poolBodies: Map<string, BodyArrivals> = new Map();
+  /** v1.226.0 — the grid word of the newest marked body, and its age (shp2Shadow.ts gridWordAfter). On file with the bodies. */
+  private gridWords: Map<string, GridWord> = new Map();
   /** v1.225.0 — the number of the last body of before this process, per panel (loadContentFreshness): a body with that number
    *  or a lower one, served now, is no reading of this process. */
   private poolBodiesBefore: Map<string, number> = new Map();
@@ -887,6 +894,7 @@ export class SnapshotStore extends EventEmitter {
         bodyOlder: existing?.bodyOlder, // v1.221.0 — same trap, same carry
         olderBodyPct: existing?.olderBodyPct, // v1.225.0 — and here
         shownBodySinceMs: existing?.shownBodySinceMs,
+        gridWordAtMs: existing?.gridWordAtMs, // v1.226.0 — same trap, same carry
         stream: existing?.stream, // v1.221.0 — same trap, same carry
         onlineChangedAtMs: existing?.onlineChangedAtMs,
         onlineChangedVia: existing?.onlineChangedVia,
@@ -2129,6 +2137,15 @@ export class SnapshotStore extends EventEmitter {
       const { served } = body;
       cur.bodyOlder = oldOnShow ? true : undefined;
       cur.olderBodyPct = older ? body.pct ?? undefined : undefined;
+      // v1.226.0 — how old the grid word ON SHOW is: as old as the newest marked body's, where it is the same word. An answer without a mark, or one of
+      // before that is shown for want of a newer, has no time of its own: it was given the newest mark's, and an old Grid OK that came after a "not
+      // detected" was one of now.
+      if (served != null && !older) {
+        const word = gridWordAfter(this.gridWords.get(sn), served.bodies, asItCame?.gridConnected ?? null);
+        if (word) this.gridWords.set(sn, word);
+      }
+      const dated = this.gridWords.get(sn);
+      cur.gridWordAtMs = dated?.connected != null && dated.connected === cur.projection.gridConnected ? dated.atMs : undefined;
       // v1.221.0 — the pool percent's own clock (DeviceSnapshot.poolRead): the percent shown is this body's own, not
       // the one the store holds over it, and the poll is new content (or cannot be judged, which is believed), or the one on
       // which a hold runs out and the store first shows a body's own percent.
@@ -2378,7 +2395,7 @@ export class SnapshotStore extends EventEmitter {
       ?? (process.env.SHADOW_WITNESS_PATH ?? resolve(process.cwd(), config.dbPath, '..', 'shadow-witness.json'));
     this.contentFreshnessPath = path;
     try {
-      const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, { witness?: unknown; bodies?: unknown; poolLastRead?: Partial<PoolReading>; poolHold?: unknown; poolRun?: unknown }>;
+      const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, { witness?: unknown; bodies?: unknown; poolLastRead?: Partial<PoolReading>; poolHold?: unknown; poolRun?: unknown; gridWord?: unknown }>;
       for (const [sn, v] of Object.entries(raw ?? {})) {
         if (v && typeof v.witness === 'string' && v.witness.length > 0) {
           // Witness only. Clock and count restart — see the note above.
@@ -2402,6 +2419,8 @@ export class SnapshotStore extends EventEmitter {
           const [hold, run] = [holdFromFile(v.poolHold, (n) => placeOnFile(v.bodies, n), nowMs), runFromFile(v.poolRun)];
           if (hold) this.backupPoolHoldBySn.set(sn, hold);
           if (run) this.poolRuns.set(sn, run);
+          const gridWord = gridWordFromFile(v.gridWord);
+          if (gridWord) this.gridWords.set(sn, gridWord);
         }
       }
     } catch { /* absent or corrupt → start cold, which is the pre-v1.148.0 behaviour */ }
@@ -2412,10 +2431,10 @@ export class SnapshotStore extends EventEmitter {
   private saveContentFreshness(): void {
     if (!this.contentFreshnessPath) return;
     try {
-      const out: Record<string, { witness: string; bodies: ReturnType<typeof bodiesToFile>; poolLastRead?: PoolReading; poolHold?: BackupPoolHold | null; poolRun?: PoolRun }> = {};
+      const out: Record<string, { witness: string; bodies: ReturnType<typeof bodiesToFile>; poolLastRead?: PoolReading; poolHold?: BackupPoolHold | null; poolRun?: PoolRun; gridWord?: GridWord }> = {};
       // v1.225.0 — with the last bodies, the last reading of the pool, and all that the next body is judged by.
       for (const [sn, witness] of this.lastWitness) {
-        out[sn] = { witness, bodies: bodiesToFile(this.poolBodies.get(sn)), poolLastRead: this.poolLastRead.get(sn), poolHold: this.backupPoolHoldBySn.get(sn), poolRun: this.poolRuns.get(sn) };
+        out[sn] = { witness, bodies: bodiesToFile(this.poolBodies.get(sn)), poolLastRead: this.poolLastRead.get(sn), poolHold: this.backupPoolHoldBySn.get(sn), poolRun: this.poolRuns.get(sn), gridWord: this.gridWords.get(sn) };
       }
       atomicWriteFileSync(this.contentFreshnessPath, JSON.stringify(out));
     } catch { /* best effort */ }

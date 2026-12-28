@@ -308,8 +308,8 @@ When `NIGHT_CHARGE_MODE` is `supervised` (or `auto`), each charge night runs one
    hold carries `requestedPct` and the attempt-time baseline), both detectors measure against the prior floor
    (`moneyDetectorReservePct`; energy and cost chapter, the grid-to-battery and idle-pool
    notices). A restore that goes to plan reads back inside the grace and never engages it, so the
-   alert monitor's "heldByChargeWrite" line is a failure-path line only. The runway and
-   below-reserve alarms are unchanged.
+   alert monitor's "heldByChargeWrite" line is a failure-path line only. The runway
+   alarms are unchanged, the below-reserve card but for one state (chapter 12).
 4. **Score.** The scorer's actuated branch (§7) measures the delivered buy as the energy into the home Cores on the house panel's source channels (`deliveredIntoCores`, v1.187.3; window grid import minus the concurrent house load before it) and records `delivered_kwh` with `delivered_basis`, read by the buy de-bias learner (§15.12). v1.187.0: over the span the write was held (`deliveredHoldSpan`), which ends at the restore the actuator stamps on the row (`actuation_reverted_at_ms`, a ledger column since v1.187.0, NULL before it) plus the device settle — §7 "Realized cost" / "Delivered energy". *(`actuatedRealizedNeedBuyKwh`, `nightChargeAdvisor.ts`, is **not on the scoring path** — corrected v1.132.0; only tests exercise it.)*
 
 **Deadline phrasing (v1.51.2).** The announced cancel deadline is **day-qualified beyond 24 h** (e.g. "on Monday at 12:00 AM"; since v1.187.0 the deadline is the window open, `APPLY_LEAD_MS = 0`) in both the notification and the spoken broadcast: weekend tariff semantics routinely resolve a Saturday-evening plan's window to Monday 00:00, putting the write moment 26.5 h after a 21:30 job, where a bare clock time would read as tonight. Since v1.206.0 the push's title and lead follow the same 24 h rule (`siteTime.windowBeyondTonight`; chapter 15 part 4, "Notification"). The spoken text also carries the `cushionShortfall` disclosure whenever the plan discloses one — the audible channel is never quieter about residual risk than the text channel.

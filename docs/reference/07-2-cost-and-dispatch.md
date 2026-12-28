@@ -622,7 +622,9 @@ prior floor, and each alert names the reserve the panel reads and the one to res
 (`heldByChargeWriteText`). It applies only once the restore has had its readback grace
 (`heldFromMs`: 5 minutes after the restore was accepted, or after it fell due while none has
 been), so a restore that goes to plan, whose panel echoes the old value for a minute after
-05:00, never engages it. The runway and below-reserve alarms keep the live value.
+05:00, never engages it. It does not reach the runway alarms, which read the owner's floor until a
+restore has been accepted, and for five minutes after that, and then the live value; nor the below-reserve card,
+which keeps the live value but for one state (v1.226.0, [chapter 12](12-configuration-deployment-security.md)).
 
 **Tuning** (env, all with defaults — no add-on config option):
 

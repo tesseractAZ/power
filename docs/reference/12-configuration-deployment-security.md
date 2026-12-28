@@ -1114,6 +1114,36 @@ Consumers, each of which had the bug independently:
   `classifyChange` recognises a pending owner write before the night-active
   gate; the grace window is applied by the caller so the classifier stays
   clock-free.
+- **`shp2-below-reserve` without a measured import (v1.226.0).**
+  At the floor the grid resolver credits a grid only on a measured import
+  (`floorWithoutFlow`; where no Core reports, the panel's Grid OK is withheld
+  there too). With no Core reporting, every reading without one under a reserve
+  this add-on raised was therefore a critical, with the pool above the owner's
+  floor: the reading taken while the panel hands the house to the grid, and each
+  one in which the sun carries the house. (None was on record when this was
+  written. By day the sun would make them common, and the raise had stood only at
+  night.) One state is taken out of it: the posture stands, the reserve the
+  panel reports is our raise (`ownRaiseFloorPct`: exactly the value of the write
+  on record, `chargeWriteHold`, on a night the panel granted in full at once), and the
+  panel says Grid OK now with nothing against it (`GridBackstop.okUndisputed`,
+  [chapter 5](05-runway-and-soc-alarms.md), of the pool's own verdict and of the
+  plant's). The pool is then judged against the owner's floor: info; a warning
+  within ten points of it (`RESERVE_NEAR_BAND_PCT`, the band of
+  `shp2-near-reserve`), or where the level ladder has a band of medium or worse
+  (`lowBandOf`: the level card gives way within ten points of the raised reserve,
+  so this card says what that one would); at or under it the critical. `shp2-near-reserve` follows
+  the same rule over our raise: the resolver counts the pool as at the floor up
+  to `GRID_FLOOR_SLACK_PCT` over it, so at 51 % over a raised 50 that card was a
+  warning. The title, "Backup at or below raised reserve", can stand for a whole
+  episode in the history and in the morning digest (in the digest one that
+  reaches the critical has the critical's title), so nothing in it is of one
+  reading; the detail names both reserves and what is read of the grid now.
+  Every other state is what it was: at or under the raise the critical, a panel
+  that is listed online and not being read among them. The one critical on record
+  under a raise (2026-11-16 04:22, pool 49 %) was a cloud repeating one answer for
+  ten minutes. A restore that the panel does not take leaves the raise standing,
+  and the card is then a notice for as long as the panel says Grid OK; the pages
+  of the restore itself go out as they did.
 
 **`POST /api/reserve-floor?pct=N` (v1.114.0)** lets the owner set the floor
 through the add-on (write-auth, rate-limited, same audited helper and `[10,50]`

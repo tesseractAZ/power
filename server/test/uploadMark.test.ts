@@ -15,10 +15,10 @@ import assert from 'node:assert/strict';
 import { PLANTS, plantOf } from './helpers/ladderPlants.js';
 import type { Which } from './helpers/ladderPlants.js';
 import type { PanelAnswer, RigOptions } from './helpers/ladderOutageRig.js';
-import { CORE9 } from './helpers/ladderOutageRig.js';
+import { CORE9, CORE_WH } from './helpers/ladderOutageRig.js';
 import { synthBody } from './fixtures/poolOutFixtures.js';
 
-const { shp2UploadMark, shp2BodyKey, markStandsStill, advanceBodies, bodiesToFile, bodiesFromFile, poolReadAtMs, SHP2_LATE_MS } = await import('../src/shp2Shadow.js');
+const { shp2UploadMark, shp2BodyKey, markStandsStill, gridWordAfter, gridWordFromFile, advanceBodies, bodiesToFile, bodiesFromFile, poolReadAtMs, SHP2_LATE_MS } = await import('../src/shp2Shadow.js');
 const { SHP2_READBACK_STALE_MS, shp2ReadbackFresh } = await import('../src/shp2Membership.js');
 const { projectShp2 } = await import('../src/ecoflow/project.js');
 
@@ -194,6 +194,37 @@ test('★★ a mark that stands still tells nothing: its clock alone, or both wh
   let bodies: Bodies | undefined;
   assert.deepEqual(['a', 'b', 'a', 'a', 'b'].map((x, i) => { const r = advanceBodies(bodies, `7.${T / 1000}.${x}`, T + i * MIN); bodies = r.bodies; return [r.isNew, r.older, r.n]; }),
     [[true, false, 1], [true, false, 2], [true, false, 3], [false, false, 3], [true, false, 4]]);
+});
+
+test('★★★ v1.226.0: how old the message with the mark is, whatever moves beside it: since its count or its clock last changed, on the host\'s clock, over a restart as well', () => {
+  const age = (answers: Array<[number, string]>, restartAt = -1): number[] => {
+    let bodies: Bodies | undefined, word: ReturnType<typeof gridWordAfter>;
+    return answers.map(([min, key], i) => {
+      if (i === restartAt) { const file = JSON.parse(JSON.stringify({ bodies: bodiesToFile(bodies), word })); bodies = bodiesFromFile(file.bodies); word = gridWordFromFile(file.word); }
+      const served = advanceBodies(bodies, key, T + min * MIN);
+      bodies = served.bodies;
+      if (!served.older) word = gridWordAfter(word, bodies, true); // as the store asks it: of the newest alone
+      return Math.round((T + min * MIN - word!.atMs) / MIN);
+    });
+  };
+  const clock = (min: number): number => T / 1000 + min * 60;
+  const still = Array.from({ length: 9 }, (_, m): [number, string] => [m, `7.${clock(0)}.${m}`]);
+  assert.deepEqual(age(still), [0, 1, 2, 3, 4, 5, 6, 7, 8], '★ the figures move under one mark: each answer is a new one, and the message is as old as the first of them');
+  assert.deepEqual(age(still, 5), [0, 1, 2, 3, 4, 5, 6, 7, 8], 'over a restart as well');
+  assert.deepEqual(age([...still, [9, `8.${clock(9)}.a`], [10, `8.${clock(9)}.b`]]).slice(-2), [0, 1], 'it goes on: new, and then as old as that');
+  assert.deepEqual(age(Array.from({ length: 4 }, (_, m) => [m, `${7 + m}.${clock(0)}.x`])), [0, 0, 0, 0], 'the clock alone stands, and the count goes on: a new message each time');
+  assert.deepEqual(age(Array.from({ length: 4 }, (_, m) => [m, `7.${clock(m)}.x`])), [0, 0, 0, 0], 'and so where the count alone stands');
+  assert.deepEqual(age([[0, upload(0)], [1, upload(1)], [2, upload(0)], [3, upload(1)]]), [0, 0, 1, 2], 'an older answer in between: the newest one\'s is asked, as old as it is by now');
+  assert.deepEqual(age([[0, upload(0)], [10, upload(6)], [20, upload(14)]]), [0, 4, 6], '★ as old as its upload and not as its arrival: one that came four minutes after it, and a late one');
+  const round = (states: number): Array<[number, string]> => Array.from({ length: 12 }, (_, m) => [m, `7.${clock(0)}.${m % states}`]);
+  for (const states of [1, 2, 3, 4, 5]) assert.deepEqual(age(round(states)), Array.from({ length: 12 }, (_, m) => m), `★ ${states} answers in turn under one mark: each is a new body again, and the message is as old as it was`);
+  for (const states of [2, 5]) assert.deepEqual(age(round(states), 7), Array.from({ length: 12 }, (_, m) => m), `★ and so over a restart, ${states} in turn: the bodies on file have lost that time, the word beside them has it`);
+  for (const none of [undefined, null, 7, 'x', [], {}, { connected: 'true', mark: '7.1', atMs: 5 }, { connected: true, mark: 7, atMs: 5 }, { connected: true, mark: '7.1' }, { connected: true, mark: '7.1', atMs: '5' }, { mark: '7.1', atMs: 5 }]) {
+    assert.equal(gridWordFromFile(none), undefined, `on file, and none: ${JSON.stringify(none)}`);
+  }
+  assert.deepEqual([gridWordAfter(undefined, new Map(), true), gridWordAfter({ connected: true, mark: '7.1', atMs: 5 }, new Map(), false)], [undefined, { connected: true, mark: '7.1', atMs: 5 }], 'no body, no word; the one before stays');
+  const one = advanceBodies(undefined, `7.${clock(0)}.x`, T).bodies;
+  assert.deepEqual([gridWordAfter(undefined, one, null), gridWordAfter({ connected: true, mark: `6.${clock(0)}`, atMs: 5 }, one, false)], [{ connected: null, mark: `7.${clock(0)}`, atMs: T }, { connected: false, mark: `7.${clock(0)}`, atMs: T }], 'the word is the newest message\'s own, and the time of another message is none of its');
 });
 
 test('★★ over a restart: a late body is on file with the time of its upload, and what comes after it is judged by that; an entry of before there were marks makes none late', () => {
@@ -460,5 +491,85 @@ test('★★ a panel whose upload clock stands still: the log says so once in a 
     p.restart();
     for (const pool of [36, 35, 34]) { await p.poll({ pool, ...GRID }); m++; }
     assert.equal(said(), stands ? 2 : 0);
+  }
+});
+
+test('★★★ v1.226.0: the grid word has an age of its own. It is in the message with the upload mark, and where that one stands still while the pool goes on falling, Grid OK is a word of then and undisputed no more', async (t) => {
+  const p = plant(t, 'one panel', { reserve: 50 });
+  const word = () => { const d = p.r.device(p.sn) as { gridWordAtMs?: number }; return [p.ago(d.gridWordAtMs), p.isNow(), p.r.verdict(p.sn).shp2GridConnected, p.r.verdict(p.sn).okUndisputed]; };
+  const FLAT = { gridSta: 1, gridWatt: 0 } as const; // Grid OK and no import: the reading in which the word is all there is
+  for (const pool of [48, 47, 46]) {
+    await p.poll({ pool, ...FLAT, as: 'a' });
+    assert.deepEqual(word(), [0, true, true, true], `pool ${pool}: a new mark with each answer`);
+  }
+  const mark = { 'pd303_mc.uploadMark.index': 7_000_000, 'pd303_mc.uploadMark.time': Math.floor(Date.now() / 1000) + 60 };
+  const underIt = (m: number): PanelAnswer => ({ same: 'a', with: { ...mark, 'backupIncreInfo.backupBatPer': 45 - m, 'backupIncreInfo.backupDischargeRmainBatCap': ((45 - m) / 100) * 3 * CORE_WH, 'loadInfo.hall1Watt': [900 + m, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4] } });
+  for (const [m, age] of [0, 1, 2, 3, 4, 5, 6, 6, 7, 8].entries()) {
+    if (m === 7) p.restart(); // a process's first poll comes a second after its start
+    await p.poll(m === 4 ? 'fails' : underIt(m));
+    assert.equal(p.panel().projection.backupBatPercent, m === 4 ? 42 : 45 - m, 'premise: the pool moves, so the answer is a new one');
+    assert.deepEqual(word(), [age, true, true, age <= 5], `answer ${m}, ${age} minutes under one mark${m === 4 ? ', the quota refused: the device list alone does not drop the clock' : ''}`);
+  }
+  await p.poll({ pool: 35, ...FLAT });
+  assert.deepEqual(word(), [0, true, true, true], 'the message comes again');
+  // The polls fail, and the next answer is one that the panel sent four minutes ago: a reading of now, with a word of then.
+  for (let i = 0; i < 5; i++) await p.poll('fails');
+  for (const [says, age] of [[{ pool: 34, ...FLAT, uploadedMinAgo: 4 }, 4], ['replay', 5], ['replay', 6]] as Array<[PanelAnswer, number]>) {
+    await p.poll(says);
+    assert.deepEqual(word(), [age, true, true, age <= 5], `★ ${age} minutes after its upload, whenever it came`);
+  }
+  const u = plant(t, 'one panel', { reserve: 50, unmarked: true });
+  for (const pool of [48, 47]) await u.poll({ pool, ...FLAT });
+  assert.deepEqual([(u.r.device(u.sn) as { gridWordAtMs?: number }).gridWordAtMs, u.isNow(), u.r.verdict(u.sn).shp2GridConnected, u.r.verdict(u.sn).okUndisputed], [undefined, true, true, false], '★ without a mark nothing tells how old the word is');
+});
+
+const NO_MARK = { 'pd303_mc.uploadMark.index': null, 'pd303_mc.uploadMark.time': null };
+/** The house panel over a raised reserve with no import, and what the store says of its word: how old it is (minutes; undefined: not known), and whether it is undisputed. */
+function wordOf(t: TestContext) {
+  const p = plant(t, 'one panel', { reserve: 50 });
+  const read = (): Array<number | boolean | null | undefined> => { const at = (p.r.device(p.sn) as { gridWordAtMs?: number }).gridWordAtMs; return [at == null ? undefined : p.ago(at), p.r.verdict(p.sn).okUndisputed]; };
+  return { p, read, says: async (a: PanelAnswer) => { await p.poll(a); return read(); } };
+}
+
+test('★★★ v1.226.0: the message with the grid word stands still and the figures come round, two answers in turn or five: the word goes on ageing, for as long as that lasts', async (t) => {
+  for (const states of [2, 3, 5]) {
+    const { p, says } = wordOf(t);
+    await p.poll({ pool: 48, gridSta: 1, gridWatt: 0, as: 'a' });
+    const mark = { 'pd303_mc.uploadMark.index': 7_000_000, 'pd303_mc.uploadMark.time': Math.floor(Date.now() / 1000) + 60 };
+    for (let m = 0; m < 20; m++) {
+      if (m === 12) p.restart(); // a process's first poll comes a second after its start
+      const age = m < 12 ? m : m - 1;
+      assert.deepEqual(await says({ same: 'a', with: { ...mark, 'loadInfo.hall1Watt': [900 + (m % states), 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4] } }), [age, age <= 5], `★ ${states} in turn, answer ${m}${m < 12 ? '' : ', the add-on started anew'}`);
+      assert.equal(p.isNow(), true, 'premise: each of them is a fresh answer');
+    }
+  }
+});
+
+test('★★★ v1.226.0: an answer without an upload mark has the time of the newest marked one that says the SAME of the grid, and none where that one says another thing', async (t) => {
+  const OK = { gridSta: 1, gridWatt: 0 } as const, NONE = { gridSta: 0, gridWatt: 0 } as const;
+  const { p, says } = wordOf(t);
+  assert.deepEqual(await says({ pool: 48, ...OK, as: 'ok' }), [0, true]);
+  // One answer in a while comes without its mark, or without the circuits: the panel said the same a minute ago.
+  assert.deepEqual(await says({ same: 'ok', with: NO_MARK }), [1, true], '★ it does not come and go with the mark');
+  assert.deepEqual(await says({ same: 'ok', with: { 'loadInfo.hall1Watt': null } }), [2, true]);
+  assert.deepEqual(await says({ pool: 47, ...OK }), [0, true]);
+  for (const m of [1, 2, 3, 4, 5, 6]) assert.deepEqual(await says({ same: 'ok', with: { ...NO_MARK, 'loadInfo.hall1Watt': [900 + m, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4] } }), [m, m <= 5], `★ and for no longer than five minutes: minute ${m}`);
+  // The panel reports the grid gone, and then the cloud hands out an old answer without a mark, and one of before that with its own.
+  assert.deepEqual(await says({ pool: 46, ...NONE, as: 'gone' }), [0, false]);
+  assert.deepEqual(await says({ same: 'ok', with: NO_MARK }), [undefined, false], '★ an old Grid OK: the newest dated word is another');
+  assert.equal(p.r.verdict(p.sn).shp2GridConnected, true, 'premise: Grid OK is on show');
+  for (let m = 0; m < 3; m++) assert.deepEqual(await says({ again: 'ok' }), [undefined, false], '★ an older one with a mark: Grid OK stays on show, and has the time of no other word');
+  assert.deepEqual(await says({ pool: 45, ...OK }), [0, true], 'the panel itself says so again');
+});
+
+test('★★★ v1.226.0: after a restart an older answer is on show: its Grid OK has the time of the newest answer on file where that one said the same, and none where it said "not detected"', async (t) => {
+  for (const newest of [1, 0] as const) {
+    const { p, says } = wordOf(t);
+    await p.poll({ pool: 48, gridSta: 1, gridWatt: 0, as: 'older' });
+    await p.poll({ pool: 47, gridSta: newest, gridWatt: 0, as: 'newest' });
+    p.restart(); // the first poll after a start comes a second after it
+    assert.deepEqual(await says({ again: 'older' }), newest === 1 ? [0, true] : [undefined, false], `the newest said ${newest}`);
+    assert.equal(p.r.verdict(p.sn).shp2GridConnected, true, 'premise: Grid OK is on show');
+    assert.deepEqual(await says({ again: 'newest' }), newest === 1 ? [1, true] : [1, false], 'the newest served again: as old as it is');
   }
 });

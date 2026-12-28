@@ -27,21 +27,24 @@ const MUTANTS = [
   {
     id: 'i. ★ the retired magic-number proxy returns (raised owner floor goes silent)',
     file: ALERTS,
-    find: "          severity: onGrid ? (arbitrageRaised ? 'info' : 'warning') : 'critical',",
-    to: "          severity: onGrid ? (reserve <= 15 ? 'warning' : 'info') : 'critical', /* MUTANT */",
+    // v1.226.0 — re-pointed: the not-on-grid arm has the steps under our own raise (scripts/mutate-held-reserve.mjs holds their mutants).
+    find: "          severity: onGrid ? (arbitrageRaised ? 'info' : 'warning') : raisedUnmeasured ? (nearOwnerFloor || lowBand != null ? 'warning' : 'info') : 'critical',",
+    to: "          severity: onGrid ? (reserve <= 15 ? 'warning' : 'info') : raisedUnmeasured ? (nearOwnerFloor || lowBand != null ? 'warning' : 'info') : 'critical', /* MUTANT */",
     why: 'A genuine breach of the 20% owner floor drops to silent info — exactly the regression this release prevents.',
   },
   {
     id: 'ii. ★ arbitrage window pages every night (F14 contract broken)',
     file: ALERTS,
-    find: "          severity: onGrid ? (arbitrageRaised ? 'info' : 'warning') : 'critical',",
-    to: "          severity: onGrid ? 'warning' : 'critical', /* MUTANT */",
+    // v1.226.0 — re-pointed: the not-on-grid arm has the steps under our own raise (scripts/mutate-held-reserve.mjs holds their mutants).
+    find: "          severity: onGrid ? (arbitrageRaised ? 'info' : 'warning') : raisedUnmeasured ? (nearOwnerFloor || lowBand != null ? 'warning' : 'info') : 'critical',",
+    to: "          severity: onGrid ? 'warning' : raisedUnmeasured ? (nearOwnerFloor || lowBand != null ? 'warning' : 'info') : 'critical', /* MUTANT */",
     why: 'The charge window filling the pool pushes [Medium] nightly — the noise the F14 contract exists to prevent.',
   },
   {
     id: 'iii. ★ off-grid loses its critical',
     file: ALERTS,
-    find: "          severity: onGrid ? (arbitrageRaised ? 'info' : 'warning') : 'critical',",
+    // v1.226.0 — re-pointed: the not-on-grid arm has the steps under our own raise (scripts/mutate-held-reserve.mjs holds their mutants).
+    find: "          severity: onGrid ? (arbitrageRaised ? 'info' : 'warning') : raisedUnmeasured ? (nearOwnerFloor || lowBand != null ? 'warning' : 'info') : 'critical',",
     to: "          severity: arbitrageRaised ? 'info' : 'warning', /* MUTANT */",
     why: 'A real outage at the reserve floor stops being an emergency.',
   },

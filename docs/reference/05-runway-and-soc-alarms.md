@@ -566,6 +566,15 @@ ever, and so does the last word of a panel that is read and says nothing of the 
 has begun goes on: where the restore of the reserve does not get out, the cut having taken the way out too,
 it is tried again until it is written or the grid reads present (`revertGridLossAbort` on the night's record).
 
+`okUndisputed` (v1.226.0): the panel says Grid OK on an answer that is a fresh readback now, the word itself was
+sent no more than five minutes ago (`gridWordAtMs`, [chapter 2.1](02-1-cloud-protocol-and-snapshot.md): the
+rest of an answer can be younger than it), and nothing else read here is against it. That is: no panel's last
+word is an absent grid (the declared-grid veto), a usable presence entity does not read off, and the Cores do not
+measure a drain (`coresMeasureDrain`, below). It says that the grid is there in a reading without a measured
+import, never that the grid carries the house (`backstopping`), and it is false for a panel that is not being
+read. A panel that says Grid OK with the grid gone is told only by the falling pool where no Core reports. One
+reader: the reserve alarm, under a reserve this add-on raised ([chapter 12](12-configuration-deployment-security.md)).
+
 `knownGone` (v1.221.0) tells the two reasons for `backstopping` false apart. It is true where the
 grid is known not to carry the pool: nothing reports it present and something reports it absent
 (a panel's last reading not Grid OK, a fresh not-OK reading, a usable entity reading off), and not

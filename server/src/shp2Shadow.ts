@@ -366,6 +366,32 @@ export function newestBodyNumber(bodies: BodyArrivals | undefined): number {
   return Math.max(0, ...[...(bodies?.values() ?? [])].map((b) => b.n));
 }
 
+/** v1.226.0 — the grid word of a panel's newest marked body, the mark of the message it is in (pd303_mc), and when the panel SENT that one: on the host's
+ *  clock and as far as known (`sentMs`; its first arrival otherwise). */
+export interface GridWord { connected: boolean | null; mark: string; atMs: number }
+
+/**
+ * v1.226.0 — HOW OLD IS THE GRID WORD? It is in the message with the upload mark. The pool and the watts come in others and can move while this one
+ * stands still: each such body is a new one (advanceBodies), and its grid word is as old as the mark. Asked of a body that is the newest, once it is
+ * among `bodies`. `prev` keeps the time where the memory of bodies does not: the same figures once more under one mark count as a new body there, and
+ * their first arrival is gone. Two answers in turn, or a load that comes round, and the word was a minute old for as long as that went on. PURE.
+ */
+export function gridWordAfter(prev: GridWord | undefined, bodies: BodyArrivals, connected: boolean | null): GridWord | undefined {
+  const all = [...bodies];
+  const newest = all.find(([, b]) => b.n === newestBodyNumber(bodies));
+  if (newest == null) return prev;
+  const mark = markOf(newest[0]);
+  const times = all.filter(([key]) => markOf(key) === mark).map(([, b]) => sentAtMs(b));
+  return { connected, mark, atMs: Math.min(...times, ...(prev?.mark === mark ? [prev.atMs] : [])) };
+}
+/** v1.226.0 — the grid word as the witness file carries it, beside the bodies: where the same figures come round under one mark, their arrivals have lost
+ *  the time of the mark, and after a restart a word of long ago was one of now for some minutes. One that is none is left out. PURE. */
+export function gridWordFromFile(raw: unknown): GridWord | undefined {
+  const { connected, mark, atMs } = (raw ?? {}) as Partial<GridWord>;
+  const isOne = (typeof connected === 'boolean' || connected === null) && typeof mark === 'string' && typeof atMs === 'number';
+  return isOne ? { connected, mark, atMs } : undefined;
+}
+
 /** v1.225.0 — the memory of bodies as the witness file carries it, and back. An entry that is not one is left out. Read back they are numbered
  *  anew, 1 for the first that arrived: nothing but that order is asked of the numbers, and one that a damaged file gives as 1e300 has none
  *  after it (one more is the same number), so that every body of the process after it was an old one. That a body was late is not on file:

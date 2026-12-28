@@ -418,7 +418,7 @@ test('★★ the witness file of the release before (no bodies in it): the last 
   const path = process.env.SHADOW_WITNESS_PATH!;
   const file = JSON.parse(readFileSync(path, 'utf8'));
   const entry = file[PANEL];
-  assert.deepEqual(Object.keys(entry).sort(), ['bodies', 'poolHold', 'poolLastRead', 'poolRun', 'witness']);
+  assert.deepEqual(Object.keys(entry).sort(), ['bodies', 'gridWord', 'poolHold', 'poolLastRead', 'poolRun', 'witness']);
   assert.deepEqual([entry.bodies.length, entry.poolLastRead.fullCapWh > 0, entry.poolLastRead.atMs > 0], [5, true, true]);
   writeFileSync(path, JSON.stringify({ [PANEL]: { witness: entry.witness } }));
   r.restart();
