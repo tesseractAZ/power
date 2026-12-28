@@ -1093,6 +1093,26 @@ night-charge target within 5 min of a revert reads as our echo until the grace
 ends. Out-of-envelope or missing restore values fall back to the live reading
 rather than inventing a floor.
 
+**From which reading a write is ours (v1.227.0).** A write whose confirmation was
+lost is on record as an attempt, and the tick that adopts it (`decideActuation`)
+comes up to a minute after the reading that shows its target. An alert evaluated
+between the two took our raise for the owner's floor. What `index.ts` publishes of
+the record (posture, floor, hold) is therefore read off `asReadByPanel(state, live, now)`:
+the record as that reading completes it (`attemptAdoptable`). An order proven never to
+have landed (`attemptUnlandedAtMs`) is not completed so past its night's close: the
+record stands until the next arm, and a reserve that a person sets to the same value on
+the Saturday was taken for it and set back. The way down has the
+same rule since (`restoreTaken`): a restore the cloud never confirmed is over once
+the panel reads the restored value in an answer it sent after the first order. It had
+been sent again until the cloud's word came, and paged as stuck the third time (on
+2026-09-21, with the form of the cloud's answers changed, 16 orders in 75 minutes for
+a restore the panel had carried out at the first).
+
+**What a record says with night charging switched off (v1.227.0).** Nothing ends a
+record then but the undo (15-1), so `index.ts` publishes `recordInForce`: the record while
+the undo still works on it, an empty one afterwards. Otherwise a reserve raised once and
+never read back as restored would count as ours for good, whatever the owner had set since.
+
 Consumers, each of which had the bug independently:
 
 - **`shp2-below-reserve` severity (v1.113.0).** Chose "genuine breach" vs
@@ -1115,6 +1135,13 @@ Consumers, each of which had the bug independently:
   `classifyChange` recognises a pending owner write before the night-active
   gate; the grace window is applied by the caller so the classifier stays
   clock-free.
+- **The projections beside the runway (v1.227.0).** The day forecast and its alerts,
+  the dispatch plan, the recommender and the lighting posture measured the pool
+  against the panel's own field: under a raise the forecast card said "Reserve
+  floor 50%" and "Tight" beside a runway card that keeps 16, and with the pool
+  under the raise the runtime alert did not come at all. They read
+  `ownerFloorOr(live, fallback)`. The floor is published to both threads on every
+  snapshot; the main thread's copy had stood at the value of the last charge write.
 - **`shp2-below-reserve` without a measured import (v1.226.0).**
   At the floor the grid resolver credits a grid only on a measured import
   (`floorWithoutFlow`; where no Core reports, the panel's Grid OK is withheld

@@ -186,8 +186,8 @@ const MUTANTS = [
   {
     id: 'xxii. ★★★ the master-switch safety tick never switches it off',
     file: IDX,
-    find: '  runForceChargeTick({ forceDisabled: true })',
-    to: '  Promise.resolve() /* MUTANT */',
+    find: '    if (forceChargeInFlight(nightActuationMem)) {\n      try { await runForceChargeTick({ forceDisabled: true }); }',
+    to: '    if (forceChargeInFlight(nightActuationMem)) {\n      try { await Promise.resolve(); /* MUTANT */ }',
     why: 'Flipping NIGHT_CHARGE_ADVISOR_ENABLED off mid-night removes the only timer, and force-charge stays ON with nothing to stop it.',
   },
   {

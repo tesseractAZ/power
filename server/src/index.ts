@@ -178,6 +178,7 @@ import { initAnalyticsClient } from './analyticsClient.js';
 import {
   refreshShp2CloudPresence,
   setBackupReserveSoc,
+  NIGHT_RESERVE_COOLDOWN_MS,
   debugSendCommand,
   isWriteDebugEnabled,
   checkWriteDebugToken,
@@ -318,13 +319,15 @@ import {
   isRevertSettling,
   nightChargeSpokenNotice,
   setOwnerReserveFloorPct,
+  asReadByPanel,
+  ownerFloorOr,
   APPLY_LEAD_MS,
   REVERT_ESCALATE_AFTER,
   REVERT_MAX_RETRIES,
   type NightActuationState,
   // The on-peak guard, the foreign rule, revertDeadline and heldByChargeWrite.
   decideRevertDeadline, revertDeadlineSpoken, restoreTargetPct, revertDeadlineMs, reserveRestoreNote,
-  chargeWriteHold, setChargeWriteHold, FOREIGN_RESERVE_SETTLE_MS,
+  chargeWriteHold, setChargeWriteHold, FOREIGN_RESERVE_SETTLE_MS, reserveUndoDue, undoGivenUp, recordInForce, nightUndone, goesOnAfterSwitch, armOpenItem, revertDueMs, readBeforeWrite,
   attemptProvedUnlanded, applyProvedUnlanded, revertRetryPending, revertRetryText, REVERT_DEADLINE_HOLD_MAX_MS,
   revertResendOnReport, type RevertResendOnReport, isReserveSetting, restoreSummaryDue, type RestoreSummaryKind, restoreSentWords,
   type RevertDeadlineDecision,
@@ -365,12 +368,12 @@ import {
   // v1.187.22 — the after-the-fact night-charge pushes, built where their text is tested.
   buildNightChargeMorningSummary, nightChargeMorningAccount, buildNightChargeApplyFailure, buildNightForceChargeOnFailure, buildLineForceChargeDeclinedStart,
   buildLineForceChargeAtRisk, buildLineForceChargeGridOff, buildLineNightNotArmed,
-  buildNightChargeRevertDeadline, buildNightChargeForeignReserve, buildNightChargeMissedApply, buildLineNightCloseAccount,
+  buildNightChargeRevertDeadline, buildNightChargeForeignReserve, buildNightChargeUndoEnded, buildNightChargeMissedApply, missedApplyCardId, buildLineNightCloseAccount,
 } from './notify.js';
 // v1.189.0 — the charge cycle: the legs one evening arms (chargeCycle.ts).
 import {
   coerceCycle, serializeCycle, emptyCycle, asChargeLeg, legRoleOf, armCycle, promoteCycle, cancelLeg, parseCancelLeg, legFinished,
-  cycleLegsStatus, lineStartClosedStatus, lineWriteUnreadStatus, noEveningArmLeft, servedLineClosure, lineNotArmedPushDue, priorArmSuperseded, cycleDriftLeg, missedApplyDue, missedApplyReason, legLedgerFields, supersededLegs, trailingResolved,
+  cycleLegsStatus, lineStartClosedStatus, lineWriteUnreadStatus, noEveningArmLeft, servedLineClosure, lineNotArmedPushDue, priorArmSuperseded, cycleDriftLeg, missedApplyDue, missedApplyReason, nothingWasToRaise, type MissedApplyContext, restoreWaitsStatus, writeNeverHeldStatus, legLedgerFields, supersededLegs, trailingResolved, ceilingUndoDue,
   departedAfterStep, forceChargeDriftLeg, type DepartedLeg,
   nextForceChargeOpenMs, withLiveTrailing, MISSED_APPLY_FALLBACK_REASON,
   type ChargeCycleState, type ChargeLegState,
@@ -2415,7 +2418,7 @@ app.get('/api/dispatch/recommend', async (req, reply) => {
   } catch { /* RTE is optional — keep the legacy default */ }
   const inputs: MpcInputs = {
     currentSocPct: pool.currentSocPct,
-    reserveFloorPct: sp.backupReserveSoc ?? MPC_RESERVE_FALLBACK_PCT,
+    reserveFloorPct: ownerFloorOr(sp.backupReserveSoc, MPC_RESERVE_FALLBACK_PCT), // v1.227.0
     capacityKwh: pool.capacityKwh,
     pvForecastP50: pvP50,
     pvForecastP10: pvP10,
@@ -3629,11 +3632,16 @@ function nightCycleView(): ChargeCycleState {
 }
 // v1.113.0 — seed the posture from persisted state so a restart mid-window
 // does not momentarily present an arbitrage-raised reserve as a genuine floor.
-setReserveArbitrageRaised(effectiveArbitragePosture(nightActuationMem, liveReserveSocPct(), Date.now()));
-setOwnerReserveFloorPct(ownerReserveFloorPct(nightActuationMem, liveReserveSocPct(), Date.now()));
-analytics.pushOwnerFloor(ownerReserveFloorPct(nightActuationMem, liveReserveSocPct(), Date.now()));
+/** v1.227.0 — the night's record as far as it still says something of the reserve (nightChargeActuator.recordInForce): with night charging switched off,
+ *  nothing once it is taken back no longer. What is published of the record, and the owner's own floor route, read this. */
+function nightRecord(s: NightActuationState = nightActuationMem): NightActuationState {
+  return recordInForce(s, nightChargeEnabled, Date.now());
+}
+setReserveArbitrageRaised(effectiveArbitragePosture(nightRecord(), liveReserveSocPct(), Date.now()));
+setOwnerReserveFloorPct(ownerReserveFloorPct(nightRecord(), liveReserveSocPct(), Date.now()));
+analytics.pushOwnerFloor(ownerReserveFloorPct(nightRecord(), liveReserveSocPct(), Date.now()));
 // heldByChargeWrite — the on-peak money detectors' view of a write whose restore did not take.
-setChargeWriteHold(chargeWriteHold(nightActuationMem));
+setChargeWriteHold(chargeWriteHold(nightRecord()));
 
 // v1.119.2 — republish the OWNER floor on every snapshot, not only on an
 // actuation-state write: the floor has three possible authors — the owner, our
@@ -3658,7 +3666,7 @@ setChargeWriteHold(chargeWriteHold(nightActuationMem));
 function effectiveArbitragePosture(
   s: NightActuationState, liveReservePct: number | null, nowMs: number,
 ): boolean {
-  return isReserveArbitrageRaised(s) || isRevertSettling(s, liveReservePct, nowMs);
+  return isReserveArbitrageRaised(asReadByPanel(s, liveReservePct, nowMs)) || isRevertSettling(s, liveReservePct, nowMs);
 }
 
 store.on('change', (snap: FleetSnapshot) => {
@@ -3666,26 +3674,32 @@ store.on('change', (snap: FleetSnapshot) => {
   const live = sp?.projection?.kind === 'shp2' ? (sp.projection.backupReserveSoc ?? null) : null;
   // v1.187.10 — the floor, like the posture below, holds through the revert readback lag
   // (isRevertSettling): this per-snapshot push is what ends the hold on the readback.
-  analytics.pushOwnerFloor(ownerReserveFloorPct(nightActuationMem, live, Date.now()));
+  analytics.pushOwnerFloor(ownerReserveFloorPct(nightRecord(), live, Date.now()));
+  // v1.227.0 — and in this thread: the dispatch plan, the recommender and the lighting posture read it here, where it stood at the value of the last
+  // charge write, whatever the owner had set since.
+  setOwnerReserveFloorPct(ownerReserveFloorPct(nightRecord(), live, Date.now()));
   // Re-evaluate the posture per snapshot: the settling window ENDS on a device
   // readback, which is a snapshot event, not an actuation-state write.
-  setReserveArbitrageRaised(effectiveArbitragePosture(nightActuationMem, live, Date.now()));
+  setReserveArbitrageRaised(effectiveArbitragePosture(nightRecord(), live, Date.now()));
+  // v1.227.0 — a write whose confirmation was lost reads back here (asReadByPanel): the hold with it, before the tick that adopts it.
+  setChargeWriteHold(chargeWriteHold(asReadByPanel(nightRecord(), live, Date.now())));
 });
 function persistNightActuation(s: NightActuationState): void {
   // v1.189.0 — the active leg keeps its name (a record built fresh is the overnight cost leg).
   nightActuationMem = asChargeLeg(s);
   // v1.113.0 — keep the alert engine's reserve-posture flag in lockstep with
   // every actuation-state write (apply, revert, cancel, abort).
-  setReserveArbitrageRaised(effectiveArbitragePosture(s, liveReserveSocPct(), Date.now()));
+  const said = nightRecord(s); // v1.227.0
+  setReserveArbitrageRaised(effectiveArbitragePosture(said, liveReserveSocPct(), Date.now()));
   // v1.115.0 — and the owner floor the runway alarm measures against.
   // v1.119.0 — ALSO push it across the worker boundary: the runway report runs
   // in the analytics worker, where a main-thread module publisher is invisible.
-  const ownerFloor = ownerReserveFloorPct(s, liveReserveSocPct(), Date.now());
+  const ownerFloor = ownerReserveFloorPct(said, liveReserveSocPct(), Date.now());
   setOwnerReserveFloorPct(ownerFloor);
   analytics.pushOwnerFloor(ownerFloor);
   // heldByChargeWrite — and the write the on-peak money detectors measure past (alertMonitor):
   // the prior floor while a restore that did not take leaves our target standing.
-  setChargeWriteHold(chargeWriteHold(s));
+  setChargeWriteHold(chargeWriteHold(said));
   try {
     // v1.189.0 — the whole cycle (chargeCycle.serializeCycle): the active leg at the top level.
     atomicWriteFileSync(NIGHT_CHARGE_ACTUATION_PATH, JSON.stringify(serializeCycle(nightCycleView())));
@@ -4091,7 +4105,7 @@ async function recomputeNightChargePlan(
   // requirement. Third sibling of the same defect: v1.113.0 fixed the
   // below-reserve alert, v1.115.0 the runway alarm, this is the planner.
   const reserveFloorPct: number | null =
-    ownerReserveFloorPct(nightActuationMem, sp.backupReserveSoc ?? null, nowMs);
+    ownerReserveFloorPct(nightRecord(), sp.backupReserveSoc ?? null, nowMs);
   if (fullWh == null || fullWh <= 0 || socNowPct == null || reserveFloorPct == null) return null; // I5
   const fullKwh = fullWh / 1000;
   // v1.199.0 — THE CUSHION LINE ON THE PACKS' MEASURED CAPACITY. The panel's reserve percent is a
@@ -5537,6 +5551,10 @@ function scoreNightRow(
 /** v1.174.0 — the stale-panel deferral logs once per night, not once a minute. */
 let nightPlanStaleDeferLoggedDay: string | null = null;
 let nightPlanBasisDeferLoggedDay: string | null = null; // v1.186.5
+let nightPlanOpenNightDeferLoggedDay: string | null = null; // v1.227.0
+/** v1.227.0 — how long the evening job of an add-on that has just started waits for what last night left open: the restore asks the panel first, for five
+ *  minutes where that reads someone else's value (nightChargeActuator.restoreAsksFirst), and has then to read back. */
+const OPEN_NIGHT_WAIT_MS = 10 * 60_000;
 let nightEveningJobInFlight = false; // v1.39.0: re-entrancy guard — a run slower
 // than the 60 s tick (analytics reports + a weather fetch, latch written only
 // after the awaited send) let overlapping runs each pass the latch check and
@@ -5548,8 +5566,13 @@ let armAnnouncing: ArmAnnouncing<ChargeCycleState> | null = null;
 async function runNightChargeEveningJob(): Promise<void> {
   if (nightEveningJobInFlight) return;
   nightEveningJobInFlight = true;
+  // v1.227.0 — however the evening ends (a charge, a hold, a cancel, nothing sent), it ends the card about an earlier night's charge.
+  const before = nightActuationMem;
+  const latched = (): boolean => readNightChargeLatch().lastNotifyDay === siteYmd(Date.now());
   try {
+    const open = before.missedApplyPushedAtMs != null && !latched();
     await runNightChargeEveningJobInner();
+    if (open && latched()) dropMissedApplyCard(before);
   } finally {
     nightEveningJobInFlight = false;
   }
@@ -5802,6 +5825,16 @@ async function runNightChargeEveningJobInner(): Promise<void> {
   }
 
   try {
+    // v1.227.0 — an add-on that has just started, with a write of last night still open: made now, the plan could arm nothing, and says so for good.
+    const lastNight = armOpenItem(nightActuationMem, freshReserveReadingPct(nowMs));
+    if (lastNight != null && nowMs - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS && nowMin < deferUntilMin) {
+      if (nightPlanOpenNightDeferLoggedDay !== today) {
+        nightPlanOpenNightDeferLoggedDay = today;
+        app.log.info(`night-charge: evening plan DEFERRED for ${today} — ${lastNight}, and the add-on has just started; retrying every minute until that is closed, for ${OPEN_NIGHT_WAIT_MS / 60_000} minutes from the start at most.`);
+      }
+      await cardForDeferredEvening(today, cutoffMin);
+      return;
+    }
     // (a) recompute fresh; (b) record the plan row (when a plan was produced).
     // v1.174.0 — a STALE panel DEFERS: no latch, no notification, no cancel of a prior
     // arm — the 60 s tick retries. From the schedule's deferral end (22:30 on the APS preset) the plan is
@@ -7077,6 +7110,7 @@ async function runNightActuationTick(): Promise<void> {
   if (nightActuationInFlight) return;
   nightActuationInFlight = true;
   try {
+    if (goesOnAfterSwitch(nightActuationMem, Date.now())) persistNightActuation({ ...nightActuationMem, switchedOffAtMs: null }); // v1.227.0
     // v1.189.0 — the charge cycle's own steps (chargeCycle.ts), each in its own try; with one leg
     // neither has anything to do. A trailing leg's force-charge OFF goes first — an OFF, as in the
     // close-off-first order below — then the cycle step: a trailing leg that resolved leaves, and a
@@ -7164,7 +7198,7 @@ function forceChargeArmNote(armed: NightActuationState, plan: NightChargePlan | 
 
 /**
  * v1.165.0 — the night force-charge step (see nightForceCharge.ts for the rails).
- * `forceDisabled` is the master-switch safety tick: it can only ever switch OFF.
+ * `forceDisabled` is the master-switch safety tick: it can only ever switch OFF, or (v1.227.0) put the panel's own ceiling back.
  */
 async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promise<void> {
   let state = nightActuationMem;
@@ -7249,6 +7283,7 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
   const fcOpts: ForceChargeOpts = {
     // v1.189.0 — per leg: a backup leg never force-charges (chargeWindows.legForceChargeEligible).
     enabled: !opts.forceDisabled && forceChargeOn(legRoleOf(state)),
+    undoOnly: opts.forceDisabled === true, // v1.227.0
     // v1.200.0 — the outage line's own gate, read LIVE (forceChargeModeOf composes the mode each tick).
     lineEnabled: !opts.forceDisabled && lineForceChargeOn(legRoleOf(state)),
     // v1.179.0 — tri-state: null when presence is false only because nothing can be heard. v1.225.0 — or only an old word of the panel is.
@@ -7266,7 +7301,7 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     rateSlotCount: pool.rateCount, // v1.209.0 — and the count the start's FALLBACK rate may be timed for (a slot counted out and still sent ON)
     vitalsRed: currentAssessment()?.level === 'crit',
     socCoherent,
-    ceilingReadbackPct: typeof sp?.forceChargeCeilingSoc === 'number' ? sp.forceChargeCeilingSoc : null,
+    ceilingReadbackPct: typeof sp?.forceChargeCeilingSoc === 'number' && !(opts.forceDisabled && answerOfBeforeStart(shp2.sn, nowMs)) ? sp.forceChargeCeilingSoc : null,
     // v1.167.0 — times the just-in-time start and ends the charge at the target. Only a
     // fresh, coherent reading: an unknown SoC never starts one and never stops one early.
     poolSocPct: socCoherent ? socNowPct : null,
@@ -7998,7 +8033,14 @@ function foreignLineWords(state: NightActuationState, nowMs: number): { linePct:
   return { linePct, started: state.forceChargeOnAtMs != null, closeText: fmtSiteClock(closeMs) };
 }
 
-async function runNightActuationTickInner(): Promise<void> {
+/** v1.227.0 — the panel's answer on show was sent before this process began, or is an older one still (readBeforeWrite). With night charging switched off
+ *  no setting is taken back on it: whoever switched it off may have set the reserve by hand in the minute before, which it does not show. */
+function answerOfBeforeStart(sn: string, nowMs: number): boolean {
+  return readBeforeWrite(store.settingsReadAtMs(sn), PROCESS_BOOT_MS, nowMs);
+}
+
+/** `undoOnly` (v1.227.0) — with night charging switched off: what stands of ours is taken back, and nothing is raised (runReserveUndoStep). */
+async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Promise<void> {
   let state = nightActuationMem;
   if (state.day == null) return;
   const nowMs = Date.now();
@@ -8024,7 +8066,8 @@ async function runNightActuationTickInner(): Promise<void> {
     fullWh != null && fullWh > 0 && socNowPct != null && remainWh != null &&
     Math.abs((remainWh / fullWh) * 100 - socNowPct) <= 8;
   const currentReservePct: number | null =
-    typeof sp?.backupReserveSoc === 'number' ? sp.backupReserveSoc : null;
+    typeof sp?.backupReserveSoc === 'number' && !(opts.undoOnly && shp2 != null && answerOfBeforeStart(shp2.sn, nowMs)) ? sp.backupReserveSoc : null;
+  const undone = nightUndone(state, nowMs, opts.undoOnly !== true); // v1.227.0 — its restore asks first, and waits for a reading
   // v1.189.0 (review) — the first reserve setting this process reads: until it, an accepted
   // restore's deadline stage waits (bounded) instead of paging an unknown reading
   // (decideRevertDeadline's readSinceBoot).
@@ -8077,8 +8120,8 @@ async function runNightActuationTickInner(): Promise<void> {
       if (state.day == null) return;
     }
   } else if (revertPage.kind === 'page') {
-    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null),
-      revertResendOnReport(state, currentReservePct, shp2 != null));
+    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, undone),
+      revertResendOnReport(state, currentReservePct, shp2 != null, undone));
     state = nightActuationMem; // the stamp is on the record every write below spreads
     if (state.day == null) return;
   } else if (revertPage.kind === 'pass') {
@@ -8112,7 +8155,8 @@ async function runNightActuationTickInner(): Promise<void> {
 
   const gridNow = liveGridBackstop(store.get().devices);
   const action = decideActuation(state, nowMs, {
-    mode: NIGHT_CHARGE_MODE,
+    mode: opts.undoOnly ? 'advisory' : NIGHT_CHARGE_MODE,
+    undoOnly: undone,
     writeReady: getLatestReadiness()?.writeReady === true,
     currentReservePct,
     reserveReadAtMs: shp2 ? store.settingsReadAtMs(shp2.sn) : null, // v1.225.0 — a restore is confirmed by an answer of after it (readBeforeWrite)
@@ -8123,21 +8167,28 @@ async function runNightActuationTickInner(): Promise<void> {
     gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord ? null : false,
   });
   // v1.225.0 — the grid is back before the abort's write got out: the night goes on, as before, and a later silence does not take the abort up again.
+  // v1.227.0 — nor does a reserve that a person sets to the old value hours later count as that write (restoreTaken): its time goes with it.
   if (gridNow.present && state.revertGridLossAbort && state.revertedAtMs == null) {
-    persistNightActuation({ ...nightActuationMem, revertGridLossAbort: false });
+    persistNightActuation({ ...nightActuationMem, revertGridLossAbort: false, revertTriedAtMs: null });
     state = nightActuationMem;
   }
   if (action.kind === 'none' || !shp2) return;
+  if (opts.undoOnly && (action.kind === 'apply' || action.kind === 'retryApply')) return; // a raise, first or again: never with the feature off
 
   if (action.kind === 'adopt') {
     // A write whose confirmation was lost is proven applied by the live
     // reading — stamp it so the normal revert path takes over. Without this a
     // raised reserve would sit orphaned behind the "nothing to raise" guard.
     persistNightActuation({ ...state, appliedAtMs: state.applyAttemptedAtMs ?? nowMs, priorReservePct: action.priorPct, lastError: null });
-    stampLegOutcome(state, { actuated: 1, actuation_applied_at_ms: state.applyAttemptedAtMs ?? nowMs });
+    stampLegOutcome(state, {
+      actuated: 1, actuation_applied_at_ms: state.applyAttemptedAtMs ?? nowMs,
+      // v1.227.0 — the row had it as a charge that never started (runMissedApplyStep).
+      ...(nightActuationMem.missedApplyPushedAtMs != null ? { arm_disposition: 'read back late — the EcoFlow cloud had not confirmed the reserve write' } : {}),
+    });
     app.log.warn(
       `night-charge: ADOPTED an unconfirmed write — the device reads ${state.targetPct}% (attempt baseline ${action.priorPct}%); the apply succeeded but its confirmation was lost. Normal auto-revert takes over.`,
     );
+    dropMissedApplyCard(nightActuationMem);
     return;
   }
 
@@ -8214,6 +8265,7 @@ async function runNightActuationTickInner(): Promise<void> {
     // returns 'none' from here), the night is resolved for the next arm, and the force-charge
     // riding the write switches OFF (nightForceCharge offReason 'foreign').
     persistNightActuation({ ...state, foreignSettledAtMs: nowMs, foreignReservePct: action.pct, lastError: null });
+    dropStuckReserveCards(state);
     if (state.reserveStandingAtMs != null) app.log.warn(`night-charge: reserve reading SETTLED — the panel has read ${action.pct}% since ${state.foreignSeenAtMs != null ? new Date(state.foreignSeenAtMs).toISOString() : '?'}, not the ${state.targetPct}% ${state.day} stood on: the ride ends for the night, and nothing is written to the reserve (no restore is due).`);
     else app.log.warn(`night-charge: foreign reserve SETTLED — the panel has read ${action.pct}% since ${state.foreignSeenAtMs != null ? new Date(state.foreignSeenAtMs).toISOString() : '?'}: neither the ${state.targetPct}% set for ${state.day} nor the ${state.priorReservePct ?? '?'}% it restores. Taken as set outside the add-on; nothing more is written to the reserve for this night${state.revertedAtMs != null ? ' (the restore was sent and did not read back)' : ' (no restore is sent)'}.`);
     void sendNotification(loadNotifyConfig(), buildNightChargeForeignReserve({
@@ -8322,6 +8374,7 @@ async function runNightActuationTickInner(): Promise<void> {
     // closed, not merely cloud-ACK'd. One line, stamped once.
     persistNightActuation({ ...state, revertVerifiedAtMs: nowMs, lastError: null });
     app.log.info(`night-charge: revert VERIFIED by device readback — backupReserveSoc reads ${state.priorReservePct}% for ${state.day}.`);
+    dropStuckReserveCards(nightActuationMem); // v1.227.0 — "stuck at 50%" stood in Home Assistant until somebody dismissed it, over a reserve that was back
     // v1.189.0 (review) — the summary says "restored" now that the panel reported it (on this tick:
     // a resolved leg may hand over to the next before the next tick's step).
     const owed = restoreSummaryDue(nightActuationMem, nowMs);
@@ -8332,8 +8385,8 @@ async function runNightActuationTickInner(): Promise<void> {
   if (action.kind === 'retryRevert') {
     const blockedRevertRetry = multiPanelWriteBlock();
     if (blockedRevertRetry) { app.log.warn(`night-charge: REVERT RETRY refused — ${blockedRevertRetry}`); return; }
-    persistNightActuation({ ...state, revertRetries: state.revertRetries + 1, revertLastAttemptMs: nowMs });
-    app.log.warn(`night-charge: revert readback FAILED — device still reads the raised ${state.targetPct}% ${Math.round((nowMs - (state.revertLastAttemptMs ?? state.revertedAtMs ?? nowMs)) / 60_000)}m after the ACK'd restore; re-issuing ${action.restorePct}% (retry ${state.revertRetries + 1}/${REVERT_MAX_RETRIES}).`);
+    persistNightActuation({ ...state, revertRetries: action.anew ? 0 : state.revertRetries + 1, revertLastAttemptMs: nowMs });
+    app.log.warn(`night-charge: revert readback FAILED — device still reads the raised ${state.targetPct}% ${Math.round((nowMs - (state.revertLastAttemptMs ?? state.revertedAtMs ?? nowMs)) / 60_000)}m after the ACK'd restore; re-issuing ${action.restorePct}% (${action.anew ? 'again, at the close of the window' : `retry ${state.revertRetries + 1}/${REVERT_MAX_RETRIES}`}).`);
     const rv = await setBackupReserveSoc({
       sn: shp2.sn, targetPct: action.restorePct, source: { ua: 'night-charge-supervised-revert-retry' },
     });
@@ -8381,6 +8434,12 @@ async function runNightActuationTickInner(): Promise<void> {
     return;
   }
 
+  if (action.kind === 'revertTaken') {
+    persistNightActuation({ ...nightActuationMem, revertedAtMs: nowMs, lastError: null }); stampLegOutcome(state, { actuation_reverted_at_ms: nowMs });
+    app.log.info(`night-charge: the panel reads ${state.priorReservePct}%: the reserve is back for ${state.day}, although the cloud never confirmed a restore.`);
+    return;
+  }
+
   // action.kind === 'revert'
   if (action.gridLossAbort) {
     app.log.warn(`night-charge: GRID LOST mid-window — aborting the buy and restoring the ${action.restorePct}% floor now (a raised reserve in an outage is a false AT-RESERVE-FLOOR posture).`);
@@ -8395,13 +8454,16 @@ async function runNightActuationTickInner(): Promise<void> {
     // ACK (restoreSummaryDue) and says what ended the night.
     // v1.213.1 — on the live record, as every other write after a wait: a cancel pressed while the panel answered is on it.
     persistNightActuation({ ...nightActuationMem, revertedAtMs: nowMs, lastError: null, revertGridLossAbort: action.gridLossAbort === true });
+    // v1.227.0 — this order goes over a value seen for less than five minutes: that sighting is no first of two any more. A minute later the panel's answer,
+    // still of before the order was carried out, made it "the night charge leaves it at 30%", and the reserve went to 16.
+    if (nightActuationMem.foreignSeenAtMs != null) persistNightActuation({ ...nightActuationMem, foreignSeenAtMs: null, foreignReservePct: null });
     // v1.187.0 (review) — where the hold ended, for the delivered-energy span
     // (nightLedgerScoring.deliveredHoldSpan): the restore lands on the first tick after
     // the close, and the pack charges until it does.
     // v1.189.0 — to the leg's own columns (a backup leg's go to backup_*: stampLegOutcome).
     stampLegOutcome(state, { actuation_reverted_at_ms: nowMs });
     app.log.info(
-      `night-charge: reserve REVERTED to ${action.restorePct}% for ${state.day}${state.cancelled ? ' (owner cancel)' : ''}.`,
+      `night-charge: reserve REVERTED to ${action.restorePct}% for ${state.day}${opts.undoOnly ? ' (night charging is switched off)' : state.cancelled ? ' (owner cancel)' : ''}.`,
     );
     // v1.189.0 (review) — the summary waits for the restore's readback (sendRestoreSummary): it went
     // here, on the cloud ACK, saying "reserve restored".
@@ -8447,14 +8509,14 @@ async function runNightActuationTickInner(): Promise<void> {
       app.log.warn(`night-charge: reserve revert attempt ${attempts} failed (${r.code}: ${r.message}); will retry.`);
     }
     // v1.213.1 — on the live record: the copy read before the wait put a cancel pressed during it back to not cancelled.
-    persistNightActuation({ ...nightActuationMem, revertAttempts: attempts, revertEscalated: escalated, lastError: r.message ?? r.code ?? 'revert failed' });
+    persistNightActuation({ ...nightActuationMem, revertAttempts: attempts, revertTriedAtMs: nightActuationMem.revertTriedAtMs ?? nowMs, revertEscalated: escalated, lastError: r.message ?? r.code ?? 'revert failed' });
   }
 }
 
 /* ═══ v1.189.0 — the charge cycle's own steps (chargeCycle.ts) ═══════════════════════════════════
- * With one leg — every cycle the add-on arms until the mid-day switch — none of these has anything
- * to do: nothing is pending, nothing trails, and the overnight cost leg never sends a missed-apply
- * push. They write nothing to the device but a trailing leg's force-charge OFF. */
+ * With one leg — every cycle the add-on arms until the mid-day switch — the first two have nothing
+ * to do: nothing is pending and nothing trails. They write nothing to the device but a trailing leg's
+ * force-charge OFF. */
 
 /**
  * The cycle step (chargeCycle.promoteCycle): a trailing leg that has resolved leaves the cycle, and
@@ -8485,7 +8547,7 @@ function runCycleStep(): void {
  * never switches anything on. Its records go to the trailing slot. Blind re-sends stop at the open
  * of the next leg that may force-charge (the pending cost leg), which waits for this one anyway.
  */
-async function runTrailingLegTick(): Promise<void> {
+async function runTrailingLegTick(undoOnly = false): Promise<void> {
   const t = nightCycleTrailing;
   if (t == null) return;
   const nowMs = Date.now();
@@ -8508,6 +8570,7 @@ async function runTrailingLegTick(): Promise<void> {
   // only ever matter to a start, which a trailing leg never makes (its OFF falls due on the clock).
   const action = decideForceCharge(t, nowMs, {
     enabled: false,
+    undoOnly, // v1.227.0 — with night charging switched off
     gridPresent: null,
     gridStaLost: false,
     slotsOn,
@@ -8515,7 +8578,7 @@ async function runTrailingLegTick(): Promise<void> {
     connectedSlots: [],
     vitalsRed: currentAssessment()?.level === 'crit',
     socCoherent: false,
-    ceilingReadbackPct: typeof sp?.forceChargeCeilingSoc === 'number' ? sp.forceChargeCeilingSoc : null,
+    ceilingReadbackPct: typeof sp?.forceChargeCeilingSoc === 'number' && !(undoOnly && answerOfBeforeStart(shp2.sn, nowMs)) ? sp.forceChargeCeilingSoc : null,
     poolSocPct: null,
     fullKwh: null,
     // Blind re-sends stop at the next cost leg's open (a backup leg never force-charges, so an OFF
@@ -8579,14 +8642,33 @@ async function runTrailingLegTick(): Promise<void> {
   if (action.kind !== 'none') app.log.warn(`night-charge: trailing ${t.day} leg — '${action.kind}' not executed (a trailing leg only switches OFF).`);
 }
 
+/** v1.227.0 — takes down the critical cards about a restore that does not take, once the reserve is back after all, has settled as someone else's or the undo
+ *  has ended: "the write retries every few minutes" stood beside the card that says nothing more is written. */
+function dropStuckReserveCards(s: NightActuationState): void {
+  for (const [shown, dedupId] of [[s.revertEscalated, 'night_charge_revert_failure'], [s.revertReadbackEscalated, 'night_charge_revert_readback_failure'],
+    [s.revertDeadlinePagedAtMs != null || s.revertDeadlineOnPeakPagedAtMs != null, 'night_charge_revert_deadline']] as Array<[boolean, string]>) {
+    if (shown) void sendDrawerCard(loadNotifyConfig(), { severity: 'resolved', dedupId, title: '', body: '' }).catch((e: any) => {
+      app.log.debug(`night-charge: a card about the restore could not be taken down (${e?.message ?? e})`);
+    });
+  }
+}
+
+/** v1.227.0 — takes down the Home Assistant card of a charge that did not start: once it has started after all, with a cancel or night charging switched
+ *  off (it says that the charge can still go ahead), and with the next evening's plan. It said "tonight's charge has not started" through every night
+ *  after it, until someone dismissed it. */
+function dropMissedApplyCard(leg: ChargeLegState): void {
+  if (leg.missedApplyPushedAtMs == null) return;
+  void sendDrawerCard(loadNotifyConfig(), { severity: 'resolved', dedupId: missedApplyCardId(legRoleOf(leg)), title: '', body: '' }).catch((e: any) => {
+    app.log.debug(`night-charge: the missed charge's card could not be taken down (${e?.message ?? e})`);
+  });
+}
+
 /**
- * The missed apply (plan §4.8; chargeCycle.missedApplyDue): a leg the overnight-only cycle never
- * had — a mid-day leg, or the outage backup before one — whose apply window passed with no write
- * sends ONE info push naming why (missedApplyReason, read from this tick's inputs) and the reserve
- * in force. The leg is stamped before the push goes, and the push is not awaited. An overnight
- * cost leg with no line ask never sends it: there only a write that never took effect pushes (applyFailed).
- * v1.200.0 (Fix9 review 1) — a leg whose record carries a line ask does (missedApplyDue), an attempt the cloud never confirmed included,
- * in the line's words: the force-charge for the line rides this write, and nothing else says it never came.
+ * The missed apply (plan §4.8; chargeCycle.missedApplyDue): a leg whose apply window passed with no write, or with one the cloud never
+ * confirmed, sends ONE push naming why (missedApplyReason, read from this tick's inputs) and the reserve in force. The leg is stamped
+ * before the push goes, and the push is not awaited. A write the cloud accepted and the panel never took has its own (applyFailed).
+ * v1.227.0 — every leg does, the ordinary overnight charge included: a night the cloud refused each write of was silent.
+ * v1.200.0 (Fix9 review 1) — a leg whose record carries a line ask, in the line's words: the force-charge for the line rides this write.
  */
 async function runMissedApplyStep(): Promise<void> {
   const nowMs = Date.now();
@@ -8597,6 +8679,7 @@ async function runMissedApplyStep(): Promise<void> {
   // The leg is stamped whatever the reason reads: the cycle step promotes a missed active leg only
   // once its push is stamped (chargeCycle.promoteCycle), so a throw here must not block the stamp.
   let reason = MISSED_APPLY_FALLBACK_REASON;
+  let nothingToRaise = false; // v1.227.0
   let currentReservePct: number | null = null;
   try {
     const shp2 = findShp2(store.get().devices);
@@ -8607,29 +8690,34 @@ async function runMissedApplyStep(): Promise<void> {
     const socCoherent = fullWh != null && fullWh > 0 && socNowPct != null && remainWh != null
       && Math.abs((remainWh / fullWh) * 100 - socNowPct) <= 8;
     currentReservePct = typeof sp?.backupReserveSoc === 'number' ? sp.backupReserveSoc : null;
-    reason = missedApplyReason(leg, {
+    const seen: MissedApplyContext = {
       blockedBy: pending ? (nightCycleTrailing != null && !trailingResolved(nightCycleTrailing) ? nightCycleTrailing : nightActuationMem) : null,
       mode: NIGHT_CHARGE_MODE,
       vitalsRed: currentAssessment()?.level === 'crit',
+      panelRead: sp != null,
       socCoherent,
       currentReservePct,
       panelBlock: multiPanelWriteBlock(),
-    });
+      startedAtMs: PROCESS_BOOT_MS, startedAtText: fmtSiteClock(PROCESS_BOOT_MS), // v1.227.0
+    };
+    reason = missedApplyReason(leg, seen);
+    nothingToRaise = nothingWasToRaise(leg, seen);
   } catch (e: any) {
     app.log.warn(`night-charge: missed-apply reason unavailable (${e?.message ?? e}) — the push names none.`);
   }
-  const stamped: ChargeLegState = { ...leg, missedApplyPushedAtMs: nowMs };
+  const stamped: ChargeLegState = { ...leg, missedApplyPushedAtMs: nowMs, ...(nothingToRaise && currentReservePct != null ? { nothingToRaisePct: currentReservePct } : {}) };
   if (pending) persistCycle({ ...nightCycleView(), pendingLegs: nightCyclePending.map((p, i) => (i === at - 1 ? stamped : p)) });
   else persistNightActuation(stamped);
   stampLegOutcome(leg, { arm_disposition: `${MISSED_APPLY_DISPOSITION}${reason}` });
   const missedLinePct = forceChargeLineNightPct(leg);
   const missedStartClosed = forceChargeStartClosed(leg, nowMs, forceChargeGatesOn(legRoleOf(leg)));
   if (missedLinePct != null) app.log.warn(`night-charge: the ${leg.day} reserve write for the ${lineLogPct(leg)}% outage line ${leg.applyAttemptedAtMs != null ? 'has not been confirmed' : 'was not issued'} — ${reason}; the reserve reads ${currentReservePct ?? 'unknown'}%, and ${missedStartClosed == null ? 'the force-charge for the line waits on a reading of the target' : lineStartClosedWords('the line', missedStartClosed)}.`);
-  else app.log.warn(`night-charge: the ${leg.leg} leg for ${leg.day} (${leg.windowStartMs != null ? new Date(leg.windowStartMs).toISOString() : '?'}) did not start — ${reason}. Nothing was written; the reserve reads ${currentReservePct ?? 'unknown'}%.`);
+  else app.log.warn(`night-charge: the ${leg.leg} leg for ${leg.day} (${leg.windowStartMs != null ? new Date(leg.windowStartMs).toISOString() : '?'}) ${leg.applyAttemptedAtMs == null ? 'did not start' : currentReservePct == null ? 'is not confirmed' : 'has not started'} — ${reason}. ${leg.applyAttemptedAtMs != null ? 'The write was sent and never confirmed' : 'Nothing was written'}; the reserve reads ${currentReservePct ?? 'unknown'}%.`);
   void sendNotification(loadNotifyConfig(), buildNightChargeMissedApply({
     day: leg.day, role: leg.leg, windowStartMs: leg.windowStartMs ?? nowMs, windowEndMs: leg.windowEndMs ?? nowMs,
     reason, reservePct: currentReservePct, nowMs,
     linePct: missedLinePct, targetPct: leg.targetPct, attempted: leg.applyAttemptedAtMs != null,
+    nothingToRaise,
     startClosed: missedStartClosed,
     startByText: leg.windowEndMs != null ? fmtSiteClock(writeWindowEndMs(leg)! - FORCE_CHARGE_MIN_RUN_MS) : null,
     closeText: leg.windowEndMs != null ? fmtSiteClock(writeWindowEndMs(leg)!) : null,
@@ -8886,27 +8974,91 @@ if (nightChargeEnabled) {
   nightMorningRefreshTick.unref();
 }
 
+/** That a reserve write of ours is no longer taken back (reserveUndoDue: a day past its window's close) is logged once a start. */
+/** The card of a charge that did not start is taken down once a start with night charging switched off (dropMissedApplyCard). */
+let undoneMissedCardDropped = false;
+
+/**
+ * ★★★ v1.227.0 — a reserve write of ours, taken back with night charging switched off (nightChargeActuator.reserveUndoDue). The night is over
+ * as by a cancel: its restore is due now, not at the window's close, as its force-charge goes off now (switched off past that close, the night is
+ * the one it was, and only its restore is owed). Everything the restore has with the feature on it has here: the readback, the re-sends, the
+ * pages of a restore that does not take, the summary. Nothing here can raise the reserve (runNightActuationTickInner's undoOnly), and nothing is
+ * written but over our own value, as the panel shows it since this process began (nightChargeActuator.restoreAsksFirst).
+ */
+async function runReserveUndoStep(): Promise<void> {
+  const s = nightActuationMem;
+  if (!reserveUndoDue(s, Date.now())) {
+    if (s.undoEndedAtMs == null && undoGivenUp(s, Date.now(), false)) {
+      const reads = freshReserveReadingPct(Date.now());
+      if (reads == null && Date.now() - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS) return; // just started: what it reads by now decides what is said
+      persistNightActuation({ ...s, undoEndedAtMs: Date.now() });
+      app.log.warn(`night-charge: the ${s.day} reserve write (${s.targetPct}%) was not read back as restored to ${s.priorReservePct ?? '?'}% within a day of its window's close: with night charging switched off nothing more is written to the reserve, which reads ${reads ?? 'unknown'}%.`);
+      dropStuckReserveCards(s);
+      if (reads != null && reads !== s.targetPct) return; // set since, by whomever
+      void sendNotification(loadNotifyConfig(), buildNightChargeUndoEnded({ day: s.day, targetPct: s.targetPct!, restorePct: s.priorReservePct })).catch((e: any) => {
+        app.log.warn(`night-charge: the notification that the restore was given up could not be sent (${e?.message ?? e})`);
+      });
+    }
+    return;
+  }
+  const closeMs = revertDueMs(s);
+  if (s.appliedAtMs != null && !s.cancelled && s.revertedAtMs == null && (closeMs == null || Date.now() < closeMs)) {
+    persistNightActuation({ ...s, cancelled: true });
+    app.log.warn(`night-charge: switched off (NIGHT_CHARGE_ADVISOR_ENABLED) with the ${s.day} reserve write on record: it is taken back once the panel reads ${s.targetPct}%.`);
+  }
+  // The pause between two orders for the reserve is counted by the process that sent the first (ecoflow/commands.ts), and a changed option starts another:
+  // counted from the record here, or a restore sent right behind the raise could be carried out ahead of it, and be read back as done.
+  const raisedAt = s.applyLastAttemptMs ?? s.applyAttemptedAtMs;
+  if (raisedAt != null && Date.now() - raisedAt < NIGHT_RESERVE_COOLDOWN_MS) return;
+  await runNightActuationTickInner({ undoOnly: true });
+}
+
+/** What is left to switch off or to take back with night charging switched off: the force-charge first, as at a close (actuationStepOrder), then the
+ *  reserve, then the panel's own force-charge ceiling, which waits for the end of the night (nightForceCharge.ts, step 3). */
+async function runNightUndoTick(): Promise<void> {
+  if (nightActuationInFlight) return;
+  nightActuationInFlight = true;
+  try {
+    if (!undoneMissedCardDropped) dropMissedApplyCard(nightActuationMem);
+    undoneMissedCardDropped = true;
+    // Kept for a start with night charging on again: what was raised is taken back all the same (nightUndone; nightForceCharge.ts, step 3), a night that
+    // raised nothing goes on (goesOnAfterSwitch), and one that it is too late for says why (missedApplyReason).
+    const night = nightActuationMem; const nightClose = revertDueMs(night);
+    const stillOpen = night.day != null && !night.cancelled && night.appliedAtMs == null && nightClose != null && Date.now() < nightClose;
+    if (night.switchedOffAtMs == null && (stillOpen || reserveUndoDue(night, Date.now()) || ceilingUndoDue(night, Date.now()))) {
+      persistNightActuation({ ...night, switchedOffAtMs: Date.now() });
+      if (night.appliedAtMs == null && reserveUndoDue(night, Date.now())) app.log.warn(`night-charge: switched off (NIGHT_CHARGE_ADVISOR_ENABLED) with the ${night.day} reserve write not confirmed: it is taken back if the panel shows that it landed.`);
+    }
+    // v1.189.0 — a trailing leg's OFF (chargeCycle.ts), which only ever switches off.
+    if (nightCycleTrailing != null && (forceChargeInFlight(nightCycleTrailing) || ceilingUndoDue(nightCycleTrailing, Date.now()))) {
+      try { await runTrailingLegTick(true); }
+      catch (e: any) { app.log.warn(`night-charge: trailing-leg safety tick failed (${e?.message ?? e})`); }
+    }
+    if (forceChargeInFlight(nightActuationMem)) {
+      try { await runForceChargeTick({ forceDisabled: true }); }
+      catch (e: any) { app.log.warn(`night-charge: force-charge safety tick failed (${e?.message ?? e})`); }
+    }
+    try { await runReserveUndoStep(); }
+    catch (e: any) { app.log.warn(`night-charge: reserve safety tick failed (${e?.message ?? e})`); }
+    if (!forceChargeInFlight(nightActuationMem) && ceilingUndoDue(nightActuationMem, Date.now())) {
+      try { await runForceChargeTick({ forceDisabled: true }); }
+      catch (e: any) { app.log.warn(`night-charge: force-charge ceiling safety tick failed (${e?.message ?? e})`); }
+    }
+  } finally {
+    nightActuationInFlight = false;
+  }
+}
+
 // v1.165.0 — the force-charge OFF side must OUTLIVE the master switch. The actuation
 // tick above only exists while NIGHT_CHARGE_ADVISOR_ENABLED is on, and changing any
 // option restarts the add-on — so an owner who flips that switch mid-night (the most
 // obvious "turn this off") would otherwise leave force-charge ON with nothing left to
 // switch it off. This tick does nothing unless a force-charge of ours is in flight,
-// and then it can only ever switch it OFF (forceDisabled).
+// and then it can only ever switch it OFF (forceDisabled). v1.227.0 — or a reserve
+// write of ours still stands, or the panel's own force-charge ceiling is not back, and then it can only ever take them back.
 const forceChargeSafetyTick = setInterval(() => {
   if (nightChargeEnabled) return; // the normal tick owns it
-  // v1.189.0 — and a trailing leg's OFF (chargeCycle.ts), which only ever switches off.
-  if (nightCycleTrailing != null && forceChargeInFlight(nightCycleTrailing) && !nightActuationInFlight) {
-    nightActuationInFlight = true;
-    runTrailingLegTick()
-      .catch((e: any) => app.log.warn(`night-charge: trailing-leg safety tick failed (${e?.message ?? e})`))
-      .finally(() => { nightActuationInFlight = false; });
-    return;
-  }
-  if (!forceChargeInFlight(nightActuationMem) || nightActuationInFlight) return;
-  nightActuationInFlight = true;
-  runForceChargeTick({ forceDisabled: true })
-    .catch((e: any) => app.log.warn(`night-charge: force-charge safety tick failed (${e?.message ?? e})`))
-    .finally(() => { nightActuationInFlight = false; });
+  void runNightUndoTick();
 }, FORCE_CHARGE_TICK_MS);
 forceChargeSafetyTick.unref();
 
@@ -8955,6 +9107,9 @@ app.get('/api/night-charge/status', async () => {
       ...nightActuationMem,
       cancelDeadlineMs:
         nightActuationMem.windowStartMs != null ? nightActuationMem.windowStartMs - APPLY_LEAD_MS : null,
+      // v1.227.0 — switched off with nothing written, nothing is armed: the card said "write armed" until its window had passed.
+      // One whose write was sent and not confirmed is called off for as long as the option is off, and taken back should the panel read it.
+      ...(!nightChargeEnabled && nightActuationMem.appliedAtMs == null ? (nightActuationMem.applyAttemptedAtMs == null ? { day: null } : { cancelled: true }) : {}),
       // v1.186.0 — beside forceChargeOnAtMs (and forceChargeOnVerifiedAtMs /
       // forceChargeOnFailedAtMs, spread above): did the ON actually take?
       forceChargeOnVerify: forceChargeOnReadbackStatus(nightActuationMem),
@@ -8962,6 +9117,10 @@ app.get('/api/night-charge/status', async () => {
       ...lineStartClosedStatus(nightActuationMem, Date.now(), forceChargeGatesOn(legRoleOf(nightActuationMem))),
       // (Fix10 review 1) A line night's write the panel has not read back: the banner's words (absent on any other night).
       ...lineWriteUnreadStatus(nightActuationMem),
+      // v1.227.0 — a charge whose write never went or was never confirmed: the banner's words, once its apply window is over.
+      ...writeNeverHeldStatus(nightActuationMem, Date.now(), freshReserveReadingPct(Date.now()), nightChargeEnabled),
+      // v1.227.0 — a cancelled charge whose restore does not go within a minute, or never went: the banner's words.
+      ...restoreWaitsStatus(nightActuationMem, Date.now(), { featureOn: nightChargeEnabled, reservePct: freshReserveReadingPct(Date.now()), pauseMs: NIGHT_RESERVE_COOLDOWN_MS }),
     },
     // v1.189.0 — the charge cycle's legs, in order: a trailing leg, the active one (the record
     // above), the pending ones (chargeCycle.cycleLegsStatus). One entry with one leg.
@@ -9005,8 +9164,10 @@ app.post('/api/night-charge/cancel', { preHandler: requireWriteAuth }, async (re
   if (announcing != null && r.leg.day != null && priorArmSuperseded(prior, r.leg.day) && !prior.cancelled && prior.windowStartMs === r.leg.windowStartMs && prior.windowEndMs === r.leg.windowEndMs) {
     stampLegOutcome(prior, { arm_disposition: `cancelled by a person, as the ${r.leg.day} plan for the same window was announced` });
   }
+  const replaced = nightActuationMem; // v1.227.0 — by tonight's arm, where that was still being announced
   persistCycle(announcing != null ? withLiveTrailing(r.cycle, nightActuationMem) : r.cycle);
   const s = r.leg;
+  dropMissedApplyCard(announcing != null ? replaced : s);
   // v1.200.1 — a stood night a person cancels before any device write of its ride: the disposition goes, so a cancel is no strike. With an ON on
   // the record it stays, graded as a written night's cancel after the apply is; and a cancel past the close changes nothing of the night. A
   // record that read the grid lost where its stamp would have gone carries the same disposition, and is read the same.
@@ -9584,7 +9745,7 @@ app.post<{ Querystring: { pct?: string } }>(
         error: `pct ${raw} outside the supported [${RESERVE_WRITE_MIN_PCT},${RESERVE_WRITE_MAX_PCT}] reserve envelope`,
       };
     }
-    if (isReserveArbitrageRaised(nightActuationMem)) {
+    if (isReserveArbitrageRaised(nightRecord())) {
       // The active night's restore time, named: the window close, or an hour before on-peak if that
       // is sooner (revertDueMs) — immediately on a cancel.
       const restore = reserveRestoreNote(nightActuationMem, Date.now(), fmtDeadlineSpoken);
@@ -9608,8 +9769,8 @@ app.post<{ Querystring: { pct?: string } }>(
       return { ok: false, error: r.message ?? r.code ?? 'write failed', rateLimited: r.rateLimited === true };
     }
     ownerFloorWrite = { pct: targetPct, atMs: Date.now() };
-    setOwnerReserveFloorPct(ownerReserveFloorPct(nightActuationMem, targetPct, Date.now()));
-    analytics.pushOwnerFloor(ownerReserveFloorPct(nightActuationMem, targetPct, Date.now()));
+    setOwnerReserveFloorPct(ownerReserveFloorPct(nightRecord(), targetPct, Date.now()));
+    analytics.pushOwnerFloor(ownerReserveFloorPct(nightRecord(), targetPct, Date.now()));
     app.log.warn(
       `reserve-floor: OWNER set backupReserveSoc ${before ?? '?'}% → ${targetPct}% (this is the floor the reserve alarm defends `
       // v1.200.1 — a night that stood wrote nothing, so tonight's close restores nothing either.

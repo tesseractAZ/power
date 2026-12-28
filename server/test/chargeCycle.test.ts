@@ -26,17 +26,18 @@ import {
   emptyCycle, emptyLegState, legDriftActive, legFinished, legLedgerFields, legResolved, legStatusState, missedApplyDue,
   missedApplyReason, nextForceChargeOpenMs, onlyForceChargeOffOpen, parseCancelLeg, promoteCycle, serializeCycle, supersededLegs,
   trailingResolved, withLiveTrailing,
-  BACKUP_LEDGER_COLUMN, CYCLE_FILE_VERSION, DRIFT_LEAD_MS, DRIFT_TAIL_MS, LEGACY_LEG_FIELDS, MAX_PENDING_LEGS, MISSED_APPLY_FALLBACK_REASON,
+  BACKUP_LEDGER_COLUMN, CYCLE_FILE_VERSION, DRIFT_LEAD_MS, DRIFT_TAIL_MS, LEGACY_LEG_FIELDS, MAX_PENDING_LEGS, MISSED_APPLY_FALLBACK_REASON, MISSED_APPLY_SAY_FOR_MS, writeNeverHeldStatus, restoreWaitsStatus, UNDO_ENDED_SAY_FOR_MS,
   type ChargeCycleState, type ChargeLegState, type LegCandidate,
 } from '../src/chargeCycle.js';
 import {
   armFromPlan, armOpenItem, armRefusalReason, coerceActuationState, decideActuation, emptyActuationState,
-  APPLY_LATE_MS, type ArmablePlan, type NightActuationState,
+  APPLY_LATE_MS, APPLY_VERIFY_AFTER_MS, type ArmablePlan, type NightActuationState, reserveUndoDue, RESERVE_UNDO_FEATURE_OFF_MS,
 } from '../src/nightChargeActuator.js';
+import { actuationBannerState, type BannerTextActuation } from '../../web/src/cards/nightChargeText.js';
 import { FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS } from '../src/nightForceCharge.js';
 import { chooseChargeCycle, nextOnPeakStartMs, resolveCheapWindow } from '../src/chargeWindows.js';
 import { buildApsREvModel, rateAt, APS_PERIOD } from '../src/tariff.js';
-import { buildNightChargeMissedApply } from '../src/notify.js';
+import { buildNightChargeMissedApply, buildNightChargeUndoEnded } from '../src/notify.js';
 import { CHARGE_CYCLE_LEDGER_SCHEMA } from '../src/recorder.js';
 import {
   coerceActuationStateV1188, emptyActuationStateV1188, type NightActuationStateV1188,
@@ -395,7 +396,10 @@ test('★★★ promotion: a resolved backup hands over to the cost leg; a trail
   // reads anything but the attempt-time baseline — the backup's ADOPT can still revert it.
   const attempted: ChargeCycleState = { ...c, active: { ...c.active, applyAttemptedAtMs: BACKUP.startMs, attemptBaselinePct: 16 } };
   for (const live of [50, null, 30]) assert.equal(promoteCycle(attempted, at(6), live), null, `reads ${live}`);
-  assert.equal(promoteCycle(attempted, at(6), 16)!.cycle.active.leg, 'cost', 'reads the baseline: it never landed');
+  // v1.227.0 — it never landed (the panel reads the baseline): resolved, and held for its push like any missed leg, then away.
+  assert.equal(legResolved(attempted.active, at(6), 16), true);
+  assert.equal(promoteCycle(attempted, at(6), 16), null, 'held: nobody has been told');
+  assert.equal(promoteCycle({ ...attempted, active: { ...attempted.active, missedApplyPushedAtMs: at(1) } }, at(6), 16)!.cycle.active.leg, 'cost');
   // A backup still unresolved at 10:30 leaves the cost leg pending: it is MISSED (missedApplyDue).
   const stuck: ChargeCycleState = { ...c, active: reverted(applied(c.active), at(5), false) };
   assert.equal(promoteCycle(stuck, COST.startMs + APPLY_LATE_MS + 1, 50), null);
@@ -444,8 +448,8 @@ test('★★★ a missed leg is promoted away only once its missed-apply push is
   assert.equal(step.cycle.active.leg, 'cost');
   // A cancelled leg owes no push, and goes at once.
   assert.equal(promoteCycle({ ...c, active: { ...c.active, cancelled: true } }, late, 16)!.cycle.active.leg, 'cost');
-  // ★ ONE LEG: an overnight cost leg never owes the push, and nothing is pending — never held, never promoted.
-  for (const [, s] of priorStates()) assert.equal(missedApplyDue(asChargeLeg(s), late), false);
+  // ★ ONE LEG: nothing is pending, so a push that is owed (v1.227.0: an ordinary overnight charge that never started) holds nothing up.
+  for (const [, s] of priorStates()) assert.equal(promoteCycle({ ...emptyCycle(), active: asChargeLeg(s) }, late, 16), null);
 });
 
 test('★★★ blind OFF re-sends stop at the next cost leg\'s open; with one leg, at the plan\'s window exactly as R1 bounded them', () => {
@@ -685,7 +689,7 @@ test('★★★ a leg that left the cycle keeps its drift tail: the backup\'s re
 
 /* ══ the missed apply (plan §4.8) ════════════════════════════════════════════════════════════ */
 
-test('★★★ the missed apply: one push for a leg the overnight-only cycle never had; the overnight cost leg stays silent', () => {
+test('★★★ the missed apply: one push for every leg whose write never went or was never confirmed, the ordinary overnight charge included', () => {
   const c = twoLeg();
   const cost = c.pendingLegs[0];
   const late = COST.startMs + APPLY_LATE_MS + 1;
@@ -693,12 +697,85 @@ test('★★★ the missed apply: one push for a leg the overnight-only cycle ne
   assert.equal(missedApplyDue(cost, late), true);
   assert.equal(missedApplyDue(c.active, BACKUP.startMs + APPLY_LATE_MS + 1), true, 'the backup leg too');
   for (const s of [
-    { ...cost, cancelled: true }, { ...cost, applyAttemptedAtMs: COST.startMs }, applied(cost, COST.startMs),
+    { ...cost, cancelled: true }, { ...cost, cancelled: true, applyAttemptedAtMs: COST.startMs }, applied(cost, COST.startMs),
     { ...cost, missedApplyPushedAtMs: late }, { ...cost, announcedAtMs: null }, { ...cost, day: null },
   ]) assert.equal(missedApplyDue(s, late), false);
-  // ★ ONE LEG: the overnight cost leg never sends it (only a write that never took effect pushes).
-  const overnight = asChargeLeg({ ...emptyActuationState(), day: '2026-10-13', announcedAtMs: 1, targetPct: 50, windowStartMs: phx(2026, 10, 13, 23), windowEndMs: phx(2026, 10, 14, 5) });
-  for (let t = phx(2026, 10, 13, 22); t < phx(2026, 10, 15, 0); t += 10 * MIN) assert.equal(missedApplyDue(overnight, t), false);
+  // ★ v1.227.0 — the ordinary overnight charge: due from the end of its apply window until a day after its close.
+  const open = phx(2026, 10, 13, 23), close = phx(2026, 10, 14, 5);
+  const overnight = asChargeLeg({ ...emptyActuationState(), day: '2026-10-13', announcedAtMs: 1, targetPct: 50, windowStartMs: open, windowEndMs: close });
+  for (let t = open - H; t < close + 3 * 24 * H; t += 10 * MIN) assert.equal(missedApplyDue(overnight, t), t > open + APPLY_LATE_MS && t <= close + MISSED_APPLY_SAY_FOR_MS, new Date(t).toISOString());
+  assert.equal(MISSED_APPLY_SAY_FOR_MS, 24 * H, 'one the add-on was down for is said the next day, not a week later');
+  // ★ An attempt the cloud never confirmed: after its readback grace, on any leg; an accepted write has its own warning.
+  for (const l of [overnight, { ...overnight, leg: 'backup' as const }, { ...overnight, windowKind: 'super_off_peak' as const }]) {
+    const tried = { ...l, applyAttemptedAtMs: open + 30 * MIN, attemptBaselinePct: 16 };
+    assert.equal(missedApplyDue(tried, open + 30 * MIN + APPLY_VERIFY_AFTER_MS - 1), false, 'its grace');
+    assert.equal(missedApplyDue(tried, open + 30 * MIN + APPLY_VERIFY_AFTER_MS), true);
+    assert.equal(missedApplyDue(applied(tried, open + 30 * MIN), close), false);
+  }
+});
+
+test('★★★ the status and the banner past the apply window: never "write armed" on a charge whose write never went or was never confirmed', () => {
+  const open = phx(2026, 10, 13, 23), close = phx(2026, 10, 14, 5);
+  const armed = asChargeLeg({ ...emptyActuationState(), day: '2026-10-13', announcedAtMs: 1, targetPct: 50, windowStartMs: open, windowEndMs: close });
+  const tried = { ...armed, applyAttemptedAtMs: open + 30 * MIN, attemptBaselinePct: 16 };
+  const banner = (s: NightActuationState, t: number, reads: number | null = 16) => actuationBannerState({ ...s, cancelDeadlineMs: open, ...writeNeverHeldStatus(s, t, reads) } as BannerTextActuation, '23:00');
+  // Inside its window: as before.
+  for (const s of [armed, tried]) {
+    assert.equal(legStatusState(s, open + APPLY_LATE_MS), 'armed');
+    assert.deepEqual(writeNeverHeldStatus(s, open + APPLY_LATE_MS, 16), {});
+    assert.match(banner(s, open + APPLY_LATE_MS).text, /^Supervised write armed/);
+  }
+  const late = open + APPLY_LATE_MS + 1;
+  assert.deepEqual([legStatusState(armed, late), legStatusState(tried, late)], ['missed', 'unconfirmed']);
+  assert.deepEqual(banner(armed, late), { text: 'The charge did not start: no reserve write was made in the 30 minutes after its window opened.', settled: false, cancel: null });
+  // An attempt can still read back (decideActuation adopts it) and then stands to the close, so its Cancel stays until then. What is said of it is
+  // what the panel reads: with no reading it is not known whether the charge started (it ran for hours under "has not started").
+  const unsaid = 'the EcoFlow cloud did not confirm the reserve write';
+  for (const [t, reads, text, cancel] of [
+    [late, 16, `The charge has not started: ${unsaid}, and the panel reads 16%.`, 'Cancel tonight'],
+    [late, 50, 'The panel reads 50%, a reserve write the EcoFlow cloud did not confirm.', 'Cancel tonight'],
+    [late, null, `The charge is not confirmed: ${unsaid}, and the panel is not reporting its reserve.`, 'Cancel tonight'],
+    [close - 1, 16, `The charge has not started: ${unsaid}, and the panel reads 16%.`, 'Cancel tonight'],
+    [close, 16, `The charge did not start: ${unsaid}, and the panel reads 16%.`, null],
+    [close, null, `The charge is not confirmed: ${unsaid}, and the panel is not reporting its reserve.`, null],
+  ] as Array<[number, number | null, string, string | null]>) assert.deepEqual(banner(tried, t, reads), { text, settled: false, cancel }, `${new Date(t).toISOString()} ${reads}`);
+  // Past the close, and proven never to have landed: the panel did not take it, whatever it reads by then. Before the close a late one still can be.
+  const unlanded = { ...tried, attemptUnlandedAtMs: open + 35 * MIN };
+  for (const reads of [16, 50, null]) assert.deepEqual(banner(unlanded, close, reads), { text: `The charge did not start: ${unsaid}, and the panel did not take it.`, settled: false, cancel: null }, String(reads));
+  assert.deepEqual(banner(unlanded, close - 1, 50), banner(tried, close - 1, 50));
+  // With night charging switched off the status route serves it as cancelled: nothing is said here of any record.
+  for (const s of [armed, tried, unlanded]) assert.deepEqual(writeNeverHeldStatus(s, late, 50, false), {});
+  assert.deepEqual([reserveUndoDue(unlanded, late), reserveUndoDue(tried, late)], [false, true]);
+  // The same in short, for the card's lead: never more than the banner says.
+  const lead = (s: NightActuationState, t: number, reads: number | null) => writeNeverHeldStatus(s, t, reads).writeNeverHeld?.lead;
+  assert.deepEqual([lead(armed, late, 16), lead(tried, late, 16), lead(tried, close, 16), lead(tried, late, null), lead(tried, close, null), lead(tried, late, 50)],
+    ['The charge did not start', 'The charge has not started', 'The charge did not start', 'The charge is not confirmed', 'The charge is not confirmed', 'The charge is not confirmed']);
+  // Every other record: nothing said here.
+  for (const s of [applied(armed, open), reverted(applied(armed, open)), { ...armed, cancelled: true }, { ...tried, cancelled: true }, emptyActuationState(), { ...armed, reserveStandingAtMs: open }]) {
+    assert.deepEqual(writeNeverHeldStatus(s, late, 16), {}, legStatusState(s, late));
+  }
+});
+
+test('★★★ the undo that never got through: said for a week, only of a reserve that may still be the raise, and never with night charging on', () => {
+  const open = phx(2026, 10, 13, 23), close = phx(2026, 10, 14, 5), over = close + RESERVE_UNDO_FEATURE_OFF_MS;
+  const armed = asChargeLeg({ ...emptyActuationState(), day: '2026-10-13', announcedAtMs: 1, targetPct: 50, windowStartMs: open, windowEndMs: close });
+  const raised = { ...applied(armed, open), priorReservePct: 16, switchedOffAtMs: open + H };
+  const says = (s: NightActuationState, t: number, reads: number | null, featureOn = false) => restoreWaitsStatus(s, t, { featureOn, reservePct: reads, pauseMs: 5 * MIN });
+  const ended = { undoEnded: 'Not restored — the panel has not read the reserve back at 16%, and with night charging switched off nothing more is written to it. Set it in the EcoFlow app if it still reads 50%.' };
+  // Cancelled by the switch or not (switched off past the close), and acknowledged by the cloud without the panel ever showing it.
+  for (const s of [raised, { ...raised, cancelled: true }, { ...raised, cancelled: true, revertTriedAtMs: open + H }, { ...raised, revertedAtMs: close }]) {
+    assert.deepEqual(says(s, over, 50).undoEnded, undefined, 'the day is not over');
+    assert.deepEqual([says(s, over + 1, 50), says(s, over + 1, null), says(s, close + UNDO_ENDED_SAY_FOR_MS, 50)], [ended, ended, ended]);
+    assert.deepEqual([says(s, close + UNDO_ENDED_SAY_FOR_MS + 1, 50), says(s, over + 1, 16), says(s, over + 1, 30)], [{ day: null }, { day: null }, { day: null }], 'no banner at all');
+    assert.equal(says(s, over + 1, 50, true).undoEnded, undefined, 'switched on again it is still sent');
+    const b = actuationBannerState({ ...s, cancelDeadlineMs: open, ...says(s, over + 1, 50) } as BannerTextActuation, null);
+    assert.deepEqual(b, { text: ended.undoEnded, settled: false, cancel: null });
+  }
+  // Nothing of ours to restore, or restored: nothing said.
+  for (const s of [armed, { ...raised, revertedAtMs: close, revertVerifiedAtMs: close + MIN }, { ...raised, foreignSettledAtMs: close }, emptyActuationState()]) assert.deepEqual(says(s, over + 1, 50), {});
+  const push = buildNightChargeUndoEnded({ day: null, targetPct: 50, restorePct: null });
+  assert.deepEqual([push.severity, push.dedupId], ['warning', 'night_charge_undo_ended']);
+  assert.match(push.body, /^The backup reserve was raised to 50% for the — night charge and has not been read back at its usual level since\. .* set it to its usual level there\. While the reserve stays raised /);
 });
 
 test('★★ the missed apply names why, in decideActuation\'s order, after the cycle\'s own reason', () => {
@@ -715,7 +792,17 @@ test('★★ the missed apply names why, in decideActuation\'s order, after the 
   assert.equal(missedApplyReason(leg, { ...ctx, mode: 'advisory' }), 'the night-charge mode is advisory');
   assert.equal(missedApplyReason({ ...leg, nextOnPeakStartMs: COST.startMs + 30 * MIN }, ctx), 'its window opens within an hour of on-peak');
   assert.equal(missedApplyReason(leg, { ...ctx, vitalsRed: true }), 'the add-on\'s host was under critical load');
+  assert.equal(missedApplyReason(leg, { ...ctx, vitalsRed: true, panelRead: false }), 'the add-on\'s host was under critical load', 'the order of the tick: its load gate comes before it looks for the panel');
+  // v1.227.0 — an add-on that was not running in the half hour, or only in its last two minutes: what it reads now says nothing of then. An attempt on record does.
+  const began = (min: number) => ({ ...ctx, panelRead: false, startedAtMs: COST.startMs + min * MIN, startedAtText: '10:29 AM' });
+  const down = 'no write was issued in the 30 minutes after the window opened, and the add-on has been running only since 10:29 AM';
+  assert.deepEqual([-600, 27, 28, 28.1, 29, 31].map((m) => missedApplyReason(leg, began(m))), [...Array(3).fill('the panel could not be read'), ...Array(3).fill(down)]);
+  assert.equal(missedApplyReason({ ...leg, applyAttemptedAtMs: COST.startMs }, began(31)), 'the EcoFlow cloud did not confirm the reserve write');
+  assert.deepEqual([27, 31].map((m) => missedApplyReason({ ...leg, switchedOffAtMs: COST.startMs - H }, began(m))), ['the panel could not be read', 'night charging was switched off until 10:29 AM'], 'it was running all the time');
   assert.equal(missedApplyReason(leg, { ...ctx, socCoherent: false }), 'the pool\'s charge reading was incoherent');
+  // v1.227.0 — a panel that gave no answer has no figures at all: that is what is said, not that they contradict each other.
+  assert.equal(missedApplyReason(leg, { ...ctx, panelRead: false, socCoherent: false, currentReservePct: null }), 'the panel could not be read');
+  assert.equal(missedApplyReason(leg, { ...ctx, panelRead: true, socCoherent: false }), 'the pool\'s charge reading was incoherent');
   assert.equal(missedApplyReason(leg, { ...ctx, currentReservePct: null }), 'the panel did not report its backup reserve');
   assert.equal(missedApplyReason(leg, { ...ctx, currentReservePct: 0 }), 'the backup reserve read 0%, outside the 10–50% the add-on writes');
   assert.equal(missedApplyReason(leg, { ...ctx, currentReservePct: 50 }), 'the backup reserve already read 50%, at or above the 50% this charge sets');
@@ -763,7 +850,7 @@ test('★★ a leg\'s stamps go to its own columns: the cost leg\'s as ever, a b
 
 /* ══ a year of one-leg nights: the cycle is the per-night record, unchanged ══════════════════ */
 
-test('★★★ ONE LEG, a year of evenings: armed as armFromPlan arms, persisted and read back unchanged, never promoted, missed or pushed', () => {
+test('★★★ ONE LEG, a year of evenings: armed as armFromPlan arms, persisted and read back unchanged, never promoted; the missed push owed only where no write went', () => {
   const periodIdAt = (t: number) => rateAt(REV, t).periodId;
   let nights = 0;
   for (let d = Date.UTC(2026, 9, 15); d < Date.UTC(2027, 9, 15); d += 86_400_000) {
@@ -785,7 +872,8 @@ test('★★★ ONE LEG, a year of evenings: armed as armFromPlan arms, persiste
       assert.deepEqual(coerceActuationState(back.active), coerceActuationState(JSON.parse(JSON.stringify(s))));
       for (const t of [w.startMs - H, w.startMs + APPLY_LATE_MS + 1, w.endMs + 10 * MIN]) {
         assert.equal(promoteCycle(c, t, 16), null);
-        assert.equal(missedApplyDue(s, t), false);
+        // v1.227.0 — owed only where no write ever went, from the end of the apply window.
+        assert.equal(missedApplyDue(s, t), s === r.cycle!.active && t > w.startMs + APPLY_LATE_MS);
         assert.equal(cycleDriftLeg(c, t) != null, v1188NightActive(s, t));
       }
     }
@@ -853,7 +941,7 @@ test('★★★ SOURCE PIN: the tick runs the trailing leg and the cycle step be
   assert.ok(idx.includes('nextLegOpenMs: nextForceChargeOpenMs(state, nightCyclePending, fcPlan?.window?.startMs),'));
   // The missed apply is stamped before it is pushed, and the push is not awaited.
   const ma = idx.slice(idx.indexOf('async function runMissedApplyStep('), idx.indexOf('\nif (nightChargeEnabled) {'));
-  const stampAt = ma.indexOf('const stamped: ChargeLegState = { ...leg, missedApplyPushedAtMs: nowMs };');
+  const stampAt = ma.indexOf('const stamped: ChargeLegState = { ...leg, missedApplyPushedAtMs: nowMs, ');
   const pushAt = ma.indexOf('void sendNotification(loadNotifyConfig(), buildNightChargeMissedApply({');
   assert.ok(stampAt > 0 && pushAt > stampAt, 'stamped, then pushed');
   assert.ok(ma.indexOf('else persistNightActuation(stamped);') > stampAt && ma.indexOf('else persistNightActuation(stamped);') < pushAt);
@@ -862,8 +950,8 @@ test('★★★ SOURCE PIN: the tick runs the trailing leg and the cycle step be
   const tryAt = ma.indexOf('  try {\n    const shp2 = findShp2(store.get().devices);');
   assert.ok(ma.includes('let reason = MISSED_APPLY_FALLBACK_REASON;') && tryAt > 0 && tryAt < stampAt);
   // The safety tick (master switch off) also switches a trailing leg's force-charge off.
-  const safety = idx.slice(idx.indexOf('const forceChargeSafetyTick = setInterval('), idx.indexOf('forceChargeSafetyTick.unref();'));
-  assert.ok(safety.includes('runTrailingLegTick()'));
+  const safety = idx.slice(idx.indexOf('async function runNightUndoTick('), idx.indexOf('forceChargeSafetyTick.unref();'));
+  assert.ok(safety.includes('runTrailingLegTick(true)') && safety.includes('void runNightUndoTick();'));
   // A backup leg never force-charges, whatever the option says.
   assert.ok(idx.includes('enabled: !opts.forceDisabled && forceChargeOn(legRoleOf(state)),'));
 });
@@ -888,7 +976,9 @@ test('★★★ SOURCE PIN: the cancel route takes { leg }, the status route ser
   // Every reserve-tick ledger stamp goes through the leg (a backup leg's to backup_*).
   const inner = idx.slice(idx.indexOf('async function runNightActuationTickInner('), idx.indexOf('function runCycleStep('));
   assert.ok(!inner.includes('recorder.recordNightOutcome('), 'no direct stamp');
-  assert.equal((inner.match(/stampLegOutcome\(state, /g) ?? []).length, 8); // v1.200.1 — the stood disposition, twice (the stamp, a grid loss where it would go); actuated on a verify after applyFailed (two sites)
+  assert.equal((inner.match(/stampLegOutcome\(state, /g) ?? []).length, 9); // v1.200.1 — the stood disposition, twice (the stamp, a grid loss where it would go); actuated on a verify after applyFailed (two sites); v1.227.0 — a restore told by the panel's reading
   // The plan row records the cost leg's window kind.
   assert.ok(idx.includes("    window_kind: 'overnight',\n  };"));
+  // v1.227.0 — and what became of a charge whose write never went or was never confirmed (writeNeverHeldStatus, the banner's words).
+  assert.ok(idx.includes('      ...writeNeverHeldStatus(nightActuationMem, Date.now(), freshReserveReadingPct(Date.now()), nightChargeEnabled),\n'), 'on the status route, on a fresh reading');
 });

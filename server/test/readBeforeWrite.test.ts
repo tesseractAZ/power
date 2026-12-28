@@ -311,7 +311,7 @@ test('★★★ on the real store: the cloud refuses the switch-off, and the pan
 test('★★ BRIDGE: the night\'s ticks hand on when the panel sent what they read', () => {
   const src = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
   const of = (start: string) => { const from = src.slice(src.indexOf(start)); assert.equal(src.split(start).length, 2, start); return from.slice(0, from.indexOf('\n}\n')); };
-  for (const start of ['async function runForceChargeTick(', 'async function runTrailingLegTick(): Promise<void> {']) {
+  for (const start of ['async function runForceChargeTick(', 'async function runTrailingLegTick(undoOnly = false): Promise<void> {']) {
     assert.equal(of(start).split('    slotsOn,\n    slotsReadAtMs: store.settingsReadAtMs(shp2.sn),').length, 2, start);
   }
   assert.equal(of('async function runNightActuationTickInner').split('    currentReservePct,\n    reserveReadAtMs: shp2 ? store.settingsReadAtMs(shp2.sn) : null,').length, 2);

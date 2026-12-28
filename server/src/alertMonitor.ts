@@ -61,7 +61,7 @@ import { getAnalytics, type AnalyticsClient } from './analyticsClient.js';
 // a priority on the Alert Settings page silences its notification here (the
 // alert stays visible in snapshot.alerts).
 import { isPriorityEnabled } from './alertSettings.js';
-import { priorityOf, priorityMeta, notifyBracketPriority } from './alertPriority.js';
+import { priorityOf, priorityMeta, notifyBracketPriority, ALARM_PRIORITY_ORDER } from './alertPriority.js';
 import * as haStateCache from './haStateCache.js';
 import { liveHostTemp } from './hostThermal.js';
 import { liveHostPower } from './hostPower.js';
@@ -634,6 +634,9 @@ interface TrackedAlert {
    *  the grid restored, then clears) was persisted as 'info' and evicted before
    *  sensor noise — the forensic record of a critical event, gone first. */
   peakSeverity?: Severity;
+  /** v1.227.0 — the first reading at the worst level of this episode (worseReading), when that was not its opening one: a frozen copy, and its
+   *  evaluation. The cleared record takes the level from it, and its words beside the opening ones (ClearedAlert.peakAs). */
+  worst?: { alert: Alert; atMs: number };
   /** v0.38.0 — first eval tick at which this alert went absent, for the
    *  resolve-dwell gate on the sustained load-anomaly family. The tracked
    *  entry is held (not resolved) until it has been continuously absent for
@@ -768,6 +771,13 @@ export interface ClearedAlert {
   /** v1.123.0 — the alert as it was at `clearedAt`, when that differs from the
    *  opening body. Nothing is lost; it is simply no longer mislabelled. */
   closedAs?: Pick<Alert, 'title' | 'detail' | 'severity'>;
+  /**
+   * ★★★ v1.227.0 — the reading that brought the episode to `alert.severity`, the worst level it reached, when it was not the opening one: its
+   * words, and when it came. The body above belongs to `raisedAt`, its level to this reading, and nothing said so: a night whose first
+   * reading was "Backup filling to arbitrage reserve … the grid is importing" and whose pool alarm turned critical five hours on, on a cloud
+   * that repeated one answer, was on record as a critical of 23:00 in the words of a charge that was going well.
+   */
+  peakAs?: { title: string; detail: string; atMs: number };
   raisedAt: number;
   clearedAt: number;
   durationMs: number;
@@ -1831,6 +1841,13 @@ function qualifies(sev: Severity, min: Severity): boolean {
  *  persisted, re-fire it after a restart). Exported for tests. */
 export function moreSevere(a: Severity, b: Severity): Severity {
   return sevRank[a] <= sevRank[b] ? a : b;
+}
+
+/** v1.227.0 — `a` is a worse reading of an episode than `than`: a more severe level, or the same one at a higher ISA priority (priorityOf: a
+ *  warning beside a backstopping grid is Medium, and High once the grid is gone). Equal is not worse: the first at a level stays. PURE. */
+export function worseReading(a: Alert, than: Alert): boolean {
+  if (a.severity !== than.severity) return moreSevere(a.severity, than.severity) === a.severity;
+  return ALARM_PRIORITY_ORDER.indexOf(priorityOf(a)) < ALARM_PRIORITY_ORDER.indexOf(priorityOf(than));
 }
 
 /** v0.80.0 — should a "Resolved:" push go out for this cleared alert? Pure +
@@ -4765,7 +4782,9 @@ export function startAlertMonitor(
         // `openingAlert` is optional so records rehydrated from a pre-v1.123.0
         // persisted log still retire correctly, falling back to the old behaviour.
         const opening = t.openingAlert ?? t.alert;
-        const recordedAlert = peak !== opening.severity ? { ...opening, severity: peak } : opening;
+        // v1.227.0 — the ISA priority goes with the level it belongs to. The opening one won over the peak on the page (priorityOf reads it
+        // first): an episode that opened Medium beside a backstopping grid and turned critical was listed as Medium, out of "Critical + High".
+        const recordedAlert = peak !== opening.severity || t.worst != null ? { ...opening, severity: peak, priority: t.worst?.alert.priority } : opening;
         const changed =
           opening.title !== t.alert.title
           || opening.detail !== t.alert.detail
@@ -4779,6 +4798,7 @@ export function startAlertMonitor(
             : changed
               ? { closedAs: { title: t.alert.title, detail: t.alert.detail, severity: t.alert.severity } }
               : {}),
+          ...(t.worst != null ? { peakAs: { title: t.worst.alert.title, detail: t.worst.alert.detail, atMs: t.worst.atMs } } : {}), // v1.227.0
           raisedAt: trueFirstSeen,
           clearedAt: nowMs,
           durationMs: duration,
@@ -5019,6 +5039,7 @@ export function startAlertMonitor(
       // so a dual-severity alert (info↔critical under one id) clears with its
       // most severe face on record.
       existing.peakSeverity = moreSevere(existing.peakSeverity ?? existing.alert.severity, a.severity);
+      if (worseReading(a, existing.worst?.alert ?? existing.openingAlert ?? existing.alert)) existing.worst = { alert: { ...a }, atMs: now }; // v1.227.0
       existing.alert = a;
       // v0.38.0 — the alert is present again this tick, so cancel any pending
       // resolve-dwell countdown (a sustained load-anomaly that briefly dipped

@@ -194,15 +194,15 @@ const MUTANTS = [
   {
     id: 'C7-i. ★★★ the owner floor falls to the device echo at the revert ACK (the defect)',
     file: ACT, tests: [T_FLOOR],
-    find: '  if (isReserveArbitrageRaised(state) || isRevertSettling(state, liveReservePct, nowMs)) {',
-    to: '  if (isReserveArbitrageRaised(state)) { /* MUTANT */',
+    find: '  if (isReserveArbitrageRaised(s) || isRevertSettling(s, liveReservePct, nowMs)) {',
+    to: '  if (isReserveArbitrageRaised(s)) { /* MUTANT */',
     why: 'For ~90 s after each revert the runway measures against 50%: "reserve in 5.6 h"; on a grid-loss revert a false "at the reserve floor" critical.',
   },
   {
     id: 'C7-ii. ★★ the snapshot push hands the helper a stale clock',
     file: IDX, tests: [T_FLOOR],
-    find: '  analytics.pushOwnerFloor(ownerReserveFloorPct(nightActuationMem, live, Date.now()));',
-    to: '  analytics.pushOwnerFloor(ownerReserveFloorPct(nightActuationMem, live, 0)); /* MUTANT */',
+    find: '  analytics.pushOwnerFloor(ownerReserveFloorPct(nightRecord(), live, Date.now()));',
+    to: '  analytics.pushOwnerFloor(ownerReserveFloorPct(nightRecord(), live, 0)); /* MUTANT */',
     why: 'The per-snapshot push never sees a settling revert, so the worker floor drops to 50 on the next snapshot.',
   },
 

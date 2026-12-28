@@ -643,7 +643,7 @@ test('★★★ index.ts: revertDeadline is decided ahead of the reserve decisio
   assert.ok(page > 0);
   assert.ok(page < body.indexOf('const action = decideActuation(state, nowMs, {'));
   assert.ok(page < body.indexOf("if (action.kind === 'none' || !shp2) return;"));
-  assert.ok(body.includes("if (revertPage.kind === 'page') {\n    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null),\n      revertResendOnReport(state, currentReservePct, shp2 != null));"));
+  assert.ok(body.includes("if (revertPage.kind === 'page') {\n    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, undone),\n      revertResendOnReport(state, currentReservePct, shp2 != null, undone));"));
   // A stage decided with no page is stamped as passed — it is never paged later.
   assert.ok(body.includes("} else if (revertPage.kind === 'pass') {\n    persistNightActuation(revertPage.stage === 'onPeak'\n      ? { ...state, revertDeadlineOnPeakPassedAtMs: nowMs }\n      : { ...state, revertDeadlinePassedAtMs: nowMs });"));
   // A never-landed attempt is proven on a live reading, ahead of the page.
@@ -686,8 +686,8 @@ test('★★ index.ts: the foreign decisions are recorded, and the settle pushes
 test('★★ index.ts: the write hold is published with every record, the next window bounds blind re-sends, and the refusal names the restore', () => {
   const idx = SRC('index.ts');
   const persist = idx.slice(idx.indexOf('function persistNightActuation('), idx.indexOf('atomicWriteFileSync(NIGHT_CHARGE_ACTUATION_PATH', idx.indexOf('function persistNightActuation(')));
-  assert.ok(persist.includes('setChargeWriteHold(chargeWriteHold(s));'));
-  assert.ok(idx.includes('setChargeWriteHold(chargeWriteHold(nightActuationMem));'), 'and at boot, from the persisted record');
+  assert.ok(persist.includes('const said = nightRecord(s);') && persist.includes('setChargeWriteHold(chargeWriteHold(said));'), 'v1.227.0 — while the record is in force (recordInForce)');
+  assert.ok(idx.includes('setChargeWriteHold(chargeWriteHold(nightRecord()));'), 'and at boot, from the persisted record');
   // v1.189.0 — the next cost leg pending in the cycle, else the latest plan's window (chargeCycle.nextForceChargeOpenMs).
   assert.ok(idx.includes('nextLegOpenMs: nextForceChargeOpenMs(state, nightCyclePending, fcPlan?.window?.startMs),'));
   assert.ok(idx.includes('const restore = reserveRestoreNote(nightActuationMem, Date.now(), fmtDeadlineSpoken);'));
@@ -856,7 +856,10 @@ test('★★★ revertRetryPending: the page says the restore is retried only wh
   const acked = { ...ap, revertedAtMs: NIGHT.endMs };
   assert.equal(revertRetryPending(acked, 50, true), true, 'accepted, still raised, re-issues left');
   assert.equal(revertRetryPending({ ...acked, revertRetries: REVERT_MAX_RETRIES }, 50, true), false, 'the re-issues are spent');
-  assert.equal(revertRetryPending({ ...acked, revertReadbackEscalated: true }, 50, true), false);
+  assert.equal(revertRetryPending({ ...acked, revertRetries: REVERT_MAX_RETRIES, revertReadbackEscalated: true }, 50, true), false);
+  // v1.227.0 — orders of before the close begin again at it, and an escalation of before it says nothing of those.
+  const early = { ...acked, revertedAtMs: NIGHT.endMs - 4 * HOUR, revertRetries: REVERT_MAX_RETRIES, revertLastAttemptMs: NIGHT.endMs - 1, revertReadbackEscalated: true };
+  assert.deepEqual([early, { ...early, revertLastAttemptMs: NIGHT.endMs, revertRetries: 0 }, { ...early, revertLastAttemptMs: NIGHT.endMs }].map((s) => revertRetryPending(s, 50, true)), [true, true, false]);
   assert.equal(revertRetryPending(acked, null, true), false, 'no reading: a re-issue needs our target read back');
   assert.equal(revertRetryPending({ ...acked, revertVerifiedAtMs: NIGHT.endMs + MIN }, 50, true), false);
   assert.equal(revertRetryPending({ ...acked, foreignSettledAtMs: NIGHT.endMs + MIN }, 50, true), false);
@@ -891,7 +894,8 @@ test('★★★ revertResendOnReport: a dark readback\'s page says the restore i
   assert.equal(revertResendOnReport(acked, 0, true), 'raise', 'a reconnect 0 is no reading');
   // Its re-issues spent, or escalated: nothing more is sent.
   assert.equal(revertResendOnReport({ ...acked, revertRetries: REVERT_MAX_RETRIES }, null, true), null);
-  assert.equal(revertResendOnReport({ ...acked, revertReadbackEscalated: true }, null, true), null);
+  assert.equal(revertResendOnReport({ ...acked, revertRetries: REVERT_MAX_RETRIES, revertReadbackEscalated: true }, null, true), null);
+  assert.equal(revertResendOnReport({ ...acked, revertedAtMs: NIGHT.endMs - HOUR, revertRetries: REVERT_MAX_RETRIES, revertReadbackEscalated: true }, null, true), 'raise', 'v1.227.0: last sent before the close');
   // A known reading is the page's own words, and revertRetryPending says what follows.
   assert.equal(revertResendOnReport(acked, 50, true), null);
   assert.equal(revertResendOnReport(acked, 16, true), null);
@@ -913,7 +917,7 @@ test('★★★ revertResendOnReport: a dark readback\'s page says the restore i
     day: '2026-10-13', stage: 'deadline', unknown: true, targetPct: 50, restorePct: 16, onPeakClock: '4:00 PM', ...o,
   }).body;
   assert.match(push({ retrying: false, resendOnReport: 'raise' }), /in the EcoFlow app\. The add-on sends the restore if the panel still reads the raised reserve once it reports again\.$/);
-  assert.match(push({ retrying: false, resendOnReport: 'listed' }), /in the EcoFlow app\. The add-on sends the restore once the panel reports again\.$/);
+  assert.match(push({ retrying: false, resendOnReport: 'listed' }), /in the EcoFlow app\. The add-on sends the restore once the panel reports again, unless the reserve has been set by hand since\.$/);
   for (const body of [push({ retrying: false, resendOnReport: 'raise' }), push({ retrying: false, resendOnReport: 'listed' })]) {
     assert.doesNotMatch(body, /not re-sending/);
   }

@@ -37,9 +37,9 @@
  * foreign rule, R1): a change of their value is theirs.
  */
 import {
-  APPLY_LATE_MS, APPLY_VERIFY_AFTER_MS, RESERVE_WRITE_MAX_PCT, RESERVE_WRITE_MIN_PCT,
-  armFromPlan, armOpenItem, armRefusalReason, coerceActuationState, emptyActuationState, onPeakGuardActive, writeWindowEndMs,
-  type ArmablePlan, type NightActuationState,
+  APPLY_LATE_MS, APPLY_VERIFY_AFTER_MS, FOREIGN_RESERVE_SETTLE_MS, RESERVE_WRITE_MAX_PCT, RESERVE_WRITE_MIN_PCT,
+  armFromPlan, armOpenItem, armRefusalReason, coerceActuationState, emptyActuationState, isForeignReserveReading, nightUndone, onPeakGuardActive, restoreAsksFirst, revertDueMs, undoGivenUp, undoStillOurs,
+  writeWindowEndMs, type ArmablePlan, type NightActuationState,
 } from './nightChargeActuator.js';
 import {
   forceChargeInFlight, forceChargeLineNightPct, FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS,
@@ -68,6 +68,8 @@ export interface ChargeLegFields {
   refreshedAtMs: number | null;
   /** When the missed-apply info push went for this leg (once). */
   missedApplyPushedAtMs: number | null;
+  /** v1.227.0 — the reserve as that push read it, where it already stood at or above the write's target (nothingWasToRaise). Absent otherwise. */
+  nothingToRaisePct?: number;
 }
 
 /** One leg: the per-night actuation record plus its name. */
@@ -142,6 +144,7 @@ export function coerceLegState(raw: unknown): ChargeLegState {
     announcedWindowBound: typeof o.announcedWindowBound === 'boolean' ? o.announcedWindowBound : null,
     refreshedAtMs: num(o.refreshedAtMs),
     missedApplyPushedAtMs: num(o.missedApplyPushedAtMs),
+    ...(num(o.nothingToRaisePct) != null ? { nothingToRaisePct: num(o.nothingToRaisePct)! } : {}),
   };
 }
 
@@ -207,6 +210,12 @@ export function legResolved(s: NightActuationState, nowMs: number, liveReservePc
 /** The panel's force-charge ceiling original is still to be restored on this record. PURE. */
 export function ceilingRestorePending(s: NightActuationState): boolean {
   return s.forceChargeCeilingPriorPct != null && s.forceChargeCeilingRestoredAtMs == null;
+}
+
+/** v1.227.0 — and it is still put back with night charging switched off, as the reserve is (nightChargeActuator.reserveUndoDue): the safety tick
+ *  went on only while slots of ours were on, and the panel kept the night's 80 % as the limit of its own Charge Now. PURE. */
+export function ceilingUndoDue(s: NightActuationState, nowMs: number): boolean {
+  return ceilingRestorePending(s) && undoStillOurs(s, nowMs);
 }
 
 /**
@@ -403,8 +412,8 @@ export function withLiveTrailing(armed: ChargeCycleState, liveActive: ChargeLegS
  * The rule the evening job has stamped a prior arm 'superseded' by since v1.79.0: an earlier evening's, neither applied nor attempted,
  * with a target (Saturday's arm for the Monday window Sunday re-arms). PURE. v1.200.0 (Fix10 review 1) — not a leg whose missed push
  * went: its window passed, no later arm shares it, and the stamp would replace the 'missed — ' disposition, the only evidence the
- * strike rule has of a night whose write never went (nightChargeGate lineWriteNeverHeld). A cost overnight leg with no ask is never
- * stamped missed, so its ledger stays as it was. v1.200.1 — nor a leg whose reserve stood, or that read the grid lost where the stamp would
+ * strike rule has of a night whose write never went (nightChargeGate lineWriteNeverHeld: a row with a line ask; v1.227.0 stamps every
+ * leg). v1.200.1 — nor a leg whose reserve stood, or that read the grid lost where the stamp would
  * have gone: its window was its own, and the stamp would replace the disposition the strike rule grades it by (lineReserveStood).
  */
 export function priorArmSuperseded(
@@ -495,7 +504,7 @@ export function parseCancelLeg(body: unknown): ChargeLegRole | null | undefined 
 /* ── status ───────────────────────────────────────────────────────────────── */
 
 export type LegStatusState =
-  | 'idle' | 'armed' | 'cancelled' | 'applied' | 'restoring' | 'completed' | 'foreign' | 'missed' | 'forceChargeOff';
+  | 'idle' | 'armed' | 'cancelled' | 'applied' | 'restoring' | 'completed' | 'foreign' | 'missed' | 'unconfirmed' | 'forceChargeOff';
 
 /** One leg as /api/night-charge/status serves it in `legs[]`. */
 export interface LegStatus {
@@ -535,7 +544,7 @@ export function legStatusState(s: NightActuationState, nowMs: number): LegStatus
   // v1.200.1 — a stood leg has no write to miss, and none to complete: done when it finishes (legFinished), never 'armed' with a Cancel. A grid
   // loss where its stamp would have gone is that leg too, finished from its own tick.
   if (s.reserveStandingAtMs != null || s.gridLostAtMs != null) return legFinished(s, nowMs) ? 'completed' : 'armed';
-  if (s.applyAttemptedAtMs == null && s.windowStartMs != null && nowMs > s.windowStartMs + APPLY_LATE_MS) return 'missed';
+  if (applyWindowPassed(s, nowMs)) return s.applyAttemptedAtMs == null ? 'missed' : 'unconfirmed'; // v1.227.0 — 'armed' until then only
   return 'armed';
 }
 
@@ -723,17 +732,17 @@ export function forceChargeDriftLeg(
 
 /* ── the missed apply (plan §4.8) ─────────────────────────────────────────── */
 
+/** How long after a leg's window closed its missed apply is still said (v1.227.0): one the add-on was down for is news the next day, not next week. */
+export const MISSED_APPLY_SAY_FOR_MS = 24 * 3_600_000;
+
 /**
- * A leg's apply window passed with no write: armed, not cancelled, no attempt, past
- * windowStartMs + APPLY_LATE_MS, not yet pushed. Only for a leg the overnight-only cycle never had
- * — a backup leg, or a mid-day leg: an overnight cost leg with no line ask keeps today's behaviour
- * (only a write that never took effect pushes, applyFailed). PURE.
+ * A leg's apply window passed with no confirmed write: armed, not cancelled, past windowStartMs + APPLY_LATE_MS, not yet pushed. PURE.
  *
- * v1.200.0 (Fix9 review 1) — and any leg whose record carries a line ask (forceChargeLineNightPct): the force-charge for the
- * line rides a verified reserve write, so no write leaves the line unheld, and nothing else says so (applyFailed needs an
- * accepted write, the declined start and the at-risk push a verified one, the summary a restore). There too an attempt the
- * cloud never confirmed: the apply stops for good at the window's end, so its push falls due once the last attempt has had
- * its readback grace (a write that landed with its confirmation lost is adopted on its reading first).
+ * v1.227.0 — EVERY leg. It was said for a backup or a mid-day leg (v1.189.0) and for any leg with a line ask (v1.200.0); an ordinary overnight
+ * charge that never started, and on every leg with no line ask an attempt the cloud never confirmed, went unsaid: the card read "write armed"
+ * through the night, and nothing else speaks (applyFailed needs an accepted write, the declined start a verified one, the summary a restore).
+ * The apply stops for good at the end of its window, so an attempt's push falls due once the last one has had its readback grace (a write that
+ * landed with its confirmation lost is adopted on its reading first). Not later than MISSED_APPLY_SAY_FOR_MS after the close.
  * v1.200.1 — a leg whose reserve stood missed nothing: no write was due on it. Nor did one that read the grid lost where the stamp would have
  * gone: its own push told the person, and "no write was issued" would give a false cause.
  */
@@ -741,14 +750,78 @@ export function missedApplyDue(leg: ChargeLegState, nowMs: number): boolean {
   if (leg.day == null || leg.announcedAtMs == null || leg.cancelled) return false;
   if (leg.missedApplyPushedAtMs != null) return false;
   if (leg.appliedAtMs != null || leg.reserveStandingAtMs != null || leg.gridLostAtMs != null) return false;
-  const line = forceChargeLineNightPct(leg) != null;
-  if (leg.applyAttemptedAtMs != null && !(line && nowMs - leg.applyAttemptedAtMs >= APPLY_VERIFY_AFTER_MS)) return false;
-  if (leg.windowStartMs == null || nowMs <= leg.windowStartMs + APPLY_LATE_MS) return false;
-  return line || leg.leg === 'backup' || leg.windowKind !== 'overnight';
+  if (leg.applyAttemptedAtMs != null && nowMs - leg.applyAttemptedAtMs < APPLY_VERIFY_AFTER_MS) return false;
+  return applyWindowPassed(leg, nowMs) && !(leg.windowEndMs != null && nowMs > leg.windowEndMs + MISSED_APPLY_SAY_FOR_MS);
+}
+
+/** Past the last moment a leg's write may go (decideActuation: no late write). PURE. */
+function applyWindowPassed(s: Pick<NightActuationState, 'windowStartMs'>, nowMs: number): boolean {
+  return s.windowStartMs != null && nowMs > s.windowStartMs + APPLY_LATE_MS;
+}
+
+/** v1.227.0 — the status route's words for a charge whose write never went or was never confirmed, once its apply window is over: the banner said
+ *  "write armed" to the end of the night. Its Cancel stays while an attempt may still read back and stand (past the close it is taken back at once).
+ *  `reservePct`: a fresh reading of the reserve; with none it is not known whether an attempt landed. `lead`: the same in short, which stands where the
+ *  card shows the plan's expected charge. `{}` on any other record. PURE. */
+export function writeNeverHeldStatus(
+  s: NightActuationState & Partial<Pick<ChargeLegState, 'nothingToRaisePct'>>, nowMs: number, reservePct: number | null, featureOn = true,
+): { writeNeverHeld?: { text: string; cancel: boolean; lead: string } } {
+  if (!featureOn) return {}; // served as cancelled (index.ts, the status route)
+  const state = legStatusState(s, nowMs);
+  if (state === 'missed' && s.nothingToRaisePct != null && s.targetPct != null) { // as the push said it
+    const lead = 'There was nothing to raise';
+    return { writeNeverHeld: { text: `${lead}: ${nothingToRaiseReason(s.nothingToRaisePct, s.targetPct)}.`, cancel: false, lead } };
+  }
+  if (state === 'missed') {
+    const lead = 'The charge did not start';
+    return { writeNeverHeld: { text: `${lead}: no reserve write was made in the ${APPLY_LATE_MS / 60_000} minutes after its window opened.`, cancel: false, lead } };
+  }
+  if (state !== 'unconfirmed') return {};
+  const closeMs = revertDueMs(s);
+  const over = closeMs != null && nowMs >= closeMs;
+  const unsaid = 'the EcoFlow cloud did not confirm the reserve write';
+  // Past the close a write proven never to have landed is not in the panel, whatever that reads by then (attemptAdoptable): 50% is somebody's own setting.
+  if (over && s.attemptUnlandedAtMs != null) return { writeNeverHeld: { text: `The charge did not start: ${unsaid}, and the panel did not take it.`, cancel: false, lead: 'The charge did not start' } };
+  const lead = `The charge ${reservePct == null || reservePct === s.targetPct ? 'is not confirmed' : over ? 'did not start' : 'has not started'}`;
+  const text = reservePct == null ? `${lead}: ${unsaid}, and the panel is not reporting its reserve.`
+    : reservePct === s.targetPct ? `The panel reads ${reservePct}%, a reserve write the EcoFlow cloud did not confirm.`
+      : `${lead}: ${unsaid}, and the panel reads ${reservePct}%.`;
+  return { writeNeverHeld: { text, cancel: !over, lead } };
+}
+
+/** v1.227.0 — how long after its window's close the card says that the restore was given up (restoreWaitsStatus): no later night ends that record. */
+export const UNDO_ENDED_SAY_FOR_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * v1.227.0 — what the restore of a cancelled charge still waits for, in the banner's words: "reverts within a minute" stood there for as long as the
+ * panel could not be read with night charging switched off (it asks first then: restoreAsksFirst), over a value it does not write over, and in the
+ * write path's pause after an order (`pauseMs`). `{}` where it goes within a minute, and on every other record.
+ * And, cancelled or not, the end of an undo that never got through (undoGivenUp): `undoEnded` for a week, and no banner at all (`day: null`) after it or
+ * once the panel reads another value than the raise. PURE.
+ */
+export function restoreWaitsStatus(
+  s: NightActuationState, nowMs: number, o: { featureOn: boolean; reservePct: number | null; pauseMs: number },
+): { restoreWaits?: string; undoEnded?: string; day?: null } {
+  if (undoGivenUp(s, nowMs, o.featureOn)) {
+    const from = writeWindowEndMs(s) ?? s.appliedAtMs!;
+    if ((o.reservePct != null && o.reservePct !== s.targetPct) || nowMs > from + UNDO_ENDED_SAY_FOR_MS) return { day: null };
+    return { undoEnded: `Not restored — the panel has not read the reserve back at ${s.priorReservePct ?? '—'}%, and with night charging switched off nothing more is written to it. Set it in the EcoFlow app if it still reads ${s.targetPct}%.` };
+  }
+  if (!s.cancelled || s.appliedAtMs == null || s.revertedAtMs != null || s.foreignSettledAtMs != null) return {};
+  const goes = `Cancelled — the reserve goes back to ${s.priorReservePct ?? '—'}%`;
+  if (nightUndone(s, nowMs, o.featureOn) && o.reservePct == null) return { restoreWaits: `${goes} once the panel can be read${o.featureOn ? ', or when the window closes' : ''}.` };
+  if (restoreAsksFirst(s, nowMs, nightUndone(s, nowMs, o.featureOn)) && isForeignReserveReading(s, o.reservePct)) {
+    return { restoreWaits: `Cancelled — the reserve reads ${o.reservePct}%, which this charge did not set: it is left alone once it has stood for ${FOREIGN_RESERVE_SETTLE_MS / 60_000} minutes.` };
+  }
+  const last = s.applyLastAttemptMs ?? s.applyAttemptedAtMs;
+  return last != null && nowMs - last < o.pauseMs ? { restoreWaits: `${goes} within about ${Math.round(o.pauseMs / 60_000)} minutes.` } : {};
 }
 
 /** The missed apply's reason when no guard names one (or the tick could not read them). */
 export const MISSED_APPLY_FALLBACK_REASON = `no write was issued in the ${APPLY_LATE_MS / 60_000} minutes after the window opened`;
+
+/** v1.227.0 — an add-on that started this close to the end of the apply window had no first reading and no tick in it: as one that started past it. */
+export const MISSED_APPLY_START_GRACE_MS = 2 * 60_000;
 
 /** v1.200.1 — the missed apply's reason on a leg with a line ask whose reserve reads the target at the push: no stamp came, so no reading of
  *  it in the window passed the stamp's checks. Stale for the whole window, or any other of them; these words hold for each. */
@@ -760,21 +833,39 @@ export interface MissedApplyContext {
   blockedBy: ChargeLegState | null;
   mode: 'advisory' | 'supervised' | 'auto';
   vitalsRed: boolean;
+  /** v1.227.0 — false: the panel had given no answer of the last minutes, so none of its figures was there to be judged. */
+  panelRead?: boolean;
   socCoherent: boolean;
   currentReservePct: number | null;
   /** index.ts multiPanelWriteBlock(): why no panel write is made, or null. */
   panelBlock: string | null;
   liveReservePct?: number | null;
+  /** v1.227.0 — when this process began, and that as clock text. */
+  startedAtMs?: number | null;
+  startedAtText?: string | null;
+}
+
+/** The reason on a reserve that already stood where the write would have put it. */
+const nothingToRaiseReason = (cur: number, targetPct: number): string => `the backup reserve already read ${cur}%, at or above the ${targetPct}% this charge sets`;
+
+/** v1.227.0 — nothing failed: the reserve already stood where the write would have put it, and that is the reason missedApplyReason gives. PURE. */
+export function nothingWasToRaise(leg: ChargeLegState, ctx: MissedApplyContext): boolean {
+  return ctx.currentReservePct != null && leg.targetPct != null && missedApplyReason(leg, ctx) === nothingToRaiseReason(ctx.currentReservePct, leg.targetPct);
 }
 
 /**
  * Why a leg's apply window passed with no write, in words for the push. PURE. The checks are
  * decideActuation's apply guards, in its order, read as of the window (the time guards aside),
- * after the cycle's own: a leg still pending behind an unresolved one.
+ * after the cycle's own: a leg still pending behind an unresolved one. v1.227.0 — and after the add-on's own: one that began past the apply window
+ * reads now what says nothing of then (the panel unread for its first minutes was given as the cause of a night it had been down for).
  */
 export function missedApplyReason(leg: ChargeLegState, ctx: MissedApplyContext): string {
-  // v1.200.0 (Fix9 review 1) — an attempt on record is the cloud's answer, whatever the guards read now (missedApplyDue: a line ask).
-  if (leg.applyAttemptedAtMs != null && forceChargeLineNightPct(leg) != null) return 'the EcoFlow cloud did not confirm the reserve write';
+  // v1.200.0 (Fix9 review 1) — an attempt on record is the cloud's answer, whatever the guards read now. v1.227.0 — on every leg.
+  if (leg.applyAttemptedAtMs != null) return 'the EcoFlow cloud did not confirm the reserve write';
+  if (ctx.startedAtMs != null && leg.windowStartMs != null && ctx.startedAtMs > leg.windowStartMs + APPLY_LATE_MS - MISSED_APPLY_START_GRACE_MS) {
+    if (leg.switchedOffAtMs != null) return `night charging was switched off until ${ctx.startedAtText ?? 'after that'}`; // it was running, and wrote nothing
+    return `${MISSED_APPLY_FALLBACK_REASON}, and the add-on has been running only since ${ctx.startedAtText ?? 'after that'}`;
+  }
   if (ctx.blockedBy != null) {
     const b = ctx.blockedBy;
     const what = b.leg === 'backup' ? 'the outage backup before it' : 'the leg before it';
@@ -788,6 +879,7 @@ export function missedApplyReason(leg: ChargeLegState, ctx: MissedApplyContext):
   if (ctx.mode === 'advisory') return 'the night-charge mode is advisory';
   if (leg.windowStartMs != null && onPeakGuardActive(leg, leg.windowStartMs)) return 'its window opens within an hour of on-peak';
   if (ctx.vitalsRed) return 'the add-on\'s host was under critical load';
+  if (ctx.panelRead === false) return 'the panel could not be read';
   if (!ctx.socCoherent) return 'the pool\'s charge reading was incoherent';
   const cur = ctx.currentReservePct;
   if (cur == null) return 'the panel did not report its backup reserve';
@@ -799,7 +891,7 @@ export function missedApplyReason(leg: ChargeLegState, ctx: MissedApplyContext):
   const line = forceChargeLineNightPct(leg) != null;
   if (line && ctx.panelBlock) return ctx.panelBlock;
   if (line && cur === leg.targetPct) return MISSED_STAND_REASON;
-  if (leg.targetPct != null && leg.targetPct <= cur) return `the backup reserve already read ${cur}%, at or above the ${leg.targetPct}% this charge sets`;
+  if (leg.targetPct != null && leg.targetPct <= cur) return nothingToRaiseReason(cur, leg.targetPct);
   if (ctx.panelBlock) return ctx.panelBlock;
   return MISSED_APPLY_FALLBACK_REASON;
 }

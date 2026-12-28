@@ -85,7 +85,7 @@ test('★★★ BRIDGE v1.225.0 — so is every other reading of the panel that 
     ['the pool in the morning summary', 'function freshPoolSocPct(nowMs: number): number | null {', 0],
     ['the reserve that an open leg reads', 'function freshReserveReadingPct(nowMs: number): number | null {', 0],
     ['the force charge, on and off', 'async function runForceChargeTick(', 2], // `frozenFullWh` and `slotCount`: the words for a start that waits for a reading
-    ['a leg whose window is over', 'async function runTrailingLegTick(): Promise<void> {', 0],
+    ['a leg whose window is over', 'async function runTrailingLegTick(undoOnly = false): Promise<void> {', 0],
     ['why nothing was written', 'async function runMissedApplyStep(): Promise<void> {', 0],
   ] as const) {
     assert.equal(src.split(start).length, 2, name);

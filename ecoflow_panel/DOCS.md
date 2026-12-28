@@ -326,8 +326,9 @@ withdraws that evening's arm only: that run plans the window again and announces
 To stop all writes, set `NIGHT_CHARGE_MODE` to
 `advisory`: a reserve already raised is still restored. To stop only the cost force charge, set
 `ARB_COST_MAX_SOC_PCT` to 50. `ARB_COST_MAX_SOC_PCT` 50 does not stop the line force charge;
-`NIGHT_CHARGE_MODE` `advisory` or the night's **Cancel** does. Change `NIGHT_CHARGE_ADVISOR_ENABLED` only outside a charge night:
-turning it off also stops the timer that restores a raised reserve. The write-readiness gate
+`NIGHT_CHARGE_MODE` `advisory` or the night's **Cancel** does. Turning `NIGHT_CHARGE_ADVISOR_ENABLED` off during a charge
+ends the charge: once the add-on has restarted, its force charge goes off, and the reserve it raised and the panel's own
+Charge Now limit are set back, unless somebody has set another value since. The write-readiness gate
 (`LEARNING`, `READY_TO_CONSIDER_WRITES` or `BLOCKED`) needs 21 scored nights on which Power itself
 raised the reserve, so it never graduates in an install that only advises; it informs `auto`
 only and does not hold back `supervised`. Planning in full:

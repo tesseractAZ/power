@@ -68,6 +68,7 @@ test('the web row type names the fields the server projects, no more and no fewe
       facts: [], sourceSn: 'TEST-CORE-01', sourcePackSn: 'TEST-PACK-02', annunciate: false,
     },
     closedAs: { title: 'Cell imbalance', detail: 'd2', severity: 'info' },
+    peakAs: { title: 'Cell imbalance', detail: 'd3', atMs: NOW - 1_800_000 },
     raisedAt: NOW - 3_600_000, clearedAt: NOW, durationMs: 3_600_000, pushed: true, rosterMuted: true,
   };
   assert.deepEqual(Object.keys(projectClearedRow(full)).sort(), [...CLEARED_ROW_FIELDS].sort());

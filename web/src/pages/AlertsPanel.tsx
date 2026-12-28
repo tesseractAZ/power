@@ -11,6 +11,7 @@ import {
   deviceLabel,
   isSevere,
   newestFirst,
+  peakLine,
   showMoreLabel,
   visibleRows,
   type ClearedRange,
@@ -448,6 +449,7 @@ function ClearedAlertsView() {
 
 function ClearedRow({ row }: { row: ClearedHistoryRow }) {
   const meta = PRIORITY_META[priorityOf(row)];
+  const peak = peakLine(row, meta.label, row.peakAs != null ? fmtRel(row.peakAs.atMs) : '');
   return (
     <tr className="border-t border-line/50 align-top">
       <td className="py-2 pr-3 whitespace-nowrap">
@@ -464,6 +466,7 @@ function ClearedRow({ row }: { row: ClearedHistoryRow }) {
           )}
         </div>
         {row.detail && <div className="text-[11px] text-muted mt-0.5 leading-snug">{row.detail}</div>}
+        {peak && <div className="text-[11px] text-ink mt-1 leading-snug">{peak}</div>}
       </td>
       <td className="py-2 pr-3 hidden sm:table-cell">
         <span className="badge badge-muted text-[10px]">{row.category}</span>

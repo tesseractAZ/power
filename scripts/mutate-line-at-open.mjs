@@ -760,8 +760,8 @@ const MUTANTS = [
   {
     id: 'AOA-28. ★★★ the card names the reserve set under a refused arm',
     file: CARDX, tests: [T_AO],
-    find: '              closedLead != null || refused != null ? null : reserveWriteLabel(',
-    to: '              closedLead != null /* MUTANT */ ? null : reserveWriteLabel(',
+    find: '              closedLead != null || refused != null || unheldLead != null ? null : reserveWriteLabel(',
+    to: '              closedLead != null || unheldLead != null /* MUTANT */ ? null : reserveWriteLabel(',
     why: '2026-10-13 21:30 at ×0.944, 5 h, refused: "The add-on will not charge tonight" beside "reserve set to 38%", a write it does not make.',
   },
 ];

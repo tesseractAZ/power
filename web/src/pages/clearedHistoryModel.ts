@@ -25,7 +25,7 @@ export const CLEARED_PAGE_ROWS = 200;
  */
 export const CLEARED_ROW_FIELDS = [
   'id', 'title', 'detail', 'severity', 'priority', 'source', 'category', 'device',
-  'coreNum', 'packNum', 'raisedAt', 'clearedAt', 'durationMs', 'closedAs', 'pushed',
+  'coreNum', 'packNum', 'raisedAt', 'clearedAt', 'durationMs', 'closedAs', 'peakAs', 'pushed',
 ] as const satisfies readonly (keyof ClearedHistoryRow)[];
 
 /** The request path (relative to the SPA root) for a range: a `days` window, or the whole ledger. */
@@ -83,4 +83,15 @@ export function clearedEmptyText(o: { total: number; shown: number; range: Clear
 export function deviceLabel(row: Pick<ClearedHistoryRow, 'device' | 'coreNum' | 'packNum'>): string {
   if (row.coreNum == null) return row.device;
   return `Core ${row.coreNum}${row.packNum != null ? ` · Pack ${row.packNum}` : ''}`;
+}
+
+/**
+ * v1.227.0 — the line under a row whose level is not that of its first reading: when it reached the level the row shows, and in what words. The
+ * title and detail above it are the first reading's (they belong to "raised"). null where the first reading was the worst.
+ */
+export function peakLine(row: Pick<ClearedHistoryRow, 'title' | 'detail' | 'peakAs'>, level: string, when: string): string | null {
+  const p = row.peakAs;
+  if (p == null) return null;
+  const words = p.title === row.title && p.detail === row.detail ? '' : `: ${p.title}${p.detail ? ` — ${p.detail}` : ''}`;
+  return `Reached ${level} ${when}${words}`;
 }

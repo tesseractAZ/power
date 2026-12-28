@@ -229,7 +229,7 @@ sensors' `expire_after`, otherwise null. The reports are `forecast`, `degradatio
 belowReserveFloor : belowReserveFloor(runway)
 hoursToReserve    : runway.hoursToReserve
 dawnMinSocPct     : forecast.minProjectedSoc
-reservePct        : shp2.projection.backupReserveSoc ?? null
+reservePct        : ownerFloorOr(shp2.projection.backupReserveSoc, null)   # v1.227.0
 curtailmentActive : !!curtailment.active
 gridBackstopping  : liveGridBackstop(snap.devices).backstopping
 gridImportLive    : liveGridBackstop(snap.devices).importLive   // v1.186.3 — reason wording only

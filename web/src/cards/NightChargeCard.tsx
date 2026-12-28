@@ -1,7 +1,7 @@
 import { memo, useEffect, useState } from 'react';
 import {
   actuationBannerState, actuationBannerVisible, actuationKey, cancelOutcome, cancelRequestInit, chargeFigureParts, floorCushionLinePct, fmtLinePct,
-  holdSummary, noChargeExpected, noPlanText, refusedArmLead, reserveWriteLabel, sizingLine, startClosedLead, withConfirmedCancel, writeStands,
+  holdSummary, neverHeldLead, noChargeExpected, noPlanText, refusedArmLead, reserveWriteLabel, sizingLine, startClosedLead, withConfirmedCancel, writeMayLand, writeStands,
   capsShortfallShown, outageLineRow, lineNotHeldOfCard,
   farCardWindow, farLeadText,
   writtenReservePct, middayShadowView, cushionOnlyBasisValue, panelBasisStat, type MiddayShadowStatus, type MiddayShadowPreviewStatus, type CushionOnlyText,
@@ -150,8 +150,19 @@ interface NightActuation {
   foreignReservePct?: number | null;
   /** v1.200.1 — the reserve stood at the target (reserveStandingAtMs): no write went and nothing is restored. */
   reserveStandingAtMs?: number | null;
+  /** v1.227.0 — the reserve write was tried; and proved never to have landed. */
+  applyAttemptedAtMs?: number | null;
+  attemptUnlandedAtMs?: number | null;
+  /** v1.227.0 — a restore was sent, and the cloud has not confirmed one yet. */
+  revertTriedAtMs?: number | null;
+  /** v1.227.0 — a cancelled charge whose restore does not go within a minute, in words (restoreWaitsStatus): absent otherwise. */
+  restoreWaits?: string;
+  /** v1.227.0 — the restore was given up, with night charging switched off (chargeCycle.restoreWaitsStatus). */
+  undoEnded?: string;
   /** v1.200.0 (Fix10) — a line night whose start is closed (lineStartClosedStatus): absent on any other night. */
   lineStartClosed?: { text: string; cancel: boolean };
+  /** v1.227.0 — a charge whose write never went or was never confirmed (writeNeverHeldStatus): absent otherwise. */
+  writeNeverHeld?: { text: string; cancel: boolean; lead: string };
   /** v1.213.0 — what went wrong with the night, in the morning summary's words: the banner says it in place of "Completed". */
   closeFlag?: string | null;
   /** v1.200.0 (Fix10 review 1) — a line night's write the panel has not read back (lineWriteUnreadStatus). */
@@ -273,6 +284,7 @@ export const NightChargeCard = memo(function NightChargeCard() {
     <ActuationBanner mode={status.mode} actuation={actuation} onCancelled={onCancelled} spacing={spacing} weekdayHm={weekdayHm} hhmm={hhmm} reservePct={status.reserveFloorPercent} />
   );
   const stands = writeStands(actuation, status.mode, Date.now());
+  const mayLand = writeMayLand(actuation, status.mode, Date.now()); // v1.227.0
 
   const plan = status.plan;
   // Fail-safe: null / incomplete / stale plan → the grey "unavailable" shape,
@@ -287,7 +299,7 @@ export const NightChargeCard = memo(function NightChargeCard() {
     return (
       <div className="card text-sm">
         <div className="card-title">Night-charge plan</div>
-        <div className={stands ? 'text-warn' : 'text-muted'}>{noPlanText(plan != null && !plan.basisComplete, stands, actuation?.reserveStandingAtMs != null)}</div>
+        <div className={stands ? 'text-warn' : 'text-muted'}>{noPlanText(plan != null && !plan.basisComplete, stands, actuation?.reserveStandingAtMs != null, mayLand)}</div>
         {banner('mt-3')}
         <MiddayShadowSection shadow={status.middayShadow} preview={status.middayShadowPreview} hhmm={hhmm} />
       </div>
@@ -310,7 +322,7 @@ export const NightChargeCard = memo(function NightChargeCard() {
   // (holdSummary, the evening push's hold shape): the islanded trough labelled as such, and a
   // window that cannot cover the cushion said so rather than "No overnight charge needed."
   if (!plan.chargeTonight) {
-    const hold = holdSummary(plan, { writeStands: stands, reserveStood: actuation?.reserveStandingAtMs != null });
+    const hold = holdSummary(plan, { writeStands: stands, reserveStood: actuation?.reserveStandingAtMs != null, mayLand });
     return (
       <div className="card text-sm">
         <div className="card-title flex items-center justify-between">
@@ -349,6 +361,8 @@ export const NightChargeCard = memo(function NightChargeCard() {
     : null;
   // v1.200.0 (Fix10 review 1) — a closed start no write stands behind leads with that, in the refused lead's shape.
   const closedLead = startClosedLead(plan);
+  // v1.227.0 — and so does a night whose write never went or was never confirmed.
+  const unheldLead = neverHeldLead(actuation, status.mode, Date.now(), plan.window?.endMs);
   // v1.200.0 (Fix10 review 1) — no force-charge row under a refused arm: a disclosed one still says what the lead does not.
   const lineRow = refused != null && plan.forceChargeLine != null ? null : outageLineRow(plan, status.reserveWriteMaxPct ?? null);
 
@@ -369,6 +383,11 @@ export const NightChargeCard = memo(function NightChargeCard() {
         <div className="mb-3 text-sm">
           <div className="text-warn font-medium">{closedLead.headline}</div>
           <div className="text-muted mt-1 leading-relaxed">{closedLead.detail}</div>
+        </div>
+      ) : unheldLead ? (
+        <div className="mb-3 text-sm">
+          <div className="text-warn font-medium">{unheldLead.headline}</div>
+          <div className="text-muted mt-1 leading-relaxed">{unheldLead.detail}</div>
         </div>
       ) : (
         <div className="flex items-baseline gap-4 mb-3 flex-wrap">
@@ -454,8 +473,8 @@ export const NightChargeCard = memo(function NightChargeCard() {
               'sizing basis',
               // v1.182.0 — what will actually be WRITTEN (clamped to the panel's maximum).
               // v1.200.0 (Fix10 review 1) — and on a closed start no write stands behind, nothing: the stat names no reserve set.
-              // v1.205.0 (review 3) — nor under a refused arm: no write is armed to set it.
-              closedLead != null || refused != null ? null : reserveWriteLabel(plan.setpointSocPct, plan.targetSocPct, status.reserveWriteMaxPct ?? null, plan.lineReserveStands === true),
+              // v1.205.0 (review 3) — nor under a refused arm: no write is armed to set it. v1.227.0 — nor where the write never held.
+              closedLead != null || refused != null || unheldLead != null ? null : reserveWriteLabel(plan.setpointSocPct, plan.targetSocPct, status.reserveWriteMaxPct ?? null, plan.lineReserveStands === true),
               plan.bindingCap ? `cap: ${BINDING_CAP_LABEL[plan.bindingCap] ?? plan.bindingCap}` : null,
             ]
               .filter(Boolean)

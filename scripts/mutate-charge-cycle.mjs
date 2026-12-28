@@ -70,8 +70,8 @@ const MUTANTS = [
   {
     id: 'K-i. ★★★ the no-fresh-plan shape drops its Cancel',
     file: CARD,
-    find: "{noPlanText(plan != null && !plan.basisComplete, stands, actuation?.reserveStandingAtMs != null)}</div>\n        {banner('mt-3')}",
-    to: "{noPlanText(plan != null && !plan.basisComplete, stands, actuation?.reserveStandingAtMs != null)}</div>\n        {/* MUTANT */}",
+    find: "{noPlanText(plan != null && !plan.basisComplete, stands, actuation?.reserveStandingAtMs != null, mayLand)}</div>\n        {banner('mt-3')}",
+    to: "{noPlanText(plan != null && !plan.basisComplete, stands, actuation?.reserveStandingAtMs != null, mayLand)}</div>\n        {/* MUTANT */}",
     why: 'A recompute that loses its basis, or a plan gone stale, leaves a raised reserve with no Cancel & revert on the card.',
   },
   {
@@ -112,7 +112,7 @@ const MUTANTS = [
   {
     id: 'K-vii. ★★ the hold shape ignores the standing write',
     file: CARD,
-    find: "    const hold = holdSummary(plan, { writeStands: stands, reserveStood: actuation?.reserveStandingAtMs != null });",
+    find: "    const hold = holdSummary(plan, { writeStands: stands, reserveStood: actuation?.reserveStandingAtMs != null, mayLand });",
     to: '    const hold = holdSummary(plan); /* MUTANT */',
     why: '"No overnight charge needed … nothing will be charged" above "Reserve raised to 50% (was 16%)".',
   },
@@ -148,21 +148,21 @@ const MUTANTS = [
   {
     id: 'T-iv. ★★ a write "stands" in advisory mode',
     file: WEB,
-    find: "  return mode !== 'advisory' && a != null && actuationBannerVisible(a, nowMs) && actuationBannerState(a, null).cancel != null;",
-    to: '  return a != null && actuationBannerVisible(a, nowMs) && actuationBannerState(a, null).cancel != null; /* MUTANT */',
+    find: "  return mode !== 'advisory' && a != null && a.writeNeverHeld == null && actuationBannerVisible(a, nowMs) && actuationBannerState(a, null).cancel != null;",
+    to: '  return a != null && a.writeNeverHeld == null && actuationBannerVisible(a, nowMs) && actuationBannerState(a, null).cancel != null; /* MUTANT */',
     why: 'An advisory card, which shows no banner, says "the armed write stands; cancel it below" over nothing.',
   },
   {
     id: 'T-v. ★★ a write whose window passed without a write still "stands"',
     file: WEB,
-    find: "  return mode !== 'advisory' && a != null && actuationBannerVisible(a, nowMs) && actuationBannerState(a, null).cancel != null;",
-    to: "  return mode !== 'advisory' && a != null && actuationBannerState(a, null).cancel != null; /* MUTANT */",
+    find: "  return mode !== 'advisory' && a != null && a.writeNeverHeld == null && actuationBannerVisible(a, nowMs) && actuationBannerState(a, null).cancel != null;",
+    to: "  return mode !== 'advisory' && a != null && a.writeNeverHeld == null && actuationBannerState(a, null).cancel != null; /* MUTANT */",
     why: 'The day after a missed apply, the card says a write stands that will never be made.',
   },
   {
     id: 'T-vi. ★★★ a hold beside a standing write says "nothing will be charged"',
     file: WEB,
-    find: "  const hold = holdVerdict(plan, stands ? 'the latest recompute would charge nothing' : 'nothing will be charged');",
+    find: "  const hold = holdVerdict(plan, stands || o.mayLand === true ? 'the latest recompute would charge nothing' : 'nothing will be charged');",
     to: "  const hold = holdVerdict(plan, 'nothing will be charged'); /* MUTANT */",
     why: '"nothing will be charged" beside "Supervised write armed — reserve → 50% at 22:55".',
   },
@@ -176,8 +176,8 @@ const MUTANTS = [
   {
     id: 'T-viii. ★★ the no-fresh-plan line ignores the standing write',
     file: WEB,
-    find: '  if (stands) {\n    return `${basisIncomplete',
-    to: '  if (false /* MUTANT */) {\n    return `${basisIncomplete',
+    find: '  if (stands) {\n    return `${noFresh} `\n',
+    to: '  if (false as boolean) { /* MUTANT */\n    return `${noFresh} `\n',
     why: '"basis incomplete; nothing will be charged" above an armed write.',
   },
   {
@@ -534,22 +534,23 @@ const MUTANTS = [
   {
     id: 'M-i. ★★★ a silent missed apply',
     file: CYC,
-    find: "  return line || leg.leg === 'backup' || leg.windowKind !== 'overnight';",
+    find: '  return applyWindowPassed(leg, nowMs) && !(leg.windowEndMs != null && nowMs > leg.windowEndMs + MISSED_APPLY_SAY_FOR_MS);',
     to: '  return false; /* MUTANT */',
     why: 'Today\'s 10am–3pm charge does not start and nothing says so.',
   },
   {
-    id: 'M-ii. ★★★ the overnight cost leg pushes a missed apply',
+    // v1.227.0 — it was "the overnight cost leg pushes a missed apply": every leg does now (mutate-hold-faults c3).
+    id: 'M-ii. ★★★ a missed apply is told while the write may still go',
     file: CYC,
-    find: "  return line || leg.leg === 'backup' || leg.windowKind !== 'overnight';",
-    to: '  return true; /* MUTANT */',
-    why: 'One leg: a push the overnight cycle never sent.',
+    find: '  return applyWindowPassed(leg, nowMs) && !(leg.windowEndMs != null && nowMs > leg.windowEndMs + MISSED_APPLY_SAY_FOR_MS);',
+    to: '  return !(leg.windowEndMs != null && nowMs > leg.windowEndMs + MISSED_APPLY_SAY_FOR_MS); /* MUTANT */',
+    why: 'Told as not started at 21:31, an hour and a half before its window opens.',
   },
   {
     id: 'M-iii. ★★ the missed apply is never stamped',
     file: IDX,
-    find: '  const stamped: ChargeLegState = { ...leg, missedApplyPushedAtMs: nowMs };',
-    to: '  const stamped: ChargeLegState = { ...leg }; /* MUTANT */',
+    find: '  const stamped: ChargeLegState = { ...leg, missedApplyPushedAtMs: nowMs, ...(',
+    to: '  const stamped: ChargeLegState = { ...leg, /* MUTANT */ ...(',
     why: 'The push repeats every minute.',
   },
   {
@@ -584,8 +585,8 @@ const MUTANTS = [
   {
     id: 'A-xi. ★★ the tick never drives the trailing leg',
     file: IDX,
-    find: '    try { await runTrailingLegTick(); }',
-    to: '    try { /* MUTANT */ }',
+    find: '    // resolved active leg hands over to the next pending one.\n    try { await runTrailingLegTick(); }',
+    to: '    // resolved active leg hands over to the next pending one.\n    try { /* MUTANT */ }',
     why: 'A trailing force-charge is never confirmed off; the cost leg waits and is missed.',
   },
   {

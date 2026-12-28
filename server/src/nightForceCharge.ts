@@ -253,7 +253,7 @@
 
 import {
   APPLY_LATE_MS, RESERVE_WRITE_MAX_PCT, PANEL_RESERVE_HOLD_UNDERSHOOT_PCT, armedForceChargeCeilingPct, clampReserveTarget, type NightActuationState,
-  writeWindowEndMs, ON_PEAK_PAGE_LEAD_MS, REVERT_VERIFY_AFTER_MS, REVERT_DEADLINE_HOLD_MAX_MS, readBeforeWrite,
+  writeWindowEndMs, ON_PEAK_PAGE_LEAD_MS, REVERT_VERIFY_AFTER_MS, REVERT_DEADLINE_HOLD_MAX_MS, readBeforeWrite, undoStillOurs,
 } from './nightChargeActuator.js';
 import type { ForceChargeCommands } from './settingsDrift.js';
 import { FORCE_CHARGE_CEILING_MIN_PCT, FORCE_CHARGE_CEILING_MAX_PCT, SHP2_SOURCE_SLOTS } from './hwSpec.js';
@@ -433,6 +433,9 @@ export interface ForceChargeOpts {
   /** Feature gate — see forceChargeEnabled. Gates ONLY the start. v1.200.0 — the COST force-charge's
    *  gate; the line's is `lineEnabled`, and the mode is composed from both every tick (forceChargeModeOf). */
   enabled: boolean;
+  /** v1.227.0 — night charging is switched off, and what is left of the night is taken back: the panel's ceiling only while it reads what the night
+   *  set it to (step 3), and past the two tries of a night that another one follows. */
+  undoOnly?: boolean;
   /** v1.200.0 — the outage-line force-charge's gate (lineForceChargeEnabled: a write mode; never the
    *  backup leg), read LIVE each tick. Absent ⇒ false: a record with a line ask rides the cost gate alone. */
   lineEnabled?: boolean;
@@ -1076,6 +1079,12 @@ function syncedCeilingPct(s: Pick<NightActuationState, 'forceChargeCeilingSynced
   const v = s.forceChargeCeilingSyncedPct;
   if (v != null && Number.isFinite(v)) return v;
   return s.forceChargeCeilingPct != null && Number.isFinite(s.forceChargeCeilingPct) ? desiredForceChargeCeilingPct(s.forceChargeCeilingPct) : null;
+}
+
+/** v1.227.0 — a panel ceiling that tonight's writes account for: the one last written, or the cost ceiling's, which a line night lowers it from
+ *  (lineCeilingLoweringDue: with that order refused the panel still reads this one). PURE. */
+function isNightCeiling(s: Pick<NightActuationState, 'forceChargeCeilingSyncedPct' | 'forceChargeCeilingPct'>, pct: number): boolean {
+  return pct === syncedCeilingPct(s) || (s.forceChargeCeilingPct != null && pct === desiredForceChargeCeilingPct(s.forceChargeCeilingPct));
 }
 
 /**
@@ -2670,13 +2679,19 @@ export function decideForceCharge(s: NightActuationState, nowMs: number, o: Forc
     if (o.ceilingReadbackPct === s.forceChargeCeilingPriorPct
       && readBeforeWrite(o.slotsReadAtMs, last ?? s.forceChargeCeilingAttemptedAtMs, nowMs, last == null ? FORCE_CHARGE_CEILING_UNDER_WAY_MS : 0)) return { kind: 'none' };
     if (o.ceilingReadbackPct === s.forceChargeCeilingPriorPct) return { kind: 'ceilingRestored' };
+    // v1.227.0 — with night charging switched off, or switched off during this night and on again, for the day the undo has. A limit that is neither the
+    // night's nor the one before it was set by someone since: left as it is.
+    const undone = o.undoOnly === true || (s.switchedOffAtMs != null && s.appliedAtMs != null && undoStillOurs(s, nowMs)); // a night that raised nothing has set no limit
+    if (undone && !isNightCeiling(s, o.ceilingReadbackPct)) return { kind: 'none' };
     // v1.225.0 — nor within that time of the lowering: the write path refuses a second order for five minutes, and a try lost to that is one of the two.
     const lastOrder = last ?? s.forceChargeCeilingAttemptedAtMs;
     if (lastOrder != null && nowMs - lastOrder < FORCE_CHARGE_CEILING_VERIFY_AFTER_MS) return { kind: 'none' };
-    if (s.forceChargeCeilingRestoreAttempts >= FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS) return { kind: 'none' };
+    const spent = s.forceChargeCeilingRestoreAttempts >= FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS;
+    // v1.227.0 — and no later night is sure to put it back: it is sent again every quarter of an hour.
+    if (spent && !(undone && lastOrder != null && nowMs - lastOrder >= FORCE_CHARGE_OFF_PERSIST_EVERY_MS)) return { kind: 'none' };
     return {
       kind: 'restoreCeiling', pct: s.forceChargeCeilingPriorPct,
-      lastAttempt: s.forceChargeCeilingRestoreAttempts + 1 >= FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS,
+      lastAttempt: !undone && s.forceChargeCeilingRestoreAttempts + 1 >= FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS,
     };
   }
 

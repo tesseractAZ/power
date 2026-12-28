@@ -3,7 +3,7 @@ import { rateAt, tariffModelFromEnv, resolveTariffFromEnv, seasonAt, onPeakWindo
 import { DISPATCH_ROUND_TRIP_EFFICIENCY } from './limits.js';
 import { chargeLegStep } from './physics/chargeLeg.js';
 import { saturationThresholdPct, meanChargeCeilingPct } from './chargeTaper.js';
-import { getOwnerReserveFloorPct } from './nightChargeActuator.js';
+import { getOwnerReserveFloorPct, ownerFloorOr } from './nightChargeActuator.js';
 import type { DpuPack, DpuProjection, Shp2Projection } from './ecoflow/project.js';
 import type { Alert } from './alerts.js';
 import type { Recorder } from './recorder.js';
@@ -960,7 +960,7 @@ export function computeForecastAlerts(devices: Record<string, DeviceSnapshot>, r
   // (flagged in the v0.41.0 Copilot review). We key on the gate BOOLEAN — not the raw
   // minProjectedSoc — so the cache still survives the per-cycle forecast jitter and only
   // invalidates when the depletion verdict actually flips.
-  const reserveForGate = shp2?.projection.backupReserveSoc ?? RESERVE_FALLBACK_PCT;
+  const reserveForGate = ownerFloorOr(shp2?.projection.backupReserveSoc, RESERVE_FALLBACK_PCT); // v1.227.0 — the owner's, as the runway's
   // v0.41.0 (Copilot follow-up) — compare against the forecast's OWN reserve floor when it
   // carries one: `minProjectedSoc` was projected relative to `forecast.reserveSoc` (see
   // getDayForecast, which sets reserveSoc = backupReserveSoc ?? 15). Falling back to the live
@@ -1001,7 +1001,7 @@ export function computeForecastAlerts(devices: Record<string, DeviceSnapshot>, r
     const fit = linregress(pts);
     if (fit) {
       const pctPerHour = fit.slopePerMs * 3_600_000;
-      const reserve = sp.backupReserveSoc ?? RESERVE_FALLBACK_PCT;
+      const reserve = ownerFloorOr(sp.backupReserveSoc, RESERVE_FALLBACK_PCT);
       const cur = sp.backupBatPercent;
       // v0.41.0 — gate the trailing-3h runtime alert on the DEPLETION-AWARE diurnal
       // forecast (`diurnalConfirmsDepletion`, computed above so it can also key the
@@ -2508,7 +2508,7 @@ async function computeDayForecastUncached(
   // RUNWAY_CHARGE_EFFICIENCY), as computeRunway's; a deficit hour drains in full.
   const stepSocWh = (soc: number, full: number, pvW: number, loadW: number): number =>
     Math.max(0, Math.min(full, soc + chargeLegStep(pvW - runwayDrainW(loadW, poolBasis.overheadW), RUNWAY_CHARGE_EFFICIENCY)));
-  const reserveSoc = shp2?.projection.backupReserveSoc ?? RESERVE_FALLBACK_PCT;
+  const reserveSoc = ownerFloorOr(shp2?.projection.backupReserveSoc, RESERVE_FALLBACK_PCT); // v1.227.0 — never the night charge's raise
   const basisKey = `${poolBasis.capacityBasis}:${poolBasis.capacityScale.toFixed(4)}:${Math.round(poolBasis.overheadW)}`;
   if (shp2 && basisKey !== lastPoolBasisKey) {
     lastPoolBasisKey = basisKey;
@@ -11613,7 +11613,7 @@ export function computeDispatchPlan(
   const shp2 = findShp2(devices);
   const fullKwh = shp2?.projection.backupFullCapWh != null ? shp2.projection.backupFullCapWh / 1000 : null;
   let socKwh = shp2?.projection.backupRemainWh != null ? shp2.projection.backupRemainWh / 1000 : null;
-  const reservePct = shp2?.projection.backupReserveSoc ?? 15;
+  const reservePct = ownerFloorOr(shp2?.projection.backupReserveSoc, 15);
   if (!fullKwh || socKwh == null) return empty();
   const reserveKwh = (fullKwh * reservePct) / 100;
   const targetPrePeakSocPct = 80;

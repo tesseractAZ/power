@@ -17,7 +17,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
   actuationBannerState, actuationBannerVisible, actuationKey, cancelOutcome, cancelRequestInit, holdSummary, noPlanText, withConfirmedCancel,
-  writeStands, COMPLETED_BANNER_MS, WRITE_STANDS_HEADLINE, WRITE_STANDS_NOTE, type BannerTextActuation, type HoldSummaryPlan,
+  neverHeldLead, writeMayLand, writeStands, COMPLETED_BANNER_MS, WRITE_STANDS_HEADLINE, WRITE_STANDS_NOTE, type BannerTextActuation, type HoldSummaryPlan,
 } from '../../web/src/cards/nightChargeText.js';
 
 const H = 3_600_000;
@@ -54,6 +54,18 @@ test('★★★ the banner offers Cancel exactly while a write is armed or appli
   assert.deepEqual(actuationBannerState(applied({ revertedAtMs: WIN_END, revertVerifiedAtMs: WIN_END + 60_000 }), null), {
     text: 'Completed — reserve restored to 16%.', settled: true, cancel: null,
   });
+  // v1.227.0 — a restore the cloud has not confirmed: not "within a minute", and not "after the window closes", for as long as it takes no order.
+  assert.deepEqual(actuationBannerState(applied({ cancelled: true, revertTriedAtMs: WIN_START + 2 * H }), null), {
+    text: 'Cancelled — the EcoFlow cloud has not confirmed the restore of the reserve to 16%.', settled: false, cancel: null,
+  });
+  assert.deepEqual(actuationBannerState(applied({ revertTriedAtMs: WIN_END }), null), {
+    text: 'The EcoFlow cloud has not confirmed the restore of the reserve to 16%.', settled: false, cancel: 'Cancel & revert',
+  });
+  assert.equal(actuationBannerState(applied({ revertTriedAtMs: WIN_END, revertedAtMs: WIN_END + 60_000, revertVerifiedAtMs: WIN_END + 120_000 }), null).text, 'Completed — reserve restored to 16%.');
+  // v1.227.0 — cancelled with the reserve write tried and never confirmed: it may read back yet. Proved never to have landed, it does not.
+  assert.equal(actuationBannerState(armed({ cancelled: true, applyAttemptedAtMs: WIN_START }), null).text,
+    'Cancelled — the EcoFlow cloud did not confirm the reserve write; if the panel reads it after all, it is taken back within a minute.');
+  assert.equal(actuationBannerState(armed({ cancelled: true, applyAttemptedAtMs: WIN_START, attemptUnlandedAtMs: WIN_START + H }), null).text, 'Cancelled — no write tonight.');
   // A restore the panel has not confirmed: never "Completed", never muted — cancelled or not —
   // and nothing to cancel (the actuator is retrying it; the cancel route answers 409).
   for (const c of [false, true]) {
@@ -85,6 +97,19 @@ test('★★★ writeStands: a write armed from the announced plan stands until 
     'a restore not confirmed is no longer a write that stands (nothing to cancel)');
   // Armed, but its window passed without a write: nothing will apply.
   assert.equal(writeStands(armed(), 'supervised', WIN_END + 2 * H), false);
+  // v1.227.0 — nor does one that never went, or that the cloud never confirmed; the latter may still read back while its Cancel is there.
+  const never = (cancel: boolean) => armed({ writeNeverHeld: { text: 'x', cancel, lead: 'The charge has not started' } });
+  for (const [a, mode, stands, may] of [[never(true), 'auto', false, true], [never(false), 'auto', false, false], [never(true), 'advisory', false, false], [armed(), 'auto', true, false], [null, 'auto', false, false]] as Array<[BannerTextActuation | null, string, boolean, boolean]>) {
+    assert.deepEqual([writeStands(a, mode, WIN_START + H), writeMayLand(a, mode, WIN_START + H)], [stands, may]);
+  }
+  // ★ And the card leads with that, not with the plan's expected charge ("55.3 kWh expected charge to ~70.6%" stood over "the charge has not started"):
+  // beside the plan of that window only, and for as long as the banner is there.
+  const lead = { headline: 'The charge has not started.', detail: 'The figures below are what the plan called for, not a charge known to be under way.' };
+  for (const [a, mode, now, planEnd, want] of [
+    [never(true), 'auto', WIN_START + H, WIN_END, lead], [never(false), 'supervised', WIN_START + H, WIN_END, lead], [never(false), 'auto', WIN_END + H / 2, WIN_END, lead],
+    [never(true), 'auto', WIN_START + H, WIN_END + 24 * H, null], [never(true), 'auto', WIN_START + H, undefined, null], [never(true), 'auto', WIN_END + 2 * H, WIN_END, null],
+    [never(true), 'advisory', WIN_START + H, WIN_END, null], [armed(), 'auto', WIN_START + H, WIN_END, null], [applied(), 'auto', WIN_START + H, WIN_END, null], [null, 'auto', WIN_START + H, WIN_END, null],
+  ] as Array<[BannerTextActuation | null, string, number, number | undefined, typeof lead | null]>) assert.deepEqual(neverHeldLead(a, mode, now, planEnd), want);
   // It is the banner's own condition: wherever it stands, the banner is shown with its Cancel.
   for (const [a, now] of [[armed(), NOW], [applied(), WIN_START + H], [armed({ cancelled: true }), NOW], [armed(), WIN_END + 2 * H]] as const) {
     assert.equal(writeStands(a, 'supervised', now), actuationBannerVisible(a, now) && actuationBannerState(a, null).cancel != null);
@@ -133,6 +158,8 @@ test('★★★ a hold beside a standing write never says "nothing will be charg
     assert.doesNotMatch(`${s.headline} ${s.detail}`, /nothing will be charged|No overnight charge/i, name);
     // The hold's own reason is kept, word for word.
     assert.equal(s.detail, `${before.detail.replace('nothing will be charged', 'the latest recompute would charge nothing')} ${WRITE_STANDS_NOTE}`, name);
+    // v1.227.0 — beside a write that may still read back: what the recompute would do, and nothing of a write that stands.
+    assert.deepEqual(holdSummary(p, { mayLand: true }), { ...before, detail: before.detail.replace('nothing will be charged', 'the latest recompute would charge nothing') }, name);
   }
 });
 
@@ -142,6 +169,9 @@ test('★★ the unavailable-plan line says a standing write stands; with none i
   assert.equal(noPlanText(true, true), 'No fresh plan — forecast/telemetry basis incomplete. The write armed with the announced plan stands; cancel it below.');
   assert.equal(noPlanText(false, true), 'No fresh night-charge plan — advisor idle or plan stale. The write armed with the announced plan stands; cancel it below.');
   for (const b of [true, false]) assert.doesNotMatch(noPlanText(b, true), /nothing will be charged/);
+  // v1.227.0 — a write that may still read back: neither "nothing will be charged" nor "stands".
+  assert.equal(noPlanText(true, false, false, true), 'No fresh plan — forecast/telemetry basis incomplete.');
+  assert.equal(noPlanText(false, false, false, true), 'No fresh night-charge plan — advisor idle or plan stale.');
 });
 
 /* ── the cancel's answer, and the cancel held for its own write ──────────────────────────── */
@@ -256,8 +286,9 @@ test('★★★ every shape of the card renders a Cancel: the banner where the s
   assert.match(card, /\} finally \{\n\s+window\.clearTimeout\(timer\);\n\s+\}/);
   // The no-plan and hold shapes say a standing write stands.
   assert.match(card, /\n\s+const stands = writeStands\(actuation, status\.mode, Date\.now\(\)\);\n/);
-  assert.match(shapes[1], /\{noPlanText\(plan != null && !plan\.basisComplete, stands, actuation\?\.reserveStandingAtMs != null\)\}<\/div>\n\s+\{banner\('mt-3'\)\}/);
-  assert.match(card, /const hold = holdSummary\(plan, \{ writeStands: stands, reserveStood: actuation\?\.reserveStandingAtMs != null \}\);/);
+  assert.match(shapes[1], /\{noPlanText\(plan != null && !plan\.basisComplete, stands, actuation\?\.reserveStandingAtMs != null, mayLand\)\}<\/div>\n\s+\{banner\('mt-3'\)\}/);
+  // v1.227.0 — and whether a write the cloud has not confirmed may still land (writeMayLand).
+  assert.match(card, /const hold = holdSummary\(plan, \{ writeStands: stands, reserveStood: actuation\?\.reserveStandingAtMs != null, mayLand \}\);/);
   assert.match(shapes[2], /\{hold\.detail\}<\/div>\n\s+\{banner\('mt-3'\)\}\n\s+<AdvisoryNote mode=\{status\.mode\} readiness=\{readiness\} maxPct=\{status\.reserveWriteMaxPct \?\? null\} \/>/);
   assert.match(shapes[3], /\n\s+\{banner\('mb-3'\)\}\n/);
 });

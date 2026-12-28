@@ -82,7 +82,7 @@ function evening(o: { channel?: 'ha' | 'none'; prior?: object; farWindow?: boole
     cardAfterPush: null as Error | null,
     opts: [] as unknown[], stale: [] as Array<(() => string | null) | undefined>,
     /** Run while the push, the card or the spoken notice is awaited (a cancel pressed then). */
-    codes: [] as number[], cancelStamps: [] as Array<Record<string, any>>,
+    codes: [] as number[], cancelStamps: [] as Array<Record<string, any>>, missedCardOf: [] as Array<Record<string, any>>,
     duringPush: null as (() => void) | null, duringSpeech: null as (() => void) | null, duringCard: null as (() => void) | null,
   };
   let clock = T2130;
@@ -155,7 +155,7 @@ function evening(o: { channel?: 'ha' | 'none'; prior?: object; farWindow?: boole
         nightActuationMem: env.nightActuationMem, nightCycleView: () => ({ active: env.nightActuationMem, pendingLegs: [], trailing: null }),
         armBeingAnnounced, cancelLeg, parseCancelLeg, priorArmSuperseded, withLiveTrailing, req: { body }, reply: { code: (n: number) => { rec.codes.push(n); } },
         persistCycle: env.persistCycle, stampLegOutcome: (l: object, f: object) => { rec.cancelStamps.push({ ...l, ...f }); }, writeWindowEndMs: () => null,
-        app: env.app, cycleLegsStatus: () => [],
+        app: env.app, cycleLegsStatus: () => [], dropMissedApplyCard: (l: object) => { rec.missedCardOf.push(l as Record<string, any>); },
       }));
       return route as Record<string, any>;
     }, at: (min: number) => { clock = T2130 + min * MIN; },
@@ -753,6 +753,7 @@ test('★★★ E10 the cancel route: mid-announcement it answers for tonight, a
   await e.attempt();
   assert.deepEqual(e.rec.codes, []);
   assert.deepEqual(e.rec.cancelStamps, [], 'last night ran: nothing to say of it');
+  assert.equal(e.rec.missedCardOf[0]!.day, last.day, 'v1.227.0: its card, if it has one, goes with the record it is about');
   assert.ok(e.rec.logs.some((l) => l.includes('owner CANCELLED') && l.includes('while it was being announced')));
   // Saturday's charge, never written, is marked as the person's cancel (once).
   const s = evening({ prior: SATURDAY });

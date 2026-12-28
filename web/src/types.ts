@@ -299,6 +299,7 @@ export interface ClearedHistoryRow {
   clearedAt: number;
   durationMs: number;
   closedAs?: { title: string; severity: Severity };
+  peakAs?: { title: string; detail: string; atMs: number };
   pushed?: boolean;
 }
 

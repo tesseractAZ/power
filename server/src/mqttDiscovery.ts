@@ -38,6 +38,7 @@ import { nightChargeGateFields, getLatestReadiness } from './nightChargeGate.js'
 // v0.15.19 — lighting energy posture (runway-driven; see lightingPosture.ts).
 import { lightingPostureTracker } from './lightingPosture.js';
 import { belowReserveFloor } from './runwayAlarm.js';
+import { ownerFloorOr } from './nightChargeActuator.js';
 import { liveGridBackstop } from './gridState.js';
 import { countCloudWedges } from './deviceLink.js';
 import { systemOutageFields } from './alerts.js';
@@ -1591,7 +1592,7 @@ export async function startMqttDiscovery(
         belowReserveFloor: belowReserveFloor(runway as Parameters<typeof belowReserveFloor>[0]),
         hoursToReserve: (runway as { hoursToReserve: number | null }).hoursToReserve,
         dawnMinSocPct: fc.minProjectedSoc,
-        reservePct: shp2?.projection.backupReserveSoc ?? null,
+        reservePct: ownerFloorOr(shp2?.projection.backupReserveSoc, null), // v1.227.0 — the runway's floor, not our raise
         curtailmentActive: !!(curtailment as { active?: boolean }).active,
         // v0.87.0 — feed the same grid-backstop signal the alarm engines use so the
         // posture stops escalating to red/amber on a grid-tied evening (the runway
