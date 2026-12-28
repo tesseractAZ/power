@@ -3,12 +3,12 @@ import { readFileSync, writeFileSync, renameSync, unlinkSync, accessSync, readdi
 import { resolve, dirname, basename } from 'node:path';
 import { sanitizeDisplayName } from './logSanitize.js';
 import { ecoflow, DeviceListItem } from './ecoflow/rest.js';
-import { projectByProduct, Projection, backupPoolWithGraceHold, DPU_UNIT_SOC_KEY, type BackupPoolHold, type DpuProjection } from './ecoflow/project.js';
-import { shp2Panels, resolveHousePanel, poolOutHouseSn } from './shp2Membership.js';
+import { projectByProduct, Projection, backupPoolWithGraceHold, advancePoolRun, poolFallBorneOut, POOL_FALL_BODIES, holdFromFile, runFromFile, samePool, DPU_UNIT_SOC_KEY, type BackupPoolHold, type DpuProjection, type PoolBodyWorth, type PoolReading, type PoolRun, type Shp2Projection } from './ecoflow/project.js';
+import { shp2Panels, resolveHousePanel, poolOutHouseSn, RESERVE_BLIND_AFTER_MS } from './shp2Membership.js';
 import { streamAfterBody, streamAfterMessage, type DeviceStream } from './coreStream.js';
 import { prunePhantomPacks, freshPackSlotHistory, parsePackGhosts, packFrozenPhrase, type PackSlotHistory, type PackGhost } from './packPresence.js';
 import { mpptProducing } from './mppt.js';
-import { shp2ContentWitness, advanceContentFreshness, isContentStale, advanceShadowLatch, advanceBodySeen, advanceBodies, advanceRounds, SHP2_SHADOW_CLEAR_DISTINCT, type BodyArrivals, type BodyRounds } from './shp2Shadow.js';
+import { shp2ContentWitness, shp2BodyKey, shp2UploadMark, markStandsStill, advanceContentFreshness, isContentStale, advanceShadowLatch, advanceBodySeen, advanceBodies, newestBodyNumber, bodiesToFile, bodiesFromFile, placeOnFile, SHP2_SHADOW_CLEAR_DISTINCT, SHP2_SHADOW_MIN_MS, type BodyArrivals, panelSilentSinceMs } from './shp2Shadow.js';
 import type { Alert } from './alerts.js';
 import { notePollOk, notePollFailed, notePollHealth } from './telemetryBlind.js';
 import { config } from './config.js';
@@ -138,13 +138,19 @@ export interface DeviceSnapshot {
    * v1.188.1 — SHP2 only: when this panel's REST body last brought NEW content, stamped with the
    * same instant as lastTelemetryAtMs. Unlatched, every body whose witness differs from the one
    * before is new; while the cloud-shadow latch is set, only a body whose witness has not been
-   * seen since the content froze (neither the frozen one nor one already seen). The recorder's
+   * seen since the content froze (neither the frozen one nor one already seen). v1.225.0 — and never one the cloud has served
+   * before, or that was old when it came (shp2Shadow.ts advanceBodies). The recorder's
    * freshness gate (heldSamples.projectionRecordable) writes a latched panel's reading while its
    * newest body is new: the latch releases only after SHP2_SHADOW_CLEAR_DISTINCT distinct new
    * bodies (its hysteresis), and the first of them is a reading. Read by the recorder's gate and, since
    * v1.223.0, by the reserve-blind alarm (alerts.ts standingPoolRead); the latch itself is unchanged.
    */
   contentNewAtMs?: number;
+  /** v1.225.0 — SHP2 only: when the panel last SAID something: its last REST body that was neither one the cloud had served before nor late
+   *  (shp2Shadow.ts advanceBodies). Unlike contentNewAtMs whatever it said: at a plant where nothing changes each upload has the figures of the
+   *  one before it. A body without an upload mark cannot be told from an older one and counts as it comes. Read for how long a silent
+   *  panel has been silent (panelSilentSinceMs). */
+  spokeAtMs?: number;
   /**
    * v1.221.0 — SHP2 only: THE POOL PERCENT'S OWN CLOCK. The percent this panel's projection showed, and when, at its
    * last REST body that was not a repeat (new content; or no witness to judge it by, which is believed, as
@@ -156,20 +162,30 @@ export interface DeviceSnapshot {
    * it calls the figure; alertMonitor.ts reserveBlindOrphanReplayed): the percent shown is a reading of this clock only
    * while it is the percent stamped here. Where the store first shows a body's own percent on a REPEAT of that body (it held its last-good
    * figure over the body when it arrived, and the hold ran out ten minutes later), the clock is set to the body's
-   * ARRIVAL, not to the repeat: the figure is as old as the body. That poll reads as new content to the content
-   * witness, which is taken over what the store shows (shp2Shadow.ts shp2ContentWitness), so the body's arrival
-   * is kept apart (poolBodies): its FIRST arrival, also where the cloud served another body in between. In memory: unset
-   * after a restart until such a body arrives.
+   * ARRIVAL, not to the repeat: the figure is as old as the body, by its FIRST arrival, also where the cloud served another
+   * body in between (poolBodies). In memory: unset
+   * after a restart until such a body arrives; since v1.225.0 the bodies of before the restart are known (the witness file),
+   * and none of them, served again, is one.
+   * `borneOut` (v1.225.0): the percent is one that at least three different bodies have given since the pool was last read, and
+   * that was more than ten minutes before the first of them (project.ts poolFallBorneOut). A far fall to it is believed at
+   * once, by the store and by the SoC ladder.
    */
-  poolRead?: { pct: number; atMs: number };
+  poolRead?: { pct: number; atMs: number; borneOut?: true };
   /** v1.221.0 — the panel's REST body now held is one the cloud has served before, and a newer one has arrived since
-   *  (shp2Shadow.ts advanceBodies): what it says of the grid is what the panel saw THEN. Read for what is KNOWN of the grid
-   *  (gridState.ts oldWord), by nothing else. Unset for a body that cannot be judged, and for the first of each after a start. */
+   *  (shp2Shadow.ts advanceBodies): what is on show of the grid is what the panel saw THEN. Read for what is KNOWN of the grid
+   *  (gridState.ts oldWord), by nothing else. Unset for a body that cannot be judged, and for the first of each after a start.
+   *  v1.225.0 — and only while it is ON SHOW: nothing of an older body is, where a newer one is there to be shown (setDeviceQuota), and
+   *  what stands then is the panel's last word, however old (shownBodySinceMs). Set as well for one that was late: uploaded more than
+   *  five minutes before it came. */
   bodyOlder?: true;
-  /** v1.223.0 — SHP2 only: the last poll at which this panel, AT REST, sent a body it had sent before (shp2Shadow.ts advanceRounds): its
-   *  pool is being read, though none of its bodies is new and poolRead stands still. Read by what ends "Reserve alarm blind" (alerts.ts
-   *  poolReadAtMs; alertMonitor.ts reserveBlindOrphanReplayed) and by nothing else: for the SoC ladders a figure is as old as its body. */
-  poolAtRestAtMs?: number;
+  /** v1.225.0 — SHP2 only, while the cloud goes BACK to bodies it had served before (from the first older one to the next new one):
+   *  when the body on show first arrived. What is on show is as old as that, however many answers have come since, and after five
+   *  minutes it is no reading of now (shp2Membership.ts shp2ReadbackFresh): a grid import on show counted as live for as long as
+   *  two old bodies came in turn. The replay latch does not see that: it compares each answer with the one before. Set, too, from a body
+   *  that was late, which is as old as its upload, to the next new one. */
+  shownBodySinceMs?: number;
+  /** v1.225.0 — the percent of the pool in that older body. It is not shown, and read for one thing alone: what the SoC ladder's pass over the criticals still owed goes by (ladderFeed.ts olderPct). */
+  olderBodyPct?: number;
   /**
    * v1.221.0 — THE DEVICE'S OWN STREAM as this process has heard it (MQTT, every message; the fields: coreStream.ts
    * DeviceStream). A REST body begins no run and keeps none alive; it can only bear out a Core's percent that a message
@@ -272,6 +288,12 @@ export const SRC_ERR_ONSET_UNRAISED_KEEP_MS = 3 * 60_000;
  * the restart reads unknown again, when the add-on was down at most POOL_UNKNOWN_CARRY_MAX_GAP_MS.
  * Carrying counts the outage as blind time, the fail-LOUD direction: nothing watched the pool then
  * either. A first projection that reads the pool retires the entry.
+ *
+ * v1.224.0 — AND THE ONSET OF AN OUTAGE IN WHICH THE POOL NEVER *READS* UNKNOWN: a panel listed offline keeps its last
+ * percent, so nothing of it was on file and a restart began its clock again. 57 minutes into such an outage off-grid, the
+ * critical "Reserve alarm blind — off-grid" was pushed 58 minutes late; one already pushed was off the list for 15 minutes
+ * and a warning for the next 45. And an onset leaves the file when the pool is READ (DeviceSnapshot.poolRead), not at the
+ * panel's next body: that one may carry no pool figure, or be the body of before the outage, served again.
  */
 export interface PoolUnknownOnset { sinceMs: number; lastSeenMs: number }
 /** v1.187.4 — the longest outage a pool-unknown onset is carried across. A cloud wedge lasts hours
@@ -283,6 +305,25 @@ export const POOL_UNKNOWN_CARRY_MAX_GAP_MS = 60 * 60_000;
  *  the panel's projections and by every device-list attempt of the poll loop, so a panel gone dark
  *  keeps its onset across a restart as it does in the process. */
 export const POOL_UNKNOWN_PERSIST_EVERY_MS = 60_000;
+/** v1.224.0 — a panel that is listed online but has brought no body for longer than this is on file as dark (its quota
+ *  fails): as long as the store believes a pool percent without a new one (project.ts BACKUP_POOL_GRACE_HOLD_MS). */
+export const POOL_NO_BODY_DARK_MS = 3 * 60_000;
+/** v1.225.0 — how often the log says that the cloud serves an older body of a panel, while it does. */
+const OLDER_BODY_LOG_EVERY_MS = 30 * 60_000;
+/** v1.225.0 — a panel's body as the store takes it in, before anything of it is replaced (takePanelBody). */
+interface PanelBody {
+  /** Its own pool percent. */
+  pct: number | null;
+  /** Its witness is another than the poll's before, and has not been seen since the content froze (advanceBodySeen). */
+  isNew: boolean;
+  /** Its place among the panel's last bodies (advanceBodies); null where nothing tells it from them (shp2BodyKey). */
+  served: ReturnType<typeof advanceBodies> | null;
+  /** Since when its pool and its watts have been served: its own first arrival, or that of a body before it where nothing but something
+   *  beside them (a slot's temperature) has moved since. Undefined without a witness. */
+  sinceMs: number | undefined;
+  /** What its pool figures are worth to the store's hold. */
+  worth: PoolBodyWorth;
+}
 /** v1.187.4 — the longest unknown episode the file is believed for.
  *  v1.195.0 — not a cloud wedge's length (the longest seen, 42.2 h, set the old 7 days): a panel
  *  gone dark keeps its onset for as long as it stays dark (the poll loop refreshes it), in the
@@ -369,7 +410,7 @@ export class SnapshotStore extends EventEmitter {
     // v1.180.0 — at construction, not first sight: a restart with the cloud unreachable never
     // reaches setDeviceList (refreshAll throws at listDevices), and that is the outage case.
     this.loadGridReadings();
-    // v1.187.4 — and the pool-unknown onsets: a panel not projected yet still has its entry pending
+    // v1.187.4 — and the pool-unknown onsets: a panel whose pool is not read yet still has its entry pending
     // (poolUnknownCarryPending).
     this.loadPoolUnknown();
     // v1.208.0 — and the pool-out tracker: a standing "Core out of the backup pool" is in the alert set at the first
@@ -434,20 +475,42 @@ export class SnapshotStore extends EventEmitter {
   /** v1.221.0 — where each panel's pool figure came from at its last projection (backupPoolWithGraceHold): the body's
    *  own ('live'), the store's held one ('held'), or none. Read where the body is stamped (DeviceSnapshot.poolRead). */
   private poolTrioSource: Map<string, 'live' | 'held' | 'none'> = new Map();
-  /** v1.221.0 — each panel body's OWN pool figures, before the store's hold replaced them (applyBackupPoolGraceHold). */
-  private poolBodyOwn: Map<string, { pct: number | null; remainWh: number | null }> = new Map();
-  /** v1.221.0 — each panel's last BODIES by their own witness (its own pool figures, not the ones shown) and when each first
-   *  arrived (DeviceSnapshot.poolRead, bodyOlder). */
+  /** v1.221.0 — each panel's last BODIES (v1.225.0 — by shp2BodyKey) and when each first arrived (DeviceSnapshot.poolRead,
+   *  bodyOlder). */
   private poolBodies: Map<string, BodyArrivals> = new Map();
-  /** v1.223.0 — each panel's unbroken run of answers, and which of its bodies came round again in it (DeviceSnapshot.poolAtRestAtMs). */
-  private poolRounds: Map<string, BodyRounds> = new Map();
+  /** v1.225.0 — the number of the last body of before this process, per panel (loadContentFreshness): a body with that number
+   *  or a lower one, served now, is no reading of this process. */
+  private poolBodiesBefore: Map<string, number> = new Map();
+  /** v1.225.0 — each panel's last reading of its pool (DeviceSnapshot.poolRead), the one of before a restart too (the witness
+   *  file): what a run of agreeing bodies is measured from. */
+  private poolLastRead: Map<string, PoolReading> = new Map();
+  /** v1.225.0 — the run of each panel's bodies that agree on its pool (project.ts PoolRun); on file, as what is held is. */
+  private poolRuns: Map<string, PoolRun> = new Map();
+  /** v1.225.0 — each panel's last body as it was SHOWN, and when that body first arrived: what stays on show while the cloud serves
+   *  an older one (setDeviceQuota). */
+  private bodyShown: Map<string, { projection: Shp2Projection; raw: Record<string, unknown>; sinceMs: number; setAtMs: number; n?: number; late: boolean }> = new Map();
+  /** v1.225.0 — since when the cloud has gone back to bodies it had served before, or answered with one that was late: the first such
+   *  answer, until a new body comes. */
+  private wentBackAtMs: Map<string, number> = new Map();
+  /** v1.225.0 — the panels the log has said this of: their answers carry no upload mark, or one that stands still (takePanelBody). */
+  private saidUnmarked = new Set<string>();
+  /** v1.225.0 — when the log last said that a panel's older body is served (OLDER_BODY_LOG_EVERY_MS). */
+  private olderBodySaidMs: Map<string, number> = new Map();
+  /** v1.225.0 — each panel's last witness, also after a body that has none: what the witness file is written from
+   *  (saveContentFreshness). Written from the freshness clocks, which such a body resets, the file lost all it knew of a panel whose
+   *  last answer before a restart carried no circuits. */
+  private lastWitness: Map<string, string> = new Map();
+  /** v1.225.0 — the panels whose pool has gone unread for as long as "Reserve alarm blind" takes to be raised, in this process or
+   *  with the onset it carries (refreshPoolUnknown), until the pool is read (poolReadAgain). */
+  private poolBlindStood = new Set<string>();
   // v1.11.0 (review F8) — per-DPU inverter-error onset: {code, sinceMs} for the
   // currently-standing nonzero sysErrCode, or null when clear. A cloud reconnect
   // blips sysErrCode nonzero for 20-160s then clears (07-02: two transient CRITICAL
   // "Inverter error code" alerts drove the HA critical_alerts sensor to 2); a real
   // inverter fault persists. Reset when the code clears OR changes value, so the
   // debounce clock only runs while the SAME error is continuously present.
-  private dpuErrOnsetBySn: Map<string, { code: number; sinceMs: number }> = new Map();
+  // v1.225.0 — `unreadSinceMs`: since the first body that did not carry the code (absent while it is read).
+  private dpuErrOnsetBySn: Map<string, { code: number; sinceMs: number; unreadSinceMs?: number }> = new Map();
   /** v1.14.0 — per-SHP2-slot source-error onset (key `<sn>:<slot>`), mirroring
    *  dpuErrOnsetBySn for the shp2-src-err CRITICAL debounce. */
   private shp2SrcErrOnsetBySlot: Map<string, { count: number; sinceMs: number }> = new Map();
@@ -468,7 +531,8 @@ export class SnapshotStore extends EventEmitter {
   /** v1.187.4 — pool-unknown.json (POOL_UNKNOWN_PATH overrides; '' disables): next to the DB in
    *  production, nowhere elsewhere. Resolved and read at construction. */
   private poolUnknownPath: string | null = null;
-  /** v1.187.4 — the file's onsets per panel, until that panel's first projection consumes its entry. */
+  /** v1.187.4 — the file's onsets per panel, v1.224.0 — until that panel's pool reads unknown in this process (which
+   *  carries its entry on) or is READ (which retires it). */
   private poolUnknownOnDisk = new Map<string, PoolUnknownOnset>();
   private poolUnknownLastAttemptMs = -Infinity;
   private poolUnknownDirty = false;
@@ -476,9 +540,9 @@ export class SnapshotStore extends EventEmitter {
   /** v1.195.0 — the file was found in a directory this process cannot write (poolUnknownDirWritable):
    *  its onsets are not carried, and never written back. Set once, at construction. */
   private poolUnknownUntrusted = false;
-  /** v1.197.1 — panels whose dark onset (darkListedOnsets) this process has written: their first
-   *  projection rewrites the file (applyBackupPoolGraceHold). */
-  private poolUnknownDarkOnFile = new Set<string>();
+  /** v1.197.1 — panels whose dark onset (darkListedOnsets) this process has written; v1.224.0 — with that onset, and
+   *  with the one of a pool that read unknown and shows a percent again, until the pool is READ (poolReadAgain). */
+  private poolUnknownDarkOnFile = new Map<string, number>();
   /** v1.195.0 — the line that says so: the constructor runs before the logger is wired, so
    *  setLogger logs it once. */
   private poolUnknownLoadNote: string | null = null;
@@ -600,6 +664,23 @@ export class SnapshotStore extends EventEmitter {
   /** Returns the most recent raw quota for a device, or undefined if never fetched. */
   getRaw(sn: string): Record<string, unknown> | undefined {
     return this.rawBySn.get(sn);
+  }
+
+  /**
+   * v1.225.0 — the raw quota that says how a device is SET. A panel's is that of the body on show, not of the older one a cloud that has
+   * gone back served last (setDeviceQuota): two minutes of a reserve of an hour ago were a changed setting to the settings-drift watchdog,
+   * and the next new body was another. Undefined while an older one is all that is known, after a restart.
+   */
+  getSettingsRaw(sn: string): Record<string, unknown> | undefined {
+    if (this.snap.devices[sn]?.bodyOlder) return undefined;
+    return this.bodyShown.get(sn)?.raw ?? this.rawBySn.get(sn);
+  }
+
+  /** v1.225.0 — when the panel sent the body on show, which says how it is SET (its first arrival, where that is all that is known; of a body
+   *  with no upload mark or no circuit reading, the poll that brought it, each time it comes): a write is confirmed by a body that was sent
+   *  after it. Null while an older one is all that is known. */
+  settingsReadAtMs(sn: string): number | null {
+    return this.snap.devices[sn]?.bodyOlder ? null : this.bodyShown.get(sn)?.setAtMs ?? null;
   }
 
   /** Attach computed alerts to the snapshot (called by the alert monitor). */
@@ -737,6 +818,7 @@ export class SnapshotStore extends EventEmitter {
     if (this.housePanelPath == null) this.loadHousePanel(); // v1.185.0 — the rosters, before first sight
     this.lastDeviceListSuccessAt = now;
     const seenThisList = new Set<string>();
+    let panelGone = false; // v1.224.0 — a panel with a percent on show is no longer listed online
     // v1.191.0 (S8, CA4) — the names first, so two devices the owner never named (both "DELTA Pro
     // Ultra") are told apart: each such name another device also carries gets its panel slot, else
     // its serial's last four characters (topology.ts disambiguateFallbackNames). An owner's name or an
@@ -766,6 +848,7 @@ export class SnapshotStore extends EventEmitter {
       const displayName = sanitizeDisplayName(name, 48, d.sn);
       if (existing != null && existing.online !== newOnline) {
         this.logger(`device-list: ${existing.deviceName} (${d.sn}) → ${newOnline ? 'ONLINE' : 'OFFLINE'} per EcoFlow Cloud`);
+        if (!newOnline && existing.projection?.kind === 'shp2') panelGone = true;
       } else if (existing == null) {
         // v1.187.10 (log review 10-03, C31) — the name the store keeps, not the raw cloud name: a
         // device the cloud lists under its bare serial printed the serial twice, and a name with a
@@ -799,9 +882,11 @@ export class SnapshotStore extends EventEmitter {
         contentChangedAtMs: existing?.contentChangedAtMs, // v1.181.0 — same trap, same carry
         contentStaleSinceMs: existing?.contentStaleSinceMs,
         contentNewAtMs: existing?.contentNewAtMs, // v1.188.1 — same trap, same carry
+        spokeAtMs: existing?.spokeAtMs, // v1.225.0 — and here
         poolRead: existing?.poolRead, // v1.221.0 — same trap, same carry
         bodyOlder: existing?.bodyOlder, // v1.221.0 — same trap, same carry
-        poolAtRestAtMs: existing?.poolAtRestAtMs, // v1.223.0 — same trap, same carry
+        olderBodyPct: existing?.olderBodyPct, // v1.225.0 — and here
+        shownBodySinceMs: existing?.shownBodySinceMs,
         stream: existing?.stream, // v1.221.0 — same trap, same carry
         onlineChangedAtMs: existing?.onlineChangedAtMs,
         onlineChangedVia: existing?.onlineChangedVia,
@@ -839,6 +924,7 @@ export class SnapshotStore extends EventEmitter {
       this.listAbsences.set(sn, (this.listAbsences.get(sn) ?? 0) + 1);
       if (this.absentFromList.has(sn)) continue;
       this.absentFromList.add(sn);
+      if (d.projection?.kind === 'shp2') panelGone = true;
       this.logger(`device-list: ${d.deviceName} (${sn}) ABSENT from /device/list (last known ${d.online ? 'online' : 'offline'}) — state is now frozen, not refreshed`);
     }
     // v1.180.0 — hand the persisted grid readings over PER SERIAL, on evidence. A persisted
@@ -873,6 +959,9 @@ export class SnapshotStore extends EventEmitter {
     // onsets are kept on that clock.
     const listedAtMs = this.now();
     for (const sn of seenThisList) if (!this.firstListedAtBySn.has(sn)) this.firstListedAtBySn.set(sn, listedAtMs);
+    // v1.224.0 — an outage is on file from the list that shows it (darkListedOnsets), not from the next poll: the add-on
+    // may be stopped in between, and be down for as long as an hour.
+    if (panelGone) this.writePoolUnknown();
     this.applyHousePanel(true);
     this.snap.generatedAt = now;
     this.emit('change', this.snap);
@@ -927,6 +1016,22 @@ export class SnapshotStore extends EventEmitter {
    *  PANEL_ABSENT_LISTS consecutive device lists (the device map never forgets a device). */
   private accountPanels(): string[] {
     return shp2Panels(this.snap.devices).sns.filter((sn) => (this.listAbsences.get(sn) ?? 0) < PANEL_ABSENT_LISTS);
+  }
+
+  /** v1.224.0 — the panels on the account whose pool has not been READ for `forMs`, or not yet in this process
+   *  (shp2Shadow.ts poolReadAtMs: a figure kept, held or served again is no reading). "All stations report normal" is not
+   *  true while there is one (broadcast.ts ALL_CLEAR_POOL_READ_MS). On the store's clock, as those readings are; one stamped more than
+   *  `forMs` ahead of it is of before the host's clock was set back (v1.225.0), and says nothing of now. Nor is a pool being read while the
+   *  cloud serves older answers of its panel (v1.225.0), however young the figure on show is. */
+  poolsUnread(forMs: number): Array<{ sn: string; name: string }> {
+    const nowMs = this.now();
+    return this.accountPanels()
+      .filter((sn) => {
+        if (this.snap.devices[sn]?.shownBodySinceMs != null) return true;
+        const atMs = this.snap.devices[sn]?.poolRead?.atMs;
+        return atMs == null || Math.abs(nowMs - atMs) > forMs;
+      })
+      .map((sn) => ({ sn, name: this.snap.devices[sn]?.deviceName ?? sn }));
   }
 
   /** Stamp `housePanel` on the resolved panel and on no other, and `housePanelMissing` on every
@@ -1017,35 +1122,32 @@ export class SnapshotStore extends EventEmitter {
    *  "unknown" when coherentBackupPool nulls a transient incoherent read. Mutates the projection
    *  in place so EVERY consumer (gauge/MQTT/recorder/runway/SoC alarm) sees one consistent value.
    *  No-op for non-SHP2 projections. */
-  private applyBackupPoolGraceHold(sn: string, proj: Projection | undefined): void {
+  private applyBackupPoolGraceHold(sn: string, proj: Projection | undefined, worth?: PoolBodyWorth): void {
     if (!proj || proj.kind !== 'shp2') return;
     const live = { pct: proj.backupBatPercent, fullCapWh: proj.backupFullCapWh, remainWh: proj.backupRemainWh };
     // v1.197.1 — no earlier projection of this panel in this process has passed here.
-    const firstProjection = !this.backupPoolHoldBySn.has(sn);
-    const { out, hold, source } = backupPoolWithGraceHold(live, this.backupPoolHoldBySn.get(sn) ?? null, this.now());
+    const firstProjection = !this.poolTrioSource.has(sn);
+    const { out, hold, source } = backupPoolWithGraceHold(live, this.backupPoolHoldBySn.get(sn) ?? null, this.now(), undefined, worth);
     this.backupPoolHoldBySn.set(sn, hold);
     this.poolTrioSource.set(sn, source); // v1.221.0 — DeviceSnapshot.poolRead
-    this.poolBodyOwn.set(sn, { pct: live.pct, remainWh: live.remainWh });
     proj.backupBatPercent = out.pct;
     proj.backupFullCapWh = out.fullCapWh;
     proj.backupRemainWh = out.remainWh;
-    if (source === 'held') this.logger(`backup-pool: holding last-good ${out.pct}% across a reconnect blip (sn=${sn})`);
+    if (source === 'held' && worth?.older !== true) this.logger(`backup-pool: holding last-good ${out.pct}% across a reconnect blip (sn=${sn})`); // an older body: setDeviceQuota
     else if (source === 'none' && live.pct == null) this.logger(`backup-pool: grace window expired → unknown (sn=${sn})`);
+    else if (source === 'none' && worth?.older !== true) this.logger(`backup-pool: ${live.pct}% is not believed yet, ${hold?.pct}% being the last figure read → unknown (sn=${sn})`);
     // v1.8.0 (review F3) — record the onset of a published-null pool; clear the
     // instant a real read returns. Consumed by backupPoolUnknownSince().
-    // v1.187.4 — the first projection of a panel in this process consumes its entry in
-    // pool-unknown.json: unknown again, it carries the onset of before the restart
-    // (carriedPoolUnknownSince); readable, the entry is retired.
+    // v1.187.4 — a pool that reads unknown consumes its panel's entry in pool-unknown.json: it carries
+    // the onset of before the restart (carriedPoolUnknownSince).
+    // v1.224.0 — a percent on show retires nothing on file: it may be the body of before the outage, served
+    // again. What this process holds stays there until the pool is READ (poolReadAgain).
     const nowMs = this.now();
-    const onDisk = this.poolUnknownOnDisk.get(sn);
-    this.poolUnknownOnDisk.delete(sn);
-    let changed = onDisk !== undefined;
-    // v1.197.1 — this process saved the panel's dark onset (darkListedOnsets): rewrite the file at its
-    // first projection, so a pool that reads retires it there and then. Left, it was carried after a
-    // restart within the hour as blind since that listing, though the pool had read since.
-    if (firstProjection && this.poolUnknownDarkOnFile.delete(sn)) changed = true;
+    let changed = false;
     if (out.pct == null) {
       if (!this.backupPoolUnknownSinceBySn.has(sn)) {
+        const onDisk = this.poolUnknownOnDisk.get(sn);
+        this.poolUnknownOnDisk.delete(sn);
         // v1.195.0 — never from a file this process could not keep current (poolUnknownUntrusted).
         const carried = this.poolUnknownUntrusted ? null : carriedPoolUnknownSince(onDisk, nowMs);
         // v1.197.1 — at its FIRST projection here, a panel listed earlier has been dark since that
@@ -1061,19 +1163,107 @@ export class SnapshotStore extends EventEmitter {
         }
       }
     } else {
-      if (this.backupPoolUnknownSinceBySn.delete(sn)) changed = true;
+      const ownMs = this.backupPoolUnknownSinceBySn.get(sn);
+      if (ownMs != null) this.poolUnknownDarkOnFile.set(sn, Math.min(ownMs, this.poolUnknownDarkOnFile.get(sn) ?? ownMs));
+      this.backupPoolUnknownSinceBySn.delete(sn);
+      // v1.225.0 — a panel whose first body here comes within the minutes a percent is believed without one was not dark: its first listing
+      // (darkListedOnsets) is no onset. Left on file until the pool is READ, for which a body of before the restart does not count, it was an
+      // outage to the next process: an alarm over a panel that had answered every poll.
+      const listedMs = firstProjection ? this.firstListedAtBySn.get(sn) : undefined;
+      if (listedMs != null && nowMs - listedMs <= POOL_NO_BODY_DARK_MS && this.poolUnknownDarkOnFile.delete(sn)) changed = true;
     }
     if (changed) this.writePoolUnknown();
     else this.refreshPoolUnknown();
   }
 
+  /**
+   * v1.225.0 — A PANEL'S BODY IS TAKEN IN ONCE, AS IT CAME, before the store's hold puts another percent in the place of its own: which
+   * of the panel's bodies it is (advanceBodySeen by its witness, advanceBodies by its key), and what its pool figures are worth to the
+   * hold. The replay latch, the pool-out tracker and the witness on file judged it after the hold until now, by the figures ON SHOW, and
+   * one body was two for them: with 80 % held over it, and ten minutes later, the hold run out, with its own 9. So the frozen body
+   * itself let go of the latch ("Resolved", with the panel still replayed), and the tracker took its repeats for readings.
+   *
+   * It joins the run of those that agree on the pool (project.ts PoolRun) where it has pool figures and is new on both counts: a repeat
+   * and an old copy say nothing new, and neither does a body in which only a setting changed. One that was late joins it by the time of
+   * its upload. One that cannot be told from a repeat (no witness, or no upload mark) neither joins the run nor ends it.
+   */
+  private takePanelBody(sn: string, proj: Shp2Projection, raw: Record<string, unknown>, witness: string | null, latched: boolean, nowMs: number): PanelBody {
+    const { seen, isNew } = advanceBodySeen(this.bodySeen.get(sn), witness, latched);
+    this.bodySeen.set(sn, seen);
+    if (witness != null) this.lastWitness.set(sn, witness);
+    const mark = shp2UploadMark(raw);
+    if (witness != null && mark == null && !this.saidUnmarked.has(sn)) {
+      this.saidUnmarked.add(sn);
+      this.logger(`backup-pool: this panel's answers carry no upload mark (pd303_mc.uploadMark) — an older one that the cloud serves again cannot be told from a new one, and is taken as it comes (sn=${sn})`);
+    }
+    const key = shp2BodyKey(proj, mark);
+    if (key != null && !this.saidUnmarked.has(sn) && markStandsStill(this.poolBodies.get(sn), key)) {
+      this.saidUnmarked.add(sn);
+      this.logger(`backup-pool: two different answers of this panel carry the same upload time (pd303_mc.uploadMark) — while it stands still, an older one that the cloud serves again is not always told from a new one (sn=${sn})`);
+    }
+    const served = key == null ? null : advanceBodies(this.poolBodies.get(sn), key, nowMs);
+    if (served) this.poolBodies.set(sn, served.bodies);
+    const arrivals = [served?.sinceMs, this.contentFreshness.get(sn)?.firstSeenMs].filter((ms): ms is number => ms != null);
+    const sinceMs = arrivals.length > 0 ? Math.min(...arrivals) : undefined;
+    const { backupBatPercent: pct, backupFullCapWh: fullCapWh } = proj;
+    const joins = served?.first === true && !served.older && isNew && pct != null && fullCapWh != null;
+    if (joins) this.poolRuns.set(sn, advancePoolRun(this.poolRuns.get(sn) ?? null, { pct, fullCapWh }, served.sinceMs, this.poolLastRead.get(sn) ?? null));
+    const run = this.poolRuns.get(sn) ?? null;
+    return {
+      pct, isNew, served, sinceMs,
+      worth: {
+        fallBorneOut: joins && poolFallBorneOut(run), older: served?.older === true, n: served?.n, sinceMs,
+        alone: served != null && !served.older && run != null && run.bodies < POOL_FALL_BODIES,
+      },
+    };
+  }
+
+  /** v1.225.0 — a reading of the pool, for the run after it to be measured from. It only moves on: a returning old body's reading is as old
+   *  as that body. One that lies ahead of the clock (the host's was set back, or the file is damaged) is replaced. */
+  private notePoolReading(sn: string, reading: PoolReading, nowMs: number): void {
+    const last = this.poolLastRead.get(sn);
+    if (last == null || last.atMs > nowMs || reading.atMs >= last.atMs) this.poolLastRead.set(sn, reading);
+  }
+
+  /** v1.224.0 — the pool of `sn` has been READ by a body that first came at `atMs` (setDeviceQuota, where
+   *  DeviceSnapshot.poolRead is stamped): no onset of it stays on file, there and then. Left, a restart within the hour would
+   *  carry an outage that is over. An older body, served again, came before the onset and ends nothing, nor does the very body the
+   *  onset is counted from (v1.225.0: it came AT it); an onset ahead of the clock is one of before the host's was set back, and any
+   *  reading ends it.
+   *  With the replay latch set (`latched`) a single new body among replayed ones ends no standing alarm (alerts.standingReserveBlindSince),
+   *  and so it does not take its onset off the file either. v1.225.0 — where no alarm has stood it does: nothing was raised in
+   *  this process, and after a restart the onset left there raised a critical over a pool that had been read minutes before. */
+  private poolReadAgain(sn: string, atMs: number, latched: boolean): void {
+    const onsetMs = this.poolUnknownDarkOnFile.get(sn);
+    if (onsetMs != null && atMs <= onsetMs && onsetMs <= this.now()) return;
+    if (latched && this.poolBlindStood.has(sn)) return;
+    this.poolBlindStood.delete(sn);
+    const carried = this.poolUnknownOnDisk.delete(sn);
+    if (this.poolUnknownDarkOnFile.delete(sn) || carried) this.writePoolUnknown();
+  }
+
   /** v1.187.4 — while any pool's onset stands (or a save is owed), rewrite the file at most once per
    *  POOL_UNKNOWN_PERSIST_EVERY_MS: its last-seen time says this process still held the onset. */
   private refreshPoolUnknown(): void {
+    this.noteBlindStood();
     const sinceAttemptMs = this.now() - this.poolUnknownLastAttemptMs;
     const due = sinceAttemptMs >= POOL_UNKNOWN_PERSIST_EVERY_MS || sinceAttemptMs < 0;
     if (due && (this.backupPoolUnknownSinceBySn.size > 0 || this.poolUnknownDirty || this.pendingPoolUnknown().size > 0
       || this.darkListedOnsets().size > 0)) this.writePoolUnknown();
+  }
+
+  /** v1.225.0 — which panels "Reserve alarm blind" has stood for (poolBlindStood), by the clocks that alarm goes by (alerts.ts): the
+   *  pool reading unknown, the panel listed offline since its last data or not seen since it was first listed, or the onset carried
+   *  over a restart. Not by the onset on file where that is an earlier one: an hour in which its quota failed raised no such alarm. */
+  private noteBlindStood(): void {
+    const nowMs = this.now();
+    const carried = this.poolUnknownCarried();
+    for (const sn of shp2Panels(this.snap.devices).sns) {
+      const d = this.snap.devices[sn];
+      const darkSinceMs = d?.projection?.kind !== 'shp2' ? this.firstListedAtBySn.get(sn) : !d.online && d.lastUpdated > 0 ? panelSilentSinceMs(d) : undefined;
+      const sinceMs = Math.min(this.backupPoolUnknownSinceBySn.get(sn) ?? darkSinceMs ?? Infinity, carried.get(sn) ?? Infinity);
+      if (nowMs - sinceMs >= RESERVE_BLIND_AFTER_MS) this.poolBlindStood.add(sn);
+    }
   }
 
   /** v1.197.1 — the panels this process has listed and never projected, with their first listing:
@@ -1081,21 +1271,34 @@ export class SnapshotStore extends EventEmitter {
    *  earlier is carried (alerts.darkPanelBlindSince). writePoolUnknown saves each, so a SECOND restart
    *  carries the onset that alarm showed. None while the file is untrusted (poolUnknownUntrusted: a
    *  read-only /data, where no save can land; a remount while the process runs then carries nothing
-   *  from it). */
+   *  from it).
+   *  v1.224.0 — and the panels listed OFFLINE that keep their last percent, with the time of their last
+   *  data: the onset their alarm counts from (alerts.ts, `!blindHouse.online`). So are those the list has
+   *  dropped, whose flag is frozen as it was, and those listed online that have brought no body for as long
+   *  as a percent is believed without one (POOL_NO_BODY_DARK_MS: their quota fails). Once on file it
+   *  stands whatever the panel answers, until the pool is read; but a first listing that a body follows
+   *  within those minutes was none (applyBackupPoolGraceHold). */
   private darkListedOnsets(): Map<string, number> {
     const out = new Map<string, number>();
     if (this.poolUnknownUntrusted) return out;
+    const nowMs = this.now();
     for (const sn of shp2Panels(this.snap.devices).sns) {
-      if (this.snap.devices[sn]?.projection?.kind === 'shp2') continue;
-      const listedMs = this.firstListedAtBySn.get(sn);
-      if (listedMs != null) out.set(sn, listedMs);
+      const d = this.snap.devices[sn];
+      let sinceMs: number | undefined;
+      if (d?.projection?.kind !== 'shp2') sinceMs = this.firstListedAtBySn.get(sn);
+      else {
+        // `lastUpdated` 0: its first body in this process is being applied (setDeviceQuota), so it is not dark.
+        const dark = d.lastUpdated > 0 && (!d.online || this.absentFromList.has(sn) || nowMs - d.lastUpdated > POOL_NO_BODY_DARK_MS);
+        sinceMs = this.poolUnknownDarkOnFile.get(sn) ?? (dark ? panelSilentSinceMs(d) ?? undefined : undefined);
+      }
+      if (sinceMs != null) out.set(sn, sinceMs);
     }
     return out;
   }
 
-  /** v1.187.4 — listed panels whose file entry has not been consumed (not projected in this process)
-   *  and is still carriable: their first projection may raise reserve-alarm-blind at once, so the
-   *  alert set is not settled before it (alerts.debouncedOnsetsPending). Sorted by serial.
+  /** v1.187.4 — listed panels whose file entry has not been consumed (their pool neither read nor read
+   *  unknown in this process) and is still carriable: their first projection may raise reserve-alarm-blind
+   *  at once, so the alert set is not settled before it (alerts.debouncedOnsetsPending). Sorted by serial.
    *  v1.195.0 — whether or not the file is trusted (poolUnknownUntrusted): a panel that has not
    *  reported is pending either way. (The alert set's rule lets a dark panel other than the house
    *  panel go once its own alarm stands: alerts.darkPanelBlindRaised; v1.197.1 — the pinned house
@@ -1106,7 +1309,8 @@ export class SnapshotStore extends EventEmitter {
 
   /** v1.187.4 (review) — the same panels with the onset each would carry: a panel still dark after the
    *  restart (no projection) is blind since then, not since it was first listed in this process
-   *  (alerts.secondaryPanelAlerts).
+   *  (alerts.secondaryPanelAlerts). v1.224.0 — and so is one that answers with the body of before the
+   *  outage (alerts.carriedBlindSince).
    *  v1.195.0 — none from a file this process could not keep current (poolUnknownUntrusted): a dark
    *  panel is then blind since it was first listed in this process. */
   poolUnknownCarried(): Map<string, number> {
@@ -1146,10 +1350,10 @@ export class SnapshotStore extends EventEmitter {
   }
 
   /** v1.187.4 — atomic (temp + rename): every pool unknown now, with when it was last seen so, plus
-   *  the file's entry for a panel not projected yet in this process while it is still carriable
-   *  (v1.197.1 — and, with no such entry, its first listing here: darkListedOnsets). A
-   *  failure removes the file, is logged once and retried at most once per
-   *  POOL_UNKNOWN_PERSIST_EVERY_MS. */
+   *  the file's entry for a panel whose pool this process has not read while it is still carriable
+   *  (v1.197.1 — and, with no such entry, its first listing here, v1.224.0 — or the last data of a panel
+   *  listed offline: darkListedOnsets). A failure removes the file, is logged once and retried at most
+   *  once per POOL_UNKNOWN_PERSIST_EVERY_MS. */
   private writePoolUnknown(): void {
     const path = this.poolUnknownPath;
     if (!path) return;
@@ -1158,31 +1362,37 @@ export class SnapshotStore extends EventEmitter {
     const out: Record<string, PoolUnknownOnset> = {};
     for (const [sn, e] of this.poolUnknownOnDisk) {
       if (carriedPoolUnknownSince(e, nowMs) == null) continue;
-      // v1.187.4 (review) — a LISTED panel not projected yet is still held by this process (pending,
+      // v1.187.4 (review) — a LISTED panel whose pool is not read yet is still held by this process (pending,
       // and blind since its onset): last seen now, so a panel dark across the restart and for an hour
       // after it keeps its onset. One no longer listed is written back as it was, and expires.
       // v1.195.0 — an untrusted file's entries (poolUnknownUntrusted) are held for the pending rule
       // only, never written back: written, a stale onset would come back as a fresh-looking entry
       // once the directory could be written again.
       if (this.snap.devices[sn] != null) {
-        const held = { sinceMs: e.sinceMs, lastSeenMs: Math.max(e.lastSeenMs, nowMs) };
+        // v1.225.0 — an onset ahead of the clock (the host's was set back) counts from now on: left there, each restart began a clock of its own.
+        const held = { sinceMs: Math.min(e.sinceMs, nowMs), lastSeenMs: Math.max(e.lastSeenMs, nowMs) };
         this.poolUnknownOnDisk.set(sn, held);
         if (!this.poolUnknownUntrusted) out[sn] = held;
       } else if (!this.poolUnknownUntrusted) {
         out[sn] = e;
       }
     }
-    // Held in this process now: last seen now (never before its own onset).
-    for (const [sn, sinceMs] of this.backupPoolUnknownSinceBySn) out[sn] = { sinceMs, lastSeenMs: Math.max(sinceMs, nowMs) };
+    // Held in this process now: last seen now (never before its own onset). v1.224.0 — since the outage before it, where
+    // the panel came back without a pool figure: the pool has not been read in between.
+    for (const [sn, ownMs] of this.backupPoolUnknownSinceBySn) {
+      const sinceMs = Math.min(ownMs, this.poolUnknownDarkOnFile.get(sn) ?? ownMs);
+      out[sn] = { sinceMs, lastSeenMs: Math.max(sinceMs, nowMs) };
+    }
     // v1.197.1 — and every panel listed here and never projected, blind since its first listing:
     // the onset its dark alarm shows. A panel dark since a COLD boot (nothing carried) had nothing on
     // file, so a second restart started its clock again: its critical absent 15 min (a false
     // "Resolved" push), then a warning until 60 min after the new listing. A panel holding a carried
-    // entry (above) keeps that one, which is from before this process and so earlier.
-    for (const [sn, listedMs] of this.darkListedOnsets()) {
+    // entry (above) keeps that one, which is from before this process (or, the clock set back, from its start) and so no later.
+    // v1.224.0 — and every panel listed offline, blind since its last data.
+    for (const [sn, darkMs] of this.darkListedOnsets()) {
       if (out[sn] != null) continue;
-      out[sn] = { sinceMs: listedMs, lastSeenMs: Math.max(listedMs, nowMs) };
-      this.poolUnknownDarkOnFile.add(sn);
+      out[sn] = { sinceMs: darkMs, lastSeenMs: Math.max(darkMs, nowMs) };
+      this.poolUnknownDarkOnFile.set(sn, darkMs);
     }
     try {
       const tmp = `${path}.tmp`;
@@ -1221,8 +1431,19 @@ export class SnapshotStore extends EventEmitter {
    *  reflects continuous presence of a nonzero code (v1.220.2: of ANY nonzero code). */
   private trackDpuErrOnset(sn: string, proj: Projection | undefined): void {
     if (!proj || proj.kind !== 'dpu') return;
-    const code = proj.sysErrCode ?? 0;
-    if (code === 0) { this.dpuErrOnsetBySn.delete(sn); return; }
+    // v1.225.0 — a body without the code is not a reading of 0. It neither clears the clock nor runs it, as a slot's
+    // (trackShp2SrcErrOnsets), and for as long: cleared, a standing fault read "Resolved: Inverter error code" at the first
+    // such body, and the speakers said "All clear" three minutes later.
+    const kept = this.dpuErrOnset(sn);
+    if (proj.sysErrCode == null) {
+      if (kept != null && kept.unreadSinceMs == null) this.dpuErrOnsetBySn.set(sn, { ...kept, unreadSinceMs: this.now() });
+      return;
+    }
+    const code = proj.sysErrCode;
+    if (code === 0 || kept == null) this.dpuErrOnsetBySn.delete(sn); // read as clear, or kept past its bound: a run that is over
+    if (code === 0) return;
+    // Read in error again: the stretch between is not counted, so the clock moves on by its length.
+    if (kept?.unreadSinceMs != null) this.dpuErrOnsetBySn.set(sn, { code: kept.code, sinceMs: kept.sinceMs + this.now() - kept.unreadSinceMs });
     const prev = this.dpuErrOnsetBySn.get(sn);
     // v1.220.2 — the clock is the DEVICE's: how long it has reported an error without a break. A change of code keeps it
     // (the record takes the new code). Restarted, the standing critical left the alert set for one debounce window: the
@@ -1234,9 +1455,22 @@ export class SnapshotStore extends EventEmitter {
 
   /** v1.11.0 (review F8) — {code, sinceMs} of the currently-standing inverter
    *  error for this DPU, or null when clear. alerts.ts debounces the CRITICAL on
-   *  `now - sinceMs`. */
-  dpuErrOnset(sn: string): { code: number; sinceMs: number } | null {
-    return this.dpuErrOnsetBySn.get(sn) ?? null;
+   *  `now - sinceMs`. v1.225.0 — with `unreadSinceMs` while the Core's bodies do not carry the code; null once that has gone
+   *  on for longer than a slot's clock is kept (SRC_ERR_ONSET_UNREAD_KEEP_MS, or SRC_ERR_ONSET_UNRAISED_KEEP_MS for one that
+   *  had not stood long enough to be alarmed). */
+  dpuErrOnset(sn: string): { code: number; sinceMs: number; unreadSinceMs?: number } | null {
+    const o = this.dpuErrOnsetBySn.get(sn);
+    if (o?.unreadSinceMs == null) return o ?? null;
+    const raised = o.unreadSinceMs - o.sinceMs > SRC_ERR_ONSET_UNRAISED_KEEP_MS;
+    return this.now() - o.unreadSinceMs > (raised ? SRC_ERR_ONSET_UNREAD_KEEP_MS : SRC_ERR_ONSET_UNRAISED_KEEP_MS) ? null : o;
+  }
+
+  /** v1.225.0 — what was last heard of this error code (alerts.ts errCodeKey: a Core's serial, or `<panel serial>:<slot>`):
+   *  'in error', the newest body says it; 'unread', it was read as an error and the bodies since do not say it; null, it was read
+   *  as 0, or never in this process. An alarm that is over with either of the first two did not end on a reading of the fault as gone. */
+  errCodeLast(key: string): 'in error' | 'unread' | null {
+    if (this.dpuErrOnsetBySn.get(key)?.unreadSinceMs != null || this.shp2SrcErrUnreadSinceBySlot.has(key)) return 'unread';
+    return this.dpuErrOnsetBySn.has(key) || this.shp2SrcErrOnsetBySlot.has(key) ? 'in error' : null;
   }
 
   /** v1.14.0 — per-SHP2-slot source-error onset, mirroring trackDpuErrOnset. A
@@ -1246,8 +1480,11 @@ export class SnapshotStore extends EventEmitter {
    *  window. Cleared on a reading of 0 (a slot vanishing from `sources` clears too, so a
    *  stale onset can't debounce a NEW fault later). v1.220.2: a change of code keeps the clock.
    *  v1.220.3: "a reading of 0" is a slot read as CONNECTED with code 0. A body that says nothing of the slot's code keeps
-   *  the clock and stops it (see below), for at most SRC_ERR_ONSET_UNREAD_KEEP_MS. */
-  private trackShp2SrcErrOnsets(sn: string, proj: Projection | undefined): void {
+   *  the clock and stops it (see below), for at most SRC_ERR_ONSET_UNREAD_KEEP_MS.
+   *  v1.225.0 — so does the newest body while the cloud serves older ones: it stays on show, and says nothing of now. The code of ONE body,
+   *  a blip, ran its three minutes under them, and a critical was announced for it. `answered`: the body of this very poll then, as it
+   *  came. As long as every one of them has the slot in error too, there is nothing that denies the fault, and the clock runs. */
+  private trackShp2SrcErrOnsets(sn: string, proj: Projection | undefined, answered?: Shp2Projection): void {
     if (!proj || proj.kind !== 'shp2') return;
     const live = new Set<string>();
     for (const s of proj.sources) {
@@ -1258,7 +1495,8 @@ export class SnapshotStore extends EventEmitter {
       // alertMonitor.ts srcErrSlotReading). It neither clears the clock nor runs it. Cleared, the standing critical was
       // off the dashboard list and the API for three more minutes once the slot was listed in error again, and an error
       // whose every other body omitted the slot was never alarmed. Only a slot read as connected with code 0 ends the run.
-      if (count === 0 && !(s.isConnected === true && s.errorCodeNum === 0) && this.shp2SrcErrOnsetBySlot.has(key)) {
+      const denied = answered != null && (this.shp2SrcErrUnreadSinceBySlot.has(key) || !answered.sources.some((o) => o.slot === s.slot && (o.errorCodeNum ?? 0) !== 0));
+      if ((denied || (count === 0 && !(s.isConnected === true && s.errorCodeNum === 0))) && this.shp2SrcErrOnsetBySlot.has(key)) {
         if (!this.shp2SrcErrUnreadSinceBySlot.has(key)) this.shp2SrcErrUnreadSinceBySlot.set(key, this.now());
         live.add(key);
         continue;
@@ -1292,9 +1530,12 @@ export class SnapshotStore extends EventEmitter {
   }
 
   /** v1.14.0 — copy of the per-slot src-err onset map (keys `<sn>:<slot>`), for
-   *  the ConnectivityContext handed to computeAlerts. */
-  shp2SrcErrOnsets(): Map<string, { count: number; sinceMs: number }> {
-    return new Map(this.shp2SrcErrOnsetBySlot);
+   *  the ConnectivityContext handed to computeAlerts. v1.225.0 — with `unreadSinceMs` while the slot's code is not read. */
+  shp2SrcErrOnsets(): Map<string, { count: number; sinceMs: number; unreadSinceMs?: number }> {
+    return new Map([...this.shp2SrcErrOnsetBySlot].map(([key, o]) => {
+      const unreadSinceMs = this.shp2SrcErrUnreadSinceBySlot.get(key);
+      return [key, unreadSinceMs == null ? o : { ...o, unreadSinceMs }];
+    }));
   }
 
   /** v1.174.0 — update the per-string MPPT error onsets from the freshly applied
@@ -1783,21 +2024,88 @@ export class SnapshotStore extends EventEmitter {
     if (cur.projection?.kind === 'dpu') cur.stream = streamAfterBody(cur.stream, cur.projection.soc, this.dpuBodyIsNew(sn, cur.projection)); // v1.221.0 — a body can bear out a percent the stream carried, or deny it
     this.hidePhantomPacks(sn, cur);
     this.annotateStreamFlow(sn, cur); // v1.186.2 — liveFlow is display-only and the raw fields stay as polled; v1.187.0 streamInputW is the stream's own value, read by the vdiff knee
-    this.applyBackupPoolGraceHold(sn, cur.projection);
-    this.trackDpuErrOnset(sn, cur.projection);
-    this.trackShp2SrcErrOnsets(sn, cur.projection);
-    this.trackMpptErrOnsets(sn, cur.projection);
-    cur.raw = INCLUDE_RAW ? raw : undefined;
     // v1.142.0 — via the injectable clock (line ~116), matching the grace-hold and
     // err-onset trackers in this file. In production this IS Date.now.
     const nowQ = this.now();
+    // v1.142.0 — did the CONTENT move, or did the cloud replay a shadow? v1.225.0 — asked first, of the body's own figures (takePanelBody).
+    if (this.contentFreshnessPath == null) this.loadContentFreshness(nowQ);
+    const witness = shp2ContentWitness(cur.projection);
+    const fresh = advanceContentFreshness(this.contentFreshness.get(sn), witness, nowQ);
+    if (fresh) this.contentFreshness.set(sn, fresh); else this.contentFreshness.delete(sn);
+    const stale = isContentStale(fresh, nowQ);
+    const wasStaleSinceMs = cur.contentStaleSinceMs ?? null;
+    // v1.154.0 — the RELEASE goes through a latch with hysteresis (shp2Shadow.ts,
+    // advanceShadowLatch). The latch side is still exactly `stale` above.
+    const prevLatch = this.shadowLatch.get(sn);
+    const latch = advanceShadowLatch(prevLatch, fresh, stale);
+    if (latch) this.shadowLatch.set(sn, latch); else this.shadowLatch.delete(sn);
+    const latched = latch != null;
+    cur.contentStaleSinceMs = latch ? latch.sinceMs : null;
+    const body = cur.projection?.kind === 'shp2' ? this.takePanelBody(sn, cur.projection, raw, witness, latched, nowQ) : null;
+    const wasHeld = (this.poolTrioSource.get(sn) ?? 'live') !== 'live'; // v1.225.0 — or refused with nothing to show in its place (BackupPoolHold.expired)
+    this.applyBackupPoolGraceHold(sn, cur.projection, body?.worth);
+    const asItCame = cur.projection?.kind === 'shp2' ? cur.projection : undefined;
+    // v1.225.0 — NOTHING OF AN OLDER BODY IS SHOWN. The hold keeps the pool of the newest one; the reserve, the grid word, the watts and the
+    // slots of the older stood beside it, a state the panel never was in: 80 % of now over the reserve of 85 of an hour ago was an
+    // "at or below reserve", critical, with the grid there. So the newest body stays on show whole. Where the hold takes the older one's
+    // pool figures (nothing newer is known, or they are the likelier ones), it is shown as it came. After a restart the newest body itself is
+    // not there to be shown: then the older one is, but for its pool, which reads unknown, and gives way to one less old.
+    let older = false;
+    let late = false;
+    let oldOnShow = false;
+    if (body != null && cur.projection?.kind === 'shp2') {
+      const { backupBatPercent, backupFullCapWh, backupRemainWh } = cur.projection;
+      const { served } = body;
+      const shown = this.bodyShown.get(sn);
+      older = served?.older === true;
+      // The newest one AGAIN is late, too, where the cloud had stopped answering in between. One that is served without a break has set the
+      // replay latch by then, and is the latch's: late is only one that was so before it set, or that comes for the first time.
+      late = served?.late === true && (served.first || !latched || (served.n === shown?.n && shown.late));
+      const trio = this.poolTrioSource.get(sn);
+      const lessOld = trio === 'none' && served?.n != null && shown?.n != null && served.n > shown.n;
+      const kept = older && shown != null && trio !== 'live' && !lessOld;
+      const saidMs = this.olderBodySaidMs.get(sn);
+      if (older && trio !== 'live' && served?.n !== shown?.n && (saidMs == null || nowQ < saidMs || nowQ - saidMs >= OLDER_BODY_LOG_EVERY_MS)) {
+        this.olderBodySaidMs.set(sn, nowQ);
+        const [its, stays, last] = [body.pct, backupBatPercent, this.backupPoolHoldBySn.get(sn)?.pct].map((pct) => (pct == null ? null : `${pct}%`));
+        this.logger(`backup-pool: the cloud serves an older body of this panel (its pool: ${its ?? 'unread'}) — ${kept
+          ? `none of it is shown, the figures of a newer one stay (pool ${stays ?? 'unknown'}, sn=${sn})`
+          : `it is shown but for its pool, which reads unknown until a newer one comes (the pool's last figure: ${last ?? 'not known'}, sn=${sn})`}`);
+      }
+      if (kept) {
+        cur.projection = { ...shown.projection, backupBatPercent, backupFullCapWh, backupRemainWh };
+      } else {
+        if (late && served != null && !(served.n === shown?.n && shown.late)) this.logger(`backup-pool: the panel sent this body ${Math.round((nowQ - served.sinceMs) / 60_000)} min ago (its pool: ${body.pct ?? 'unread'}${body.pct == null ? '' : '%'}) — it is shown, and is no reading of now (sn=${sn})`);
+        this.bodyShown.set(sn, { projection: cur.projection, raw, sinceMs: body.sinceMs ?? nowQ, setAtMs: served?.sentMs ?? nowQ, n: served?.n, late });
+      }
+      // The one ON SHOW is itself an older one (after a restart, when it is all there is, for as long as it is; or the likelier one), or was late.
+      const { n, late: lateOnShow } = this.bodyShown.get(sn)!;
+      oldOnShow = lateOnShow || (n != null && n < newestBodyNumber(this.poolBodies.get(sn)));
+      // Gone back: from an older body on, or a late one, through the newest one served again, to one that is new (or cannot be told, and is believed).
+      const goesOnBack = this.wentBackAtMs.has(sn) && served?.isNew === false;
+      if (!older && !oldOnShow && !goesOnBack) this.wentBackAtMs.delete(sn);
+      else if (!goesOnBack || nowQ < this.wentBackAtMs.get(sn)!) this.wentBackAtMs.set(sn, nowQ);
+      const backAtMs = this.wentBackAtMs.get(sn);
+      cur.shownBodySinceMs = backAtMs == null ? undefined : this.bodyShown.get(sn)!.sinceMs;
+      // As long without a new body as makes ONE body served over and over a replay: so are several in turn. And a panel that counted as
+      // replayed stays so until a new body comes: three old ones in a row let go of the latch, too.
+      if (backAtMs != null && (wasStaleSinceMs != null || nowQ - backAtMs >= SHP2_SHADOW_MIN_MS)) {
+        cur.contentStaleSinceMs = Math.min(wasStaleSinceMs ?? backAtMs, latch?.sinceMs ?? Infinity);
+      }
+    }
+    this.trackDpuErrOnset(sn, cur.projection);
+    this.trackShp2SrcErrOnsets(sn, cur.projection, body != null && cur.shownBodySinceMs != null ? asItCame : undefined);
+    this.trackMpptErrOnsets(sn, cur.projection);
+    cur.raw = INCLUDE_RAW ? raw : undefined;
     cur.lastUpdated = nowQ;
     cur.lastQuotaAtMs = nowQ;
     cur.lastTelemetryAtMs = nowQ;
     this.noteDpuContent(sn, cur, nowQ); // v1.181.0
-    if (cur.projection?.kind === 'shp2' && cur.projection.gridConnected != null) {
+    // v1.225.0 — an older body's word is no reading of the grid: the newest one's stays, on file too. While the cloud goes back, that of the
+    // body on show is as old as the body.
+    if (cur.projection?.kind === 'shp2' && cur.projection.gridConnected != null && !older) {
       const prev = cur.lastGridReading;
-      cur.lastGridReading = { connected: cur.projection.gridConnected, sta: cur.projection.gridSta ?? null, atMs: nowQ };
+      cur.lastGridReading = { connected: cur.projection.gridConnected, sta: cur.projection.gridSta ?? null, atMs: cur.shownBodySinceMs ?? nowQ };
       // v1.180.0 — persisted only when it CHANGES (not every 60 s poll).
       if (prev?.connected !== cur.lastGridReading.connected || prev?.sta !== cur.lastGridReading.sta) {
         this.persistGridReading(sn, cur.lastGridReading);
@@ -1817,54 +2125,43 @@ export class SnapshotStore extends EventEmitter {
         }
       }
     }
-    // v1.142.0 — did the CONTENT move, or did the cloud replay a shadow?
-    if (this.contentFreshnessPath == null) this.loadContentFreshness(nowQ);
-    const witness = shp2ContentWitness(cur.projection);
-    const fresh = advanceContentFreshness(this.contentFreshness.get(sn), witness, nowQ);
-    if (fresh) this.contentFreshness.set(sn, fresh); else this.contentFreshness.delete(sn);
-    const stale = isContentStale(fresh, nowQ);
-    if (witness != null && fresh?.repeats === 1) this.saveContentFreshness(); // witness changed
-    const wasStale = cur.contentStaleSinceMs != null;
-    // v1.154.0 — the RELEASE goes through a latch with hysteresis (shp2Shadow.ts,
-    // advanceShadowLatch). The latch side is still exactly `stale` above.
-    const prevLatch = this.shadowLatch.get(sn);
-    const latch = advanceShadowLatch(prevLatch, fresh, stale);
-    if (latch) this.shadowLatch.set(sn, latch); else this.shadowLatch.delete(sn);
-    const latched = latch != null;
-    cur.contentStaleSinceMs = latch ? latch.sinceMs : null;
-    // v1.188.1 — the panel's content clock for the recorder's gate (shp2Shadow.ts advanceBodySeen):
-    // a body not seen since the content froze is new content, whatever the latch's release.
-    if (cur.projection?.kind === 'shp2') {
-      const body = advanceBodySeen(this.bodySeen.get(sn), witness, latched);
-      this.bodySeen.set(sn, body.seen);
-      if (body.isNew) cur.contentNewAtMs = nowQ;
+    if (body != null && cur.projection?.kind === 'shp2') {
+      const { served } = body;
+      cur.bodyOlder = oldOnShow ? true : undefined;
+      cur.olderBodyPct = older ? body.pct ?? undefined : undefined;
       // v1.221.0 — the pool percent's own clock (DeviceSnapshot.poolRead): the percent shown is this body's own, not
-      // the one the store holds over it, and the poll is new content (or cannot be judged, which is believed).
-      // Stamped with the ARRIVAL OF THE BODY: the witness above is taken over what the store shows, so the poll on
-      // which a hold runs out and the store first shows a body's own percent reads as new content though the body is
-      // a repeat, ten minutes old. The body's own witness (its own pool figures in place of the ones shown) says
+      // the one the store holds over it, and the poll is new content (or cannot be judged, which is believed), or the one on
+      // which a hold runs out and the store first shows a body's own percent.
+      // Stamped with the ARRIVAL OF THE BODY: on that last poll it is a repeat, ten minutes old. The memory of bodies says
       // since when this very body has been served, and whether a newer one has followed it (advanceBodies). A body
       // that has no witness is believed as it comes, and what is known of the others stands.
-      const own = this.poolBodyOwn.get(sn);
-      const bodyWitness = shp2ContentWitness({ ...cur.projection, backupBatPercent: own?.pct ?? null, backupRemainWh: own?.remainWh ?? null });
-      const served = bodyWitness == null ? null : advanceBodies(this.poolBodies.get(sn), bodyWitness, nowQ);
-      if (served) this.poolBodies.set(sn, served.bodies);
-      cur.bodyOlder = served?.older ? true : undefined;
-      const poolPct = cur.projection.backupBatPercent;
-      if (poolPct != null && this.poolTrioSource.get(sn) === 'live' && (body.isNew || witness == null)) {
-        cur.poolRead = { pct: poolPct, atMs: served?.sinceMs ?? nowQ };
+      // v1.225.0 — a body of before the restart is no reading of this process, whichever of them it is (poolBodiesBefore), and neither is
+      // one that was uploaded before the panel was first listed in it.
+      const ofBefore = served != null && (served.n <= (this.poolBodiesBefore.get(sn) ?? -1) || (!served.isNew && served.sinceMs < (this.firstListedAtBySn.get(sn) ?? 0)));
+      const poolPct = ofBefore ? null : cur.projection.backupBatPercent;
+      if (poolPct != null && this.poolTrioSource.get(sn) === 'live' && (body.isNew || witness == null || wasHeld)) {
+        cur.poolRead = { pct: poolPct, atMs: body.sinceMs ?? nowQ };
+        if (body.worth.fallBorneOut) cur.poolRead.borneOut = true; // v1.225.0
+        if (cur.projection.backupFullCapWh != null) this.notePoolReading(sn, { atMs: cur.poolRead.atMs, fullCapWh: cur.projection.backupFullCapWh }, nowQ);
+        if (!late) this.poolReadAgain(sn, cur.poolRead.atMs, latched); // v1.224.0
       }
-      // v1.223.0 — a panel at rest sends the same few bodies in turn, and none of them is new (advanceRounds).
-      const poolIsBodys = cur.projection.backupBatPercent != null && this.poolTrioSource.get(sn) === 'live';
-      const { rounds, atRest } = advanceRounds(this.poolRounds.get(sn),
-        poolIsBodys && !latched && bodyWitness != null && served != null ? { witness: bodyWitness, cameRound: body.isNew && served.sinceMs !== nowQ } : null, nowQ);
-      if (rounds) this.poolRounds.set(sn, rounds); else this.poolRounds.delete(sn);
-      if (atRest && body.isNew) cur.poolAtRestAtMs = nowQ;
+      // v1.188.1 — the panel's content clock for the recorder's gate (shp2Shadow.ts advanceBodySeen):
+      // a body not seen since the content froze is new content, whatever the latch's release.
+      // v1.225.0 — but not one the cloud has served before, an older one or the newest again after it, nor one that was late: none is a reading of now.
+      if (body.isNew && served?.isNew !== false) cur.contentNewAtMs = nowQ;
+      if (served?.isNew !== false) cur.spokeAtMs = nowQ; // v1.225.0
     }
+    // Saved past the memory of bodies above, so that a restart knows this one too (v1.225.0). A repeat as well: what is held is as fresh as that.
+    if (body != null) this.saveContentFreshness();
     // v1.208.0 — the pool-out tracker reads this body: the RAW map (never the projection's held trio), stamped with
-    // the body's own time, with the latch as it stands after this poll.
-    if (source === 'rest' && cur.projection?.kind === 'shp2') this.foldPoolOut(sn, cur, raw, nowQ, witness, latched);
-    if (latched !== wasStale) {
+    // the body's own time, with the latch as it stands after this poll. v1.225.0 — an older body, or a late one, is to it as one of a latched panel.
+    if (source === 'rest' && cur.projection?.kind === 'shp2') this.foldPoolOut(sn, cur, raw, nowQ, witness, latched || older || late);
+    const isStale = cur.contentStaleSinceMs != null;
+    if (isStale !== (wasStaleSinceMs != null) && latched === (prevLatch != null)) { // v1.225.0 — not by the latch: the body on show is an old one, or a new one has come
+      (isStale ? (this.warnLogger ?? this.logger) : this.logger)(isStale
+        ? `shp2-shadow: ${cur.deviceName} (${sn}) no new payload for ${Math.round((nowQ - (this.wentBackAtMs.get(sn) ?? nowQ)) / 60_000)} min — the cloud answers with older ones, a STALE SHADOW; grid readings are being treated as UNKNOWN`
+        : `shp2-shadow: ${cur.deviceName} (${sn}) a new payload has come`);
+    } else if (latched !== (prevLatch != null)) {
       // v1.187.10 (log review) — the latch SETTING is the root condition (grid presence UNKNOWN, the
       // telemetry-blind verdict) and goes to the warn sink; its parallel symptoms (msg-rate-floor,
       // self-heal) already logged at WARN while it sat at INFO. The release lines stay INFO.
@@ -1923,10 +2220,11 @@ export class SnapshotStore extends EventEmitter {
   private shadowLatch = new Map<string, import('./shp2Shadow.js').ShadowLatch>();
   /** v1.220.1 — when the panel content now standing was first seen: the earliest over `sns`. A latched replay answers with
    *  the latch's own start, which its two-reading release does not move; any other body with its first sighting. Null when
-   *  none of them has a measurable body. Read by the telemetry-blind clock (telemetryBlind.ts notePollFailed). */
+   *  none of them has a measurable body. Read by the telemetry-blind clock (telemetryBlind.ts notePollFailed).
+   *  v1.225.0 — older bodies in turn are such a replay after as long as one body is (setDeviceQuota), and count from the first of them. */
   panelContentSinceMs(sns: readonly string[]): number | null {
     const since = sns
-      .map((sn) => this.shadowLatch.get(sn)?.sinceMs ?? this.contentFreshness.get(sn)?.firstSeenMs)
+      .map((sn) => this.snap.devices[sn]?.contentStaleSinceMs ?? this.contentFreshness.get(sn)?.firstSeenMs)
       .filter((ms): ms is number => ms != null);
     return since.length > 0 ? Math.min(...since) : null;
   }
@@ -2080,28 +2378,46 @@ export class SnapshotStore extends EventEmitter {
       ?? (process.env.SHADOW_WITNESS_PATH ?? resolve(process.cwd(), config.dbPath, '..', 'shadow-witness.json'));
     this.contentFreshnessPath = path;
     try {
-      const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, { witness?: unknown }>;
+      const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, { witness?: unknown; bodies?: unknown; poolLastRead?: Partial<PoolReading>; poolHold?: unknown; poolRun?: unknown }>;
       for (const [sn, v] of Object.entries(raw ?? {})) {
         if (v && typeof v.witness === 'string' && v.witness.length > 0) {
           // Witness only. Clock and count restart — see the note above.
           this.contentFreshness.set(sn, { witness: v.witness, firstSeenMs: nowMs, repeats: 1 });
+          this.lastWitness.set(sn, v.witness); // v1.225.0
           // v1.220.3 — and it is the body before the panel's first one in this process (advanceBodySeen): that first body is
           // new content only when it differs from it. Unseeded, the first body after every restart was new, and the cloud
           // replaying the panel's body of before an outage ended a standing "Reserve alarm blind" with "Resolved" (alerts.ts
           // standingReserveBlindSince: a repeat stamps no poolRead). No file, or no entry for the panel: its first body is new, as before.
           this.bodySeen.set(sn, { last: v.witness, sinceLatch: null });
+          // v1.225.0 — and the last bodies of before the restart (advanceBodies), so that one of THEM served again is known as
+          // well. Only the very last was: the cloud answering with the body before it was taken for a reading, and that ended a
+          // "Reserve alarm blind" with the pool unread. A file without them: only the last is known, as before.
+          const bodies = bodiesFromFile(v.bodies);
+          if (bodies.size > 0) {
+            this.poolBodies.set(sn, bodies);
+            this.poolBodiesBefore.set(sn, newestBodyNumber(bodies));
+          }
+          const { atMs, fullCapWh } = v.poolLastRead ?? {};
+          if (typeof atMs === 'number' && typeof fullCapWh === 'number') this.poolLastRead.set(sn, { atMs, fullCapWh });
+          const [hold, run] = [holdFromFile(v.poolHold, (n) => placeOnFile(v.bodies, n), nowMs), runFromFile(v.poolRun)];
+          if (hold) this.backupPoolHoldBySn.set(sn, hold);
+          if (run) this.poolRuns.set(sn, run);
         }
       }
     } catch { /* absent or corrupt → start cold, which is the pre-v1.148.0 behaviour */ }
   }
 
-  /** v1.148.0 — best-effort; losing it costs one re-arm window, never correctness. */
+  /** v1.148.0 — best-effort; losing it costs one re-arm window. v1.225.0 — and the first bodies after a restart are then judged by nothing:
+   *  written whole or not at all, for a power cut is when that counts. */
   private saveContentFreshness(): void {
     if (!this.contentFreshnessPath) return;
     try {
-      const out: Record<string, { witness: string }> = {};
-      for (const [sn, f] of this.contentFreshness) out[sn] = { witness: f.witness };
-      writeFileSync(this.contentFreshnessPath, JSON.stringify(out));
+      const out: Record<string, { witness: string; bodies: ReturnType<typeof bodiesToFile>; poolLastRead?: PoolReading; poolHold?: BackupPoolHold | null; poolRun?: PoolRun }> = {};
+      // v1.225.0 — with the last bodies, the last reading of the pool, and all that the next body is judged by.
+      for (const [sn, witness] of this.lastWitness) {
+        out[sn] = { witness, bodies: bodiesToFile(this.poolBodies.get(sn)), poolLastRead: this.poolLastRead.get(sn), poolHold: this.backupPoolHoldBySn.get(sn), poolRun: this.poolRuns.get(sn) };
+      }
+      atomicWriteFileSync(this.contentFreshnessPath, JSON.stringify(out));
     } catch { /* best effort */ }
   }
 

@@ -61,18 +61,21 @@ const validMs = (t: unknown): number | null => (typeof t === 'number' && Number.
  * v1.217.0 — since when the server has NOT counted this panel's reading as fresh, as far as the frame tells; null while it
  * does (or from a server that sends no verdict). The earliest onset among the causes in force: listed offline
  * (onlineChangedAtMs), a replayed cloud copy (contentStaleSinceMs, the payload's freeze; the latch sets minutes later, so
- * this only ages it), no quota inside the window (the last quota + PANEL_READBACK_WINDOW_MS, once that is past). A cause
+ * this only ages it), a reading on screen older than the window (v1.225.0, shownBodySinceMs + PANEL_READBACK_WINDOW_MS), no quota
+ * inside the window (the last quota + PANEL_READBACK_WINDOW_MS, once that is past). A cause
  * with no known onset — offline since the add-on started, no quota at all — counts as long ago (0), and so does a
  * not-fresh verdict none of the fields explains.
  */
 export function panelNotFreshSinceMs(
-  d: Pick<DeviceSnapshot, 'readbackFresh' | 'online' | 'onlineChangedAtMs' | 'contentStaleSinceMs' | 'lastQuotaAtMs' | 'lastTelemetryAtMs'>,
+  d: Pick<DeviceSnapshot, 'readbackFresh' | 'online' | 'onlineChangedAtMs' | 'contentStaleSinceMs' | 'shownBodySinceMs' | 'lastQuotaAtMs' | 'lastTelemetryAtMs'>,
   serverNowMs: number,
 ): number | null {
   if (d.readbackFresh !== false) return null;
   const onsets: number[] = [];
   if (d.online !== true) onsets.push(validMs(d.onlineChangedAtMs) ?? 0);
   if (d.contentStaleSinceMs != null) onsets.push(validMs(d.contentStaleSinceMs) ?? 0);
+  const shown = validMs(d.shownBodySinceMs);
+  if (shown != null && shown + PANEL_READBACK_WINDOW_MS <= serverNowMs) onsets.push(shown + PANEL_READBACK_WINDOW_MS);
   const q = validMs(d.lastQuotaAtMs) ?? validMs(d.lastTelemetryAtMs);
   if (q == null) onsets.push(0);
   else if (q + PANEL_READBACK_WINDOW_MS <= serverNowMs) onsets.push(q + PANEL_READBACK_WINDOW_MS);
@@ -81,7 +84,7 @@ export function panelNotFreshSinceMs(
 
 /** v1.217.0 — does this panel's not-fresh verdict turn the pill STALE? Only once it is PANEL_VERDICT_GRACE_MS old. */
 export function panelVerdictStale(
-  d: Pick<DeviceSnapshot, 'readbackFresh' | 'online' | 'onlineChangedAtMs' | 'contentStaleSinceMs' | 'lastQuotaAtMs' | 'lastTelemetryAtMs'>,
+  d: Pick<DeviceSnapshot, 'readbackFresh' | 'online' | 'onlineChangedAtMs' | 'contentStaleSinceMs' | 'shownBodySinceMs' | 'lastQuotaAtMs' | 'lastTelemetryAtMs'>,
   serverNowMs: number,
 ): boolean {
   const since = panelNotFreshSinceMs(d, serverNowMs);
@@ -132,11 +135,13 @@ export function homeDevices(devices: Record<string, DeviceSnapshot>): DeviceSnap
  *    with 200 OK and a replayed body, so its telemetry clock stays fresh while its figures
  *    are frozen — the server raises "Panel data is stale" for exactly this (21 episodes
  *    2026-09-13..21, 2-18 min each). Its figures are as old as the shadow.
+ *  - v1.225.0 — one whose cloud goes back to readings it had served before (`shownBodySinceMs`): its figures are as old as the
+ *    first arrival of the reading on screen, hours at times, and that is before the replay began.
  *  0 = never reported. */
 export function readingAt(d: DeviceSnapshot): number {
   const t = d.lastTelemetryAtMs ?? 0;
   if (!(t > 0)) return 0;
-  return d.contentStaleSinceMs != null ? Math.min(t, d.contentStaleSinceMs) : t;
+  return Math.min(t, d.shownBodySinceMs ?? d.contentStaleSinceMs ?? t);
 }
 
 /** The OLDEST home reading — the device whose figures on screen are most out of date. Null

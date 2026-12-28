@@ -152,7 +152,12 @@ function bootStore(o: { errAtBoot?: number; spread?: boolean } = {}): Store {
 }
 /** Telemetry keeps arriving across a clock jump (no stale-telemetry warning). */
 function fresh(store: Store): void {
-  for (const d of Object.values(store.get().devices)) (d as DeviceSnapshot).lastUpdated = Date.now();
+  for (const d of Object.values(store.get().devices) as DeviceSnapshot[]) {
+    d.lastUpdated = Date.now();
+    // v1.224.0 — as the store stamps a body that carries the pool's figure: without it the pool is unread, and an all-clear waits.
+    const pct = d.projection?.kind === 'shp2' ? d.projection.backupBatPercent : null;
+    if (pct != null) d.poolRead = { pct, atMs: d.lastUpdated };
+  }
   notePollOk(Date.now());
 }
 
@@ -475,14 +480,16 @@ test('★★★ v1.187.4: a pool unknown across the restart carries its onset �
   }
 });
 
-test('★★ v1.187.4 (review): a listed panel not projected yet with an onset on file keeps the set unsettled until its first projection — then the carried critical is in the set', { timeout: 60_000 }, async () => {
+test('★★ v1.187.4 (review): a listed panel not read yet with an onset on file keeps the set unsettled until the alarm of that onset is in the set', { timeout: 60_000 }, async () => {
   const path = join(ROOT, 'pool-unknown-pending.json');
   process.env.POOL_UNKNOWN_PATH = path;
   try {
     const before = bootStore();
     before.setDeviceQuota(PANEL, { 'backupIncreInfo.backupFullCap': 61_440 });
     const since = before.backupPoolUnknownSince(PANEL);
-    for (let i = 0; i < 7; i++) { offset += 10 * MIN; before.setDeviceQuota(PANEL, { 'backupIncreInfo.backupFullCap': 61_440 }); }
+    // v1.224.0 — an onset too young for its alarm: at 15 minutes and more the alarm stands at the first pass, whatever the panel answers.
+    offset += 5 * MIN;
+    before.setDeviceQuota(PANEL, { 'backupIncreInfo.backupFullCap': 61_440 });
     offset += 2 * MIN; // the deploy
 
     const store = bootStore(); // the panel listed, its file entry not consumed (no projection through the store yet)
@@ -493,13 +500,14 @@ test('★★ v1.187.4 (review): a listed panel not projected yet with an onset o
     fresh(store);
     const at = p.mon.stats().evalPasses;
     await until(() => p.mon.stats().evalPasses >= at + 3, 'three passes past the boot debounces', p.logs);
-    assert.equal(p.mon.alertSetSettledSince(), null, '★ not settled: the panel\'s first projection may raise the carried alarm');
+    assert.equal(p.mon.alertSetSettledSince(), null, '★ not settled: the alarm of the carried onset is still to come');
     store.setDeviceQuota(PANEL, { 'backupIncreInfo.backupFullCap': 61_440 }); // its first projection: still unreadable
     assert.equal(store.backupPoolUnknownSince(PANEL), since, 'carried');
     (store.get().devices as Record<string, DeviceSnapshot>)[PANEL] = { ...panel(), projection: { ...(panel().projection as any), backupBatPercent: null } } as DeviceSnapshot;
+    offset += since! + 15 * MIN - Date.now(); // fifteen minutes of the onset of before the restart, not of this process
     fresh(store);
     await until(() => p.ids().includes('reserve-alarm-blind'), 'the carried alarm in the set', p.logs);
-    assert.equal(((store.get().alerts ?? []) as Alert[]).find((x) => x.id === 'reserve-alarm-blind')?.severity, 'critical');
+    assert.equal(((store.get().alerts ?? []) as Alert[]).find((x) => x.id === 'reserve-alarm-blind')?.severity, 'warning');
     await until(() => p.mon.alertSetSettledSince() != null, 'settled once nothing is withheld', p.logs);
   } finally {
     process.env.POOL_UNKNOWN_PATH = '';

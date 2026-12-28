@@ -346,7 +346,8 @@ for (const which of PLANTS) {
       assert.deepEqual(new Set(p.fresh()), new Set([p.advisory(10, false)]), spoken);
       assert.deepEqual(p.owed(), [10]);
       await p.r.polls(3, at({ again: 'old' }, 10));
-      assert.deepEqual([p.r.feed(p.sn)?.reads, p.r.feed(p.sn)?.soc, p.r.feed(p.sn)?.kept], ['cores-below', 10, frozen], 'the old percent is only kept: its Cores are read');
+      const { reads, soc, kept, olderPct } = p.r.feed(p.sn)!;
+      assert.deepEqual([reads, soc, kept, olderPct], ['kept', 10, 10, frozen], 'the old percent is not shown (v1.225.0): the ladder is fed the newer one beside its Cores, and told of the old one');
       ha.state = 'unreachable';
       await p.r.polls(4, at({ again: 'old' }, 10));
       assert.equal(p.r.verdict(p.sn).presenceUnknown, true, 'nothing is heard of the grid');
@@ -360,6 +361,27 @@ for (const which of PLANTS) {
       assert.deepEqual(p.owed(), []);
     });
   }
+
+  test(`★★★ ${which}: 10 % on the grid, eight minutes dark, then an answer of 11 % that the panel sent six minutes before, and the Cores at 10: the ladder goes by the Cores, the critical it owes by the panel's own word. Home Assistant restarts, the grid there: silent. The grid is reported gone: spoken`, async (t) => {
+    process.env.GRID_PRESENCE_ENTITY = GRID_ENTITY;
+    ha.state = 'on';
+    t.after(() => { delete process.env.GRID_PRESENCE_ENTITY; ha.state = null; });
+    const p = plantOf(t, which, { reserve: 5, realGrid: true, pinOnFile: true });
+    const at = (panel: PanelAnswer, soc: number): PollStep => ({ ...p.step(panel, carries(soc), soc), ...(which === 'one panel' ? {} : { [p.key(p.other)]: { pool: 60 } }) });
+    for (const pool of [12, 11, 10]) await p.r.polls(2, at({ pool, gridSta: 1 }, pool));
+    assert.deepEqual([p.fresh(), p.owed()], [[p.advisory(10, false)], [10]]);
+    await p.r.polls(8, at('offline', 10));
+    await p.r.poll(at({ pool: 11, gridSta: 1, uploadedMinAgo: 6, as: 'late' }, 10));
+    const { reads, soc, kept, olderPct } = p.r.feed(p.sn)!;
+    assert.deepEqual([reads, soc, kept, olderPct], ['cores-below', 10, 11, undefined], 'late, and nothing newer is known: it is on show, and the ladder is fed the lower figure of the Cores');
+    ha.state = 'unreachable';
+    await p.r.polls(4, at({ again: 'late' }, 10));
+    assert.equal(p.r.verdict(p.sn).presenceUnknown, true, 'nothing is heard of the grid');
+    assert.deepEqual([p.fresh(), p.owed()], [[], [10]], 'by the panel the pool is a point above the band: judged by the fed figure alone, it was spoken here, with the grid there');
+    ha.state = 'off';
+    await p.r.polls(3, at({ again: 'late' }, 10));
+    assert.deepEqual([p.fresh(), p.owed()], [[p.say(10)], []]);
+  });
 
   test(`★★★ ${which}: the panel dark at 60 % and a grid only DECLARED: at the reserve floor the CORES' percent decides, and their drain is a critical, not "the grid is available as backup"`, async (t) => {
     process.env.GRID_AVAILABLE = 'true';

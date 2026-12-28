@@ -65,7 +65,7 @@ const circuit = (ch: number, name: string, watts: number | null, setAmp: number,
   ({ ch, name, watts, setAmp, linkCh: link, linkMark: link != null, loadPriority: 1, loadIsEnable: true });
 
 /** The house panel as the store holds it: its slots metered (negative = the Core delivering), its clocks as given. */
-function rawPanel(o: { sn?: string; online?: boolean; quotaAgo?: number | null; replayAgo?: number; newAgo?: number; flipAgo?: number; house?: boolean } = {}): Any {
+function rawPanel(o: { sn?: string; online?: boolean; quotaAgo?: number | null; replayAgo?: number; shownAgo?: number; newAgo?: number; flipAgo?: number; house?: boolean } = {}): Any {
   const q = o.quotaAgo === null ? undefined : NOW - (o.quotaAgo ?? 30 * S);
   return {
     sn: o.sn ?? PANEL, deviceName: 'Smart Home Panel 2', productName: 'Smart Home Panel 2', online: o.online ?? true,
@@ -73,6 +73,7 @@ function rawPanel(o: { sn?: string; online?: boolean; quotaAgo?: number | null; 
     lastUpdated: NOW - 5 * S,
     ...(q != null ? { lastQuotaAtMs: q, lastTelemetryAtMs: q } : {}),
     contentStaleSinceMs: o.replayAgo != null ? NOW - o.replayAgo : null,
+    ...(o.shownAgo != null ? { shownBodySinceMs: NOW - o.shownAgo } : {}),
     ...(o.newAgo != null ? { contentNewAtMs: NOW - o.newAgo } : {}),
     ...(o.flipAgo != null ? { onlineChangedAtMs: NOW - o.flipAgo } : {}),
     projection: {
@@ -111,19 +112,23 @@ const F = {
   REPLAYED: clientPanel(rawPanel({ quotaAgo: 20 * S, replayAgo: 6 * MIN })),
   // The latch's release window: one new body has arrived (contentNewAtMs = its arrival), the latch is still set.
   REPLAY_RELEASING: clientPanel(rawPanel({ quotaAgo: 20 * S, replayAgo: 6 * MIN, newAgo: 20 * S })),
+  // v1.225.0 — the cloud goes back to readings of before the one on the card, which came 50 minutes ago; after four minutes of
+  // that the server counts it as a replay as well, since the first older one.
+  GONE_BACK: clientPanel(rawPanel({ quotaAgo: 20 * S, shownAgo: 50 * MIN })),
+  GONE_BACK_LONG: clientPanel(rawPanel({ quotaAgo: 20 * S, shownAgo: 3 * H, replayAgo: 40 * MIN })),
   // A server that sends no verdict (no readbackFresh): online and not replaying counts as fresh.
   OLDER_SERVER_FRESH: rawPanel(),
   OLDER_SERVER_REPLAY: rawPanel({ quotaAgo: 20 * S, replayAgo: 6 * MIN }),
   OLDER_SERVER_OFFLINE: rawPanel({ online: false, quotaAgo: 2 * H }),
 } as const;
-const NOT_FRESH = ['OFFLINE', 'OFFLINE_JUST_FLIPPED', 'OFFLINE_NO_READING', 'OFFLINE_LATCHED', 'OUTSIDE_WINDOW', 'ONLINE_NO_READING', 'REPLAYED', 'REPLAY_RELEASING', 'OLDER_SERVER_REPLAY', 'OLDER_SERVER_OFFLINE'] as const;
+const NOT_FRESH = ['OFFLINE', 'OFFLINE_JUST_FLIPPED', 'OFFLINE_NO_READING', 'OFFLINE_LATCHED', 'OUTSIDE_WINDOW', 'ONLINE_NO_READING', 'REPLAYED', 'REPLAY_RELEASING', 'GONE_BACK', 'GONE_BACK_LONG', 'OLDER_SERVER_REPLAY', 'OLDER_SERVER_OFFLINE'] as const;
 const FRESH_KEYS = ['FRESH', 'OLDER_SERVER_FRESH'] as const;
 
 /* ══ 1. the verdict, its cause and its age ══════════════════════════════════════════════════ */
 
 test('★★★ the server stamps the verdict the card keys on: fresh only online, inside the 5-minute window, not replayed', () => {
   assert.equal(F.FRESH.readbackFresh, true);
-  for (const k of ['OFFLINE', 'OFFLINE_JUST_FLIPPED', 'OFFLINE_NO_READING', 'OFFLINE_LATCHED', 'OUTSIDE_WINDOW', 'ONLINE_NO_READING', 'REPLAYED', 'REPLAY_RELEASING'] as const) {
+  for (const k of ['OFFLINE', 'OFFLINE_JUST_FLIPPED', 'OFFLINE_NO_READING', 'OFFLINE_LATCHED', 'OUTSIDE_WINDOW', 'ONLINE_NO_READING', 'REPLAYED', 'REPLAY_RELEASING', 'GONE_BACK', 'GONE_BACK_LONG'] as const) {
     assert.equal(F[k].readbackFresh, false, k);
   }
   for (const k of FRESH_KEYS) assert.equal(shp2CardView(F[k], NOW).fresh, true, k);
@@ -164,6 +169,16 @@ test('★★★ a replay is aged from the frozen body’s first sighting, never 
     assert.ok(!v.banner!.text.includes('20s ago'), `${k}: the copy arrived 20 s ago; the reading it repeats is 6 min old`);
     assert.ok(!v.banner!.title.includes('20s ago'), k);
   }
+});
+
+test('★★★ the cloud goes back to readings it had served before: the card says replay, and counts from the arrival of the one it shows, not from the last answer nor from the start of the replay', () => {
+  const says = (d: Any) => shp2CardView(d, NOW).banner!;
+  assert.equal(says(F.GONE_BACK).text, 'Panel reading not fresh · cloud replay detected · first repeated reading received 50m ago or earlier');
+  assert.equal(says(F.GONE_BACK_LONG).text, 'Panel reading not fresh · cloud replay detected · first repeated reading received 3h ago or earlier');
+  for (const d of [F.GONE_BACK, F.GONE_BACK_LONG]) assert.ok(!/20s|40m|5m ago/.test(says(d).text + says(d).title));
+  const offline = clientPanel(rawPanel({ online: false, quotaAgo: 20 * S, shownAgo: 50 * MIN }));
+  assert.equal(says(offline).text, 'Panel reading not fresh · last known offline in the EcoFlow cloud · cloud replay detected, first repeated reading received 50m ago or earlier');
+  assert.equal(shp2CardView(clientPanel(rawPanel({ quotaAgo: 20 * S, shownAgo: 2 * MIN })), NOW).cause, 'fresh', 'control: two minutes old, and the server counts it as fresh');
 });
 
 test('★★ the release window (one new body in, the latch still set) keeps the replay wording and claims no content age', () => {
@@ -1024,7 +1039,7 @@ test('★★★ Home Assistant’s off_grid and the resolver are untouched: the 
   assert.ok(idx.includes('off_grid: !liveGridBackstop(snap.devices).present,'), 'the HA entity is still the resolver’s present');
   assert.ok(idx.includes('const grid = { ...liveGridBackstop(s.devices), entityAbsent: liveGridEntityAbsent() };') && idx.includes('const off_grid = !grid.present;'));
   const g = resolveGridBackstop({ devices: {}, gridEntity: null, gridEntityConfigured: false, gridAvailableFallback: false, gridEntityStale: false, nowMs: NOW });
-  assert.deepEqual(Object.keys(g).sort(), ['backstopping', 'declared', 'homeGridWatts', 'importLive', 'importWatts', 'knownGone', 'oldWord', 'panelFresh', 'presenceUnknown', 'present', 'reason', 'shp2GridConnected', 'vetoClearable']);
+  assert.deepEqual(Object.keys(g).sort(), ['backstopping', 'declared', 'homeGridWatts', 'importLive', 'importWatts', 'knownGone', 'oldWord', 'panelFresh', 'presenceUnknown', 'present', 'reason', 'shp2GridConnected', 'staleWord', 'vetoClearable']);
   const gs = src('server/src/gridState.ts');
   const resolver = gs.slice(gs.indexOf('export function resolveGridBackstop('), gs.indexOf('function identityShp2s('));
   assert.ok(!resolver.includes('entityAbsent') && !resolver.includes('gridEntityReportsAbsent'), 'the resolver does not read the display flag');
@@ -1103,6 +1118,11 @@ test('★★ the onset is the EARLIEST cause in force: a blip on top of a replay
   const blipOnReplay = clientPanel(rawPanel({ online: false, quotaAgo: 20 * S, replayAgo: 6 * MIN, flipAgo: 6 * S }));
   assert.equal(panelNotFreshSinceMs(blipOnReplay, NOW), NOW - 6 * MIN);
   assert.equal(pill(blipOnReplay), 'stale', 'a replay already in force: a fresh offline flip does not restart the grace');
+  const blipOnOld = clientPanel(rawPanel({ online: false, quotaAgo: 20 * S, shownAgo: 50 * MIN, flipAgo: 6 * S }));
+  assert.equal(panelNotFreshSinceMs(blipOnOld, NOW), NOW - 45 * MIN, 'v1.225.0: nor over a reading on screen that was past the window');
+  assert.equal(panelNotFreshSinceMs(clientPanel(rawPanel({ online: false, quotaAgo: 20 * S, shownAgo: 2 * MIN, flipAgo: 6 * S })), NOW), NOW - 6 * S, 'one inside it is no cause');
+  const ahead = clientPanel(rawPanel({ quotaAgo: 20 * S, shownAgo: -55 * MIN }));
+  assert.deepEqual([ahead.readbackFresh, panelNotFreshSinceMs(ahead, NOW), panelVerdictStale(ahead, NOW)], [false, 0, true], 'the host clock was set back an hour: not fresh, since nobody knows when');
   const blipNoReading = clientPanel(rawPanel({ online: false, quotaAgo: null, flipAgo: 6 * S }));
   assert.equal(panelNotFreshSinceMs(blipNoReading, NOW), 0, 'no reading since the add-on started: long ago');
   assert.equal(pill(blipNoReading), 'stale');

@@ -875,7 +875,9 @@ not reliably complete before then.
 
 ### 12b. Settings-drift watchdog (`settingsDrift.ts`, v1.83.0)
 
-Read-only 60 s tick over the raw quota of the SHP2 + every DPU. Pure core:
+Read-only 60 s tick over the raw quota of the SHP2 + every DPU (since v1.225.0 the panel's is the
+body on show, `getSettingsRaw`: an older copy the cloud goes back to, with the reserve of its hour,
+is no change). Pure core:
 `extractSettingsSurface` (flat-first with `pd303_mc.` fallback; DPU keys under
 `hs_yj751_pd_app_set_info_addr.`), `diffSurfaces` (both-sides rule — a key
 missing on either side is availability, never drift), `evaluateDrift`
@@ -928,12 +930,26 @@ re-derives the economics; a stale observation (>3 min) is no basis to act.
 Modes via `CHARGE_NOW_RESPONSE` (fail-safe to `advisory`): advisory = one
 [Medium] push per episode; supervised = announce + audited
 `setChannelForceCharge` write (PD303_APP_SET, 5-min per-slot cooldown) +
-readback (device must show OFF within 3 min; 1 retry; honest failure push);
-off = inert. Rails: storm-prep hold (stand-down while any `storm-*` advisory
+readback; off = inert. **The readback** (v1.225.0): only a body that the panel sent after the
+write counts (`PeakDrawObservation.slotsReadAtMs`, from the store's
+`settingsReadAtMs`: the time the body on show was sent, by its upload mark, or its first
+arrival where that does not say; of a body with no mark or no circuit reading, the poll that
+brought it, each time it comes; null while an older one is all that is known). It confirms the OFF once it has
+read every slot OFF; a slot it says nothing of is not confirmed, and one it has read OFF
+is not written again if someone switches it ON. Six minutes after the write
+(`FORCE_OFF_RETRY_AFTER_MS`, past the write path's own cooldown) a slot that is not
+confirmed gets its one retry, but only while the on-peak draw itself, measured at the
+Cores, goes on, and not while a storm advisory stands. Twelve minutes after the first write (six after the retry) a push says
+that the OFF did not take effect, where a body from three minutes or more after the
+write reads ON, or that it is not confirmed, where none shows what came of it. Once the
+night's own force charge has switched slots ON (`forceChargeInFlight`) the check ends
+with a log line and nothing is written. Up to v1.223.0 the slots on show were taken
+as read now, whatever their age, and the retry went out after three minutes, where the
+write path refused it every time. Rails: storm-prep hold (stand-down while any `storm-*` advisory
 is active, logged once per episode); episode latch (releases when the verdict
 clears or force charge reads OFF); daily cap 2 (past it: advise, never
 write); OFF is the only writable value. Harness:
-`scripts/mutate-charge-now.mjs` (5 mutants).
+`scripts/mutate-charge-now.mjs` (15 mutants).
 
 ### 12d. HA statistics export (`haStatistics.ts`, v1.89.0)
 

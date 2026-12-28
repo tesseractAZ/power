@@ -237,8 +237,9 @@ const MUTANTS = [
   {
     id: 'xxv. ★★ a frozen projection is trusted',
     file: PGD,
-    find: '  if (!i.fresh || i.gridImportW == null || i.socPct == null || i.reserveSocPct == null || flows.length === 0) {',
-    to: '  if (i.gridImportW == null || i.socPct == null || i.reserveSocPct == null || flows.length === 0) { /* MUTANT */',
+    // v1.225.0 — both guards: since v1.220.2 an unread panel is turned away before the grid is asked for, and the second one alone decides nothing.
+    find: '  if (!i.fresh && slice.isOnPeak) return { ...base, suppressed: \'insufficient-data\' };\n  if (!i.gridPresent) return { ...base, suppressed: \'outage\' };\n  if (!slice.isOnPeak) return { ...base, suppressed: \'off-peak\' };\n  if (!i.fresh || i.gridImportW == null || i.socPct == null || i.reserveSocPct == null || flows.length === 0) {',
+    to: '  if (!i.gridPresent) return { ...base, suppressed: \'outage\' };\n  if (!slice.isOnPeak) return { ...base, suppressed: \'off-peak\' };\n  if (i.gridImportW == null || i.socPct == null || i.reserveSocPct == null || flows.length === 0) { /* MUTANT */',
     why: 'A cloud-dark panel\'s last reading reports a pool idle for hours.',
   },
   {
@@ -265,8 +266,8 @@ const MUTANTS = [
   {
     id: 'xxix. ★★ the monitor ignores staleness',
     file: AM,
-    find: '    fresh: shp2 != null && deviceEvidencePositive(devices[shp2.sn], nowMs),',
-    to: '    fresh: shp2 != null /* MUTANT */,',
+    find: 'shp2 != null && deviceEvidencePositive(devices[shp2.sn], nowMs) && shp2AnswerCurrent(',
+    to: 'shp2 != null && shp2AnswerCurrent(',
     why: 'The freshness gate in the detector is inert on every real tick.',
   },
   // ── review: the force-charge OFF at the close goes out first ──

@@ -123,6 +123,39 @@ test('★ (b) unread inputs do not end the idle-pool notice; read as gone for 10
   delete process.env.GRID_AVAILABLE;
 });
 
+test('★★ (b) v1.225.0 — one answer is no ten minutes of buying: what the cloud sends again, or had sent before, does not count', T, async () => {
+  type Quota = Record<string, unknown>;
+  process.env.GRID_AVAILABLE = 'true';
+  let n = 0;
+  const carrying = () => panelQuota({ pool: [60, 92_160], reserve: 16, gridSta: 1, gridWatt: 20, chWatt: [-450 - n++, -450, -450] });
+  const onGrid = () => panelQuota({ pool: [60, 92_160], reserve: 16, gridSta: 1, gridWatt: 1301 + n++, chWatt: [0, 0, 0] });
+  const AFTER: Array<[string, (own: Quota[], i: number) => Quota]> = [
+    ['the two answers before it, in turn', (own, i) => own.at(-2 - (i % 2))!],
+    ['the answer before it, again and again', (own) => own.at(-2)!],
+    ['the same answer, again and again', (own) => own.at(-1)!],
+  ];
+  for (const [what, after] of AFTER) {
+    wipe(); stop(); setClock(at(15, 50));
+    rig = startRig({ analytics: async (name: string) => (name === 'alarmForecast' ? null : []) });
+    const own: Quota[] = [];
+    let ms = at(15, 50);
+    const say = async (q: Quota) => {
+      setClock(ms); rig!.store.setDeviceList(listed([])); rig!.store.setDeviceQuota(PANEL, q);
+      if (ms === at(15, 50)) rig!.store.markFirstPollSettled();
+      await rig!.passes(3); ms += 60_000;
+    };
+    const says = async (q: Quota) => { own.push(q); await say(q); };
+    for (let i = 0; i < 12; i++) await says(carrying());
+    await says(onGrid()); // 16:02, on-peak: the house on the grid in this one answer
+    for (let i = 0; i < 14; i++) await say(after(own, i));
+    assert.deepEqual(about(IDLE), [], `${what}: no notice`);
+    for (let i = 0; i < 13; i++) await says(onGrid());
+    assert.equal(about(IDLE).length, 1, `${what}: ten minutes of the panel's own answers are one`);
+    assert.match(about(IDLE)[0]!.body, /for 10 minutes/, what);
+  }
+  delete process.env.GRID_AVAILABLE;
+});
+
 test('★ (b) pure: an unread tick neither ends an active episode nor counts toward its clear; on-peak ending still ends it', async () => {
   const { stepIdlePool, emptyIdlePoolState, classifyIdlePool, DEFAULT_IDLE_POOL_CONFIG: C } = peak;
   const { buildApsREvModel } = await import('../src/tariff.js');

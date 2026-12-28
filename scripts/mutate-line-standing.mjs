@@ -1059,8 +1059,8 @@ const MUTANTS = [
   {
     id: 'LS10-r. ★★★ a sample from before the open read as no reading (the reading\'s own time)',
     file: IDX, tests: [T_S],
-    find: '    // (decideActuation never aborts on null).\n    gridPresent: gridNow.present ? true : gridNow.presenceUnknown ? null : false,\n  });\n  if (action.kind === \'none\' || !shp2) return;\n',
-    to: '    // (decideActuation never aborts on null).\n    gridPresent: gridNow.present ? true : gridNow.presenceUnknown || (shp2?.lastQuotaAtMs ?? nowMs) < (state.windowStartMs ?? 0) ? null : false, /* MUTANT */\n  });\n  if (action.kind === \'none\' || !shp2) return;\n',
+    find: '    // (decideActuation never aborts on null). v1.225.0 — or only an old word of the panel is (GridBackstop.staleWord).\n    gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord ? null : false,\n  });\n',
+    to: '    // (decideActuation never aborts on null).\n    gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord || (shp2?.lastQuotaAtMs ?? nowMs) < (state.windowStartMs ?? 0) ? null : false, /* MUTANT */\n  });\n',
     why: 'S10: a grid the panel still reads lost at the open loses the ride, whenever that reading was taken; its own time would ride an outage in progress at the open.',
   },
   {

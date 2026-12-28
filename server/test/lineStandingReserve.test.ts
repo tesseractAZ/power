@@ -844,7 +844,7 @@ test('★★★ S10 a grid the panel still reads lost at the open loses the ride
   // The grid as index.ts reads it: the panel's last quota, through the real freshness gate and resolver (panelGridAt), not the grid of the tick.
   const tick = reserveTick();
   assert.ok(tick.includes('  const gridNow = liveGridBackstop(store.get().devices);\n  const action = decideActuation(state, nowMs, {'), 'the reserve step reads the resolver');
-  assert.ok(tick.includes('    gridPresent: gridNow.present ? true : gridNow.presenceUnknown ? null : false,\n  });'), 'tri-stated, with no reading of its age');
+  assert.ok(tick.includes('    gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord ? null : false,\n  });'), 'tri-stated: null where the panel is not being read');
   const via = (g: GridAt) => (t: number): boolean | null => g(t, OPEN);
   for (const declared of [false, true]) {
     // A loss that ended 10 s before the open, in the quota the first tick of the window reads: 30 s old, or near the 5-min freshness bound.
@@ -864,6 +864,25 @@ test('★★★ S10 a grid the panel still reads lost at the open loses the ride
     assert.equal(back.s.gridLostAtMs, null);
     assert.ok(ons(back.log).some((l) => l.startsWith('on@')), back.log.join(' '));
   }
+});
+
+test('★★★ S10 v1.225.0 — a loss that is only the last word of a panel that is not being read ends no night: the power came back in the dark, and the ride begins once the panel says so', () => {
+  const gone = panelGridAt({ sta: () => 0, lagMs: 5 * M + 1 }), there = panelGridAt({ sta: () => 1 });
+  for (const declared of [false, true]) {
+    const dark = panelGridAt({ sta: () => 0, lagMs: 5 * M + 1, declared });
+    assert.equal(dark(OPEN, OPEN), null);
+    assert.equal(panelGridAt({ sta: () => 0, lagMs: 5 * M, declared })(OPEN, OPEN), false, 'control: read within five minutes');
+  }
+  const r = walkGrid(armed(), OPEN - 30 * M, (t) => (t < OPEN + 40 * M ? gone(t, OPEN) : there(t, OPEN)));
+  assert.equal(r.log[0], 'reserveStanding@0', '★ "gridLost@0" before, one-way: no charge that night, with the grid there from the 40th minute on');
+  assert.equal(r.s.gridLostAtMs, null);
+  const first = ons(r.log).map((l) => Number(l.split('@')[1]));
+  assert.ok(first.length > 0 && Math.min(...first) >= 40, `and none begins on it: ${r.log.join(' ')}`);
+  // A written night: its reserve is not set back on such a word, and is on one that is read.
+  const written = { ...armed(), targetPct: 50, appliedAtMs: OPEN, applyAttemptedAtMs: OPEN, applyVerifiedAtMs: OPEN + 6 * M, priorReservePct: 16, applyLastAttemptMs: OPEN } as Rec;
+  const step = (gridPresent: boolean | null): unknown => act.decideActuation(written, OPEN + 60 * M, ao({ currentReservePct: null, gridPresent }));
+  assert.deepEqual(step(gone(OPEN + 60 * M, OPEN)), { kind: 'none' });
+  assert.deepEqual(step(panelGridAt({ sta: () => 0 })(OPEN + 60 * M, OPEN)), { kind: 'revert', restorePct: 16, gridLossAbort: true });
 });
 
 test('★★★ S10 a stamped record is unchanged: its stamp stands, the loss is its second one-way stamp, and the ride ends there', () => {

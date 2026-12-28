@@ -233,7 +233,7 @@ const MUTANTS = [
   {
     id: 'xxviii. ★★★ the all-clear a shelved critical holds back is dropped, not owed',
     file: BC,
-    find: "      oweShelvedAllClear(shelvedCriticalStands(alerts), 'green adopted silently');",
+    find: "      oweShelvedAllClear(shelvedCriticalStands(alerts), unread, 'green adopted silently');",
     to: '      /* MUTANT */',
     why: 'A red heard, its Core shelved, the fault fixed inside the window: "All clear" is never said, and the last words in the house stay a red that has cleared.',
   },
@@ -289,7 +289,7 @@ const MUTANTS = [
   {
     id: "xxxvi. ★★ the all-clear's spoken retry gated by a shelved critical is dropped",
     file: BC,
-    find: "      if (allClearGated && levelOk) oweShelvedAllClear(shelvedCriticalStands(alerts), 'the all-clear\\'s spoken retry gated');",
+    find: "      if (allClearGated && levelOk) oweShelvedAllClear(shelvedCriticalStands(alerts), unread, 'the all-clear\\'s spoken retry gated');",
     to: '      /* MUTANT */',
     why: 'The all-clear sounded as the tone alone; its words, held back by a critical shelved in the 90 s before the retry, are never said.',
   },
@@ -303,15 +303,15 @@ const MUTANTS = [
   {
     id: "xxxviii. ★★ a storm-gated all-clear's re-present held back by a shelved critical is dropped",
     file: BC,
-    find: "          if (held.level === 'green' && level === 'green' && cfg.enabled) oweShelvedAllClear(shelvedCriticalStands(alerts), `the ${deferredName(held)} gated`);",
+    find: "          if (held.level === 'green' && level === 'green' && cfg.enabled) oweShelvedAllClear(shelvedCriticalStands(alerts), unread, `the ${deferredName(held)} gated`);",
     to: '          /* MUTANT */',
     why: 'The all-clear the storm gate refused 90 s after the red is never re-presented once a Core faults and is shelved in the gap: the red stays the last words.',
   },
   {
     id: "xxxix. ★★ an all-clear's deferred retry held back by a shelved critical is dropped",
     file: BC,
-    find: "      if (w.action === 'drop') return { drop: w.reason, shelvedGate: level === 'green' && shelvedCriticalStands(speakable) };",
-    to: "      if (w.action === 'drop') return { drop: w.reason }; /* MUTANT */",
+    find: "      if (w.action === 'drop') return { drop: w.reason, shelvedGate: level === 'green' && shelvedCriticalStands(speakable), unread };",
+    to: "      if (w.action === 'drop') return { drop: w.reason, unread }; /* MUTANT */",
     why: 'The all-clear that failed at the speakers is never retried once a Core is shelved before its retry: nobody heard it.',
   },
 ];

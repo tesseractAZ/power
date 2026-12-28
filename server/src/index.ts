@@ -41,7 +41,7 @@ import { startOfLocalDayMs } from './aggregator.js';
 import { setClockRejectLogger, ecoflow,
 } from './ecoflow/rest.js';
 import {
-  decideChargeNowResponse, freshResponderState, resolveChargeNowMode,
+  decideChargeNowResponse, freshResponderState, resolveChargeNowMode, CHARGE_NOW_DAILY_CAP,
 } from './chargeNowResponder.js';
 import { getLastPeakDrawObservation } from './peakGridDraw.js';
 import { setChannelForceCharge, setForceChargeCeiling } from './ecoflow/commands.js';
@@ -6644,6 +6644,8 @@ async function runChargeNowTick(): Promise<void> {
       mode: CHARGE_NOW_MODE,
       verdictActive: obs.verdict.active,
       slots: obs.forceChargeSlots,
+      slotsReadAtMs: obs.slotsReadAtMs,
+      nightCharging: forceChargeInFlight(nightActuationMem),
       stormPrepActive,
       nowMs,
       siteDay: siteYmd(nowMs),
@@ -6657,14 +6659,15 @@ async function runChargeNowTick(): Promise<void> {
       return;
     }
     if (action.kind === 'advise') {
-      app.log.warn(`charge-now: ADVISORY — force charge is ON during on-peak for ${names}; CHARGE_NOW_RESPONSE=advisory so no write is made.`);
+      app.log.warn(`charge-now: ADVISORY — force charge is ON during on-peak for ${names}; CHARGE_NOW_RESPONSE=${CHARGE_NOW_MODE}${CHARGE_NOW_MODE === 'supervised' ? `, and its ${CHARGE_NOW_DAILY_CAP} tries of the day are used up` : ''}: no write is made.`);
       await sendNotification(loadNotifyConfig(), {
         severity: 'warning', dedupId: 'charge_now_response',
         title: 'Charge Now is buying on-peak',
         body:
           `Force charge (the app's "Charge Now") is ON for ${names} while the plant buys grid power on-peak `
-          + 'with the pool comfortably above reserve. Turn it off in the EcoFlow app on that unit — or set '
-          + 'the add-on option "Charge Now Response" to supervised to have this handled automatically.',
+          + 'with the pool comfortably above reserve. Turn it off in the EcoFlow app on that unit'
+          + (CHARGE_NOW_MODE === 'supervised' ? `: the add-on has tried to do so ${CHARGE_NOW_DAILY_CAP} times today, and tries no more than that in a day.`
+            : ' — or set the add-on option "Charge Now Response" to supervised to have this handled automatically.'),
       });
       return;
     }
@@ -6695,6 +6698,8 @@ async function runChargeNowTick(): Promise<void> {
         const r = await setChannelForceCharge({ sn: shp2.sn, slot, on: false, source: { ua: 'charge-now-responder' } });
         if (r.outcome !== 'success') app.log.warn(`charge-now: slot ${slot} write ${r.outcome} (${r.code ?? ''} ${r.message ?? ''})`);
       }
+      // v1.225.0 — the readback counts from the write itself: the push before it can take seconds, and a body of those is from before it.
+      if (chargeNowState.pendingVerify) chargeNowState.pendingVerify.writtenAtMs = Date.now();
       return;
     }
     if (action.kind === 'verified') {
@@ -6702,14 +6707,29 @@ async function runChargeNowTick(): Promise<void> {
       return;
     }
     if (action.kind === 'verifyFailed') {
-      app.log.error(`charge-now: write NEVER TOOK EFFECT — slot(s) ${action.slots.join(', ')} still read FORCE_CHARGE_ON after retries. Turn it off in the EcoFlow app.`);
+      app.log.error(`charge-now: write NEVER TOOK EFFECT — slot(s) ${action.slots.join(', ')} still read FORCE_CHARGE_ON${action.retried ? ' after a retry' : ''}. Turn it off in the EcoFlow app.`);
       await sendNotification(loadNotifyConfig(), {
         severity: 'warning', dedupId: 'charge_now_response_failure',
         title: 'Charge Now: force-charge OFF did not take effect',
         body:
-          `The panel wrote FORCE_CHARGE_OFF but the device still reads ON for slot(s) ${action.slots.join(', ')} after a retry. `
+          `The add-on tried to switch it off (FORCE_CHARGE_OFF), but the device still reads ON for slot(s) ${action.slots.join(', ')}${action.retried ? ' after a second try' : ''}. `
           + 'Turn Charge Now off in the EcoFlow app on that unit — and note this alongside the reserve-write issue for EcoFlow support.',
       });
+      return;
+    }
+    if (action.kind === 'unconfirmed') {
+      app.log.warn(`charge-now: NOT CONFIRMED — tried to switch slot(s) ${action.slots.join(', ')} off (FORCE_CHARGE_OFF)${action.retried ? ' twice' : ''}, and no reading since shows what came of it.`);
+      await sendNotification(loadNotifyConfig(), {
+        severity: 'warning', dedupId: 'charge_now_response_failure',
+        title: 'Charge Now: force-charge OFF is not confirmed',
+        body:
+          `The add-on tried to switch slot(s) ${action.slots.join(', ')} off (FORCE_CHARGE_OFF)${action.retried ? ', and again a few minutes later' : ''}, and the EcoFlow cloud has served no reading since `
+          + 'that shows what came of it. Whether Charge Now is off is not known: check that unit in the EcoFlow app.',
+      });
+      return;
+    }
+    if (action.kind === 'handedOver') {
+      app.log.info(`charge-now: the night's own force charge has switched slots ON — the OFF of slot(s) ${action.slots.join(', ')} is no longer checked, and not sent again.`);
       return;
     }
   } catch (e: any) {
@@ -6746,7 +6766,7 @@ function settingsSurfaceDevices(): SurfaceDevice[] {
   for (const d of Object.values(snap.devices) as any[]) {
     const kind = d?.projection?.kind;
     if (kind !== 'shp2' && kind !== 'dpu') continue;
-    out.push({ sn: d.sn, label: d.deviceName ?? d.sn, kind, raw: store.getRaw(d.sn) });
+    out.push({ sn: d.sn, label: d.deviceName ?? d.sn, kind, raw: store.getSettingsRaw(d.sn) });
   }
   return out;
 }
@@ -7231,12 +7251,13 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     enabled: !opts.forceDisabled && forceChargeOn(legRoleOf(state)),
     // v1.200.0 — the outage line's own gate, read LIVE (forceChargeModeOf composes the mode each tick).
     lineEnabled: !opts.forceDisabled && lineForceChargeOn(legRoleOf(state)),
-    // v1.179.0 — tri-state: null when presence is false only because nothing can be heard.
-    gridPresent: gridNow.present ? true : gridNow.presenceUnknown ? null : false,
+    // v1.179.0 — tri-state: null when presence is false only because nothing can be heard. v1.225.0 — or only an old word of the panel is.
+    gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord ? null : false,
     // Connected is gridSta === 1 ONLY (docs/reference/02-1-cloud-protocol-and-snapshot.md
     // “Backup pool + grid presence”): 2 is islanded, 0 absent.
     gridStaLost: sp != null && typeof sp.gridSta === 'number' && sp.gridSta !== 1,
     slotsOn,
+    slotsReadAtMs: store.settingsReadAtMs(shp2.sn), // v1.225.0 — a write is confirmed by an answer of after it (readBeforeWrite)
     // v1.200.1 — the reserve from the same fresh `sp` as the slots: a stood night reads it again on the ON's own tick.
     reservePct: typeof sp?.backupReserveSoc === 'number' ? sp.backupReserveSoc : null,
     connectedSlots,
@@ -8094,12 +8115,18 @@ async function runNightActuationTickInner(): Promise<void> {
     mode: NIGHT_CHARGE_MODE,
     writeReady: getLatestReadiness()?.writeReady === true,
     currentReservePct,
+    reserveReadAtMs: shp2 ? store.settingsReadAtMs(shp2.sn) : null, // v1.225.0 — a restore is confirmed by an answer of after it (readBeforeWrite)
     socCoherent,
     vitalsRed: currentAssessment()?.level === 'crit',
     // v1.179.0 — tri-state: null when presence is false only because nothing can be heard
-    // (decideActuation never aborts on null).
-    gridPresent: gridNow.present ? true : gridNow.presenceUnknown ? null : false,
+    // (decideActuation never aborts on null). v1.225.0 — or only an old word of the panel is (GridBackstop.staleWord).
+    gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord ? null : false,
   });
+  // v1.225.0 — the grid is back before the abort's write got out: the night goes on, as before, and a later silence does not take the abort up again.
+  if (gridNow.present && state.revertGridLossAbort && state.revertedAtMs == null) {
+    persistNightActuation({ ...nightActuationMem, revertGridLossAbort: false });
+    state = nightActuationMem;
+  }
   if (action.kind === 'none' || !shp2) return;
 
   if (action.kind === 'adopt') {
@@ -8357,6 +8384,8 @@ async function runNightActuationTickInner(): Promise<void> {
   // action.kind === 'revert'
   if (action.gridLossAbort) {
     app.log.warn(`night-charge: GRID LOST mid-window — aborting the buy and restoring the ${action.restorePct}% floor now (a raised reserve in an outage is a false AT-RESERVE-FLOOR posture).`);
+    // v1.225.0 — on the record before the write: where that does not get out, the abort goes on (decideActuation).
+    if (!state.revertGridLossAbort) persistNightActuation({ ...nightActuationMem, revertGridLossAbort: true });
   }
   const r = await setBackupReserveSoc({
     sn: shp2.sn, targetPct: action.restorePct, source: { ua: 'night-charge-supervised-revert' },
@@ -8482,6 +8511,7 @@ async function runTrailingLegTick(): Promise<void> {
     gridPresent: null,
     gridStaLost: false,
     slotsOn,
+    slotsReadAtMs: store.settingsReadAtMs(shp2.sn), // v1.225.0
     connectedSlots: [],
     vitalsRed: currentAssessment()?.level === 'crit',
     socCoherent: false,

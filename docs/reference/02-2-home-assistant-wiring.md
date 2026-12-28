@@ -597,10 +597,10 @@ are cached (~30 min) on the worker.
 | `BATTERY_SOC_MAX_DROP_PCT` | `25` | single-tick slew rejection threshold (`BACKUP_POOL_MAX_SLEW_PCT`) |
 | `HOUSE_PANEL_PATH` | `house-panel.json` beside the DB (supervised), else in memory | house-panel pin + per-panel last rosters (v1.185.0) |
 | `GRID_READING_PATH` | `grid-reading.json` beside the DB (supervised), else disabled | persisted not-OK grid reading for the declared-grid veto (v1.180.0); `''` disables |
-| `POOL_UNKNOWN_PATH` | `pool-unknown.json` beside the DB (supervised), else disabled | pool-unknown onsets carried across a restart (v1.187.4); `''` disables |
+| `POOL_UNKNOWN_PATH` | `pool-unknown.json` beside the DB (supervised), else disabled | since when each pool has not been read, carried across a restart (v1.187.4; every panel outage since v1.224.0); `''` disables |
 | `PACK_GHOSTS_PATH` | `pack-ghosts.json` beside the DB (supervised), else disabled | hidden ghost pack slots carried across a restart (v1.187.1); `''` disables |
 | `POOL_ENERGY_BASIS_DIR` | beside the DB (supervised), else disabled | directory for `pool-energy-basis.json` (the analytics worker's held per-Core capacity ratios and applied scale) and `pool-energy-basis-panels.json` (the main thread's, secondary panels) — v1.187.19, §5.1.3a; and `pool-energy-basis-cushion.json` (the main thread's, the house panel, read by the night-charge cushion line) — v1.199.0; and `pool-energy-basis-bridge.json` (the main thread's, the recorder's: the energy bridge's per-slot capacity) — v1.207.0; `''` disables |
-| `SHADOW_WITNESS_PATH` | `shadow-witness.json` beside the DB | last SHP2 shadow witness (v1.148.0); since v1.220.3 also where a new process starts its memory of panel bodies seen |
+| `SHADOW_WITNESS_PATH` | `shadow-witness.json` beside the DB | last SHP2 shadow witness (v1.148.0); since v1.220.3 also where a new process starts its memory of panel bodies seen (the last 64 a panel, since v1.225.0, with its last pool reading and what the next one is judged by) |
 | `POLL_SUMMARY_EVERY` | `30` | polls per poll-duration summary line (v1.148.0) |
 
 (`BACKUP_POOL_COHERENCE_SLACK_PCT = 5`, `BACKUP_POOL_HEALTHY_BASELINE_PCT = 30`,
@@ -717,7 +717,8 @@ are cached (~30 min) on the worker.
   recorder's persisted accumulators and are not governed.
   **v1.187.10 — a reading, not a replay; a complete home basis.** (1) While a Smart Home
   Panel 2 fails `shp2ReadbackFresh` (cloud-offline, no quota within
-  `SHP2_READBACK_STALE_MS`, or replaying a cloud shadow — the same rule that already makes
+  `SHP2_READBACK_STALE_MS`, replaying a cloud shadow, or since v1.225.0 showing a body older
+  than that while the cloud goes back to old ones — the same rule that already makes
   `shp2_grid_connected` unknown and the dashboard show the panel STALE), its projection is
   frozen. `panel_load_watts` (it sums every panel's channels) now needs every projected panel
   fresh, and a new `panelLive` group needs the house panel fresh: `grid_home_watts`,

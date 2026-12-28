@@ -43,7 +43,7 @@ const MUTANTS = [
   },
   {
     id: 'iii. ★ the grid-loss abort is gone — an outage keeps the artificial 50% floor',
-    find: "    if (opts.gridPresent === false && restorable) {",
+    find: "    if (gridLost && restorable) {",
     to: "    if (false as boolean && restorable) {",
     why: 'A real outage during the charge window escalates runway alarms off a floor the engine itself raised.',
   },

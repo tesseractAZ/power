@@ -107,7 +107,7 @@ export function projectionRecordable(d: FreshnessFields, nowMs: number, freshMs:
  * hysteresis), and the first of them is a reading: keyed on the latch alone, the gate dropped it, so
  * a 9-poll replay left a row gap past the lifetime integrator's 10-min bridge and lost the energy of
  * the windows inside it. New: the arrival that stamped lastTelemetryAtMs brought a body not seen
- * since the content froze (snapshot.ts contentNewAtMs, the same instant), after the latch's onset. A
+ * since the content froze, nor served before (v1.225.0; snapshot.ts contentNewAtMs, the same instant), after the latch's onset. A
  * replay of that body, the frozen one again, or a merged MQTT delta (which stamps lastTelemetryAtMs
  * only) is not. PURE.
  */

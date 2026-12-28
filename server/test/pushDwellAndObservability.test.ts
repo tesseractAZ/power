@@ -11,6 +11,9 @@ import {
 } from '../src/alertMonitor.js';
 import { SnapshotStore } from '../src/snapshot.js';
 
+// Every store here starts without the file of what the panel last said (snapshot.ts loadContentFreshness): the panel of one test is not that of the next.
+process.env.SHADOW_WITNESS_PATH = '/dev/null/none';
+
 /**
  * v1.143.0 — F2/F3/F4/F5 from the 2026-09-09 log audit.
  */

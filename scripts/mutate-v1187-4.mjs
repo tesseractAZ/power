@@ -340,10 +340,11 @@ const MUTANTS = [
     why: 'The blind time reads negative and the alert is withheld until the clock catches up.',
   },
   {
-    id: 'C-vii. ★★ a readable first projection does not retire the file\'s entry',
+    id: 'C-vii. ★★ a pool that is READ does not retire the file\'s entry',
     file: SN,
-    find: '    let changed = onDisk !== undefined;',
-    to: '    let changed = false; /* MUTANT */',
+    // v1.224.0 — re-pointed: a reading of the pool retires it (poolReadAgain), not the first projection.
+    find: '    const carried = this.poolUnknownOnDisk.delete(sn);',
+    to: '    const carried = false as boolean; /* MUTANT */',
     why: 'A later restart into a new unknown episode carries the onset of one that ended.',
   },
   {
@@ -407,7 +408,7 @@ const MUTANTS = [
     id: 'C-xvi. ★★ the settled set ignores a pending carried onset',
     file: AL,
     // v1.195.0 — re-pointed: the line now skips a dark panel whose carried alarm is raised.
-    find: "    if (!raised.has(sn)) out.push(`reserve-alarm-blind ${sn} (carried onset; the panel not projected yet)`);",
+    find: "    if (!raised.has(sn)) out.push(`reserve-alarm-blind ${sn} (carried onset; the pool not read yet)`);", // v1.224.0 — reworded
     to: '  /* MUTANT */',
     why: 'As C-xiii.',
   },
@@ -435,9 +436,10 @@ const MUTANTS = [
   {
     id: 'C-xx. ★★ a dark panel after the restart is blind since it was listed',
     file: AL,
-    // v1.195.0 — re-pointed: darkPanelBlindSince (shared by the alert and the pending rule).
-    find: '  return carried != null && (listed == null || carried < listed) ? carried : listed;',
-    to: '  return listed; /* MUTANT */',
+    // v1.195.0 — re-pointed: darkPanelBlindSince (shared by the alert and the pending rule);
+    // v1.224.0 — again: carriedBlindSince, which it and the answering panel's rule share.
+    find: '  return carried != null && (ruleSinceMs == null || carried < ruleSinceMs) ? carried : ruleSinceMs;',
+    to: '  return ruleSinceMs; /* MUTANT */',
     why: 'A panel blind across a restart and still dark is absent 15 min, then a warning until boot + 60.',
   },
   {

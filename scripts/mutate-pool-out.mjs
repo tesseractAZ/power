@@ -154,7 +154,7 @@ const SPEAK = "    speak: severity === 'critical' && !inQuietHours,";
 const HEX = "  return bytes.map((b) => b.toString(16).toUpperCase().padStart(2, '0')).join(' ');";
 const GRID_BLOCK = "    if (s.grid.every((r) => r.g === 'absent' && obs.atMs - r.atMs >= 0 && obs.atMs - r.atMs <= POOL_OUT_GRID_MAX_AGE_MS)) {";
 const CONVERT_ZERO = "    if (reason === 'zero-capacity' && s.baseline != null) { opts = { allOut: true }; converted = 'all-out'; }";
-const FOLD_CALL = "    if (source === 'rest' && cur.projection?.kind === 'shp2') this.foldPoolOut(sn, cur, raw, nowQ, witness, latched);";
+const FOLD_CALL = "    if (source === 'rest' && cur.projection?.kind === 'shp2') this.foldPoolOut(sn, cur, raw, nowQ, witness, latched || older || late);";
 const SAVE_WHEN = '    if (step.changed || sigChanged || ((standing || this.poolOutDirty) && (sinceWrite >= POOL_OUT_PERSIST_EVERY_MS || sinceWrite < 0))) this.writePoolOut(atMs);';
 const ORPHAN_HELD = '  return panelSn == null || !released(panelSn);';
 const PLANT_OFF = "  return panels.length > 0 && panels.every((p) => p === 'off') ? 'OFF' : null;";
@@ -1396,14 +1396,14 @@ const MUTANTS = [
     id: 'PO-X-ii. ★★★ an MQTT-sourced quota is folded too',
     file: SN, tests: [T_STORE],
     find: FOLD_CALL,
-    to: "    if (cur.projection?.kind === 'shp2') this.foldPoolOut(sn, cur, raw, nowQ, witness, latched); /* MUTANT */",
+    to: "    if (cur.projection?.kind === 'shp2') this.foldPoolOut(sn, cur, raw, nowQ, witness, latched || older || late); /* MUTANT */",
     why: 'A merged delta is not a REST body: the observation gates were measured on bodies.',
   },
   {
     id: 'PO-X-iii. ★★★ the body is stamped with the wall clock',
     file: SN, tests: [T_STORE],
     find: FOLD_CALL,
-    to: "    if (source === 'rest' && cur.projection?.kind === 'shp2') this.foldPoolOut(sn, cur, raw, Date.now(), witness, latched); /* MUTANT */",
+    to: "    if (source === 'rest' && cur.projection?.kind === 'shp2') this.foldPoolOut(sn, cur, raw, Date.now(), witness, latched || older || late); /* MUTANT */",
     why: 'A dwell and a streak carry measured by the clock of the process, not of the data.',
   },
   {

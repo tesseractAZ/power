@@ -40,12 +40,12 @@ function plant(t: TestContext, which: Which, sensor: 'on' | 'off') {
 
 for (const which of PLANTS) {
   // The same outage, the cloud with one old body and with two: what it serves is no difference to the pool behind it.
-  for (const [what, body] of [
-    ['one old body, again and again', () => 'A'],
-    ['two old bodies in turn', (m: number) => (m % 2 ? 'A' : 'B')],
-    ['one for four minutes, once the other', (m: number) => (m % 5 ? 'A' : 'B')],
-  ] as Array<[string, (m: number) => string]>) {
-    test(`★★★ ${which}: the grid gone, the panel's feed stopped at 80 %, the cloud serving ${what}: from ten minutes on the ladder reads the Cores, and each rung is spoken as they pass it`, async (t) => {
+  for (const [what, body, until] of [
+    ['the last body, again and again', () => 'A', 9],
+    ['that one and the one before it in turn', (m: number) => (m % 2 ? 'A' : 'B'), 2],
+    ['that one for four minutes, once the one before it', (m: number) => (m % 5 ? 'A' : 'B'), 5],
+  ] as Array<[string, (m: number) => string, number]>) {
+    test(`★★★ ${which}: the grid gone, the panel's feed stopped at 80 %, the cloud serving ${what}: the ladder reads the Cores from the first older one on, or from ten minutes, and each rung is spoken as they pass it`, async (t) => {
       const p = plant(t, which, 'off');
       await p.r.polls(3, p.at({ pool: 81, gridSta: 0 }, 81));
       await p.r.poll(p.at({ pool: 80, gridSta: 0, as: 'B' }, 80));
@@ -53,13 +53,26 @@ for (const which of PLANTS) {
       const said: Array<[number, string]> = [];
       for (let m = 1; m <= 71; m++) {
         await p.r.poll(p.at({ again: body(m) }, 80 - m));
-        if (m <= 8) assert.equal(p.reads(), 'panel', `minute ${m}: both bodies are under ten minutes old, and are read as before`);
+        if (m !== 9 || until !== 9) assert.equal(p.reads(), m < until ? 'panel' : 'cores-below', `minute ${m}`);
         for (const line of p.fresh()) said.push([80 - m, line]);
       }
       assert.deepEqual(said.map(([, line]) => line), [50, 40, 30, 20, 15, 10].map(p.say));
       for (const [i, pct] of [50, 40, 30, 20, 15, 10].entries()) assert.ok(pct - said[i][0] <= 2, `${pct} % is spoken with the Cores at ${said[i][0]} %`);
     });
   }
+
+  test(`★★★ ${which}: the pool at 22 % and falling, and the cloud goes back to older bodies with the Cores streaming: 20 and 15 % are said as the Cores pass them, not ten minutes after the panel's last word`, async (t) => {
+    const p = plant(t, which, 'off');
+    for (const [soc, as] of [[26, 'C'], [25, 'B'], [24, 'A'], [23, 'last'], [22, 'end']] as Array<[number, string]>) await p.r.poll(p.at({ pool: soc, gridSta: 0, as }, soc));
+    p.fresh();
+    const said: Array<[number, string]> = [];
+    for (let m = 1; m <= 9; m++) {
+      await p.r.poll(p.at({ again: ['A', 'B', 'C'][m % 3]! }, 22 - m));
+      for (const line of p.fresh()) said.push([22 - m, line]);
+    }
+    assert.deepEqual(said.map(([, line]) => line), [20, 15].map(p.say));
+    for (const [i, pct] of [20, 15].entries()) assert.ok(pct - said[i][0] <= 2, `${pct} % is spoken with the Cores at ${said[i][0]} %`);
+  });
 
   test(`★★ ${which}: two old bodies in turn for fourteen minutes, then a new one: it is read at once, alone, and the old ones after it are old`, async (t) => {
     const p = plant(t, which, 'off');
@@ -70,7 +83,7 @@ for (const which of PLANTS) {
     await p.r.poll(p.at({ pool: 66, gridSta: 0 }, 66));
     assert.deepEqual([p.reads(), p.r.feed(p.sn)!.soc], ['panel', 66]);
     await p.r.poll(p.at({ again: 'A' }, 65));
-    assert.notEqual(p.reads(), 'panel', 'a body that first arrived a quarter of an hour ago');
+    assert.deepEqual([p.reads(), p.r.feed(p.sn)!.soc], ['kept', 66], 'a body that first arrived a quarter of an hour ago does not take the place of the newer figure, a minute old (v1.225.0), which is only a kept one from here on');
     await p.r.poll(p.at({ pool: 64, gridSta: 0 }, 64));
     assert.deepEqual([p.reads(), p.r.feed(p.sn)!.soc], ['panel', 64]);
   });
@@ -100,13 +113,36 @@ for (const which of PLANTS) {
     await p.r.polls(12, p.at({ again: 'outage' }, 10, 0));
     assert.deepEqual([p.fresh(), p.owed()], [[], [10]], 'the grid sensor says it is there, and so did the panel\'s last word');
     const v = p.r.verdict(p.sn);
-    assert.deepEqual([v.backstopping, v.knownGone, v.oldWord], [false, false, true], 'the old body vetoes the declared grid as before, and is no knowledge');
+    assert.deepEqual([v.backstopping, v.knownGone, v.oldWord], [true, false, false], 'nothing of the old body is shown (v1.225.0): the panel\'s last word is Grid OK, and the declared grid counts');
     const plantWide = liveGridBackstop(p.r.store.get().devices);
-    assert.deepEqual([plantWide.backstopping, plantWide.knownGone, plantWide.oldWord], [false, false, true], 'and the plant\'s verdict says so of that pool');
+    assert.deepEqual([plantWide.backstopping, plantWide.knownGone, plantWide.oldWord], [true, false, false], 'and so says the plant\'s verdict of that pool');
     // The grid is lost for good, by a body the cloud has not served before.
     ha.state = 'off';
     await p.r.poll(p.at({ pool: 10, gridSta: 0 }, 10));
     assert.deepEqual([p.fresh(), p.owed()], [[p.say(10)], []]);
+  });
+
+  test(`★★★ ${which}: the same, and the add-on restarts: the body of the outage is the FIRST answer after it. It is shown as it came (there is nothing newer to show), it vetoes the declared grid, and it is no knowledge that the grid is gone: the critical waits`, async (t) => {
+    const p = plant(t, which, 'off');
+    await p.r.polls(3, p.at({ pool: 11, gridSta: 0 }, 11));
+    await p.r.poll(p.at({ pool: 11, gridSta: 0, as: 'outage' }, 11));
+    ha.state = 'on';
+    await p.r.polls(2, p.at({ pool: 10, gridSta: 1, gridWatt: 900 }, 10, 0));
+    assert.deepEqual([p.fresh(), p.owed()], [[p.advisory(10, true)], [10]], 'premise: 10 % on the grid, its critical owed');
+    p.r.advance(59_000);
+    p.r.restart();
+    for (let n = 1; n <= 12; n++) {
+      await p.r.poll(p.at({ again: 'outage' }, 10, 0));
+      const d = p.r.device(p.sn) as { bodyOlder?: boolean; projection?: { gridConnected?: boolean | null } }, v = p.r.verdict(p.sn);
+      assert.deepEqual([d.bodyOlder, d.projection?.gridConnected], [true, false], `answer ${n}: shown, and known to be an older one`);
+      assert.deepEqual([v.backstopping, v.knownGone, v.oldWord], [false, false, true], `answer ${n}`);
+      const plantWide = liveGridBackstop(p.r.store.get().devices);
+      assert.deepEqual([plantWide.backstopping, plantWide.knownGone, plantWide.oldWord], [false, false, true], `answer ${n}: and so says the plant's verdict of that pool`);
+      assert.deepEqual([p.fresh(), p.owed()], [[], [10]], `answer ${n}: silent, and still owed`);
+    }
+    ha.state = 'off';
+    await p.r.poll(p.at({ pool: 10, gridSta: 0 }, 10));
+    assert.deepEqual([p.fresh(), p.owed()], [[p.say(10)], []], 'a new body and the sensor say that it is gone: announced');
   });
 
   test(`★★★ ${which}: a rung crossed on the CORES' word alone, the grid there; the body of an earlier outage served again is no word that it is gone: its critical waits, and is announced when the grid sensor says so`, async (t) => {
@@ -127,10 +163,12 @@ for (const which of PLANTS) {
   });
 }
 
-test('★★★ the memory of bodies: each keeps its first arrival; an older one is one that another has followed, by the order of arrival whatever the clock does; the last sixty-four served are kept', () => {
+test('★★★ the memory of bodies: each keeps its first arrival; an older one is one that another has followed, by the order of arrival whatever the clock does; each is kept for an hour of answers after it was last served, and the newest for good', () => {
   let bodies: ReturnType<typeof advanceBodies>['bodies'] | undefined;
-  const serve = (witness: string, nowMs: number): [number, boolean] => {
-    const r = advanceBodies(bodies, witness, nowMs);
+  /** A body by its name: each is an upload of its own (the keys are shp2BodyKey's: count, time, digest; late ones: uploadMark.test.ts). */
+  const key = (name: string): string => `${name}.0.x`;
+  const serve = (name: string, nowMs: number): [number, boolean] => {
+    const r = advanceBodies(bodies, key(name), nowMs);
     bodies = r.bodies;
     return [r.sinceMs, r.older];
   };
@@ -145,13 +183,23 @@ test('★★★ the memory of bodies: each keeps its first arrival; an older one
   assert.deepEqual(serve('B', 600), [3000, true]);
   assert.deepEqual(serve('C', 700), [500, false]);
   assert.deepEqual(serve('A', 800), [1000, true]);
-  // Sixty-two more: B, not served for the longest time, is the one that goes. A, the first to arrive, was served since, and stays.
-  for (let i = 0; i < SHP2_BODIES_KEPT - 2; i++) serve(`n${i}`, 10_000 + i);
-  assert.equal(bodies!.size, SHP2_BODIES_KEPT);
-  assert.deepEqual([bodies!.has('A'), bodies!.has('B')], [true, false]);
+  // An hour of others. B was served last at the eighth answer, C at the ninth, A at the tenth: A, the first to arrive, is the last to go.
+  const KEPT = 64;
+  assert.equal(SHP2_BODIES_KEPT, KEPT);
+  for (let i = 11; i < 8 + KEPT; i++) serve(`n${i}`, 10_000 + i);
+  const known = (): string => ['A', 'B', 'C'].filter((k) => bodies!.has(key(k))).join('');
+  assert.equal(known(), 'ABC', '63 answers after it');
+  const left = [serve('one', 98_000), known(), serve('two', 98_001), known(), serve('three', 98_002), known()].filter((x) => typeof x === 'string');
+  assert.deepEqual(left, ['AC', 'A', ''], 'each at the 64th after its own last');
   const before = new Map(bodies);
-  advanceBodies(bodies, 'one more', 99_000);
+  advanceBodies(bodies, key('one more'), 99_000);
   assert.deepEqual([...bodies!], [...before], 'the memory handed in is not changed');
+  // ★ The newest is not forgotten, however long old ones are served behind it: forgotten, it would come back as one that has never been
+  // seen, and the last of the old ones would be the newest until then, its figures those of now.
+  bodies = undefined;
+  serve('old', 1); serve('older', 2); serve('the newest', 3);
+  for (let i = 0; i < 2 * KEPT; i++) assert.deepEqual(serve(i % 2 ? 'old' : 'older', 10 + i), [i % 2 ? 1 : 2, true]);
+  assert.deepEqual(serve('the newest', 99_000), [3, false]);
 });
 
 test('★★★ the resolver: only where every word that the grid is gone is an OLDER body\'s is it an old word; any other evidence, or another panel\'s own word, makes it known', () => {

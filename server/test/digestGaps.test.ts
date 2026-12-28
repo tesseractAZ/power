@@ -359,6 +359,10 @@ test('★★ b: the note, pure: the last reading\'s time, the replayed panel, th
   assert.equal(ask({ online: true, lastUpdated: at(3, 12, 1), projection: shp2 }), ' (last read 03:12)', 'online, no reading for hours');
   assert.equal(ask({ online: false, lastUpdated: at(5, 59, 1), lastTelemetryAtMs: at(1, 0, 1), projection: shp2 }), ' (last read 01:00)', '★ a /status flip renews lastUpdated, not the reading');
   assert.equal(ask({ online: true, lastUpdated: now - 30_000, lastTelemetryAtMs: now - 30_000, contentStaleSinceMs: at(2, 30, 1), projection: shp2 }), ' (last read 02:30)', 'the cloud replays an old reading');
+  // v1.225.0 — after a restart an older answer can be all there is: the reading is as old as that one, also once it counts as replayed.
+  const older = { online: true, lastUpdated: now - 30_000, lastTelemetryAtMs: now - 30_000, bodyOlder: true, shownBodySinceMs: at(1, 15, 1), projection: shp2 };
+  assert.equal(ask(older), ' (last read 01:15)', '★ the answer came half a minute ago, and is of 01:15');
+  assert.equal(ask({ ...older, contentStaleSinceMs: at(5, 20, 1) }), ' (last read 01:15)', '★ replayed since 05:20 in this process');
   assert.equal(ask({ online: true, lastUpdated: now - 30_000, lastTelemetryAtMs: now - 30_000, projection: { kind: 'shp2', backupBatPercent: null } }), ' (pool percent not readable now)');
   assert.equal(ask({ online: false, lastUpdated: 0, projection: shp2 }), ' (no reading on hand)', 'not read since the add-on started');
   assert.equal(ask(undefined), ' (no reading on hand)', 'the device is not listed');

@@ -69,6 +69,36 @@ export interface BackupPoolHold {
   remainWh: number;
   /** wall-clock of the LAST COHERENT reading — the window anchor (NOT refreshed while serving held). */
   atMs: number;
+  /** v1.225.0 — the number of the body these figures are of, in the order the panel's bodies arrived (shp2Shadow.ts advanceBodies).
+   *  Absent: not known. */
+  n?: number;
+  /** v1.225.0 — when that body first came, for as long as fewer than POOL_FALL_BODIES say so (the PoolRun it is in). Absent: as many do, or it
+   *  cannot be told. */
+  aloneSinceMs?: number;
+  /** v1.225.0 — when an OLDER body last agreed with these figures: the guard goes on for ten minutes from then as well. */
+  agreedAtMs?: number;
+  /** v1.225.0 — what the guard refused last while nothing but an older body stood for these figures: the percent, when, and since when its ten
+   *  minutes count for a body that says the same again (or what a pool that goes on moving would say by then). Not of one refused beside a
+   *  reading of the panel's own that was not ten minutes old: a pool cannot fall or rise that far in the time, so that one was false. */
+  refused?: { pct: number; atMs: number; guardMs: number };
+  /** v1.225.0 — their window has run out, or they are of before a restart (snapshot.ts loadContentFreshness): the pool reads unknown, and the
+   *  next body with a percent is still judged beside them. */
+  expired?: true;
+  /** v1.225.0 — the number of the body these figures were preferred to (exception (2) below): served again, it says nothing new. */
+  aside?: number;
+}
+
+/** v1.225.0 — what the store knows of the body that a pool figure comes from (snapshot.ts takePanelBody). */
+export interface PoolBodyWorth {
+  /** A far fall to its percent is borne out (poolFallBorneOut). */
+  fallBorneOut?: boolean;
+  /** A newer body has come since this one first did (shp2Shadow.ts advanceBodies). */
+  older?: boolean;
+  /** Its number in that order, and when it first came. */
+  n?: number;
+  sinceMs?: number;
+  /** It is the newest, and fewer than POOL_FALL_BODIES agree on the pool. */
+  alone?: boolean;
 }
 
 /* v0.81.0 — coherent-but-implausible SoC slew guard, at the SHARED backup-pool
@@ -86,6 +116,105 @@ export const BACKUP_POOL_MAX_SLEW_PCT = option<number>('BATTERY_SOC_MAX_DROP_PCT
 const BACKUP_POOL_HEALTHY_BASELINE_PCT = 30;
 const BACKUP_POOL_SLEW_MAX_AGE_MS = 10 * 60 * 1000;
 
+/* v1.225.0 — A FALL THAT CAME WHILE THE POOL WAS NOT READ. The guard above refuses a far lower percent for ten minutes after
+ * the figure it holds, and the age of that figure is the age of the last body that CARRIED it. A panel comes back from an
+ * outage with a copy of its last body often enough: that copy made the figure new again, and a pool that had fallen from 80
+ * to 9 % in eight hours was shown at 80 for ten more minutes, then held back ten more by the SoC ladder's guard, whose
+ * baseline is every percent it is fed. Leaving such a copy out of the count is no cure: then the first body after it is
+ * believed whatever it says, and what the cloud sends while a panel registers again is not to be believed singly (on record
+ * 44, 17, 57 and 35 % in four bodies, and a coherent zero). So a far fall is believed early where it can be true AND more
+ * than one body says it (poolFallBorneOut). A far RISE never is: the lower figure can only alarm too much. */
+/** How many different bodies in a row must give the lower percent. */
+export const POOL_FALL_BODIES = 3;
+/** And over how long at least: three polls of a minute take two; three asked for by hand inside a few seconds do not count. */
+export const POOL_FALL_STOOD_MS = 90_000;
+/** And how far apart: each of the first three within this of the FIRST of them. A pool that is drained moves half a point a minute; three
+ *  false answers on their way back to the true percent (52, 48, 44) agree each with the one before, and bore 44 out. */
+export const POOL_FALL_SPREAD_PCT = 3;
+/** And how far it moves in a minute at the most. */
+const POOL_PACE_PCT = 0.5;
+/** The capacity of the same pool: a share of it, far under one Core's (a third of three, a fifth of five). */
+const POOL_SAME_CAPACITY = 0.05;
+export const samePool = (aWh: number, bWh: number): boolean => Math.abs(aWh - bWh) <= POOL_SAME_CAPACITY * Math.max(aWh, bWh);
+
+/** v1.225.0 — a reading of a panel's pool: when it came, and the capacity its percent was of. */
+export interface PoolReading { atMs: number; fullCapWh: number }
+
+/** v1.225.0 — a run of different bodies of one panel, one after the other, that agree on its pool: each within
+ *  BACKUP_POOL_COHERENCE_SLACK_PCT of the one before, the first POOL_FALL_BODIES also within POOL_FALL_SPREAD_PCT of the first,
+ *  for the same capacity, and no more than ten minutes after it. */
+export interface PoolRun {
+  /** The figures of the latest. */
+  pct: number;
+  fullCapWh: number;
+  /** The percent of the first. */
+  firstPct: number;
+  bodies: number;
+  firstAtMs: number;
+  atMs: number;
+  /** The last reading of the pool BEFORE the first of them; null: not known here. */
+  before: PoolReading | null;
+  /** Since when that reading has been handed on from one single body to the next; with none before it, this run's own beginning. */
+  singlesFromMs: number;
+}
+
+/**
+ * v1.225.0 — the run with one more NEW body (the caller leaves out a repeat, and an old copy served again: they say nothing
+ * new). `lastRead`: the pool's last reading before this body. A run begun after a SINGLE body that nothing bore out takes over
+ * the reading of before that one: the first body after an outage is a false one often enough, and counted as a reading it
+ * would make the outage a minute long. Handed on so for ten minutes at the most: where no two bodies ever agree, each is a run of
+ * one, and a reading of hours ago would let the first three that do bear out a fall the minutes before them deny. A clock set back
+ * begins a run. PURE.
+ */
+export function advancePoolRun(prev: PoolRun | null, { pct, fullCapWh }: { pct: number; fullCapWh: number }, nowMs: number, lastRead: PoolReading | null): PoolRun {
+  if (prev != null && nowMs >= prev.atMs && nowMs - prev.atMs <= BACKUP_POOL_SLEW_MAX_AGE_MS
+    && Math.abs(pct - prev.pct) <= BACKUP_POOL_COHERENCE_SLACK_PCT && samePool(fullCapWh, prev.fullCapWh)
+    && (prev.bodies >= POOL_FALL_BODIES || Math.abs(pct - prev.firstPct) <= POOL_FALL_SPREAD_PCT)) {
+    return { ...prev, pct, fullCapWh, bodies: prev.bodies + 1, atMs: nowMs };
+  }
+  const first = { pct, fullCapWh, firstPct: pct, bodies: 1, firstAtMs: nowMs, atMs: nowMs };
+  const single = prev != null && prev.bodies === 1 && nowMs >= prev.atMs && nowMs - prev.singlesFromMs <= BACKUP_POOL_SLEW_MAX_AGE_MS;
+  return single ? { ...first, before: prev.before, singlesFromMs: prev.singlesFromMs } : { ...first, before: lastRead, singlesFromMs: nowMs };
+}
+
+/**
+ * v1.225.0 — IS A FALL TO THIS RUN'S PERCENT BORNE OUT? POOL_FALL_BODIES different bodies over POOL_FALL_STOOD_MS give it, the
+ * pool had not been read for longer than the guard's ten minutes when the first of them came (a pool read a minute ago cannot
+ * have fallen that far; not known: no), and it is a percent of the same capacity as before: with a Core out of the pool the
+ * percent is the mean of the others (2026-11-14 23:35: 67 % became 64 with one of three gone). Asked by the store's guard
+ * (backupPoolWithGraceHold) and, with the reading (DeviceSnapshot.poolRead), by the SoC ladder's (batterySocAlarm.ts). PURE.
+ */
+export function poolFallBorneOut(run: PoolRun | null): boolean {
+  return run != null && run.bodies >= POOL_FALL_BODIES && run.atMs - run.firstAtMs >= POOL_FALL_STOOD_MS
+    && run.before != null && run.firstAtMs - run.before.atMs > BACKUP_POOL_SLEW_MAX_AGE_MS && samePool(run.fullCapWh, run.before.fullCapWh);
+}
+
+/** Every one of these is a number in it. */
+const given = (o: unknown, keys: string[]): boolean => o != null && keys.every((k) => Number.isFinite((o as Record<string, unknown>)[k]));
+
+/**
+ * v1.225.0 — A RESTART CHANGES NOTHING OF WHAT THE NEXT BODY IS JUDGED BY: what is held, and the run, as the witness file gives them back
+ * (snapshot.ts loadContentFreshness). With nothing held after one, the first answer was, whatever its age: a copy of 54 % from hours ago kept
+ * the panel's own 28 % out for ten minutes, though 29 had been read a minute before the restart; a false zero as the first was believed; and
+ * a false 57 %, refused until then, was shown over the true 9 for as long as the cloud served the two in turn. The figures are not shown
+ * again (`expired`): the body they are of is not there to be shown with them. `placeOf`: the number that a body on file has now. A time
+ * ahead of this host's clock is now. What is damaged is left out. PURE.
+ */
+export function holdFromFile(v: unknown, placeOf: (n: number) => number, nowMs: number): BackupPoolHold | null {
+  if (!given(v, ['pct', 'fullCapWh', 'remainWh', 'atMs'])) return null;
+  const { pct, fullCapWh, remainWh, atMs, refused, ...h } = v as BackupPoolHold;
+  const hold: BackupPoolHold = { pct, fullCapWh, remainWh, atMs: Math.min(atMs, nowMs), expired: true };
+  for (const k of ['n', 'aside'] as const) if (given(h, [k])) hold[k] = placeOf(h[k]!);
+  for (const k of ['aloneSinceMs', 'agreedAtMs'] as const) if (given(h, [k])) hold[k] = Math.min(h[k]!, nowMs);
+  if (given(refused, ['pct', 'atMs', 'guardMs'])) hold.refused = { pct: refused!.pct, atMs: Math.min(refused!.atMs, nowMs), guardMs: Math.min(refused!.guardMs, nowMs) };
+  return hold;
+}
+export function runFromFile(v: unknown): PoolRun | null {
+  const run = v as PoolRun | undefined;
+  const whole = given(run, ['pct', 'fullCapWh', 'firstPct', 'bodies', 'firstAtMs', 'atMs', 'singlesFromMs']) && (run!.before === null || given(run!.before, ['atMs', 'fullCapWh']));
+  return whole ? run! : null;
+}
+
 /**
  * v0.56.0 — apply the grace-hold over the coherence-gated trio. `live` is the freshly-gated result
  * from `coherentBackupPool`; `held` is the last coherent trio we stashed (or null). A held value is,
@@ -94,19 +223,42 @@ const BACKUP_POOL_SLEW_MAX_AGE_MS = 10 * 60 * 1000;
  *   - live coherent          → publish live, refresh the hold (anchor atMs = nowMs).
  *   - live incoherent, hold within window → publish HELD, carry the SAME hold (atMs unchanged so the
  *                                            window keeps closing — else a sustained outage holds forever).
- *   - live incoherent, hold absent/expired → publish null, DROP the hold (gauge goes unknown).
+ *   - live incoherent, hold absent/expired → publish null, DROP the hold (gauge goes unknown). v1.225.0 — figures of a body whose place in
+ *                                            the order is known stay in the hold, not shown (`expired`), and every rule below goes on by
+ *                                            them, with "unknown" in the place of the figure held. Dropped, the next older body with a
+ *                                            percent was shown whole, and 30 % of before it ended a critical 9 %.
+ * v1.225.0 — `fallBorneOut`: a far fall to this body's percent is borne out (poolFallBorneOut), so the guard does not refuse
+ * it. `older`: a newer body has come since this one first did (shp2Shadow.ts advanceBodies): what is held is not replaced by it, with
+ * two exceptions. (1) The figure held is of a body older still, taken by (2). (2) The figure held is of one body or two that no third has borne
+ * out in ten minutes, and the older body says LESS:
+ * a false 80 % as the panel's last word stayed on show for as long as the cloud went on with the true 9 % of before it. That body is
+ * then set `aside` until a new one comes: served by turns with the older ones it was back on show every ten minutes, and each fall from it
+ * was announced again. An older body that agrees with what is held (to within the guard's own 25 points) keeps the guard on, and the
+ * window open, as it did when it still replaced the figure: without it one false answer after an hour of old copies was believed at
+ * once. For a body that says again what was refused so, the ten minutes count from the copy before the first of them (`refused`): a true
+ * fall would never be believed while old copies come in between.
+ * What is held outlives a restart so, out of sight (holdFromFile).
  */
 export function backupPoolWithGraceHold(
   live: { pct: number | null; fullCapWh: number | null; remainWh: number | null },
   held: BackupPoolHold | null,
   nowMs: number,
   windowMs: number = BACKUP_POOL_GRACE_HOLD_MS,
+  { fallBorneOut = false, older = false, n, sinceMs, alone = false }: PoolBodyWorth = {},
 ): {
   out: { pct: number | null; fullCapWh: number | null; remainWh: number | null };
   hold: BackupPoolHold | null;
   source: 'live' | 'held' | 'none';
 } {
   const coherent = live.pct != null && live.fullCapWh != null && live.remainWh != null;
+  const none = (hold: BackupPoolHold | null) => ({ out: { pct: null, fullCapWh: null, remainWh: null }, hold, source: 'none' as const });
+  const keep = (h: BackupPoolHold) => (h.expired ? none(h) : { out: { pct: h.pct, fullCapWh: h.fullCapWh, remainWh: h.remainWh }, hold: h, source: 'held' as const });
+  // v1.225.0 — a body that says nothing beside the figures held: an older one than theirs, or the one they were preferred to.
+  const spent = held != null && ((older && !(n != null && held.n != null && n > held.n)) || (held.aside != null && n === held.aside));
+  const likelier = spent && coherent && held?.aloneSinceMs != null && nowMs - held.aloneSinceMs > BACKUP_POOL_SLEW_MAX_AGE_MS && live.pct! < held.pct; // exception (2) above
+  if (held != null && coherent && spent && !likelier) {
+    return keep(Math.abs(live.pct! - held.pct) <= BACKUP_POOL_MAX_SLEW_PCT ? { ...held, agreedAtMs: nowMs } : held);
+  }
   if (coherent) {
     // v0.81.0 — a coherent read can still be a stale cloud-reconnect ARTIFACT: an
     // internally-consistent pct/remain/full trio that plummets implausibly in one
@@ -142,20 +294,27 @@ export function backupPoolWithGraceHold(
     //     low (6/4/2%) — and because snapshot.ts mutates backupRemainWh through this
     //     seam, that would silence the off-grid runway/floor CRITICAL for up to 10 min
     //     (the last independent low-pool alarm channel).
-    if (held != null && nowMs - held.atMs <= BACKUP_POOL_SLEW_MAX_AGE_MS) {
+    // v1.225.0 — the same again. A RISE goes by it only where POOL_FALL_BODIES agree: of two false ones ten minutes apart the second was shown
+    // over the 13 % that the older bodies still gave, and the panel's own 9 % after it was refused.
+    const movedPct = held?.refused == null ? 0 : (POOL_PACE_PCT * Math.max(0, nowMs - held.refused.atMs)) / 60_000;
+    const again = held?.refused != null && Math.abs(live.pct! - held.refused.pct) <= POOL_FALL_SPREAD_PCT + movedPct ? held.refused : null;
+    const guardMs = again != null && (live.pct! < held!.pct || !alone) ? again.guardMs : Math.max(held?.atMs ?? -Infinity, held?.agreedAtMs ?? -Infinity);
+    if (held != null && !likelier && nowMs - guardMs <= BACKUP_POOL_SLEW_MAX_AGE_MS) {
       const drop = held.pct - live.pct!; // > 0 when live is LOWER than the baseline
-      const implausibleDrop = held.pct >= BACKUP_POOL_HEALTHY_BASELINE_PCT && drop > BACKUP_POOL_MAX_SLEW_PCT;
+      const implausibleDrop = held.pct >= BACKUP_POOL_HEALTHY_BASELINE_PCT && drop > BACKUP_POOL_MAX_SLEW_PCT && !fallBorneOut;
       const implausibleRise = -drop > BACKUP_POOL_MAX_SLEW_PCT; // live is > MAX above baseline
-      if (implausibleDrop || implausibleRise) {
-        return { out: { pct: held.pct, fullCapWh: held.fullCapWh, remainWh: held.remainWh }, hold: held, source: 'held' };
-      }
+      const byAnOlderOne = nowMs - held.atMs > BACKUP_POOL_SLEW_MAX_AGE_MS; // v1.225.0 — no reading of the panel's own keeps the guard on
+      if (implausibleDrop || implausibleRise) return keep(n != null && byAnOlderOne ? { ...held, refused: { pct: live.pct!, atMs: nowMs, guardMs: again?.guardMs ?? guardMs } } : held);
     }
-    return { out: live, hold: { pct: live.pct!, fullCapWh: live.fullCapWh!, remainWh: live.remainWh!, atMs: nowMs }, source: 'live' };
+    const hold: BackupPoolHold = { pct: live.pct!, fullCapWh: live.fullCapWh!, remainWh: live.remainWh!, atMs: nowMs };
+    if (n != null) hold.n = n;
+    if (alone) hold.aloneSinceMs = sinceMs ?? nowMs;
+    const aside = likelier ? held?.n : older ? held?.aside : undefined;
+    if (aside != null) hold.aside = aside;
+    return { out: live, hold, source: 'live' };
   }
-  if (held && nowMs - held.atMs <= windowMs) {
-    return { out: { pct: held.pct, fullCapWh: held.fullCapWh, remainWh: held.remainWh }, hold: held, source: 'held' };
-  }
-  return { out: { pct: null, fullCapWh: null, remainWh: null }, hold: null, source: 'none' };
+  if (held && nowMs - Math.max(held.atMs, held.agreedAtMs ?? -Infinity) <= windowMs) return keep(held);
+  return none(held?.n == null ? null : { ...held, expired: true });
 }
 
 /**

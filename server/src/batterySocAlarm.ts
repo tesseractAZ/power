@@ -295,8 +295,10 @@ export interface BatterySocAlarm {
    *  v1.221.0 — `beside`: the reading is the pool's stand-in (ladderFeed.ts), read beside this figure of the panel's,
    *  which the panel is only keeping. Null or absent: a figure of the panel's own, or the fallback mean. The
    *  implausible-drop guard does not hold a stand-in back, and its baseline stays the panel's: see the guard below. A
-   *  rung crossed on a stand-in is crossed once more when the panel's own figure crosses it: see the crossing below. */
-  update(socPct: number | null | undefined, nowMs?: number, beside?: number | null): void;
+   *  rung crossed on a stand-in is crossed once more when the panel's own figure crosses it: see the crossing below.
+   *  v1.225.0 — `borneOut`: the panel's own figure, given by three different bodies since the pool was last read more than ten
+   *  minutes before them (LadderFeed.borneOut). The guard, which is against ONE false body, does not refuse a fall to it. */
+  update(socPct: number | null | undefined, nowMs?: number, beside?: number | null, borneOut?: boolean): void;
   /** v1.221.0 — the readings that follow are of ANOTHER pool (the house role moved to a second panel): what was last taken
    *  from the Cores of the one before bears out none of them, and the rungs crossed on their word alone are armed again.
    *  What the first panel's own figure crossed stays crossed, as before. */
@@ -476,7 +478,7 @@ export function createBatterySocAlarm(opts: BatterySocAlarmOptions): BatterySocA
   }
 
   return {
-    update(socPct, nowMs = Date.now(), beside = null) {
+    update(socPct, nowMs = Date.now(), beside = null, borneOutByPanel = false) {
       if (socPct == null || !Number.isFinite(socPct)) return;
       const soc = socPct;
 
@@ -500,8 +502,12 @@ export function createBatterySocAlarm(opts: BatterySocAlarmOptions): BatterySocA
       // taken from the Cores (`taken`) says what they say. It is taken at once, and the baseline stays where it was for
       // the ten minutes it would have refused that reading: the first bodies after a reconnect often carry no pool
       // figure (the Cores' mean is read then), and a false one can follow them.
+      // v1.225.0 — AND A FALL THE PANEL ITSELF BEARS OUT IS TAKEN, AND IS THE BASELINE. The baseline's age is that of the last
+      // TICK: through an outage of hours the kept percent is fed at every one, so a pool that had fallen from 80 to 9 % was
+      // refused for ten minutes from the panel's return, and its critical spoken only then.
       const own = beside ?? soc;
       const implausible =
+        !borneOutByPanel &&
         initialized && lastSoc != null && lastSocAtMs != null &&
         nowMs - lastSocAtMs <= SLEW_BASELINE_MAX_AGE_MS &&
         lastSoc >= HEALTHY_BASELINE_PCT &&

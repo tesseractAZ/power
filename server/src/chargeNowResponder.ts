@@ -14,7 +14,8 @@
  *  - 'supervised' — announce + audited `ch{n}ForceCharge = FORCE_CHARGE_OFF`
  *                   write + readback verification (the v1.79.0 lesson: a
  *                   cloud ACK is not an actuation), with one retry and an
- *                   honest failure push.
+ *                   honest failure push. v1.225.0: by what the panel has sent
+ *                   SINCE the write, and "not confirmed" where that is nothing.
  *
  * SAFETY RAILS (each pinned by the committed harness):
  *  - Fires only on an ACTIVE peak-grid-draw verdict — which already encodes:
@@ -38,6 +39,9 @@ export function resolveChargeNowMode(raw: unknown): ChargeNowMode {
 export const CHARGE_NOW_DAILY_CAP = 2;
 /** Readback: how long after a write before the device must show OFF. */
 export const FORCE_OFF_VERIFY_AFTER_MS = 3 * 60_000;
+/** v1.225.0 — how long after it the one retry goes out: the write path takes no second OFF of a slot within five minutes (commands.ts
+ *  FORCE_CHARGE_COOLDOWN_MS). Sent after three it was refused every time, and the push said "after a retry". */
+export const FORCE_OFF_RETRY_AFTER_MS = 6 * 60_000;
 export const FORCE_OFF_MAX_RETRIES = 1;
 
 export interface ResponderState {
@@ -47,7 +51,9 @@ export interface ResponderState {
   stormHoldLogged: boolean;
   /** Supervised write awaiting device readback; null = none in flight. */
   pendingVerify: {
+    /** The slots not confirmed yet; v1.225.0 — and those a reading since the write has shown OFF: what reads ON there later is someone's own. */
     slots: number[];
+    off: number[];
     writtenAtMs: number;
     retries: number;
   } | null;
@@ -63,6 +69,10 @@ export interface ResponderInputs {
   verdictActive: boolean;
   /** Slot-numbered force-charge states from the same observation; null = not reported. */
   slots: { slot: number; label: string; on: boolean }[] | null;
+  /** v1.225.0 — when the panel sent the body that gives `slots`; null = nothing that is known to be new. */
+  slotsReadAtMs: number | null;
+  /** v1.225.0 — the night's own force charge has switched slots ON, and not confirmed them OFF (nightForceCharge.ts forceChargeInFlight). */
+  nightCharging: boolean;
   stormPrepActive: boolean;
   nowMs: number;
   /** The site-local calendar day (siteTime.ts siteYmd) the twice-a-day cap counts in. v1.191.0 — was
@@ -77,7 +87,9 @@ export type ResponderAction =
   | { kind: 'turnOff'; on: { slot: number; label: string }[] }
   | { kind: 'verified'; slots: number[] }                  // readback shows all OFF
   | { kind: 'retryWrite'; slots: number[] }                // still ON past the grace
-  | { kind: 'verifyFailed'; slots: number[] };             // retries exhausted
+  | { kind: 'verifyFailed'; slots: number[]; retried: boolean } // a reading from after the write shows them ON
+  | { kind: 'unconfirmed'; slots: number[]; retried: boolean }  // v1.225.0 — no such reading: whether they are OFF is not known
+  | { kind: 'handedOver'; slots: number[] };                    // v1.225.0 — the night's force charge has them now
 
 /**
  * One evaluation tick. MUTATES `state`. Pure w.r.t. inputs — the driver
@@ -97,21 +109,34 @@ export function decideChargeNowResponse(state: ResponderState, i: ResponderInput
   // if the draw already stopped (turning OFF is exactly what stops it). ──
   if (state.pendingVerify != null) {
     const pv = state.pendingVerify;
-    if (i.slots != null && pv.slots.every((n) => !(i.slots!.find((s) => s.slot === n)?.on))) {
+    if (i.nightCharging) { // what the slots read is its doing from here on, and an OFF of ours would undo it
       state.pendingVerify = null;
-      return { kind: 'verified', slots: pv.slots };
+      return { kind: 'handedOver', slots: pv.slots };
     }
-    if (i.nowMs - pv.writtenAtMs >= FORCE_OFF_VERIFY_AFTER_MS) {
-      const stillOn = pv.slots.filter((n) => i.slots?.find((s) => s.slot === n)?.on !== false);
-      if (pv.retries < FORCE_OFF_MAX_RETRIES) {
-        pv.retries += 1;
-        pv.writtenAtMs = i.nowMs;
-        return { kind: 'retryWrite', slots: stillOn };
-      }
+    // v1.225.0 — THE OFF IS JUDGED BY WHAT THE PANEL HAS SENT SINCE. The slots on show stay those of the panel's newest body while the cloud
+    // serves older ones or none: read as of now, a body from before the write was "the device still reads ON" six minutes after an OFF that
+    // had landed, and an older one, from before Charge Now was switched on, was a confirmation of one that had not.
+    const readAfterMs = (i.slotsReadAtMs ?? -Infinity) - pv.writtenAtMs;
+    const reads = (n: number): boolean | undefined => (readAfterMs > 0 ? i.slots?.find((s) => s.slot === n)?.on : undefined);
+    const open = pv.slots.filter((n) => reads(n) !== false); // one the body says nothing of is not confirmed either
+    const off = [...pv.off, ...pv.slots.filter((n) => !open.includes(n))];
+    if (open.length === 0) {
       state.pendingVerify = null;
-      return { kind: 'verifyFailed', slots: stillOn };
+      return { kind: 'verified', slots: off };
     }
-    return { kind: 'none' }; // readback grace still running
+    state.pendingVerify = { ...pv, slots: open, off };
+    const sinceMs = i.nowMs - pv.writtenAtMs;
+    // The retry: only while the draw itself, measured at the Cores, goes on. Once it has stopped there is nothing to switch off, and
+    // someone may have switched Charge Now on again, for the hours after the peak. None ahead of a storm either, as at the first write.
+    if (sinceMs >= FORCE_OFF_RETRY_AFTER_MS && i.verdictActive && !i.stormPrepActive && pv.retries < FORCE_OFF_MAX_RETRIES) {
+      state.pendingVerify = { slots: open, off, writtenAtMs: i.nowMs, retries: pv.retries + 1 };
+      return { kind: 'retryWrite', slots: open };
+    }
+    if (sinceMs < (pv.retries > 0 ? 1 : 2) * FORCE_OFF_RETRY_AFTER_MS) return { kind: 'none' }; // an answer can still come
+    state.pendingVerify = null;
+    const stillOn = readAfterMs >= FORCE_OFF_VERIFY_AFTER_MS ? open.filter((n) => reads(n) === true) : [];
+    const retried = pv.retries > 0;
+    return stillOn.length > 0 ? { kind: 'verifyFailed', slots: stillOn, retried } : { kind: 'unconfirmed', slots: open, retried };
   }
 
   // ── EPISODE TRACKING. The latch releases only when the condition is gone —
@@ -144,6 +169,6 @@ export function decideChargeNowResponse(state: ResponderState, i: ResponderInput
   }
   state.actionsToday += 1;
   state.episodeLatched = true;
-  state.pendingVerify = { slots: named.map((s) => s.slot), writtenAtMs: i.nowMs, retries: 0 };
+  state.pendingVerify = { slots: named.map((s) => s.slot), off: [], writtenAtMs: i.nowMs, retries: 0 };
   return { kind: 'turnOff', on: named };
 }

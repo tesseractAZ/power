@@ -129,7 +129,7 @@ function pinnedProc(at: number) {
   writeFileSync(process.env.HOUSE_PANEL_PATH, JSON.stringify({ sn: PANEL, rosters: {} }));
   try { return proc(at); } finally { delete process.env.HOUSE_PANEL_PATH; }
 }
-const PENDING_LINE = `reserve-alarm-blind ${PANEL} (carried onset; the panel not projected yet)`;
+const PENDING_LINE = `reserve-alarm-blind ${PANEL} (carried onset; the pool not read yet)`;
 
 /* ══ the restart ═══════════════════════════════════════════════════════════════════════════ */
 
@@ -293,7 +293,7 @@ test('★★ review: a listed panel not projected yet with a carriable onset on 
     const b = proc(T0 + 72 * MIN);
     assert.deepEqual(b.s.poolUnknownCarryPending(), [PANEL], 'listed, unprojected, carriable — the unlisted one is not');
     assert.deepEqual(debouncedOnsetsPending({ poolUnknownCarryPending: b.s.poolUnknownCarryPending() }, T0 + 72 * MIN),
-      [`reserve-alarm-blind ${PANEL} (carried onset; the panel not projected yet)`]);
+      [`reserve-alarm-blind ${PANEL} (carried onset; the pool not read yet)`]);
     b.read(T0 + 72 * MIN, UNKNOWN);
     assert.deepEqual(b.s.poolUnknownCarryPending(), [], 'consumed by its first projection');
     assert.equal(blind(b.s, T0 + 72 * MIN)?.severity, 'critical');
@@ -424,8 +424,14 @@ test('darkPanelBlindRaised — panels with no projection other than the house pa
   assert.deepEqual(raised({ poolUnknownCarriedSinceBySn: new Map([[PANEL, now - 60 * MIN]]) }, {
     [PANEL]: panel(PANEL, { housePanelMissing: PANEL }), [OTHER]: panel(OTHER, { housePanelMissing: PANEL, projection: { kind: 'shp2' } }),
   }), [], 'a pinned panel MISSING from the account has no reserve-blind alarm: never in the set');
-  assert.deepEqual(raised({ poolUnknownCarriedSinceBySn: new Map([[PANEL, now - 60 * MIN]]) }, { [PANEL]: panel(PANEL, { projection: { kind: 'shp2' } }) }), [],
-    'a projected panel is not dark: its own pool clock decides');
+  // v1.224.0 — a panel that answers while its onset of before the restart is still carried: its pool has not been read
+  // since, and its alarm stands from that onset. With none carried it is not dark, and its own pool clock decides.
+  const answering = (housePanel?: true) => ({ [PANEL]: panel(PANEL, { housePanel, projection: { kind: 'shp2' } }), [OTHER]: panel(OTHER, { projection: { kind: 'shp2' } }) }) as any;
+  for (const housePanel of [true, undefined] as const) {
+    assert.deepEqual(raised({ poolUnknownCarriedSinceBySn: new Map([[PANEL, now - 15 * MIN], [OTHER, now - 15 * MIN]]) }, answering(housePanel)), [PANEL, OTHER], 'answering, not read since: raised at 15 min, the house panel and another');
+    assert.deepEqual(raised({ poolUnknownCarriedSinceBySn: new Map([[PANEL, now - 15 * MIN + 1]]) }, answering(housePanel)), []);
+    assert.deepEqual(raised({ panelFirstListedBySn: new Map([[PANEL, now - 60 * MIN], [OTHER, now - 60 * MIN]]) }, answering(housePanel)), [], 'nothing carried: when a panel that answers was first listed dates nothing');
+  }
   assert.deepEqual(raised({}), [], 'no onset at all');
 });
 

@@ -193,6 +193,12 @@ function deepestCrossed(armed: Readonly<Record<number, boolean>>, level: number)
  * while Home Assistant restarted. `mean`: a `kept` record waits while the Cores read the pool above its band too, and is
  * spoken for the rung the pool is at by them. One the version before holds is spoken for the kept figure, as before.
  *
+ * v1.225.0 — `older`: THE PERCENT OF AN OLDER BODY of the panel's that the cloud serves now (ladderFeed.ts `olderPct`). It is not shown; the
+ * version before showed it, and its ladder went by it. Where it reads above the band the record waits as a `kept` one does, FOR AS LONG AS
+ * THAT BODY IS SERVED: with Home Assistant restarting beside it, the critical was spoken with the grid there. It marks nothing, for it says
+ * nothing of the pool as it is. Taken for a reading above the band, one old copy at 14 % silenced for good the criticals of a pool at 8: the
+ * panel answered itself for an hour, went dark, and not a word was said, where the version before had crossed both rungs anew.
+ *
  * This is the exact loop whose v0.75.0 regression (recording only the worst band
  * starved this map, so a partial recovery above the worst band let a grid drop
  * fail-silent on the shallower emergency bands) is now pinned by a test driving
@@ -204,7 +210,7 @@ export function reEscalateGridDrop(
   backstopping: boolean,
   isPriorityEnabled: (p: AlarmPriority) => boolean,
   armed: Readonly<Record<number, boolean>>,
-  by: { marks?: RecordMarks; now?: GridWord; before?: GridWord; own?: number | null; mean?: number | null } = {},
+  by: { marks?: RecordMarks; now?: GridWord; before?: GridWord; own?: number | null; older?: number | null; mean?: number | null } = {},
 ): { pct: number; priority: AlarmPriority }[] {
   const marks = by.marks ?? newRecordMarks();
   const now = by.now ?? gridWord({ backstopping });
@@ -222,7 +228,7 @@ export function reEscalateGridDrop(
     // that crossed it says too, the lower of the two or not: the panel's, or, for a record the Cores alone made, the Cores'.
     const cores = marks.cores.has(pct);
     if ((cores ? level : Math.max(soc, own)) > pct) marks.kept.add(pct);
-    const late = marks.kept.has(pct);
+    const late = marks.kept.has(pct) || (!cores && (by.older ?? pct) > pct); // v1.225.0 — `older` holds it back, and leaves no mark
     if (late && level > pct) continue; // not spoken above its band
     const word = marks.told.has(pct) ? before : now;
     if (!(late ? word.gone : !word.backstopping && !(cores && word.unheard))) continue;

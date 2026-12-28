@@ -83,8 +83,8 @@ const MUTANTS = [
   },
   {
     id: 'viii. ★ the online flag is ignored (the 04:17 blip returns)',
-    find: "  if (dev?.online === false) return false;",
-    to: '  /* MUTANT */',
+    find: "  if (dev?.online === false || dev?.bodyOlder === true) return false;",
+    to: '  if (dev?.bodyOlder === true) return false; /* MUTANT */',
     why: 'A 7-second /status blip with fresh REST data would again push a false "Resolved:" for a standing critical.',
   },
   {

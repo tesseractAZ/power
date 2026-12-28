@@ -40,7 +40,8 @@ export function resetVdiffWarnHoldForTesting(): void {
   vdiffKneeByKey.clear(); // v1.187.0 — the end-of-charge knee state is per-pack vdiff state too
 }
 import { VOL_DIFF_CRIT_MV, VOL_DIFF_PLATEAU_SOC_PCT, VOL_DIFF_PLATEAU_QUIET_SOC_PCT, vdiffCritMvFor, plateauQuietWarnSpread } from './cellSpread.js';
-import { shp2ConnectedDpuSns, isExpectedOfflineSpare as isExpectedOfflineSpareShared, housePoolFallbackSoc, housePoolFallbackNewestAtMs, lastKnownHomeRoster, shp2Panels, findShp2, secondaryPanels, panelMeanSoc, panelMeanNewestAtMs, poolOutHouseSn, connectedSourceListings, shp2ReadbackFresh } from './shp2Membership.js';
+import { shp2ConnectedDpuSns, isExpectedOfflineSpare as isExpectedOfflineSpareShared, housePoolFallbackSoc, housePoolFallbackNewestAtMs, lastKnownHomeRoster, shp2Panels, findShp2, secondaryPanels, panelMeanSoc, panelMeanNewestAtMs, poolOutHouseSn, connectedSourceListings, shp2ReadbackFresh, RESERVE_BLIND_AFTER_MS } from './shp2Membership.js';
+import { poolReadAtMs, panelSilentSinceMs } from './shp2Shadow.js';
 import { LADDER_PANEL_KEPT_MS, STAND_IN_CONFIRM_MS, panelPoolFigureAtMs, readsStandIn, type LadderFeed } from './ladderFeed.js';
 import { poolOutAlertId, poolOutDelivery, type PoolOutAlertParts } from './poolOut.js';
 import { panelSlotTempPass } from './panelSlotTemp.js';
@@ -279,6 +280,9 @@ export interface Alert {
    * Omit it entirely when the id already identifies exactly one fault.
    */
   fault?: string;
+  /** v1.225.0 — it stands on an error code that its device's newest body no longer says (standingErrCode): it yields the spoken message to
+   *  every other alert of its level (ttsService.ts pickPrimaryAlert). */
+  codeUnread?: true;
   /**
    * v1.78.0 — the SERIAL of the device whose telemetry PROVES this condition,
    * for alerts whose `id` does not embed it. The falling-edge evidence gate
@@ -1231,13 +1235,13 @@ export interface ConnectivityContext {
    *  keyed by SN. The `dpu-err` CRITICAL is held until the SAME nonzero code has
    *  stood for DPU_ERR_DEBOUNCE_MS, so a cloud-reconnect blip (nonzero for
    *  20-160s, then clears) never reaches HA's critical_alerts sensor. */
-  dpuErrOnsetBySn?: Map<string, { code: number; sinceMs: number }>;
+  dpuErrOnsetBySn?: Map<string, { code: number; sinceMs: number; unreadSinceMs?: number }>;
   /** v1.14.0 (live 05:35 flap) — per-SHP2-slot source-error onset, keyed
    *  `<sn>:<slot>` (SnapshotStore.shp2SrcErrOnsets). The `shp2-src-err-<slot>`
    *  CRITICAL is held until the SAME nonzero error count has stood for the
    *  shared 3-min debounce — a 60-s transient device-reported error fired a
    *  full audible red broadcast + HA critical push at 05:35 on 2026-07-12. */
-  shp2SrcErrOnsetBySlot?: Map<string, { count: number; sinceMs: number }>;
+  shp2SrcErrOnsetBySlot?: Map<string, { count: number; sinceMs: number; unreadSinceMs?: number }>;
   /** v1.174.0 (live 06:58 + 07:33 sunrise blips) — per-DPU MPPT string error onset,
    *  keyed `<sn>:hv` / `<sn>:lv` (SnapshotStore.mpptErrOnsets). The dpu-pvh-err /
    *  dpu-pvl-err WARNING is held until the SAME non-zero code has stood, while the
@@ -1273,11 +1277,10 @@ type PoolGridWord = { present?: boolean; backstopping: boolean; reason?: string;
 export interface StandingBlind {
   sinceMs: number;
   lastBlindAtMs: number;
-  /** v1.223.0 — the latest of the panel's own marks at that evaluation or before it (its newest body, its last reading of the pool), and its
-   *  two marks of such a reading as they stood then (standingPoolRead). */
+  /** v1.223.0 — the later of the panel's own marks at that evaluation (its newest body, its last reading of the pool), and the mark of that
+   *  reading as it stood then (standingPoolRead). */
   marksMs?: number;
   readMs?: number;
-  atRestMs?: number;
 }
 /**
  * v1.220.2 — WHAT AN ALERT WAS LAST READ AS, FOR THE PASSES ON WHICH IT CANNOT BE READ. computeAlerts is a function of one
@@ -1285,15 +1288,17 @@ export interface StandingBlind {
  * "Resolved". Two alerts of the panel keep their last verdict here until it is read again:
  *   reserveBlind — panel serial → its STANDING reserve-alarm-blind: the onset it counts from, and the last evaluation that
  *                  still read the pool blind (standingReserveBlindSince);
- *   srcHw        — `<panel serial>:<slot>` of each slot last READ as connected with no hardware link (srcHwLinkIssue).
+ *   srcHw        — `<panel serial>:<slot>` of each slot last READ as connected with no hardware link (srcHwLinkIssue);
+ *   errCode      — v1.225.0: each Core and slot whose error-code alarm stands (errCodeKey, standingErrCode).
  * In memory only: after a restart the store's own carried onsets and the monitor's evidence gate cover the first passes.
  */
 export interface HeldVerdicts {
   reserveBlind: Map<string, StandingBlind>;
   srcHw: Set<string>;
+  errCode: Set<string>;
 }
 export function newHeldVerdicts(): HeldVerdicts {
-  return { reserveBlind: new Map(), srcHw: new Set() };
+  return { reserveBlind: new Map(), srcHw: new Set(), errCode: new Set() };
 }
 
 /** Format an age in ms as the most natural short human string. */
@@ -1327,9 +1332,8 @@ export function fmtAgeAtLeast(ms: number): string {
 const CLOUD_SESSION_STALE_MS = 5 * 60 * 1000;
 // v1.8.0 (review F3) — reserve-alarm-blind debounce + escalation windows. 15 min
 // of sustained pool-unreadability (well past the 3-min grace hold) before the
-// warning fires; 60 min blind while NOT grid-backstopped escalates to critical
+// warning fires (RESERVE_BLIND_AFTER_MS, shp2Membership.ts); 60 min blind while NOT grid-backstopped escalates to critical
 // (the escalation re-triggers the push channel via the alert monitor).
-const RESERVE_BLIND_AFTER_MS = 15 * 60 * 1000;
 const RESERVE_BLIND_CRITICAL_MS = 60 * 60 * 1000;
 // v1.11.0 (review F8) — an inverter error must stand this long before the CRITICAL
 // fires. The observed reconnect blips cleared within 20-160s; 3 min clears them all
@@ -1404,12 +1408,11 @@ export const LONGEST_RESTARTED_ONSET_MS = Math.max(BOOT_RESET_ONSET_DEBOUNCE_MS,
  * newest body whose own pool figure the store took. Until v1.223.0 any new body did, a pool figure in it or not: with 70
  * minutes offline, two replayed bodies and then bodies without a figure, "Resolved: Reserve alarm blind — off-grid" was
  * pushed with the pool still unread, "All clear" was spoken three minutes later where the Cores report, and the critical
- * was back only an hour after that. A panel AT REST has no new bodies left to send: for it one that comes round is a reading
- * (poolReadAtMs). Returns the onset to raise from, or null. With no `held` it is `ruleSinceMs`.
+ * was back only an hour after that. Returns the onset to raise from, or null. With no `held` it is `ruleSinceMs`.
  */
 export function standingReserveBlindSince(
   held: HeldVerdicts | undefined,
-  panel: Pick<DeviceSnapshot, 'sn' | 'poolRead' | 'poolAtRestAtMs' | 'contentNewAtMs' | 'contentStaleSinceMs'>,
+  panel: Pick<DeviceSnapshot, 'sn' | 'poolRead' | 'contentNewAtMs' | 'contentStaleSinceMs'>,
   ruleSinceMs: number | null,
   nowMs: number,
 ): number | null {
@@ -1429,7 +1432,7 @@ export function standingReserveBlindSince(
   if (sinceMs != null && nowMs - sinceMs >= RESERVE_BLIND_AFTER_MS) {
     held.reserveBlind.set(panel.sn, {
       sinceMs, lastBlindAtMs: nowMs,
-      marksMs: Math.max(standing?.marksMs ?? 0, panel.contentNewAtMs ?? 0, poolReadAtMs(panel)), readMs: panel.poolRead?.atMs, atRestMs: panel.poolAtRestAtMs,
+      marksMs: Math.max(panel.contentNewAtMs ?? 0, poolReadAtMs(panel)), readMs: panel.poolRead?.atMs,
     });
   }
   return sinceMs;
@@ -1442,16 +1445,10 @@ export function standingReserveBlindSince(
  * those marks as well: there it is the newest body's own, and its mark has moved since (on its way back the clock passes the instant of the
  * last reading, and a new body without a pool figure can bear that very time). PURE.
  */
-function standingPoolRead(panel: Pick<DeviceSnapshot, 'poolRead' | 'poolAtRestAtMs' | 'contentNewAtMs'>, was: StandingBlind): boolean {
+function standingPoolRead(panel: Pick<DeviceSnapshot, 'poolRead' | 'contentNewAtMs'>, was: StandingBlind): boolean {
   if (poolReadAtMs(panel) > Math.max(was.lastBlindAtMs, was.marksMs ?? 0)) return true;
-  const movedToNewest = (mark: number | undefined, then: number | undefined): boolean => mark != null && mark !== then && mark === panel.contentNewAtMs;
-  return movedToNewest(panel.poolRead?.atMs, was.readMs) || movedToNewest(panel.poolAtRestAtMs, was.atRestMs);
-}
-
-/** v1.223.0 — when this panel's pool was last READ, 0 for never in this process: by a new body whose own pool figure the store took
- *  (DeviceSnapshot.poolRead), or by one that came round on a panel at rest (poolAtRestAtMs). PURE. */
-export function poolReadAtMs(panel: Pick<DeviceSnapshot, 'poolRead' | 'poolAtRestAtMs'>): number {
-  return Math.max(panel.poolRead?.atMs ?? 0, panel.poolAtRestAtMs ?? 0);
+  const readMs = panel.poolRead?.atMs;
+  return readMs != null && readMs !== was.readMs && readMs === panel.contentNewAtMs;
 }
 
 /**
@@ -1677,11 +1674,67 @@ function srcHwLinkIssue(held: HeldVerdicts | undefined, panelSn: string, s: Shp2
   return issue;
 }
 
+/** v1.225.0 — how long an error-code alarm stands on a code its device no longer says, from the first body without it: until
+ *  its card ends, with a notice that says so (alertMonitor.ts SRC_ERR_UNREAD_END_MS is this figure), and for as long as the
+ *  store keeps the clock (snapshot.ts SRC_ERR_ONSET_UNREAD_KEEP_MS). */
+export const ERR_CODE_UNREAD_END_MS = 30 * 60_000;
+/** What such an alarm adds to its text. The same words each time, so nothing about it reads as new. */
+const SLOT_CODE_UNREAD = " The panel's newest replies carry no error code for this slot: this is the last one it gave.";
+const CORE_CODE_UNREAD = ' Its newest replies carry no error code: this is the last one it gave.';
+/** v1.225.0 — an alert's text without them: what is said of the alarm once it has left the list, by a reading or without one. PURE. */
+export function withoutCodeUnread(detail: string): string {
+  return detail.replace(SLOT_CODE_UNREAD, '').replace(CORE_CODE_UNREAD, '');
+}
+
+/** v1.225.0 — the error code an alarm is about, as the store keys it (SnapshotStore.errCodeLast): a Core's serial, or
+ *  `<panel serial>:<slot>`. Null for any other alert. PURE. */
+export function errCodeKey(a: Pick<Alert, 'id' | 'sourceSn'>): string | null {
+  if (a.id.startsWith('dpu-err-')) return a.id.slice('dpu-err-'.length);
+  const slot = /^shp2-src-err-(\d+)/.exec(a.id)?.[1];
+  return slot == null || a.sourceSn == null ? null : `${a.sourceSn}:${slot}`;
+}
+
+/**
+ * v1.225.0 — THE ERROR CODE AN ALARM STANDS ON, a Core's or a slot's; null: no alarm. `read`: the code in the device's newest
+ * body, null where that body does not say it (a Core's reply without the code; a panel's without the slot's, or without the slot).
+ *   in error    the alarm stands once the code's clock has run its three minutes (DPU_ERR_DEBOUNCE_MS; with no clock, at once),
+ *               and one that stands goes on, whatever its clock: a body in error just past the half hour below starts the
+ *               clock again, and "Resolved" would be said of a fault read that very minute. The clock stands still while the panel's
+ *               newest body is on show over older ones (snapshot.ts trackShp2SrcErrOnsets);
+ *   0           none;
+ *   not said    an alarm that stands stays, on the code last read, for ERR_CODE_UNREAD_END_MS. One that had not been raised is
+ *               not raised: the code of a reconnect, in one body, is not a fault that stood.
+ * An alarm left the set at the first body without its code, and three minutes later the speakers said "All clear. All
+ * stations report normal." of a fault nobody had read as gone, while the card on the phone stood for half an hour more.
+ */
+function standingErrCode(
+  held: HeldVerdicts | undefined, key: string, read: number | null,
+  onset: { code: number; sinceMs: number; unreadSinceMs?: number } | null, nowMs: number,
+): { code: number; unread: boolean } | null {
+  const stood = held?.errCode.has(key) === true;
+  const stands = read == null
+    ? stood && onset?.unreadSinceMs != null && nowMs - onset.unreadSinceMs < ERR_CODE_UNREAD_END_MS
+    : read !== 0 && (stood || !(onset != null && onset.code === read && (onset.unreadSinceMs ?? nowMs) - onset.sinceMs < DPU_ERR_DEBOUNCE_MS));
+  if (stands) held?.errCode.add(key);
+  else held?.errCode.delete(key);
+  return stands ? { code: read ?? onset!.code, unread: read == null } : null;
+}
+
+/** v1.225.0 — standingErrCode for one slot of a panel. A slot that is not listed as connected with a code says nothing of it
+ *  (alertMonitor.ts srcErrSlotReading). */
+function standingSlotErr(connectivity: ConnectivityContext | undefined, panelSn: string, s: Shp2EnergySource, nowMs: number): { code: number; unread: boolean } | null {
+  const key = `${panelSn}:${s.slot}`;
+  const code = s.errorCodeNum ?? 0;
+  const o = connectivity?.shp2SrcErrOnsetBySlot?.get(key);
+  return standingErrCode(connectivity?.held, key, code !== 0 || (s.isConnected && s.errorCodeNum === 0) ? code : null, o == null ? null : { ...o, code: o.count }, nowMs);
+}
+
 /**
  * v1.195.0 — the reserve-blind onset of a panel with no projection (dark since the restart): the
  * onset the store would carry for it, when earlier than its first listing in this process, else that
- * listing. Read by its alert (secondaryPanelAlerts; v1.197.1 — and the pinned house panel's, in
- * computeAlerts) and by the pending rule (darkPanelBlindRaised), so the two cannot drift. The store
+ * listing. Read by its alert (secondaryPanelAlerts) and by the pending rule (darkPanelBlindRaised), so
+ * the two cannot drift; the pinned house panel's alarm (v1.197.1, computeAlerts) takes the same two
+ * steps, the listing and then carriedBlindSince, which it asks for every other panel state too. The store
  * hands it over at the panel's first projection (SnapshotStore.applyBackupPoolGraceHold): a pool
  * still unknown then keeps this onset, so the alarm is not withdrawn for 15 minutes at the hand-over.
  */
@@ -1689,9 +1742,23 @@ function darkPanelBlindSince(
   sn: string,
   connectivity: Pick<ConnectivityContext, 'panelFirstListedBySn' | 'poolUnknownCarriedSinceBySn'> | undefined,
 ): number | null {
-  const listed = connectivity?.panelFirstListedBySn?.get(sn) ?? null;
+  return carriedBlindSince(sn, connectivity, connectivity?.panelFirstListedBySn?.get(sn) ?? null);
+}
+
+/**
+ * v1.224.0 — THE ONSET OF BEFORE THE RESTART HOLDS UNTIL THE POOL IS READ, whatever the panel answers. `ruleSinceMs` is what the
+ * alarm's own rule makes of the panel now; the onset the store carries for it (SnapshotStore.poolUnknownCarried: none once
+ * its pool has been read in this process) goes before a later one, and before none. A panel that comes back from an outage
+ * may be served its body of before it: listed online, with a percent, it had no alarm after a restart, though one had stood
+ * since the outage began (within one process standingReserveBlindSince keeps it). Null: nothing dates it.
+ */
+function carriedBlindSince(
+  sn: string,
+  connectivity: Pick<ConnectivityContext, 'poolUnknownCarriedSinceBySn'> | undefined,
+  ruleSinceMs: number | null,
+): number | null {
   const carried = connectivity?.poolUnknownCarriedSinceBySn?.get(sn) ?? null;
-  return carried != null && (listed == null || carried < listed) ? carried : listed;
+  return carried != null && (ruleSinceMs == null || carried < ruleSinceMs) ? carried : ruleSinceMs;
 }
 
 /**
@@ -1723,6 +1790,8 @@ function pinnedDarkHousePanel(devices: Record<string, DeviceSnapshot>): DeviceSn
  * alert set unsettled for as long as it stayed dark. A pinned panel MISSING from the account is not
  * in it (it has no reserve-blind alarm: the shp2-multi-panel critical stands) and stays pending until
  * it reports. Pure.
+ * v1.224.0 — and a panel that answers while the store still carries its onset of before the restart: its pool has not been
+ * read since (carriedBlindSince).
  */
 export function darkPanelBlindRaised(
   devices: Record<string, DeviceSnapshot>,
@@ -1730,10 +1799,9 @@ export function darkPanelBlindRaised(
   nowMs: number,
 ): Set<string> {
   const out = new Set<string>();
-  const darkHouse = pinnedDarkHousePanel(devices);
-  for (const panel of darkHouse ? [...secondaryPanels(devices), darkHouse] : secondaryPanels(devices)) {
-    if (panel.projection?.kind === 'shp2') continue;
-    const since = darkPanelBlindSince(panel.sn, connectivity);
+  const house = pinnedDarkHousePanel(devices) ?? findShp2(devices);
+  for (const panel of house ? [...secondaryPanels(devices), house] : secondaryPanels(devices)) {
+    const since = panel.projection?.kind === 'shp2' ? carriedBlindSince(panel.sn, connectivity, null) : darkPanelBlindSince(panel.sn, connectivity);
     if (since != null && Number.isFinite(since) && nowMs - since >= RESERVE_BLIND_AFTER_MS) out.add(panel.sn);
   }
   return out;
@@ -1774,7 +1842,7 @@ export function debouncedOnsetsPending(
   const pools: Iterable<[string, number | null]> = connectivity.backupPoolUnknownSinceBySn
     ?? [['house panel', connectivity.backupPoolUnknownSinceMs ?? null]];
   for (const [sn, since] of pools) if (within(since, RESERVE_BLIND_AFTER_MS)) out.push(`reserve-alarm-blind ${sn}`);
-  // v1.187.4 — a listed panel not projected yet whose onset of before the restart is still on file:
+  // v1.187.4 — a listed panel whose pool is not read yet and whose onset of before the restart is still on file:
   // its first projection may raise reserve-alarm-blind at once (carried), so a green read before it
   // is not an all-clear. Bounded by the carry window (SnapshotStore.poolUnknownCarryPending).
   // v1.195.0 — …until the alert it would raise is raised already: a panel dark since the restart
@@ -1784,7 +1852,7 @@ export function debouncedOnsetsPending(
   // otherwise keep the set unsettled for as long as it stays dark.
   const raised = devices != null ? darkPanelBlindRaised(devices, connectivity, nowMs) : new Set<string>();
   for (const sn of connectivity.poolUnknownCarryPending ?? []) {
-    if (!raised.has(sn)) out.push(`reserve-alarm-blind ${sn} (carried onset; the panel not projected yet)`);
+    if (!raised.has(sn)) out.push(`reserve-alarm-blind ${sn} (carried onset; the pool not read yet)`);
   }
   // v1.187.20 (review) — a host-pressure episode carried across the restart that no vitals assessment
   // has resumed yet: the first may raise the warning audible at once. Bounded by the carry window.
@@ -2506,52 +2574,50 @@ export function computeAlerts(
     const coreNum = coreNumber(d, devices);
     const dpuStart = out.length;
 
-    if ((p.sysErrCode ?? 0) !== 0) {
+    const sysErr = standingErrCode(connectivity?.held, d.sn, p.sysErrCode ?? null, connectivity?.dpuErrOnsetBySn?.get(d.sn) ?? null, now);
+    if (sysErr != null) {
       // v1.11.0 (review F8) — debounce the CRITICAL: an SHP2/DPU cloud reconnect
       // blips sysErrCode nonzero for 20-160s then clears (07-02 fired two false
       // CRITICAL "Inverter error code" alerts → HA critical_alerts stepped to 2 →
       // any operator automation keyed on criticals>0 would have fired). A REAL
       // inverter fault persists. Suppress until the SAME code has stood for
-      // DPU_ERR_DEBOUNCE_MS. Onset is tracked in the store (re-baselined on a
-      // code change / clear). When the context is absent (older callers/tests),
+      // DPU_ERR_DEBOUNCE_MS. Onset is tracked in the store (ended by a
+      // reading of 0). When the context is absent (older callers/tests),
       // the guard is skipped and the alert fires immediately — the pre-v1.11.0
-      // behaviour, so no path silently loses a real fault.
-      const onset = connectivity?.dpuErrOnsetBySn?.get(d.sn);
-      const debounced = onset != null && onset.code === (p.sysErrCode ?? 0) && (now - onset.sinceMs) < DPU_ERR_DEBOUNCE_MS;
-      if (!debounced) {
-        // v1.41.0 — code-band-aware title: the 5xx band is battery/BMS
-        // protection in EcoFlow's error list, and the old blanket "Inverter
-        // error code" title mis-pointed triage at the wrong subsystem. The id
-        // is deliberately UNCHANGED so a standing fault does not re-raise as a
-        // new alert on upgrade. When a pack shows the BMS protection-latch
-        // signature (SoC-stranded + zero flow during sibling activity), the
-        // alert names the probable source pack and carries the cell dossier.
-        const code = p.sysErrCode ?? 0;
-        const batteryBand = code >= 500 && code < 600;
-        let srcPack: number | null = null;
-        let srcLatch: PackLatchSignature | null = null;
-        for (const cand of p.packs) {
-          const l = packLatchSignature(p.packs, cand.num);
-          if (l) { srcPack = cand.num; srcLatch = l; break; }
-        }
-        const srcFx = srcPack != null ? packCellForensics(p.packs, srcPack) : null;
-        const srcNote = srcPack != null ? ` Probable source: Pack ${srcPack} — BMS protection latch.` : '';
-        const errFacts = cellFaultFacts(srcFx, srcLatch);
-        out.push({
-          id: `dpu-err-${d.sn}`, severity: 'critical', category: 'Battery', device: d.deviceName,
-          title: batteryBand ? 'Battery protection fault' : 'Inverter error code',
-          // v1.223.0 — the Spanish pass had called both an inverter error.
-          ...(batteryBand ? { spokenTitleEs: 'Falla de protección de la batería' } : {}),
-          // ★ v1.64.0 — the id above is CONSTANT across every error code; the code
-          // is the only thing that says WHICH fault this is. Carry it explicitly
-          // (see Alert.fault) so redReplayGate can tell "the same standing fault"
-          // from "a different fault on the same device". sysErrCode is a discrete
-          // device-reported code, already debounced above — stable, not drifting.
-          fault: `err${code}`,
-          detail: `${d.deviceName} reports system error code ${code}${batteryBand ? ' (battery/BMS protection band)' : ''}.${srcNote}`,
-          ...(errFacts.length ? { facts: [{ label: 'Error code', value: String(code) }, ...errFacts] } : {}),
-        });
+      // behaviour, so no path silently loses a real fault. v1.225.0 — standingErrCode.
+      // v1.41.0 — code-band-aware title: the 5xx band is battery/BMS
+      // protection in EcoFlow's error list, and the old blanket "Inverter
+      // error code" title mis-pointed triage at the wrong subsystem. The id
+      // is deliberately UNCHANGED so a standing fault does not re-raise as a
+      // new alert on upgrade. When a pack shows the BMS protection-latch
+      // signature (SoC-stranded + zero flow during sibling activity), the
+      // alert names the probable source pack and carries the cell dossier.
+      const { code } = sysErr;
+      const batteryBand = code >= 500 && code < 600;
+      let srcPack: number | null = null;
+      let srcLatch: PackLatchSignature | null = null;
+      for (const cand of p.packs) {
+        const l = packLatchSignature(p.packs, cand.num);
+        if (l) { srcPack = cand.num; srcLatch = l; break; }
       }
+      const srcFx = srcPack != null ? packCellForensics(p.packs, srcPack) : null;
+      const srcNote = srcPack != null ? ` Probable source: Pack ${srcPack} — BMS protection latch.` : '';
+      const errFacts = cellFaultFacts(srcFx, srcLatch);
+      out.push({
+        id: `dpu-err-${d.sn}`, severity: 'critical', category: 'Battery', device: d.deviceName,
+        title: batteryBand ? 'Battery protection fault' : 'Inverter error code',
+        // v1.223.0 — the Spanish pass had called both an inverter error.
+        ...(batteryBand ? { spokenTitleEs: 'Falla de protección de la batería' } : {}),
+        // ★ v1.64.0 — the id above is CONSTANT across every error code; the code
+        // is the only thing that says WHICH fault this is. Carry it explicitly
+        // (see Alert.fault) so redReplayGate can tell "the same standing fault"
+        // from "a different fault on the same device". sysErrCode is a discrete
+        // device-reported code, already debounced above — stable, not drifting.
+        fault: `err${code}`,
+        detail: `${d.deviceName} reports system error code ${code}${batteryBand ? ' (battery/BMS protection band)' : ''}.${srcNote}${sysErr.unread ? CORE_CODE_UNREAD : ''}`,
+        ...(sysErr.unread ? { codeUnread: true as const } : {}),
+        ...(errFacts.length ? { facts: [{ label: 'Error code', value: String(code) }, ...errFacts] } : {}),
+      });
     }
     // v0.9.80 — only flag an MPPT error code when that string is actually
     // PRODUCING. During curtailment the DPU sheds the LV string (and
@@ -3129,7 +3195,8 @@ export function computeAlerts(
     }
     for (const s of sp.sources) {
       const tag = `SHP2 slot ${s.slot}`;
-      if ((s.errorCodeNum ?? 0) !== 0) {
+      const srcErr = standingSlotErr(connectivity, shp2.sn, s, now);
+      if (srcErr != null) {
         // v1.45.0 — errorCodeNum carries the source device's ERROR CODE, not a
         // count (the v1.2.0 reading). Proven live 2026-07-23: slot 3 read 533,
         // byte-identical to Core 3's own sysErrCode 533 (battery/BMS protection
@@ -3137,22 +3204,18 @@ export function computeAlerts(
         // count phrasing produced "SHP2 slot 3 reports 533 errors" — wrong and
         // alarming — and TTS spoke it. Name it as a code, with the same 5xx
         // band note the dpu-err alert uses.
-        const n = s.errorCodeNum!;
+        const n = srcErr.code;
         // v1.14.0 — debounce, mirroring the dpu-err pattern (same 3-min window):
         // a transient device-reported error (fired 05:35:01, cleared 05:36:01 on
         // 2026-07-12) woke the house with a 64-s audible red + critical push. The
         // CRITICAL is held until the SAME count has stood for the window; no
         // onset context (older callers) fires immediately — a real fault is
-        // never silently lost, it just waits one debounce.
-        const srcOnset = connectivity?.shp2SrcErrOnsetBySlot?.get(`${shp2.sn}:${s.slot}`);
-        const srcDebounced = srcOnset != null && srcOnset.count === n && (now - srcOnset.sinceMs) < DPU_ERR_DEBOUNCE_MS;
-        if (!srcDebounced) {
-          // ★ v1.64.0 — `fault` carries the error CODE: this id is constant per
-          // slot across every code, and the TITLE never varies here at all, so the
-          // code is the ONLY discriminator between two different faults on the
-          // same slot. Same rule as dpu-err above (see Alert.fault).
-          out.push({ id: `shp2-src-err-${s.slot}`, severity: 'critical', category: 'SHP2', device: shp2.deviceName, sourceSn: shp2.sn, title: 'Energy source error', fault: `err${n}`, detail: `${tag} reports error code ${n}${n >= 500 && n < 600 ? ' (battery/BMS protection band)' : ''}.` });
-        }
+        // never silently lost, it just waits one debounce. v1.225.0 — standingErrCode.
+        // ★ v1.64.0 — `fault` carries the error CODE: this id is constant per
+        // slot across every code, and the TITLE never varies here at all, so the
+        // code is the ONLY discriminator between two different faults on the
+        // same slot. Same rule as dpu-err above (see Alert.fault).
+        out.push({ id: `shp2-src-err-${s.slot}`, severity: 'critical', category: 'SHP2', device: shp2.deviceName, sourceSn: shp2.sn, title: 'Energy source error', fault: `err${n}`, detail: `${tag} reports error code ${n}${n >= 500 && n < 600 ? ' (battery/BMS protection band)' : ''}.${srcErr.unread ? SLOT_CODE_UNREAD : ''}`, ...(srcErr.unread ? { codeUnread: true as const } : {}) });
       }
       if (srcHwLinkIssue(connectivity?.held, shp2.sn, s)) {
         out.push({ id: `shp2-src-hw-${s.slot}`, severity: 'warning', category: 'SHP2', device: shp2.deviceName, sourceSn: shp2.sn, title: 'Source link issue', detail: `${tag} shows connected but no hardware link.` });
@@ -3185,8 +3248,8 @@ export function computeAlerts(
   // v1.197.1 — and the PINNED house panel with NO projection (pinnedDarkHousePanel: the cloud has
   // not returned its body since the restart). findShp2 resolves it to nothing and secondaryPanels
   // leaves it out, so its pool had no reserve-blind alarm at all while dark. It raises this alarm —
-  // the same id, words, debounce and escalation — from darkPanelBlindSince, the onset a dark
-  // secondary panel's alarm and the pending rule read; the panel's first projection hands over to
+  // the same id, words, debounce and escalation — from the onset a dark secondary panel's alarm and
+  // the pending rule read (darkPanelBlindSince); the panel's first projection hands over to
   // the pool's own clock (the store keeps that onset while the pool still reads unknown).
   const darkHouse = shp2 ? undefined : pinnedDarkHousePanel(devices);
   const blindHouse = shp2 ?? darkHouse;
@@ -3198,19 +3261,20 @@ export function computeAlerts(
     let blindSinceMs: number | null = null;
     if (darkHouse) {
       // v1.197.1 — no projection: never its lastUpdated (0, nothing has updated it), which would
-      // read as blind since 1970.
-      blindSinceMs = darkPanelBlindSince(darkHouse.sn, connectivity);
+      // read as blind since 1970. Its first listing; the onset of before a restart goes before it, as before any other (below).
+      blindSinceMs = connectivity?.panelFirstListedBySn?.get(darkHouse.sn) ?? null;
     } else if (poolNull) {
       // Pool published as unknown — onset tracked by the snapshot store
       // (post-grace-hold). Fallback to lastUpdated when the context is absent.
       blindSinceMs = connectivity?.backupPoolUnknownSinceMs ?? blindHouse.lastUpdated ?? null;
     } else if (!blindHouse.online) {
       // Cloud says the SHP2 is offline: the projection (incl. the pool %) is a
-      // FROZEN last-known value, not live truth. Blind since the last fresh data.
-      blindSinceMs = blindHouse.lastUpdated ?? null;
+      // FROZEN last-known value, not live truth. Blind since the last fresh data (v1.225.0: an old body served again is none).
+      blindSinceMs = panelSilentSinceMs(blindHouse);
     }
-    // v1.220.2 — a standing alarm keeps its onset, and ends only on a reading of the pool (standingReserveBlindSince).
-    blindSinceMs = standingReserveBlindSince(connectivity?.held, blindHouse, blindSinceMs, now);
+    // v1.220.2 — a standing alarm keeps its onset, and ends only on a reading of the pool (standingReserveBlindSince);
+    // v1.224.0 — the onset of before a restart too (carriedBlindSince).
+    blindSinceMs = standingReserveBlindSince(connectivity?.held, blindHouse, carriedBlindSince(blindHouse.sn, connectivity, blindSinceMs), now);
     const blindMs = blindSinceMs != null ? now - blindSinceMs : 0;
     if (blindSinceMs != null && blindMs >= RESERVE_BLIND_AFTER_MS) {
       const grid = reserveBlindGrid(poolGridNow, connectivity?.ladderGridOf?.(blindHouse.sn), blindMs); // v1.221.0
@@ -3483,13 +3547,10 @@ function secondaryPanelAlerts(
   if (panel.online) {
     for (const s of sp.sources ?? []) {
       const tag = `${name} slot ${s.slot}`;
-      if ((s.errorCodeNum ?? 0) !== 0) {
-        const n = s.errorCodeNum!;
-        const onset = connectivity?.shp2SrcErrOnsetBySlot?.get(`${panel.sn}:${s.slot}`);
-        const debounced = onset != null && onset.count === n && (now - onset.sinceMs) < DPU_ERR_DEBOUNCE_MS;
-        if (!debounced) {
-          out.push({ id: `shp2-src-err-${s.slot}${sfx}`, severity: 'critical', category: 'SHP2', device: name, sourceSn: panel.sn, title: 'Energy source error', fault: `err${n}`, detail: `${tag} reports error code ${n}${n >= 500 && n < 600 ? ' (battery/BMS protection band)' : ''}.` });
-        }
+      const srcErr = standingSlotErr(connectivity, panel.sn, s, now); // v1.225.0
+      if (srcErr != null) {
+        const n = srcErr.code;
+        out.push({ id: `shp2-src-err-${s.slot}${sfx}`, severity: 'critical', category: 'SHP2', device: name, sourceSn: panel.sn, title: 'Energy source error', fault: `err${n}`, detail: `${tag} reports error code ${n}${n >= 500 && n < 600 ? ' (battery/BMS protection band)' : ''}.${srcErr.unread ? SLOT_CODE_UNREAD : ''}`, ...(srcErr.unread ? { codeUnread: true as const } : {}) });
       }
       if (srcHwLinkIssue(connectivity?.held, panel.sn, s)) {
         out.push({ id: `shp2-src-hw-${s.slot}${sfx}`, severity: 'warning', category: 'SHP2', device: name, sourceSn: panel.sn, title: 'Source link issue', detail: `${tag} shows connected but no hardware link.` });
@@ -3507,8 +3568,9 @@ function secondaryPanelAlerts(
   const poolNull = sp.backupBatPercent == null;
   const blindSinceMs = poolNull
     ? connectivity?.backupPoolUnknownSinceBySn?.get(panel.sn) ?? panel.lastUpdated ?? null
-    : !panel.online ? panel.lastUpdated ?? null : null;
-  pushReserveBlind(out, panel, devices, { kept: grid, ladder: connectivity?.ladderGridOf?.(panel.sn) }, standingReserveBlindSince(connectivity?.held, panel, blindSinceMs, now), now, sfx, connectivity?.ladderFeedOf?.(panel.sn) ?? null);
+    : !panel.online ? panelSilentSinceMs(panel) : null;
+  const sinceMs = standingReserveBlindSince(connectivity?.held, panel, carriedBlindSince(panel.sn, connectivity, blindSinceMs), now); // v1.224.0 — as the house panel's
+  pushReserveBlind(out, panel, devices, { kept: grid, ladder: connectivity?.ladderGridOf?.(panel.sn) }, sinceMs, now, sfx, connectivity?.ladderFeedOf?.(panel.sn) ?? null);
   // SoC band, with the same hysteresis and the same hand-off to the reserve pair.
   const soc = sp.backupBatPercent ?? null;
   const band = activeSocBandWithHysteresis(soc, heldSocBandBySn.get(panel.sn) ?? null);

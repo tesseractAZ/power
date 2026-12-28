@@ -40,23 +40,24 @@ for (const which of PLANTS) {
     return { p, before, after: p.r.announced.slice(n).map((a) => `minute ${a.atMin - since}: ${a.message}`) };
   };
 
-  test(`★★★ ${which}: the pool falls to 9 % overnight on its Cores, every announcement refused in quiet hours; the panel is back at 9 % in the morning: the critical is spoken, at the minute the version before speaks it`, async (t) => {
+  test(`★★★ ${which}: the pool falls to 9 % overnight on its Cores, every announcement refused in quiet hours; the panel is back at 9 % in the morning: the critical is spoken, at the minute a ladder that heard no Core speaks it`, async (t) => {
     let quiet = false;
     const night = (heard: boolean) => fall(t, heard, { broadcast: () => (quiet ? { ok: false, error: 'suppressed: quiet hours' } : { ok: true }) }, () => { quiet = true; }, () => { quiet = false; });
     const now = await night(true);
     assert.deepEqual(now.p.r.refused.map((a) => a.message), [50, 40, 30, 20, 15, 10].map(now.p.say), 'each rung as the Cores reached it, and nobody heard one');
     assert.deepEqual(now.before, [], 'the Cores\' own reading does not speak a rung twice');
-    // Ten minutes: the guard on a drop from 62 to 9 % in one reading (batterySocAlarm.ts SLEW_BASELINE_MAX_AGE_MS).
-    assert.deepEqual(now.after, [`minute 10: ${now.p.say(10)}`], 'used up at 05:16 in quiet hours, it was not spoken at all');
+    // The third body: until then the guard on a drop from 62 to 9 % in one reading refuses it (v1.225.0; ten minutes, the age
+    // of its baseline, in every release before: batterySocAlarm.ts SLEW_BASELINE_MAX_AGE_MS).
+    assert.deepEqual(now.after, [`minute 2: ${now.p.say(10)}`], 'used up at 05:16 in quiet hours, it was not spoken at all');
     assert.deepEqual((await night(false)).after, now.after);
   });
 
-  test(`★★★ ${which}: the critical priority switched off while the Cores pass 10 %, and on again: the panel back at 9 % speaks it, at the minute the version before speaks it`, async (t) => {
+  test(`★★★ ${which}: the critical priority switched off while the Cores pass 10 %, and on again: the panel back at 9 % speaks it, at the minute a ladder that heard no Core speaks it`, async (t) => {
     let on = true;
     const night = (heard: boolean) => fall(t, heard, { isPriorityEnabled: (x) => on || x !== 'critical' }, () => { on = false; }, () => { on = true; });
     const now = await night(true);
     assert.deepEqual(now.before, [50, 40, 30, 20, 15].map(now.p.say));
-    assert.deepEqual(now.after, [`minute 10: ${now.p.say(10)}`]);
+    assert.deepEqual(now.after, [`minute 2: ${now.p.say(10)}`]);
     assert.deepEqual((await night(false)).after, now.after);
   });
 
@@ -92,7 +93,7 @@ for (const which of PLANTS) {
   });
 
   for (const night of ['refused in quiet hours', 'played'] as const) {
-    test(`★★★ ${which}: a critical owed since 10 % is asked for on the CORES' word at the reserve floor, a grid that is only declared (${night}); the pool climbs a point, and the panel is back and says the grid is gone: the critical, at the reading at which the version before speaks it`, async (t) => {
+    test(`★★★ ${which}: a critical owed since 10 % is asked for on the CORES' word at the reserve floor, a grid that is only declared (${night}); the pool climbs a point, and the panel is back and says the grid is gone: the critical, at the reading at which a ladder that heard no Core speaks it`, async (t) => {
       process.env.GRID_AVAILABLE = 'true';
       t.after(() => { delete process.env.GRID_AVAILABLE; });
       let quiet = false;

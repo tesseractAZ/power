@@ -657,7 +657,7 @@ const MUTANTS = [
     id: 'L-iv. ★★ the reserve tick stamps the cost columns directly',
     file: IDX,
     find: '      stampLegOutcome(state, { actuated: 1, actuation_applied_at_ms: nowMs });',
-    to: '      try { recorder.recordNightOutcome(state.day, { actuated: 1, actuation_applied_at_ms: nowMs }); } catch { /* MUTANT */ }',
+    to: '      try { recorder.recordNightOutcome(state.day!, { actuated: 1, actuation_applied_at_ms: nowMs }); } catch { /* MUTANT */ }',
     why: 'A backup leg\'s apply is recorded in the cost leg\'s columns.',
   },
   {

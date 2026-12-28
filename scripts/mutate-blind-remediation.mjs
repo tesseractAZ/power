@@ -29,7 +29,9 @@ const MON = resolve(SERVER, 'src/alertMonitor.ts');
 const IDX = resolve(SERVER, 'src/index.ts');
 const BC = resolve(SERVER, 'src/broadcast.ts');
 
-const SUBSET = ['test/blindRemediation.test.ts', 'test/blindPanelWording.test.ts'];
+// v1.225.0 (harness) — the two v1.173.1 mutants of the boot yellow confirmation lived through the first two files:
+// test/broadcastBootHoldLog.test.ts plays that hold, and kills both without the whole suite.
+const SUBSET = ['test/blindRemediation.test.ts', 'test/blindPanelWording.test.ts', 'test/broadcastBootHoldLog.test.ts'];
 
 const MUTANTS = [
   {

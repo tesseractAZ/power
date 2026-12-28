@@ -5,7 +5,7 @@ import { loadVendorEnergyState, vendorDigestLine, latestVendorDay, prevYmd } fro
 import { config, option } from './config.js';
 import { SnapshotStore, type DeviceSnapshot, type FleetSnapshot } from './snapshot.js';
 import { coresPctOf, type LadderFeed } from './ladderFeed.js';
-import { computeAlerts, poolReadAtMs, outageAlerts, resolveOutageAlertOptions, envNum, isOutageEventFamily, isDeviceGapAlertId, isNeverMutedAlert, SEVERITY_ORDER, type Alert, type Severity, CELL_SPREAD_MUTE_TEXT, packSnTail, MUTE_REASON_BENCH_SPARE, MUTE_REASON_OFF_PANEL, MUTE_REASON_REMEDIATION, restoreVdiffKneeSessions, persistVdiffKneeSessions, type ConnectivityContext, newHeldVerdicts, ladderOnCores, debouncedOnsetsPending, BOOT_RESET_ONSET_DEBOUNCE_MS, restoreHostPressureEpisode, persistHostPressureEpisode, hostPressureCarryPendingHeldAt } from './alerts.js';
+import { computeAlerts, errCodeKey, ERR_CODE_UNREAD_END_MS, withoutCodeUnread, outageAlerts, resolveOutageAlertOptions, envNum, isOutageEventFamily, isDeviceGapAlertId, isNeverMutedAlert, SEVERITY_ORDER, type Alert, type Severity, CELL_SPREAD_MUTE_TEXT, packSnTail, MUTE_REASON_BENCH_SPARE, MUTE_REASON_OFF_PANEL, MUTE_REASON_REMEDIATION, restoreVdiffKneeSessions, persistVdiffKneeSessions, type ConnectivityContext, newHeldVerdicts, ladderOnCores, debouncedOnsetsPending, BOOT_RESET_ONSET_DEBOUNCE_MS, restoreHostPressureEpisode, persistHostPressureEpisode, hostPressureCarryPendingHeldAt } from './alerts.js';
 import { broadcastHealthAlert, broadcastDegradedAlert, getBroadcastHealth } from './broadcastHealth.js';
 // v0.93.0 (audit #1 phase-2) — message-rate-floor collapses → real push alerts.
 import { rateFloorAlerts, getRateFloorCollapses, rateFloorIdleHeldIds, rateFloorIdleHeldSns } from './messageRateFloorAlert.js';
@@ -13,7 +13,7 @@ import { resolve as resolvePath } from 'node:path';
 import { assessBlind, telemetryBlindAlerts, blindAlertContext, pollState, TELEMETRY_BLIND_ALERT_ID } from './telemetryBlind.js';
 import { blindRemediationStep } from './blindRemediation.js';
 import { benchSpareSns, isOutsideHomePool, shp2ConnectedDpuSns, isExpectedOfflineSpare,
-  aggregateFleetFlow, findShp2, shp2Panels, allShp2s } from './shp2Membership.js';
+  aggregateFleetFlow, findShp2, shp2Panels, allShp2s, shp2AnswerCurrent } from './shp2Membership.js';
 import { poolOutHouseSn } from './shp2Membership.js'; // v1.220.3 — the house panel, also while it has no projection (legacyRecordSourceSn)
 // v1.70.0 — on-peak grid-to-battery detection. Reads the SAME tariff model as
 // index.ts (tariffModelFromEnv, v1.191.0) so the two engines cannot disagree about when
@@ -65,10 +65,10 @@ import { priorityOf, priorityMeta, notifyBracketPriority } from './alertPriority
 import * as haStateCache from './haStateCache.js';
 import { liveHostTemp } from './hostThermal.js';
 import { liveHostPower } from './hostPower.js';
-import { shp2ContentWitness } from './shp2Shadow.js';
+import { shp2ContentWitness, poolReadAtMs } from './shp2Shadow.js';
 import { liveGridBackstop, livePoolGridBackstop, ladderCardGrid, gridPresenceEntityId } from './gridState.js';
 import { POOL_OUT_ALERT_ID, type PoolObservation } from './poolOut.js';
-import { readingEndNotice } from './endNotices.js';
+import { coreErrEndNotice, readingEndNotice } from './endNotices.js';
 import { STORM_ID_PREFIX, stormSuccessor } from './stormHandoff.js';
 import { restorePanelSlotTemp, persistPanelSlotTemp, isPanelSlotTempId, panelSlotTempLeftOnRecord, panelSlotTempNotice, panelSlotTempOrphanHeld, panelSlotTempEndedEpisodeAt } from './panelSlotTemp.js';
 // v1.x — restart-persistent per-alert onset (first-seen) timestamps for the
@@ -685,6 +685,9 @@ interface TrackedAlert {
    *  whose resolve has not gone out (held for the quiet hours, or its send failed): when. The same id standing again is a
    *  NEW alarm. Told by the order of the evaluations, never by comparing times: the host clock can be set back. */
   endedOnRecordMs?: number;
+  /** v1.225.0 — since it left the list, an energy-source error's panel has not answered all along without its slot's code
+   *  (it went dark, or the slot was read): its unread time is counted afresh. */
+  unreadBroken?: boolean;
   /** v1.220.2 — an energy-source error whose slot the answering panel has left unread (srcErrUnread): since when, without
    *  a break. Cleared when the alert stands again, the slot reads a fault or a clear, or the panel goes dark. */
   unreadSince?: number;
@@ -2371,13 +2374,15 @@ export function deviceEvidenceFresh(
  *  REST kept its lastUpdated fresh — the freshness-only gate waved the falling
  *  edge through and a false "Resolved: Energy source error" pushed at 4 AM for a
  *  fault that never cleared. A device flagged offline is unevaluable regardless
- *  of how fresh its last data is. `online === undefined` (no flag) stays neutral. */
+ *  of how fresh its last data is. `online === undefined` (no flag) stays neutral.
+ *  v1.225.0 — nor is a panel one whose answer on show is itself an OLDER one (DeviceSnapshot.bodyOlder: after a restart, when it is all the
+ *  cloud serves): the 30 % of before a critical 9 % read as the end of it, and "Resolved" went out ten minutes after the restart. */
 export function deviceEvidencePositive(
-  dev: { lastUpdated?: number; online?: boolean } | undefined,
+  dev: { lastUpdated?: number; online?: boolean; bodyOlder?: boolean } | undefined,
   nowMs: number,
   staleMs: number = DEVICE_EVIDENCE_STALE_MS,
 ): boolean {
-  if (dev?.online === false) return false;
+  if (dev?.online === false || dev?.bodyOlder === true) return false;
   return deviceEvidenceFresh(dev, nowMs, staleMs);
 }
 
@@ -2396,6 +2401,8 @@ const MEASURED_POOL_BASES: ReadonlySet<CapacityBasis> = new Set<CapacityBasis>([
  * wiring is tested, not pinned: `fresh` is POSITIVE device evidence (fresh telemetry and
  * not flagged offline), because setDeviceList keeps a cloud-dark panel's projection
  * verbatim and its last channel watts would read "idle" for as long as it stays dark.
+ * v1.225.0 — and an answer of now (shp2AnswerCurrent): one with 1.3 kW from the grid stays on show while the
+ * cloud goes back to older ones or sends it again, and was pushed as ten minutes of buying.
  * No house panel ⇒ every reading null and `fresh` false (the detector's
  * insufficient-data suppression).
  *
@@ -2442,7 +2449,7 @@ export function idlePoolInputsFrom(
     // Only on a held write: every other input set is the shape it always was.
     ...(reserve.heldByChargeWrite ? { heldByChargeWrite: true, panelReserveSocPct: p?.strategy?.backupReserveSoc ?? null } : {}),
     sourceWatts: p?.sourceWatts ?? null,
-    fresh: shp2 != null && deviceEvidencePositive(devices[shp2.sn], nowMs),
+    fresh: shp2 != null && deviceEvidencePositive(devices[shp2.sn], nowMs) && shp2AnswerCurrent(devices[shp2.sn], nowMs),
     poolFullWh: p == null ? null : measured ? forecastWh : nameplate,
     poolCapacityBasis: p == null ? null : measured ? 'measured' : nameplate != null ? 'nameplate' : null,
     smartBackupMode: p?.strategy?.smartBackupMode ?? null,
@@ -2487,21 +2494,21 @@ export function poolOutOrphanHeld(id: string, sourceSn: string | undefined, rele
  * store starts its body memory from the witness the process before it saved, so the body of before the restart is not new,
  * and a new body counts only with a pool figure of its own that the store took). Until v1.223.0 any new body counted: one
  * replayed body kept the store's hold fresh, the next one without a figure showed the percent of before the outage, and
- * the sweep pushed "Resolved" with the pool unread. (A panel at rest has none to send: a body that comes round reads its pool,
- * alerts.ts poolReadAtMs.) A body with no witness cannot be judged and is believed; a panel with
+ * the sweep pushed "Resolved" with the pool unread. A body with no witness cannot be judged and is believed; a panel with
  * no projection is the evidence gate's; a record whose end is OWED was read as ended before the restart, and is sent. PURE.
  *
  * AND WHILE ITS PANEL ANSWERS WITH NO POOL PERCENT (poolPercentUnread: its pool figures missing, or in disagreement past
- * the grace hold). That is this alarm's own condition, and in a running process the alarm stands through it. After a
- * restart the pool's unknown clock starts again at the first such body (the onset of a panel that was listed OFFLINE with
- * a kept figure is not carried), the alarm is back in the set only fifteen minutes later (alerts.ts
- * RESERVE_BLIND_AFTER_MS), and the sweep, ten minutes in, pushed "Resolved: Reserve alarm blind" five minutes before
- * "[High] Reserve alarm blind" was pushed as a new alarm. Held: the alarm then stands again on its record.
+ * the grace hold). That is this alarm's own condition, and in a running process the alarm stands through it. Where a
+ * restart does not carry its onset (snapshot.ts: the add-on was down for more than an hour, or the file could not be saved;
+ * until v1.224.0 also where the panel had been listed OFFLINE with a kept figure), the pool's unknown clock starts again at
+ * the first such body, the alarm is back in the set only fifteen minutes later (alerts.ts RESERVE_BLIND_AFTER_MS), and the
+ * sweep, ten minutes in, pushed "Resolved: Reserve alarm blind" five minutes before "[High] Reserve alarm blind" was pushed
+ * as a new alarm. Held: the alarm then stands again on its record.
  */
 export function reserveBlindOrphanReplayed(
   id: string,
   rec: NotifyRecord,
-  dev: { poolRead?: { pct: number; atMs: number }; poolAtRestAtMs?: number; contentNewAtMs?: number; contentStaleSinceMs?: number | null; projection?: unknown } | undefined,
+  dev: { poolRead?: { pct: number; atMs: number }; contentNewAtMs?: number; contentStaleSinceMs?: number | null; projection?: unknown } | undefined,
 ): boolean {
   if (id !== 'reserve-alarm-blind' && !id.startsWith('reserve-alarm-blind-')) return false;
   if (rec.owed === true || dev == null) return false;
@@ -2509,6 +2516,17 @@ export function reserveBlindOrphanReplayed(
   const latched = dev.contentStaleSinceMs != null;
   const poolUnread = shp2ContentWitness(dev.projection) != null && poolReadAtMs(dev) === 0;
   return latched || poolUnread;
+}
+
+/**
+ * v1.225.0 — "ALARM SYSTEM IS BLIND" ON FILE AT A RESTART, AND NOTHING NEW FROM THE PANEL SINCE. The alarm names no device, so the evidence
+ * gate never holds it. Older bodies in turn are a replay only after four minutes (snapshot.ts setDeviceQuota), the alarm waits up to five more for the
+ * session to be rebuilt, and the sweep runs ten minutes in: it can push "Resolved: Panel data is stale" with no new word of the panel, and the alarm
+ * after it. True: the record is held. It is resolved at a new body (contentNewAtMs). A body with no witness cannot be judged and is believed; with no
+ * body at all, the alarm itself is back before the sweep. PURE.
+ */
+export function telemetryBlindOrphanUnread(id: string, devices: Record<string, { contentNewAtMs?: number; projection?: unknown }>): boolean {
+  return id === TELEMETRY_BLIND_ALERT_ID && Object.values(devices).some((d) => shp2ContentWitness(d.projection) != null && d.contentNewAtMs == null);
 }
 
 /**
@@ -2561,7 +2579,7 @@ export function poolOutGridVerdict(g: { present: boolean; presenceUnknown: boole
 export function fallingEdgeFrozenByEvidence(p: {
   id: string;
   deviceSns: readonly string[];
-  devices: Record<string, { lastUpdated?: number; online?: boolean; projection?: unknown }>;
+  devices: Record<string, { lastUpdated?: number; online?: boolean; bodyOlder?: boolean; projection?: unknown }>;
   nowMs: number;
   /** v1.78.0 — the alert's own declared source device (Alert.sourceSn). The id
    *  search below misses every SN-less id (`shp2-src-err-<slot>` — the very
@@ -2594,7 +2612,7 @@ export function digestLastReadNote(p: {
   id: string;
   sourceSn?: string;
   deviceSns: readonly string[];
-  devices: Record<string, { lastUpdated?: number; lastTelemetryAtMs?: number; contentStaleSinceMs?: number | null; online?: boolean; projection?: unknown }>;
+  devices: Record<string, { lastUpdated?: number; lastTelemetryAtMs?: number; contentStaleSinceMs?: number | null; bodyOlder?: boolean; shownBodySinceMs?: number; online?: boolean; projection?: unknown }>;
   nowMs: number;
   when: (ms: number) => string;
 }): string {
@@ -2612,7 +2630,7 @@ export function digestLastReadNote(p: {
     if (slot != null) return slot === 'unread' ? ' (its slot is not read now)' : '';
     return ' (pool percent not readable now)';
   }
-  const at = dev?.contentStaleSinceMs ?? dev?.lastTelemetryAtMs ?? dev?.lastUpdated;
+  const at = (dev?.bodyOlder ? dev.shownBodySinceMs : undefined) ?? dev?.contentStaleSinceMs ?? dev?.lastTelemetryAtMs ?? dev?.lastUpdated; // v1.225.0 — an older answer on show: when that one came
   return typeof at === 'number' && Number.isFinite(at) && at > 0 ? ` (last read ${p.when(at)})` : ' (no reading on hand)';
 }
 
@@ -2656,13 +2674,13 @@ export function srcHwSlotUnlisted(id: string, dev: { projection?: unknown } | un
  *  notice that says so (srcErrUnreadNotice). Longer than the pool-out alarm's longest dwell (15 minutes), so where the
  *  panel's pool capacity fell with the Core, that alarm stands before this one ends. The figure is a choice, not a
  *  measurement. Never used to resolve. */
-export const SRC_ERR_UNREAD_END_MS = 30 * 60_000;
+export const SRC_ERR_UNREAD_END_MS = ERR_CODE_UNREAD_END_MS; // v1.225.0 — and so long the alarm stays on the list (alerts.ts standingErrCode)
 
 /** v1.220.2 — the panel answers (fresh, not flagged offline) and says nothing of this alert's slot. A dark panel is not
  *  this: its silence is the evidence gate's, and has no end. PURE. */
 export function srcErrUnread(
   id: string, sourceSn: string | undefined,
-  devices: Record<string, { lastUpdated?: number; online?: boolean; projection?: unknown }>, nowMs: number,
+  devices: Record<string, { lastUpdated?: number; online?: boolean; bodyOlder?: boolean; projection?: unknown }>, nowMs: number,
 ): boolean {
   const dev = sourceSn == null ? undefined : devices[sourceSn];
   return deviceEvidencePositive(dev, nowMs) && srcErrSlotReading(id, dev) === 'unread';
@@ -4404,7 +4422,7 @@ export function startAlertMonitor(
     // v1.84.0 — publish the observation (verdict + slot numbers) for the
     // Charge Now responder's tick in index.ts. Same set/get pattern as
     // messageRateFloorAlert.
-    setLastPeakDrawObservation({ verdict: peakDraw, forceChargeSlots: fcSlots, atMs: Date.now() });
+    setLastPeakDrawObservation({ verdict: peakDraw, forceChargeSlots: fcSlots, slotsReadAtMs: peakShp2 ? store.settingsReadAtMs(peakShp2.sn) : null, atMs: Date.now() });
 
     // v1.187.0 — on-peak grid while the house pool sits IDLE above its reserve (the panel's
     // re-entry band after a hold; 2026-09-28: 4.27 kWh at 44.2¢ with the pool at 26% over a
@@ -4752,11 +4770,12 @@ export function startAlertMonitor(
           opening.title !== t.alert.title
           || opening.detail !== t.alert.detail
           || opening.severity !== t.alert.severity;
+        // v1.220.2 — an end that is not a clear (srcErrUnreadNotice) is filed in its own words. v1.225.0 — a Core's error code likewise.
+        const filed = ended ?? coreErrEndNotice(t.alert, snap.devices);
         clearedLog.unshift({
           alert: recordedAlert,
-          // v1.220.2 — an end that is not a clear (srcErrUnreadNotice) is filed in its own words.
-          ...(ended
-            ? { closedAs: { title: `${ended.prefix}: ${ended.title}`, detail: ended.body, severity: t.alert.severity } }
+          ...(filed
+            ? { closedAs: { title: `${filed.prefix}: ${filed.title}`, detail: filed.body, severity: t.alert.severity } }
             : changed
               ? { closedAs: { title: t.alert.title, detail: t.alert.detail, severity: t.alert.severity } }
               : {}),
@@ -5007,6 +5026,7 @@ export function startAlertMonitor(
       existing.clearedSince = undefined;
       existing.absentSince = undefined; // v1.220.2
       existing.unreadSince = undefined; // v1.220.2
+      existing.unreadBroken = undefined; // v1.225.0
       // v0.80.0 — keep the notify-state record ALIVE while its alert stays
       // active: the record is stamped once at dispatch and NOTIFY_STATE_MAX_AGE
       // (24 h) drops it at load, so an alert outliving 24 h (a >25 h cloud wedge
@@ -5255,6 +5275,8 @@ export function startAlertMonitor(
     const deviceSnRoster = Object.keys(snap.devices);
     for (const [id, t] of [...tracked.entries()]) {
       if (currentIds.has(id)) continue;
+      const lastRead = withoutCodeUnread(t.alert.detail); // v1.225.0 — its notice and its ledger row quote the reading alone
+      if (lastRead !== t.alert.detail) t.alert = { ...t.alert, detail: lastRead };
       // v1.75.0 — EVIDENCE gate: an alert vanishing because its source device
       // went absent/stale is UNEVALUABLE, not recovered. See the pure
       // fallingEdgeFrozenByEvidence + helpers above for the 08-08 flap-storm
@@ -5274,7 +5296,13 @@ export function startAlertMonitor(
       } else if (fallingEdgeFrozenByEvidence({ id, deviceSns: deviceSnRoster, devices: snap.devices, nowMs: now, sourceSn: t.alert.sourceSn, forecastUnread: forecastDipUnevaluable(rForecast.value) })) {
         // v1.220.2 — an energy-source error whose slot the answering panel has left unread is neither resolved nor kept
         // for good: after SRC_ERR_UNREAD_END_MS without a break it ends, with a notice that says the reading was lost.
-        t.unreadSince = srcErrUnread(id, t.alert.sourceSn, snap.devices, now) ? t.unreadSince ?? now : undefined;
+        // v1.225.0 — THE ALARM HAS STOOD ON THE LIST THROUGH THAT TIME (alerts.ts standingErrCode), so it is counted from the first
+        // body without the code, as the list counts it. Counted from here it would be a second half hour. A panel that went
+        // dark meanwhile did not answer without a break: from here, as before.
+        const unread = srcErrUnread(id, t.alert.sourceSn, snap.devices, now);
+        const standsFrom = t.unreadBroken ? undefined : connectivity.shp2SrcErrOnsetBySlot?.get(errCodeKey(t.alert) ?? '')?.unreadSinceMs;
+        t.unreadSince = unread ? t.unreadSince ?? standsFrom ?? now : undefined;
+        t.unreadBroken = !unread;
         if (t.unreadSince == null || now - t.unreadSince < SRC_ERR_UNREAD_END_MS) {
           t.clearedSince = undefined;
           t.absentSince = undefined;
@@ -5623,7 +5651,8 @@ export function startAlertMonitor(
         }) || heldForHydration(id) || poolOutOrphanHeld(id, rec.sourceSn, (sn) => store.poolOutOrphanReleased(sn, rec.ts)))),
         // v1.220.2 — a host temperature or under-voltage alert while its own input cannot be read; a source-link issue
         // whose slot the panel's body does not list; an inverter error code while its Core reports a code not raised yet.
-        unread: (id) => hostUnread(id) || srcHwUnlisted(id) || dpuErrCodeUnraised(id),
+        // v1.225.0 — and "Alarm system is blind" while its panel has said nothing new (telemetryBlindOrphanUnread).
+        unread: (id) => hostUnread(id) || srcHwUnlisted(id) || dpuErrCodeUnraised(id) || telemetryBlindOrphanUnread(id, snap.devices),
         // v1.220.3 — "Reserve alarm blind" while its panel has answered only with a body it had already sent: not a reading.
         replayed: blindReplayed,
       });
@@ -5664,7 +5693,7 @@ export function startAlertMonitor(
           log(`notify: orphan resolve HELD — "${r.title ?? id}" (${r.sourceSn} ${snap.devices[r.sourceSn ?? '']?.contentStaleSinceMs != null ? 'answers with a reading the cloud is replaying: its replay latch is set' : snap.devices[r.sourceSn ?? '']?.contentNewAtMs == null ? 'has answered since the restart only with the reading it had sent before it' : 'has answered since the restart with no pool figure of its own that could be taken'}; not a recovery)`);
           continue;
         }
-        log(`notify: orphan resolve HELD — "${r?.title ?? id}" (${hostUnread(id) ? 'the alarm host cannot read its temperature or power sensor now' : coldFeedOwns(id) ? 'alert feeds not yet delivered' : isPanelSlotTempId(id) ? 'the panel-slot temperature alarm holds no end or change of level of this alarm on file since its push' : heldForHydration(id) ? 'no complete poll yet — the device list is empty' : poolOutOrphanHeld(id, r?.sourceSn, (sn) => store.poolOutOrphanReleased(sn, r?.ts)) ? 'the pool-out tracker has neither raised nor seen a full dwell of healthy capacity across every slot since the restart, and holds no end of this alarm on file' : isForecastDipResolveDwellFamily({ id }) && forecastDipUnevaluable(rForecast.value) ? 'the forecast has no pool basis' : srcErrUnread(id, r?.sourceSn, snap.devices, now) ? `${r?.sourceSn ?? 'its panel'} answers without a reading of its slot that shows the fault ended` : srcHwUnlisted(id) && deviceEvidencePositive(snap.devices[r?.sourceSn ?? ''], now) ? `${r?.sourceSn ?? 'its panel'} answers without listing its slot` : dpuErrCodeUnraised(id) && deviceEvidencePositive(snap.devices[r?.sourceSn ?? ''], now) ? 'its Core reports an error code that is not raised yet' : `${r?.sourceSn ?? 'source'} offline/stale`}; not a recovery)`);
+        log(`notify: orphan resolve HELD — "${r?.title ?? id}" (${hostUnread(id) ? 'the alarm host cannot read its temperature or power sensor now' : coldFeedOwns(id) ? 'alert feeds not yet delivered' : isPanelSlotTempId(id) ? 'the panel-slot temperature alarm holds no end or change of level of this alarm on file since its push' : heldForHydration(id) ? 'no complete poll yet — the device list is empty' : poolOutOrphanHeld(id, r?.sourceSn, (sn) => store.poolOutOrphanReleased(sn, r?.ts)) ? 'the pool-out tracker has neither raised nor seen a full dwell of healthy capacity across every slot since the restart, and holds no end of this alarm on file' : isForecastDipResolveDwellFamily({ id }) && forecastDipUnevaluable(rForecast.value) ? 'the forecast has no pool basis' : srcErrUnread(id, r?.sourceSn, snap.devices, now) ? `${r?.sourceSn ?? 'its panel'} answers without a reading of its slot that shows the fault ended` : srcHwUnlisted(id) && deviceEvidencePositive(snap.devices[r?.sourceSn ?? ''], now) ? `${r?.sourceSn ?? 'its panel'} answers without listing its slot` : dpuErrCodeUnraised(id) && deviceEvidencePositive(snap.devices[r?.sourceSn ?? ''], now) ? 'its Core reports an error code that is not raised yet' : telemetryBlindOrphanUnread(id, snap.devices) ? 'the panel has answered since the restart only with readings it had sent before it' : snap.devices[r?.sourceSn ?? '']?.bodyOlder ? `${r?.sourceSn} has answered since the restart only with readings that were old when they came` : `${r?.sourceSn ?? 'source'} offline/stale`}; not a recovery)`);
       }
       // v1.220.3 — the ones this sweep HELD at an earlier pass and can judge only now: when they cleared is not known.
       const heldThenResolved = new Set(resolve.filter((id) => heldOrphanLogged.has(id)));

@@ -71,8 +71,8 @@ const MUTANTS = [
   {
     id: 'vi. the persisted file carries the clock too',
     file: SNAP,
-    find: '      for (const [sn, f] of this.contentFreshness) out[sn] = { witness: f.witness };',
-    to: '      for (const [sn, f] of this.contentFreshness) out[sn] = { witness: f.witness, ...f }; /* MUTANT */',
+    find: '        out[sn] = { witness, bodies:',
+    to: '        out[sn] = { ...this.contentFreshness.get(sn), /* MUTANT */ witness, bodies:',
     why: 'Writing the clock invites a future reader to trust it on load, which is mutant v.',
   },
   {

@@ -112,6 +112,11 @@ export interface GridBackstop {
    *  body vetoes a declared grid as before (the veto keys on the last body, whatever its age), and it is no knowledge of
    *  the grid now: a critical that waits for that knowledge goes on waiting (socGridDispatch.ts gridWord). */
   oldWord: boolean;
+  /** v1.225.0 — nothing reports the grid present, and all that reports it absent is the word of a panel that is not being read now (not a fresh
+   *  readback): the last one before it fell silent, one from before a restart, or the "grid not detected" of a power cut that took the internet
+   *  along, which is what the cloud still answers with once both are back. No night ends on it, as none starts on an old Grid OK: to
+   *  the night charge the grid is unknown then (index.ts gridPresent), as with `presenceUnknown`. Every other reader takes it as before. */
+  staleWord: boolean;
   /** v1.179.0 — the server's verdict on the panel's reading: shp2ReadbackFresh (online, a REST
    *  quota within SHP2_READBACK_STALE_MS, not shadowed); null with no projected panel. When
    *  false, homeGridWatts and shp2GridConnected are already zeroed/unknown, so the dashboard
@@ -541,6 +546,8 @@ export function resolveGridBackstop(input: GridBackstopInput): GridBackstop {
   const presenceUnknown = !present && !absenceEvidence;
   const oldWord = !present && absenceEvidence && persistedAbsent == null && !(entityUsable && entityPresent === false)
     && idPanels.every((p) => !panelSaysNoGrid(p) || p.bodyOlder === true);
+  const staleWord = !present && absenceEvidence && !(entityUsable && entityPresent === false)
+    && idPanels.every((p) => !panelSaysNoGrid(p) || !shp2ReadbackFresh(p, nowMs));
   // v1.221.0 — a drain does not outweigh a fresh Grid OK of the panel here: the pool goes on giving for a moment while the
   // panel hands the house over, and the ladder's own new crossings are judged by `backstopping` as before.
   const knownGone = !backstopping && ((!present && absenceEvidence && !oldWord)
@@ -552,7 +559,7 @@ export function resolveGridBackstop(input: GridBackstopInput): GridBackstop {
   // vetoing panel must be one that is not refreshing.
   const vetoClearable = declaredRaw && gridMeasuredAbsent
     && vetoers.every((p) => !(p.projection?.kind === 'shp2' && shp2ReadbackFresh(p, nowMs)));
-  return { present, backstopping, importLive, declared, importWatts, homeGridWatts, shp2GridConnected, reason, presenceUnknown, knownGone, oldWord, panelFresh, vetoClearable };
+  return { present, backstopping, importLive, declared, importWatts, homeGridWatts, shp2GridConnected, reason, presenceUnknown, knownGone, oldWord, staleWord, panelFresh, vetoClearable };
 }
 
 /** v1.180.0 — the panels by identity (the shp2Panels test: projected, or named a smart home
@@ -584,7 +591,8 @@ function panelVetoes(p: DeviceSnapshot): boolean {
 /** v1.178.0 — the panel's own words for a not-Grid-OK reading, for the resolver's reason.
  *  Names the code it actually reported, so the reason never says 0 for another value, and
  *  marks it a last reading when the panel is offline, replaying, has sent nothing since a
- *  restart (v1.180.0: "from before a restart"), or its latest reply carried no gridSta. A panel
+ *  restart (v1.180.0: "from before a restart"), or its latest reply carried no gridSta. Replaying is
+ *  also a cloud that goes back to older replies (v1.225.0, shownBodySinceMs). A panel
  *  whose polls are failing while it stays listed online, with a projection, is not marked. */
 function shp2GridStaText(panel: DeviceSnapshot | undefined): string {
   const proj = panel?.projection?.kind === 'shp2' ? (panel.projection as Shp2Projection) : undefined;
@@ -592,7 +600,7 @@ function shp2GridStaText(panel: DeviceSnapshot | undefined): string {
   const sta = (fromReply ? proj?.gridSta : panel?.lastGridReading?.sta) ?? null;
   const which = proj ? 'last reading' : 'last reading from before a restart';
   const silent = !panel?.online ? 'panel offline'
-    : panel.contentStaleSinceMs != null ? 'panel data replayed'
+    : (panel.shownBodySinceMs ?? panel.contentStaleSinceMs) != null ? 'panel data replayed'
       : !proj ? 'nothing since'
         : !fromReply ? 'latest reply omitted gridSta' : null;
   return silent ? `${gridStaWords(sta)} (${which}; ${silent})` : gridStaWords(sta);

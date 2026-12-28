@@ -98,7 +98,7 @@ const marks = (m: Partial<Record<keyof RecordMarks, number[]>> = {}): RecordMark
 /** One pass over `m` at `soc`, every rung of `spoken` crossed before it. */
 const pass = (
   m: Map<number, AlarmPriority>, soc: number, now: GridWord, k: RecordMarks, spoken: number[],
-  { on, ...more }: { before?: GridWord; own?: number | null; mean?: number | null; on?: (p: AlarmPriority) => boolean } = {},
+  { on, ...more }: { before?: GridWord; own?: number | null; older?: number | null; mean?: number | null; on?: (p: AlarmPriority) => boolean } = {},
 ) => reEscalateGridDrop(m, soc, now.backstopping, on ?? allEnabled, armedAt(soc, spoken), { marks: k, now, ...more });
 const critical = (pct: number) => ({ pct, priority: 'critical' });
 
@@ -210,6 +210,29 @@ test('reEscalateGridDrop — v1.221.0: the PANEL\'S figure above its band marks 
   const only = marks();
   assert.deepEqual(pass(owed(10), 10, CARRIES, only, [10], { own: null, mean: null }), []);
   assert.equal(only.kept.size, 0);
+});
+
+test('reEscalateGridDrop — v1.225.0: an OLDER body that the cloud serves, its percent above the band, holds a record back as a kept one FOR AS LONG AS IT IS SERVED, and leaves no mark on it: after it the record is spoken at any "not backstopping", as if that body had never come', () => {
+  const theOne = { own: 8, mean: null };
+  for (const older of [80, 14, 11]) { // 11: inside the two points in which the rung of 10 % does not re-arm
+    const m = owed(10, 8), k = marks();
+    for (const word of [CARRIES, UNHEARD, DOUBTED]) assert.deepEqual(pass(m, 8, word, k, [10, 8], { ...theOne, older }), [], `${older} %: nothing says that the grid is gone`);
+    assert.deepEqual([[...m.keys()], k.kept.size], [[10, 8], 0], '★ both owed as before, and unmarked');
+    assert.deepEqual(pass(m, 8, UNHEARD, k, [10, 8], theOne), [critical(10), critical(8)]);
+    assert.deepEqual(pass(owed(10, 8), 8, GONE, marks(), [10, 8], { ...theOne, older }), [critical(8)], 'the grid known to be gone while it is served: spoken, once, for where the pool is');
+  }
+  // Only the rungs under its percent wait.
+  const one = owed(10, 8), k = marks();
+  assert.deepEqual(pass(one, 8, DOUBTED, k, [10, 8], { ...theOne, older: 10 }), [critical(10)]);
+  assert.deepEqual([[...one.keys()], k.kept.size], [[8], 0]);
+  // A record that the Cores alone made is not the panel's to hold back; and one a newer reading has marked stays marked.
+  assert.deepEqual(pass(owed(10), 10, DOUBTED, marks({ cores: [10] }), [10], { own: 80, mean: 10, older: 90 }), [critical(10)]);
+  const kept = marks({ kept: [10] });
+  assert.deepEqual(pass(owed(10), 10, DOUBTED, kept, [10], { own: 10, mean: null }), []);
+  // One told on the Cores' word waits for the grid of the version before to be known to be gone.
+  const told = marks({ told: [10] }), n = owed(10);
+  for (const before of [UNHEARD, DOUBTED]) assert.deepEqual(pass(n, 10, GONE, told, [10], { own: 10, mean: 10, older: 14, before }), []);
+  assert.deepEqual(pass(n, 10, GONE, told, [10], { own: 10, mean: 10, before: DOUBTED }), [critical(10)]);
 });
 
 test('reEscalateGridDrop — v1.221.0: with the panel dark a kept record waits while its CORES read the pool above its band, and is spoken for the rung the pool is at by them', () => {

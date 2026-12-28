@@ -124,6 +124,10 @@ export function connectedSlotMap(devices: Record<string, DeviceSnapshot>): Recor
 /** v1.140.0 — how stale an SHP2 sample may be and still be a DEVICE READING. */
 export const SHP2_READBACK_STALE_MS = 300_000;
 
+/** v1.8.0 (review F3) — how long a panel's pool percent is unreadable before "Reserve alarm blind" is raised, well past the
+ *  3-minute grace hold (alerts.ts). v1.225.0 — here, where the store reads it too: which panels that alarm has stood for. */
+export const RESERVE_BLIND_AFTER_MS = 15 * 60 * 1000;
+
 /**
  * v1.140.0 — R3: is this SHP2 sample a live reading, or a frozen one?
  *
@@ -150,7 +154,7 @@ export const SHP2_READBACK_STALE_MS = 300_000;
  * own comment promises.
  */
 export function shp2ReadbackFresh(
-  d: { online?: boolean; lastQuotaAtMs?: number; contentStaleSinceMs?: number | null } | undefined | null,
+  d: { online?: boolean; lastQuotaAtMs?: number; contentStaleSinceMs?: number | null; shownBodySinceMs?: number } | undefined | null,
   nowMs: number,
   staleMs: number = SHP2_READBACK_STALE_MS,
 ): boolean {
@@ -164,6 +168,20 @@ export function shp2ReadbackFresh(
   const lu = d.lastQuotaAtMs;
   if (typeof lu !== 'number' || !Number.isFinite(lu) || lu <= 0) return false;
   if (nowMs - lu > staleMs) return false;
+  return shp2AnswerCurrent(d, nowMs, staleMs);
+}
+
+/**
+ * v1.225.0 — PURE. Whether what is ON SHOW of a panel is an answer of now, for a caller that knows by other means that the panel
+ * answers at all. While the cloud goes back to bodies it had served before, the panel's newest one stays on show, and is as old as
+ * its first arrival.
+ */
+export function shp2AnswerCurrent(
+  d: { contentStaleSinceMs?: number | null; shownBodySinceMs?: number },
+  nowMs: number,
+  staleMs: number = SHP2_READBACK_STALE_MS,
+): boolean {
+  if (d.shownBodySinceMs != null && Math.abs(nowMs - d.shownBodySinceMs) > staleMs) return false;
   // v1.142.0 — and a payload the cloud is replaying is not a reading, however
   // recently it arrived (shp2Shadow.ts).
   return d.contentStaleSinceMs == null;
@@ -182,19 +200,21 @@ export function shp2ReadbackFresh(
  * (2026-09-15: that would have killed a real 32.55 kWh night on correct data).
  *
  * `ageMs` is how old the CONTENT is: from `contentStaleSinceMs` (when the payload stopped
- * moving) when the cloud is replaying, else from the last quota.
+ * moving) when the cloud is replaying (v1.225.0 — while it goes back to old bodies, from the first arrival of the one on show, which can
+ * be hours before the replay began), else from the last quota.
  */
 export function nightPlanPanelVerdict(
-  d: { online?: boolean; lastQuotaAtMs?: number; contentStaleSinceMs?: number | null } | undefined | null,
+  d: { online?: boolean; lastQuotaAtMs?: number; contentStaleSinceMs?: number | null; shownBodySinceMs?: number } | undefined | null,
   nowMs: number,
   allowStale: boolean,
 ): { use: boolean; fresh: boolean; ageMs: number | null; why: 'fresh' | 'offline' | 'replay' | 'no-quota' } {
   const fresh = shp2ReadbackFresh(d, nowMs);
-  const since = d?.contentStaleSinceMs ?? d?.lastQuotaAtMs ?? null;
+  const replayedSinceMs = d?.shownBodySinceMs ?? d?.contentStaleSinceMs;
+  const since = replayedSinceMs ?? d?.lastQuotaAtMs ?? null;
   const ageMs = typeof since === 'number' && Number.isFinite(since) && since > 0 ? Math.max(0, nowMs - since) : null;
   const why = fresh ? 'fresh'
     : d?.online !== true ? 'offline'
-      : d?.contentStaleSinceMs != null ? 'replay'
+      : replayedSinceMs != null ? 'replay'
         : 'no-quota';
   return { use: fresh || allowStale, fresh, ageMs, why };
 }

@@ -92,8 +92,8 @@ const MUTANTS = [
   {
     id: 'iii-h. \u2605 the latch takes a reply that carried no gridSta',
     file: SNAP,
-    find: "    if (cur.projection?.kind === 'shp2' && cur.projection.gridConnected != null) {",
-    to: "    if (cur.projection?.kind === 'shp2') { /* MUTANT */",
+    find: "    if (cur.projection?.kind === 'shp2' && cur.projection.gridConnected != null && !older) {",
+    to: "    if (cur.projection?.kind === 'shp2' && !older) { /* MUTANT */",
     why: 'A partial reply overwrites the last real reading with null.',
   },
   {

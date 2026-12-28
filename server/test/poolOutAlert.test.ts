@@ -25,6 +25,9 @@ import { conditionNamePool, conditionFromAlerts } from '../src/broadcast.js';
 import { priorityOf } from '../src/alertPriority.js';
 import { PANEL_SN, CORE_SNS, SLOT_WH, FULL_WH, at, healthyBody, lostBody, quietBody, quietLostBody, synthBody, withEpisode, withReference, fold, minutes, type Body } from './fixtures/poolOutFixtures.js';
 
+// Every store here starts without the file of what the panel last said (snapshot.ts loadContentFreshness): the panel of one test is not that of the next.
+process.env.SHADOW_WITNESS_PATH = '/dev/null/none';
+
 const TZ = 'America/Phoenix';
 const OTHER_PANEL = 'HD31XXX00XXX0002';
 const ctxAt = { nowMs: at(10) + 20_000, timeZone: TZ };

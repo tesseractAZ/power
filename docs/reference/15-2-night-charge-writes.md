@@ -190,15 +190,14 @@ When `NIGHT_CHARGE_MODE` is `supervised` (or `auto`), each charge night runs one
    v1.79.0 ruled insufficient on the apply side. A restore the SHP2 accepted then ignored would
    leave the reserve raised with a clean ledger: the expensive end state, where the panel holds
    it as its floor and buys grid at on-peak, and the floor alarm reads a false AT-RESERVE-FLOOR
-   posture. A reverted night verifies against the DEVICE: reading the restored floor stamps
+   posture. A reverted night verifies against the DEVICE: an answer of after it with the restored floor stamps
    `revertVerifiedAtMs`; still reading the RAISED target after `REVERT_VERIFY_AFTER_MS`
    (= `REVERT_READBACK_GRACE_MS` = 5 min, so a verdict can never be reached inside the
    settling window `isRevertSettling` exists to cover) re-issues the restore up to
    `REVERT_MAX_RETRIES = 2`, then escalates once — critical announce plus a critical HA push
    naming the manual fix. Strict equality on both sides: a reading that is *neither* the
    restore target nor the raised target means the owner moved the floor themselves, and the
-   actuator falls through rather than overwriting their change (the same "never guess"
-   discipline as adoption). Guards are mutation-proven load-bearing
+   actuator falls through rather than overwriting their change. Guards are mutation-proven load-bearing
    (`scripts/mutate-detector-honesty.mjs`, mutants ix–xii).
 
    **On-peak guard.** A raise left standing into the on-peak period is the expensive end

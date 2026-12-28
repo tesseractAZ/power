@@ -69,7 +69,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { SnapshotStore } from './snapshot.js';
 import type { Alert } from './alerts.js';
-import { VDIFF_KNEE_GAP_CARRY_MS, LONGEST_RESTARTED_ONSET_MS } from './alerts.js';
+import { VDIFF_KNEE_GAP_CARRY_MS, LONGEST_RESTARTED_ONSET_MS, errCodeKey } from './alerts.js';
 import { TELEMETRY_BLIND_ALERT_ID } from './telemetryBlind.js';
 import { config } from './config.js';
 import { callHaService, isSupervised, probeService, getEntityState, getAllStates } from './haService.js';
@@ -114,6 +114,37 @@ export function shelvedCriticalStands(alerts: ReadonlyArray<Pick<Alert, 'severit
 }
 
 /**
+ * v1.224.0 — NOR IS "ALL CLEAR. ALL STATIONS REPORT NORMAL." SAID WHILE A PANEL'S POOL IS NOT BEING READ AND NO ALARM SAYS
+ * SO. A panel listed online that brought nothing for an hour ends its telemetry alarm with its first new body, whatever is
+ * in it; without a pool figure in it, "Reserve alarm blind" stands only fifteen minutes later (alerts.ts
+ * RESERVE_BLIND_AFTER_MS). With the Cores reporting, the all-clear of that telemetry alarm was said in between, the pool
+ * unread for 79 minutes. The level goes green as before, so whatever comes next is new and is spoken; the words are held
+ * back and owed (oweShelvedAllClear), and said once the pool has been read and the gate has been open its dwell.
+ * Five minutes: a few missed or repeated polls hold nothing back, and from there the telemetry alarm stands where the
+ * panel is listed online.
+ * v1.225.0 — nor while the cloud serves older answers of the panel, from the first of them on. With the pool at 13 % one false
+ * answer said 30 and ended the critical, the cloud went back to the last true one, and three minutes later all was clear.
+ */
+export const ALL_CLEAR_POOL_READ_MS = 5 * 60_000;
+
+/** v1.224.0 — of the panels whose pool is unread (SnapshotStore.poolsUnread), by name, those an all-clear waits for: all but
+ *  the ones whose alarm has been switched off by hand. An alarm that tells of an unread pool (its "Reserve alarm blind", or the
+ *  telemetry alarm) keeps the condition from green by itself; standing in the store (`raw`) and not among the alerts that may
+ *  be spoken (`speakable`), its priority is switched off, and an all-clear is said over it as over any other. PURE. */
+export function unreadPoolsUntold(
+  unread: ReadonlyArray<{ sn: string; name: string }>,
+  raw: ReadonlyArray<Pick<Alert, 'id' | 'sourceSn'>>,
+  speakable: ReadonlyArray<Pick<Alert, 'id'>>,
+): string[] {
+  const off = raw.filter((a) => !speakable.some((s) => s.id === a.id));
+  return unread
+    .filter((p) => !off.some((a) => a.id === TELEMETRY_BLIND_ALERT_ID || (a.id.startsWith('reserve-alarm-blind') && a.sourceSn === p.sn)))
+    .map((p) => p.name);
+}
+const poolsUnreadWords = (names: readonly string[]): string =>
+  `the pool of ${names.join(' and of ')} is not being read (nothing new for over ${ALL_CLEAR_POOL_READ_MS / 60_000} minutes, or older answers from the cloud)`;
+
+/**
  * v1.197.0 (review) — the longest an all-clear a shelved critical held back stays owed across a restart
  * (restoredShelvedAllClear), from when it became owed: a window holds its Core for at most MAINT_MAX_MS,
  * so the window that held it back has ended by then. In one process it stays owed for as long as a
@@ -126,7 +157,8 @@ export const SHELVED_ALLCLEAR_RESTORE_MAX_AGE_MS = MAINT_MAX_MS;
  * level is green and the all-clear is owed (a green the speech gate held back with a shelved critical
  * among those that gate it: the tick's own green, a storm-gated green's re-present, the all-clear's spoken
  * retry or its deferred retry — oweShelvedAllClear):
- *  - the condition is not green, or a shelved critical stands → wait, the open clock reset (null);
+ *  - the condition is not green, or a shelved critical stands (v1.224.0 — or a pool is unread: `shelved` says either) →
+ *    wait, the open clock reset (null);
  *  - no shelved critical, but the gate still holds (an audible critical the condition does not count,
  *    such as the reserve floor, or the held telemetry-blind alarm) → drop, as that gate drops it;
  *  - the gate open → spoken once it has been open `dwellMs` (the de-escalation's flicker guard: a held
@@ -143,7 +175,7 @@ export function shelvedAllClearStep(p: {
   level: ConditionLevel;
   /** allClearSpeechBlocked on the tick's alerts */
   blocked: boolean;
-  /** shelvedCriticalStands on the tick's alerts */
+  /** shelvedCriticalStands on the tick's alerts; v1.224.0 — or a pool unread and untold (unreadPoolsUntold) */
   shelved: boolean;
   openSinceMs: number | null;
   restored: boolean;
@@ -1371,8 +1403,8 @@ export interface BroadcastStatus {
    *  the hold stands (restoredHeldDeescalation: a restart inside it still owes the all-clear); null
    *  when none is held. */
   conditionHeldFrom: ConditionLevel | null;
-  /** v1.197.0 (review) — when an all-clear a shelved critical held back became owed (shelvedAllClearStep),
-   *  written with the record while it is owed; null when none is. */
+  /** v1.197.0 (review) — when an all-clear a shelved critical (v1.224.0 — or an unread pool) held back became owed
+   *  (shelvedAllClearStep), written with the record while it is owed; null when none is. */
   shelvedAllClearOwedAt: number | null;
   /** v0.9.70 — diagnostic from the most recent render. */
   lastRender: {
@@ -1870,7 +1902,7 @@ export function startBroadcastMonitor(
    *  and start, written with the record so a restart inside the hold still owes the all-clear. Kept
    *  apart from deescalationHold, which is declared after persistStatus. */
   let conditionHeldOwed: { from: ConditionLevel; atMs: number } | null = null;
-  /** v1.197.0 (review) — an all-clear a shelved critical held back (shelvedAllClearStep): when it became
+  /** v1.197.0 (review) — an all-clear a shelved critical (v1.224.0 — or an unread pool) held back (shelvedAllClearStep): when it became
    *  owed, since when the gate has stood open (null: not open), and whether it was restored at the boot.
    *  Written with the record (`shelvedAllClearOwedAt`); cleared by any commit. Declared before
    *  persistStatus, which reads it. */
@@ -1969,7 +2001,7 @@ export function startBroadcastMonitor(
     const at = restoredShelvedAllClear(persistedCondition, bootMs);
     if (at != null) {
       shelvedAllClearOwed = { sinceMs: at, openSinceMs: null, restored: true };
-      log(`broadcast: an all-clear a shelved critical held back was owed when the add-on stopped (owed for ${Math.round((bootMs - at) / 1000)} s) — it is said once no shelved critical stands and the gate has been open ${Math.round(CONDITION_CLEAR_DWELL_MS / 1000)} s on a settled alert set; any commit before then cancels it`);
+      log(`broadcast: an all-clear held back was owed when the add-on stopped (owed for ${Math.round((bootMs - at) / 1000)} s) — it is said once no shelved critical stands, no unread pool holds it back and the gate has been open ${Math.round(CONDITION_CLEAR_DWELL_MS / 1000)} s on a settled alert set; any commit before then cancels it`);
     }
   }
   /**
@@ -1987,6 +2019,21 @@ export function startBroadcastMonitor(
       const v = opts.alertSetSettledSince?.();
       return typeof v === 'number' && Number.isFinite(v) ? v : null;
     } catch { return null; }
+  };
+  /** v1.225.0 — the error-code alarms counted since the last green, by id, each with its code's key in the store (alerts.ts
+   *  errCodeKey). Such an alarm can end on something other than a reading of the fault as gone: half an hour after the last body
+   *  with the code, or at once where its Core goes offline or out of its slot in fault. "All stations report normal" is not said
+   *  of the condition it was part of. In memory: after a restart the store does not know the code of before it either. */
+  const codeAlarms = new Map<string, string>();
+  /** v1.225.0 — …and the error-code alarms a maintenance window holds, in the same form. A held alarm is not over, whether its code
+   *  is sent just now or not, so the all-clear it holds back is owed (shelvedAllClearOwed), and the green that owes it empties the
+   *  list above. Kept here while that all-clear is held back: said, it would be "All stations report normal" of a Core switched off
+   *  inside its window, in fault, or of a code that is no longer sent. One that is no longer held and holds nothing back is forgotten. */
+  const heldFaults = new Map<string, string>();
+  /** v1.224.0 — the panels an all-clear waits for (unreadPoolsUntold), by name. `raw`: the store's alerts as the caller has
+   *  read them (one read a decision), `speakable`: those of them that may be spoken. None where the store cannot say. */
+  const unreadPools = (raw: readonly Alert[], speakable: readonly Alert[]): string[] => {
+    try { return unreadPoolsUntold(store.poolsUnread?.(ALL_CLEAR_POOL_READ_MS) ?? [], raw, speakable); } catch { return []; }
   };
   // v1.64.0 — identity-aware RED replay gate (see redReplayGate.ts). Constructed
   // here so the state read happens once, at boot: that read IS the restart
@@ -2081,6 +2128,7 @@ export function startBroadcastMonitor(
     prevLevel = l;
     prevCrit = c;
     prevWarnFps = new Set(ids.warn);
+    if (l === 'green') codeAlarms.clear(); // v1.225.0 — the condition they were part of is over
     // v1.187.0 — a commit ends any held de-escalation, and supersedes a storm-gated condition that
     // was waiting to be re-presented: whatever the condition is now, it is decided afresh.
     deescalationHold = null;
@@ -3317,7 +3365,7 @@ export function startBroadcastMonitor(
   const conditionRetryAtRun = (
     level: ConditionLevel,
     armed: RetryRunWords,
-  ): RetryRunWords | { drop: string; shelvedGate?: boolean } => {
+  ): RetryRunWords | { drop: string; shelvedGate?: boolean; unread?: readonly string[] } => {
     try {
       const raw = (store.get().alerts ?? []) as Alert[];
       const nowMs = Date.now();
@@ -3326,9 +3374,11 @@ export function startBroadcastMonitor(
       // v1.187.11 (review) — the warnings counted as it plays (the repeat-warning gate) and the level
       // observed (the spoken-retry slot), for afterConditionRetry
       const now = conditionFromAlerts(speakable);
+      const unread = level === 'green' ? unreadPools(raw, speakable) : []; // v1.224.0
+      if (w.action === 'replay' && unread.length > 0) return { drop: `${poolsUnreadWords(unread)} (all-clear speech gated)`, unread };
       if (w.action === 'replay') return { ...armed, warnFps: now.warningFingerprints, observed: now.level };
       // v1.197.0 (review) — a green's: whether a shelved critical is among those that gate it (owed, below).
-      if (w.action === 'drop') return { drop: w.reason, shelvedGate: level === 'green' && shelvedCriticalStands(speakable) };
+      if (w.action === 'drop') return { drop: w.reason, shelvedGate: level === 'green' && shelvedCriticalStands(speakable), unread };
       const names = w.namedFp == null ? 'no alert' : describeFingerprint(w.namedFp);
       if (w.namedFp != null && (queuedConditionNames.get(queuedConditionKey(level, w.namedFp)) ?? 0) > 0) {
         return { drop: `the ${level} names ${names} now, and the announcement naming it is waiting behind this retry` };
@@ -3426,13 +3476,13 @@ export function startBroadcastMonitor(
       // (conditionRetryAtRun), read here, at the head of the chain, as the checks above are. Every
       // other broadcast plays as requested.
       const retried = retryOf != null && kind === 'condition';
-      const w: RetryRunWords | { drop: string; shelvedGate?: boolean } = retried
+      const w: RetryRunWords | { drop: string; shelvedGate?: boolean; unread?: readonly string[] } = retried
         ? conditionRetryAtRun(level, { rung, message, messageEs, skipSip, named, warnFps: null, observed: null })
         : { rung, message, messageEs, skipSip, named, warnFps: null, observed: null };
       if ('drop' in w) {
         log(`broadcast: deferred ${level} retry dropped — ${w.drop}`);
         // v1.197.0 (review) — an all-clear held back by a shelved critical is owed (oweShelvedAllClear).
-        oweShelvedAllClear(w.shelvedGate === true, 'the all-clear\'s deferred retry gated');
+        oweShelvedAllClear(w.shelvedGate === true, w.unread ?? [], 'the all-clear\'s deferred retry gated');
         return { ok: false, errors: [`dropped: ${w.drop}`] };
       }
       attemptNamed = w.named;
@@ -3674,16 +3724,21 @@ export function startBroadcastMonitor(
    * red heard before its Core was shelved, or of a red that cleared while another Core's critical was
    * shelved, was never said. Said once per owed episode; persisted with the record, so a restart inside
    * the window keeps it.
+   * v1.224.0 — owed as well while a pool is unread (`pools`: unreadPools), but not one the quiet hours drop: a night's green,
+   * whose red nobody heard, would be said at their end.
    */
-  const oweShelvedAllClear = (shelvedStands: boolean, what: string): void => {
-    if (prevLevel !== 'green' || !shelvedStands) return;
+  const oweShelvedAllClear = (shelvedStands: boolean, pools: readonly string[], what: string): void => {
+    const unread = inQuiet() ? [] : pools;
+    if (prevLevel !== 'green' || (!shelvedStands && unread.length === 0)) return;
     if (shelvedAllClearOwed != null) {
       shelvedAllClearOwed.openSinceMs = null;
       return;
     }
     shelvedAllClearOwed = { sinceMs: Date.now(), openSinceMs: null, restored: false };
     persistStatus();
-    log(`broadcast: ${what} — the all-clear is owed, not dropped: a critical a maintenance window holds is among those that gate it (shelved is held, not cleared). It is said once no shelved critical stands and the gate has been open ${Math.round(CONDITION_CLEAR_DWELL_MS / 1000)} s; any commit before then cancels it`);
+    const by = [shelvedStands ? 'a critical a maintenance window holds is among those that gate it (shelved is held, not cleared)' : null,
+      unread.length > 0 ? poolsUnreadWords(unread) : null].filter((x) => x != null).join('; ');
+    log(`broadcast: ${what} — the all-clear is owed, not dropped: ${by}. It is said once no shelved critical stands, no unread pool holds it back and the gate has been open ${Math.round(CONDITION_CLEAR_DWELL_MS / 1000)} s; any commit before then cancels it`);
   };
 
   /**
@@ -3830,8 +3885,17 @@ export function startBroadcastMonitor(
     const tickNow = Date.now();
     // v1.187.0 — and an audible:false alert, for the same reason. The chain is speakableAlerts,
     // pure and exported so the array both consumers see is pinned by behavioural tests.
-    const alerts = speakableAlerts((store.get().alerts ?? []) as Alert[], tickNow, getAlertOnset);
+    const raw = (store.get().alerts ?? []) as Alert[];
+    const alerts = speakableAlerts(raw, tickNow, getAlertOnset);
+    const unread = unreadPools(raw, alerts); // v1.224.0 — what an all-clear would not be true of
     const { level, crit, rung, criticalIds, criticalFingerprints, warningFingerprints, counted: namePool } = conditionFromAlerts(alerts);
+    for (const a of namePool) { const key = errCodeKey(a); if (key != null) codeAlarms.set(a.id, key); } // v1.225.0
+    // v1.225.0 — those a maintenance window holds (heldFaults), on the list the all-clear's gate reads.
+    const heldNow = new Set(alerts.filter((a) => a.shelvedUntilMs != null).map((a) => a.id));
+    for (const a of alerts) { const key = heldNow.has(a.id) ? errCodeKey(a) : null; if (key != null) heldFaults.set(a.id, key); }
+    if (shelvedAllClearOwed == null) for (const id of [...heldFaults.keys()]) if (!heldNow.has(id)) heldFaults.delete(id);
+    /** The faults of this condition, and those a window held, that no window holds now and that nobody has read as gone. */
+    const overUnread = (): string[] => [...new Map([...codeAlarms, ...heldFaults])].filter(([id, key]) => store.errCodeLast?.(key) != null && !heldNow.has(id)).map(([id]) => id);
     // v1.64.0 — the fingerprint of the ONE critical this tick would actually SAY
     // OUT LOUD. buildAlertMessage voices pickPrimaryAlert's choice and nothing
     // else, so that choice — computed from the SAME `alerts` array messageFor()
@@ -3953,7 +4017,7 @@ export function startBroadcastMonitor(
       // v1.187.11 (review) — and never "All clear" while a critical is active (allClearSpeechBlocked), as
       // the tick's own green: a critical the condition does not count (the reserve floor, a held
       // telemetry-blind alarm) appearing inside the 90 s left the all-clear's spoken retry ungated.
-      const allClearGated = stored == null && want === 'green' && allClearSpeechBlocked(alerts);
+      const allClearGated = stored == null && want === 'green' && (allClearSpeechBlocked(alerts) || unread.length > 0);
       if (levelOk && !allClearGated && cfg.enabled && !(inQuiet() && !(want === 'red' && cfg.criticalBreakThrough))) {
         tickInFlight = true;
         try {
@@ -3986,7 +4050,7 @@ export function startBroadcastMonitor(
       }
       log(stale != null ? `broadcast: spoken retry dropped — ${stale}` : `broadcast: spoken retry dropped — level moved ${want} → ${level} or gated`);
       // v1.197.0 (review) — an all-clear's words held back by a shelved critical are owed (oweShelvedAllClear).
-      if (allClearGated && levelOk) oweShelvedAllClear(shelvedCriticalStands(alerts), 'the all-clear\'s spoken retry gated');
+      if (allClearGated && levelOk) oweShelvedAllClear(shelvedCriticalStands(alerts), unread, 'the all-clear\'s spoken retry gated');
     }
     // v1.195.0 — a condition deferral kept behind a higher retry (keptDeferral) becomes the one
     // re-present below once that retry is done: the slot free, nothing in the chain (a fired retry
@@ -4039,11 +4103,12 @@ export function startBroadcastMonitor(
           : !cfg.enabled ? 'broadcasts are disabled'
           : held.level === 'green' && allClearSpeechBlocked(alerts) ? 'a critical alert is still active'
           : held.level === 'yellow' && cfg.minSeverity === 'critical' ? 'yellow is below the minimum severity'
-          : inQuiet() && !(held.level === 'red' && cfg.criticalBreakThrough) ? 'quiet hours' : null;
+          : inQuiet() && !(held.level === 'red' && cfg.criticalBreakThrough) ? 'quiet hours'
+          : held.level === 'green' && unread.length > 0 ? poolsUnreadWords(unread) : null; // v1.224.0
         if (notNow != null) {
           log(`broadcast: the ${deferredName(held)} is not re-presented — ${notNow}`);
           // v1.197.0 (review) — an all-clear held back by a shelved critical is owed (oweShelvedAllClear).
-          if (held.level === 'green' && level === 'green' && cfg.enabled) oweShelvedAllClear(shelvedCriticalStands(alerts), `the ${deferredName(held)} gated`);
+          if (held.level === 'green' && level === 'green' && cfg.enabled) oweShelvedAllClear(shelvedCriticalStands(alerts), unread, `the ${deferredName(held)} gated`);
         } else {
           // The condition is back at the committed level: a held de-escalation below it (a lower
           // level that did not stand its dwell) is over.
@@ -4071,7 +4136,7 @@ export function startBroadcastMonitor(
     if (shelvedAllClearOwed != null && prevLevel === 'green' && !tickInFlight && deferredCondition == null) {
       const owed = shelvedAllClearOwed;
       const step = shelvedAllClearStep({
-        level, blocked: allClearSpeechBlocked(alerts), shelved: shelvedCriticalStands(alerts),
+        level, blocked: allClearSpeechBlocked(alerts), shelved: shelvedCriticalStands(alerts) || unread.length > 0,
         openSinceMs: owed.openSinceMs, restored: owed.restored,
         settledSinceMs: owed.restored ? alertSetSettledSince() : null, nowMs: tickNow,
       });
@@ -4080,15 +4145,18 @@ export function startBroadcastMonitor(
       } else {
         shelvedAllClearOwed = null;
         persistStatus();
+        // v1.225.0 — nor is it said where a fault the window held is over without having been read as gone (heldFaults).
+        const unreadEnd = overUnread();
         const notNow = step.action === 'drop' ? step.reason
+          : unreadEnd.length > 0 ? `${unreadEnd.join(', ')}: over, but not on its error code read as cleared`
           : !cfg.enabled ? 'broadcasts are disabled'
           : inQuiet() ? 'quiet hours' : null;
         if (notNow != null) {
-          log(`broadcast: the all-clear a shelved critical held back is dropped — ${notNow}`);
+          log(`broadcast: the all-clear held back is dropped — ${notNow}`);
         } else {
           tickInFlight = true;
           try {
-            log(`broadcast: no shelved critical stands and the all-clear gate has been open ${Math.round(CONDITION_CLEAR_DWELL_MS / 1000)} s — the all-clear it held back (owed for ${Math.round((tickNow - owed.sinceMs) / 1000)} s) is announced`);
+            log(`broadcast: no shelved critical stands, no unread pool holds it back and the all-clear gate has been open ${Math.round(CONDITION_CLEAR_DWELL_MS / 1000)} s — the all-clear it held back (owed for ${Math.round((tickNow - owed.sinceMs) / 1000)} s) is announced`);
             await speakCondition('green', rung, alerts, { voicedFingerprint, criticalFingerprints, warningFingerprints, fresh: [] }, true);
           } finally {
             tickInFlight = false;
@@ -4417,8 +4485,17 @@ export function startBroadcastMonitor(
     // point — and in every one of them the condition genuinely reached green).
     // v1.187.0 (log review) — below a held sounded critical the red stays committed (keepRed);
     // the new warning is still spoken below, at its own level.
+    // v1.225.0 — the faults of this condition that are over without having been read as gone. One that a maintenance window holds is
+    // not over: what it holds back is owed (below), and said once the fault has been read as gone.
+    const notReadAsGone = level !== 'green' ? [] : overUnread();
     adoptLevel(keepRed ? 'red' : level, keepRed ? prevCrit : crit, ids);
     if (!cfg.enabled) return;
+    // v1.225.0 — never over a fault nobody has read as gone (codeAlarms). Dropped, not owed: a Core taken out of its slot is
+    // not read again. The next condition's all-clear is said as ever.
+    if (notReadAsGone.length > 0) {
+      log(`broadcast: green adopted silently — ${notReadAsGone.join(', ')}: over, but not on its error code read as cleared (all-clear speech gated)`);
+      return;
+    }
     // v1.17.0 (engine-review F14 follow-up) — never SPEAK an all-clear while a
     // critical-severity alert is active, even one excluded from the ambient
     // condition COUNT above. shp2-below-reserve is excluded by design (the
@@ -4432,7 +4509,7 @@ export function startBroadcastMonitor(
     if (level === 'green' && allClearSpeechBlocked(alerts)) {
       log('broadcast: green adopted silently — a critical alert is still active (all-clear speech gated)');
       // v1.197.0 (review) — owed, not dropped, when a shelved critical holds it (oweShelvedAllClear).
-      oweShelvedAllClear(shelvedCriticalStands(alerts), 'green adopted silently');
+      oweShelvedAllClear(shelvedCriticalStands(alerts), unread, 'green adopted silently');
       return;
     }
     if (level === 'yellow' && cfg.minSeverity === 'critical') return;
@@ -4442,6 +4519,12 @@ export function startBroadcastMonitor(
     // the push path queues it for the morning digest).
     if (inQuiet() && !(level === 'red' && cfg.criticalBreakThrough)) {
       log(`broadcast: ${level} suppressed by quiet hours`);
+      return;
+    }
+    // v1.224.0 — nor is "All stations report normal" said while a pool is unread (ALL_CLEAR_POOL_READ_MS): owed likewise.
+    if (level === 'green' && unread.length > 0) {
+      log(`broadcast: green adopted silently — ${poolsUnreadWords(unread)} (all-clear speech gated)`);
+      oweShelvedAllClear(false, unread, 'green adopted silently');
       return;
     }
     tickInFlight = true;

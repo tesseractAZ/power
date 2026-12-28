@@ -22,7 +22,10 @@ const AN = resolve(SERVER, 'src/analytics.ts');
 const CLIENT = resolve(SERVER, 'src/analyticsClient.ts');
 const MQTT = resolve(SERVER, 'src/mqttDiscovery.ts');
 
-const SUBSET = ['test/analyticsWorker.test.ts'];
+// v1.225.0 (harness) — xi's rule is publishReadiness.ts's own, and test/bootBasisPending.test.ts pins it
+// ("withheld while pending"). buildState publishes null for a missing runway by itself (mqttDiscovery.ts),
+// so with test/analyticsWorker.test.ts alone xi lived through this list and the whole suite was run for it.
+const SUBSET = ['test/analyticsWorker.test.ts', 'test/bootBasisPending.test.ts'];
 
 const MUTANTS = [
   {

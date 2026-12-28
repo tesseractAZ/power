@@ -351,6 +351,20 @@ test('grid UNKNOWN never aborts — normal schedule holds', () => {
   assert.deepEqual(a, { kind: 'applyVerified' }, 'null grid falls through to the readback, not the abort');
 });
 
+test('★★★ v1.225.0 — an abort that has begun goes on while the grid is unknown: its write did not get out, and the panel\'s word has grown old meanwhile', () => {
+  const abort = { kind: 'revert', restorePct: 10, gridLossAbort: true };
+  const begun = ackedState({ revertGridLossAbort: true, applyVerifiedAtMs: T0 + 2 });
+  const now = T0 + 6 * 60_000, reads = { currentReservePct: 43 };
+  assert.deepEqual(decideActuation(begun, now, opts({ ...reads, gridPresent: null })), abort, '★ no page and no push before the close, and the reserve stood raised');
+  assert.deepEqual(decideActuation(begun, now, opts({ gridPresent: null, currentReservePct: null })), abort, 'the panel is not being read at all');
+  assert.deepEqual(decideActuation(begun, now, opts({ ...reads, gridPresent: false })), abort);
+  assert.deepEqual(decideActuation(begun, now, opts({ ...reads, gridPresent: true })), { kind: 'none' }, 'the grid is there: the night goes on, as before');
+  assert.deepEqual(decideActuation({ ...begun, revertGridLossAbort: false }, now, opts({ ...reads, gridPresent: null })), { kind: 'none' }, 'none has begun');
+  assert.deepEqual(decideActuation(begun, WINDOW.endMs + 1, opts({ ...reads, gridPresent: null })), abort, 'at the close it is still the grid\'s loss that ended the night');
+  assert.deepEqual(decideActuation({ ...begun, revertedAtMs: now - 60_000 }, now, opts({ ...reads, gridPresent: null })), { kind: 'none' }, 'its write is out: the readback\'s turn');
+  assert.deepEqual(decideActuation({ ...begun, foreignSettledAtMs: now - 60_000 }, now, opts({ currentReservePct: 30, gridPresent: null })), { kind: 'none' }, 'the reserve is someone else\'s');
+});
+
 test('grid-loss abort still beats the readback machinery (order: abort > due-revert > readback)', () => {
   const s = ackedState({ applyRetries: APPLY_MAX_RETRIES });
   assert.deepEqual(

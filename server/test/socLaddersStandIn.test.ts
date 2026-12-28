@@ -814,7 +814,7 @@ test('★★ the log says where a ladder\'s reading beside a kept figure changes
   w.advance(LADDER_PANEL_KEPT_MS);
   const kept = () => w.housePanel(80, w.now() - 1_000_000);
   await w.stand(kept, 39);
-  assert.deepEqual(lines(), ['soc-ladder: House Panel: its pool figure (80.0%) was read 10 min ago or longer, or before the add-on started — its SoC ladder reads the mean of its Cores (39.0%), which is lower']);
+  assert.deepEqual(lines(), ['soc-ladder: House Panel: its pool figure (80.0%) was read 10 min ago or longer, or before the add-on started, or before the older bodies the cloud serves — its SoC ladder reads the mean of its Cores (39.0%), which is lower']);
   const quiet = (): Record<string, Any> => ({ [HOUSE]: kept(), [C1]: w.live(C1, 39), [C2]: w.live(C2, 39), [C5]: w.rest(C5, 39) });
   // A Core's stream that comes and goes: read, held, read, held. One state, no line.
   for (let i = 0; i < 4; i++) {

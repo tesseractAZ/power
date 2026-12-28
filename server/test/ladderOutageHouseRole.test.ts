@@ -68,14 +68,15 @@ async function moved(t: TestContext, heard: boolean, low: number, to: number, en
 }
 
 for (const back of [10, 15]) {
-  test(`★★★ off the grid, the first pool had been to 9 %; the second panel, made the house panel in the outage, is back at ${back} %: its rung is spoken, at the minute the version before speaks it`, async (t) => {
+  test(`★★★ off the grid, the first pool had been to 9 %; the second panel, made the house panel in the outage, is back at ${back} %: its rung is spoken, at the minute a ladder that heard no Core speaks it`, async (t) => {
     const now = await moved(t, true, 9, back, back);
-    assert.deepEqual(now, [`minute 10: ${say(back)}`], 'used up on the OTHER pool\'s Cores, it was not spoken');
+    // The third body (v1.225.0): two bear out nothing. Every release before took the ten minutes of the guard's baseline.
+    assert.deepEqual(now, [`minute 2: ${say(back)}`], 'used up on the OTHER pool\'s Cores, it was not spoken');
     assert.deepEqual(await moved(t, false, 9, back, back), now);
   });
 }
 
-test('★★★ the first pool had been to 1 %: the second panel, made the house panel in the outage, live from 9 % down to 3 %: 10, 8 and 4 %, each at the minute the version before speaks it', async (t) => {
+test('★★★ the first pool had been to 1 %: the second panel, made the house panel in the outage, live from 9 % down to 3 %: 10, 8 and 4 %, each at the minute a ladder that heard no Core speaks it', async (t) => {
   const now = await moved(t, true, 1, 9, 3);
   assert.deepEqual(now.map((l) => l.replace(/^minute \d+: /, '')), [say(10), say(8), say(4)]);
   assert.deepEqual(await moved(t, false, 1, 9, 3), now);

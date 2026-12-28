@@ -137,6 +137,7 @@ test('★★★ a figure is only KEPT from ten minutes after the body that broug
   assert.equal(panelPoolFigureKept(panel(40, 10 * MIN - 1), T), false);
   assert.equal(panelPoolFigureKept(panel(40, 10 * MIN), T), true);
   assert.equal(panelPoolFigureKept(panel(40), T), true, 'no arrival in this process: at least as old as the process');
+  assert.equal(panelPoolFigureKept({ ...panel(40, MIN), shownBodySinceMs: T - MIN }, T), true, 'a minute old, and older ones are served since (v1.225.0)');
   assert.equal(panelPoolFigureKept(panel(40, 3 * MIN, { readPct: 41 }), T), true, 'the stamp is of another percent');
   assert.equal(panelPoolFigureKept(panel(40, -2 * MIN), T), false, 'stamped "in two minutes": read alone, as before this version');
   // ...and however far ahead: the distance to a stamp in the future is no age.
@@ -380,6 +381,28 @@ test('★★ the Cores as read on this very tick: this tick\'s own complete mean
 // ─── One tick of the rule ───────────────────────────────────────────────────────────────────────────────────────────
 
 const held = (pct: number, agoMs: number, beside: number, of = PANEL): LadderStandIn => ({ pct, atMs: T - agoMs, beside, of });
+
+test('★★★ v1.225.0 — the percent of an OLDER body the cloud serves is handed on only where it is the higher, whatever the ladder is fed; a fall is borne out only by the panel\'s own reading', () => {
+  const served = (olderBodyPct: number | undefined, readAgoMs: number, borneOut?: true): DeviceSnapshot => {
+    const p = panel(10, readAgoMs);
+    return { ...p, olderBodyPct, poolRead: { ...p.poolRead!, ...(borneOut ? { borneOut } : {}) } };
+  };
+  for (const [older, handedOn] of [[40, 40], [11, 11], [10, undefined], [9, undefined], [undefined, undefined]] as const) {
+    for (const [readAgoMs, mean, reads] of [[MIN, none, 'panel'], [20 * MIN, none, 'kept'], [20 * MIN, () => 8, 'cores-below']] as const) {
+      const f = ladderFeed(served(older, readAgoMs), none, mean, null, T);
+      assert.deepEqual([f.reads, f.kept, f.olderPct], [reads, 10, handedOn], `the older body says ${older}`);
+    }
+  }
+  // Served NOW: not once the panel is listed offline, nor when it has given no answer for five minutes.
+  for (const [answer, handedOn] of [[{ lastQuotaAtMs: T }, 40], [{ lastQuotaAtMs: T - 5 * MIN }, 40], [{ lastQuotaAtMs: T - 5 * MIN - 1 }, undefined], [{ lastQuotaAtMs: T, online: false }, undefined]] as const) {
+    for (const [readAgoMs, mean] of [[MIN, none], [20 * MIN, none], [20 * MIN, () => 8]] as const) {
+      assert.equal(ladderFeed({ ...served(40, readAgoMs), ...answer }, none, mean, null, T).olderPct, handedOn, JSON.stringify(answer));
+    }
+  }
+  assert.equal(ladderFeed(served(undefined, MIN, true), none, none, null, T).borneOut, true);
+  assert.equal(ladderFeed(served(undefined, 20 * MIN, true), none, none, null, T).borneOut, undefined, 'a percent that is only kept is not one the panel gives now');
+  assert.equal(ladderFeed(served(undefined, MIN), none, none, null, T).borneOut, undefined);
+});
 
 test('★★★ with the panel showing NO pool figure the ladder is fed the fallback of before, and reads nothing of the stand-in', () => {
   assert.deepEqual(ladderFeed(undefined, () => 37, never, null, T), { soc: 37, reads: 'cores', kept: null, standIn: null, restored: false });

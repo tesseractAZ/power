@@ -749,6 +749,7 @@ test('★★ SOURCE PIN: index.ts builds the held queue at module load and hands
     '    app.log.warn(`settings-drift: tick failed (${e?.message ?? e})`);',
     '  }',
   ].join('\n'));
+  assert.ok(idx.includes("out.push({ sn: d.sn, label: d.deviceName ?? d.sn, kind, raw: store.getSettingsRaw(d.sn) });"), 'v1.225.0: the settings of the body on show (olderBodyNotShown.test.ts)');
   assert.ok(!/\bsaveConfirmedSurface\(/.test(idx), 'only settleDriftTick saves the baseline');
   assert.ok(!idx.includes('driftPendingPush'), 'no in-memory-only hold remains');
 });
