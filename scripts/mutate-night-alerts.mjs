@@ -408,7 +408,7 @@ const MUTANTS = [
     to: '          null, /* MUTANT */ // v1.220.1',
     why: 'The rule stands and the poll loop never feeds it.' },
   { id: 'B4-latch-start', file: SN, tests: [T_BLIND],
-    find: 'this.shadowLatch.get(sn)?.sinceMs ?? this.contentFreshness.get(sn)?.firstSeenMs',
+    find: 'this.snap.devices[sn]?.contentStaleSinceMs ?? this.contentFreshness.get(sn)?.firstSeenMs',
     to: 'this.contentFreshness.get(sn)?.firstSeenMs /* MUTANT */',
     why: 'One refreshed body inside a replay the latch still distrusts restarts the clock of the alarm.' },
   { id: 'B5-earliest', file: SN, tests: [T_BLIND],

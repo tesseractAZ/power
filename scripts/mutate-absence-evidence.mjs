@@ -30,12 +30,18 @@ const MON = resolve(SERVER, 'src/alertMonitor.ts');
 const LATCH = resolve(SERVER, 'src/defectivePackLatch.ts');
 const ALERTS = resolve(SERVER, 'src/alerts.ts');
 
+// v1.225.0 (harness) — x, xi, xii and xvii lived through the first five files: test/evidenceGateWiring.test.ts pins the stamp and the
+// evaluable set, test/bootHydrationEdges.test.ts the held orphan and test/quietRestartReturn.test.ts the saved source device, and they
+// kill the four without the whole suite.
 const SUBSET = [
   'test/pollHealthAttribution.test.ts',
   'test/shp2ReadbackFreshness.test.ts',
   'test/orphanedNotified.test.ts',
   'test/defectivePackLatch.test.ts',
   'test/alertResolveEvidence.test.ts',
+  'test/evidenceGateWiring.test.ts',
+  'test/bootHydrationEdges.test.ts',
+  'test/quietRestartReturn.test.ts',
 ];
 
 const MUTANTS = [

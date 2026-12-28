@@ -16,6 +16,7 @@ Object.assign(process.env, {
   ALERT_ONSET_PATH: join(ROOT, 'alert-onset.json'), NOTIFY_STATE_PATH: join(ROOT, 'n.json'), DIGEST_STATE_PATH: join(ROOT, 'd.json'),
   CLEARED_LOG_PATH: join(ROOT, 'c.json'), IDLE_POOL_STATE_PATH: join(ROOT, 'idle.json'), VDIFF_KNEE_STATE_PATH: join(ROOT, 'knee.json'),
   DEFECTIVE_PACK_LATCH_PATH: join(ROOT, 'latch.json'), HOUSE_PANEL_PATH: join(ROOT, 'house.json'), POOL_UNKNOWN_PATH: join(ROOT, 'pool-unknown.json'),
+  SHADOW_WITNESS_PATH: join(ROOT, 'shadow-witness.json'), // the bodies a panel has sent: a scene that starts anew clears it with the rest
 });
 for (const k of ['NOTIFY_CHANNEL', 'SUPERVISOR_TOKEN', 'NOTIFY_RESOLVED', 'NOTIFY_MIN_SEVERITY', 'CRITICAL_BREAKS_QUIET_HOURS', 'GRID_PRESENCE_ENTITY']) delete process.env[k];
 
@@ -75,9 +76,11 @@ export function startRig(opts: RigOpts): Rig {
 /** After the last test: lets the process end and removes the rig's state folder. */
 export const closeRig = () => { clearInterval(keep); rmSync(ROOT, { recursive: true, force: true }); };
 
-/** A house-panel quota. pool: [pct, fullWh] or null (the pool figures missing). */
+let uploads = 5_000_000;
+/** A house-panel quota, an upload of its own by its mark (v1.225.0). pool: [pct, fullWh] or null (the pool figures missing). */
 export function panelQuota(p: { pool: [number, number] | null; reserve?: number; gridSta?: number; gridWatt?: number; chWatt?: number[]; circuits?: Array<{ name: string; watts: number | null; amps: number }>; cores?: string[] }): Record<string, unknown> {
   const q: Record<string, unknown> = {
+    'pd303_mc.uploadMark.index': (uploads += 24), 'pd303_mc.uploadMark.time': Math.floor(Date.now() / 1000),
     backupReserveSoc: p.reserve ?? 20, 'pd303_mc.masterIncreInfo.gridSta': p.gridSta ?? 1, 'wattInfo.gridWatt': p.gridWatt ?? 0,
     'backupInfo.chWatt': p.chWatt ?? [0, 0, 0],
   };

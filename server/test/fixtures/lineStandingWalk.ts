@@ -54,7 +54,7 @@ export function panelGridAt(o: { sta: (q: number, open: number) => number | null
       projection: { kind: 'shp2', gridSta: sta, gridConnected: sta == null ? null : sta === 1, gridWatt: 0, sources: [], backupReserveSoc: 50, backupFullCapWh: 92_160, backupRemainWh: 55_296, backupBatPercent: 60 },
     };
     const g = resolveGridBackstop({ devices: { P1: panel } as never, gridEntity: null, gridEntityConfigured: false, gridAvailableFallback: o.declared === true, nowMs: t });
-    return g.present ? true : g.presenceUnknown ? null : false;
+    return g.present ? true : g.presenceUnknown || g.staleWord ? null : false;
   };
 }
 

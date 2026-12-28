@@ -64,8 +64,8 @@ const POOL = 'test/shp2PoolText.test.ts';
 const MUTANTS = [
   /* ── V: the verdict, its cause and its age ── */
   { id: 'V1-cause-order', file: F_MODEL, tests: [CUE],
-    find: "  if (d?.online !== true) return 'offline';\n  if (d.contentStaleSinceMs != null) return 'replay';",
-    to: "  if (d?.contentStaleSinceMs != null) return 'replay'; /* MUTANT */\n  if (d?.online !== true) return 'offline';",
+    find: "  if (d?.online !== true) return 'offline';\n  if ((d.shownBodySinceMs ?? d.contentStaleSinceMs) != null) return 'replay';",
+    to: "  if ((d?.shownBodySinceMs ?? d?.contentStaleSinceMs) != null) return 'replay'; /* MUTANT */\n  if (d?.online !== true) return 'offline';",
     why: 'A panel listed offline with a replay latch reads as a replay: the cause no longer follows the server’s order.' },
   { id: 'V2-verdict-is-online-only', file: F_MODEL, tests: [CUE],
     find: "  if (panelReadingFresh(d)) return 'fresh';",

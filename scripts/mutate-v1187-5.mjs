@@ -465,8 +465,8 @@ const MUTANTS = [
   {
     id: 'W-xliv. ★★★ the spoken retry of an all-clear ignores the all-clear speech gate',
     file: BR,
-    find: "      const allClearGated = stored == null && want === 'green' && allClearSpeechBlocked(alerts);",
-    to: '      const allClearGated = (false as boolean); /* MUTANT */',
+    find: "      const allClearGated = stored == null && want === 'green' && (allClearSpeechBlocked(alerts) || unread.length > 0);",
+    to: "      const allClearGated = stored == null && want === 'green' && unread.length > 0; /* MUTANT */",
     why: '"All clear. All stations report normal." 90 s after a stalled render, while the reserve-floor critical is active.',
   },
   {

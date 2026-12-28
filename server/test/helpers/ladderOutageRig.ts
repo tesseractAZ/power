@@ -87,12 +87,16 @@ export interface PanelBody {
   gridSta?: 0 | 1 | 2;
   /** Watts through the panel's main. Default 0. */
   gridWatt?: number;
+  /** v1.225.0 — the backup reserve this body names. Default: RigOptions.reserve. */
+  reserve?: number;
   /** What the body says of each slot's connection (isConnect): 1 (the default), 0, or null: it says nothing of it. */
   connect?: 0 | 1 | null;
   /** The Cores this body names, slot by slot. Default: the panel's own. */
   slots?: string[];
-  /** A name for this body, by which a later poll can serve it again ({ again }). */
+  /** A name for this body, by which a later poll can serve it again ({ again }), or say the same in a new one ({ same }). */
   as?: string;
+  /** v1.225.0 — how many minutes before this poll the panel uploaded it (by the panel's own clock: its upload mark). Default 0. */
+  uploadedMinAgo?: number;
 }
 /** v1.221.0 — a Core's new body in full: its percent, its AC input and its pack's flow (watts). */
 export interface CoreBody { soc: number; acIn?: number; inW?: number; outW?: number }
@@ -101,7 +105,11 @@ export interface CoreBody { soc: number; acIn?: number; inW?: number; outW?: num
 export type PanelAnswer =
   | number                // listed online; a NEW body carrying this pool percent
   | 'replay'              // listed online; the body of before, byte for byte
-  | { again: string }     // v1.221.0 — listed online; an OLDER body, by its name (PanelBody.as), byte for byte
+  /** v1.221.0 — listed online; an OLDER body, by its name (PanelBody.as), byte for byte. v1.225.0 — `with`: but for these keys of it. */
+  | { again: string; with?: Record<string, unknown> }
+  /** v1.225.0 — listed online; a NEW upload that says what an earlier body said (by its name), figure for figure but for the raw keys given
+   *  with it: a panel with few loads, or one that a write has just set. `as`, `uploadedMinAgo`: as in PanelBody. */
+  | { same: string; with?: Record<string, unknown>; as?: string; uploadedMinAgo?: number }
   | 'fails'               // listed online; the quota call throws
   | 'flag'                // listed online; no body at all this poll (the list flipped, the quota is not in yet)
   | 'offline'             // listed offline; no quota is asked
@@ -155,6 +163,10 @@ export interface RigOptions {
    *  (house-panel.json): a panel listed offline at a restart is the house panel from the new process's first list.
    *  Without it the pin is in memory only, and a lone dark panel is one of "the other panels" for its first lists. */
   pinOnFile?: boolean;
+  /** v1.225.0 — the panels' bodies carry no upload mark (by default each new body has one of its own). */
+  unmarked?: boolean;
+  /** v1.225.0 — how many seconds the panels' own clock is ahead of the host's now, for the marks (default none). */
+  panelClock?: () => number;
 }
 
 export function rig(t: TestContext, o: RigOptions = {}) {
@@ -215,11 +227,19 @@ export function rig(t: TestContext, o: RigOptions = {}) {
   // One body counter per device: a new number is new content (the twelve-channel witness moves).
   const k = new Map<string, number>();
   const bump = (sn: string) => { k.set(sn, (k.get(sn) ?? 0) + 1); return k.get(sn)!; };
+  /** v1.225.0 — the panel's upload mark, as every body of the installation's carries it: a count, here 24 a minute, and the panel's clock
+   *  (RigOptions.panelClock). One of some minutes ago is an upload between two polls of then. */
+  let polled = 0;
+  const mark = (minAgo = 0): Record<string, unknown> => (o.unmarked ? {} : {
+    'pd303_mc.uploadMark.index': 5_000_000 + 24 * (polled - minAgo) + (minAgo > 0 ? 5 : 0),
+    'pd303_mc.uploadMark.time': Math.floor((clock - minAgo * MIN) / 1000) + (minAgo > 0 ? 12 : 0) + (o.panelClock?.() ?? 0),
+  });
   const panelBody = (sn: string, own: string[], b: PanelBody, n: number): Record<string, unknown> => {
     const body: Record<string, unknown> = {
+      ...mark(b.uploadedMinAgo),
       'loadInfo.hall1Watt': [n, 134 + n, 104, 302, 341, 70, 287, 70, 512, 88, 240, 60],
       'wattInfo.gridWatt': b.gridWatt ?? 0,
-      backupReserveSoc: o.reserve ?? 5,
+      backupReserveSoc: b.reserve ?? o.reserve ?? 5,
     };
     if (b.gridSta != null) body['pd303_mc.masterIncreInfo.gridSta'] = b.gridSta;
     const slotWh = (c: string): number | null => { const of = b.slotWh ?? o.slotWh ?? {}; return c in of ? of[c] : CORE_WH; };
@@ -290,6 +310,7 @@ export function rig(t: TestContext, o: RigOptions = {}) {
       clock += 20_000;
     } else
     clock += store.firstPollSettledAt === 0 ? 1_000 : MIN; // a process's first poll lands a second after its start
+    polled += 1;
     const answer = (sn: string): PanelAnswer => (sn === PANEL ? s.panel : s.garage) ?? 'offline';
     store.markDeviceListAttempt();
     store.setDeviceList([
@@ -303,7 +324,10 @@ export function rig(t: TestContext, o: RigOptions = {}) {
       if (a === 'offline' || a === 'flag' || a === 'unlisted') return;
       if (a === 'fails') { store.setDeviceError(sn, 'EcoFlow API error 1020: Request frequency too fast (trace n/a)'); return; }
       if (typeof a === 'object' && 'again' in a) {
-        lastBody.set(sn, named.get(`${sn} ${a.again}`)!);
+        lastBody.set(sn, { ...named.get(`${sn} ${a.again}`)!, ...a.with });
+      } else if (typeof a === 'object' && 'same' in a) {
+        lastBody.set(sn, { ...named.get(`${sn} ${a.same}`)!, ...mark(a.uploadedMinAgo), ...a.with });
+        if (a.as != null) named.set(`${sn} ${a.as}`, lastBody.get(sn)!);
       } else if (a !== 'replay') {
         lastBody.set(sn, isPanel
           ? panelBody(sn, (typeof a === 'object' ? (a as PanelBody).slots : undefined) ?? ownCores[sn], typeof a === 'number' ? { pool: a } : a as PanelBody, bump(sn))
@@ -345,6 +369,10 @@ export function rig(t: TestContext, o: RigOptions = {}) {
       poolUnknownCarryPending: store.poolUnknownCarryPending(),
       poolUnknownCarriedSinceBySn: store.poolUnknownCarried(),
       panelFirstListedBySn: new Map(shp2Panels(devices).sns.map((sn) => [sn, store.firstListedAt(sn)] as const)),
+      // v1.225.0 — the clocks of the error codes. Without them an alarm on a code is raised at the first body that carries it.
+      dpuErrOnsetBySn: new Map(Object.keys(devices).flatMap((sn) => { const at = store.dpuErrOnset(sn); return at ? [[sn, at] as const] : []; })),
+      shp2SrcErrOnsetBySlot: store.shp2SrcErrOnsets(),
+      mpptErrOnsetByKey: store.mpptErrOnsets(),
       ladderFeedOf: feedOf, // v1.221.0 — as index.ts binds it (monitor.setLadderFeedSource)
       // v1.221.0 — as the monitor derives it from that source (alertMonitor.ts evaluate).
       ladderGridOf: (sn) => {

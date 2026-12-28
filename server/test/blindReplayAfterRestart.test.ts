@@ -621,7 +621,7 @@ test('(A, a second panel) control: the first body the cloud returns for the seco
   assert.equal(p2.of(GARAGE_PUSH).length, 1, 'once');
 });
 
-test('★★ (B, a second panel) the restart finds the second panel answering with its replayed body: the boot sweep holds its "reserve alarm blind" (no "Resolved"), and resolves it once new content has landed and the replay latch has released', async () => {
+test('★★ (B, a second panel) the restart finds the second panel answering with its replayed body: its "reserve alarm blind" stands from the first pass (v1.224.0: the onset of the outage is on file), no "Resolved", and it ends once new content has landed and the replay latch has released', async () => {
   const seed = nextSeed();
   const dir = newSite();
   const p1 = boot(dir);
@@ -641,14 +641,16 @@ test('★★ (B, a second panel) the restart finds the second panel answering wi
   pollTwo(p2, witnessed(seed));
   p2.start();
   await p2.passes();
+  assert.deepEqual(p2.set(GARAGE_BLIND), [`reserve-alarm-blind-${GARAGE} critical`], '★ in the set at the first passes: its pool has not been read since the outage');
   await minuteTwo(p2, witnessed(seed), 12);
   assert.ok(p2.logs.some((l) => l.includes('boot reconcile')), 'premise: the sweep ran');
   assert.deepEqual(p2.of(GARAGE_PUSH), [], '★ no "Resolved"');
-  assert.deepEqual(p2.logs.filter((l) => l.includes('orphan resolve HELD')), [`notify: orphan resolve HELD — "Garage Panel: reserve alarm blind — off-grid" (${GARAGE} answers with a reading the cloud is replaying: its replay latch is set; not a recovery)`], '★ held, and the log says why');
+  assert.deepEqual(p2.set(GARAGE_BLIND), [`reserve-alarm-blind-${GARAGE} critical`], '★ and it stands through the replay');
+  assert.deepEqual(p2.logs.filter((l) => l.includes('orphan resolve HELD')), [], 'no record is left over: the alarm stands');
   await minuteTwo(p2, witnessed(seed + 1));
   assert.deepEqual(p2.of(GARAGE_PUSH), [], 'held through the first new body: the latch has not released');
   await minuteTwo(p2, witnessed(seed + 2));
-  assert.deepEqual(p2.of(GARAGE_PUSH), ['Resolved: Garage Panel: reserve alarm blind — off-grid'], 'read: resolved, once');
+  assert.deepEqual(p2.of(GARAGE_PUSH), ['Resolved: Garage Panel: reserve alarm blind — off-grid — Garage Panel'], 'read: resolved, once');
 });
 
 /* ══ (4) THE BOOT SWEEP'S RULE, PURE ═══════════════════════════════════════════════════════════════════ */
@@ -756,9 +758,8 @@ test('(unit) reserveBlindOrphanReplayed: held as well while the panel\'s project
   // v1.223.0 — each half of the rule alone. No percent NOW, though the pool was read earlier in this process; and no percent in a body that no witness can judge.
   assert.equal(held('reserve-alarm-blind', rec, { projection: unreadPool, contentNewAtMs: 5_000, poolRead: { pct: 80, atMs: 5_000 } }), true, '★ read once since the restart, and unread again');
   assert.equal(held('reserve-alarm-blind', rec, { projection: { kind: 'shp2', backupBatPercent: null, circuits: [] }, contentNewAtMs: 5_000 }), true, '★ a body with neither circuit watts nor a pool percent');
-  // …and the other half: a percent is shown and the pool was not read in this process, unless the panel is at rest and a body of it came round.
+  // …and the other half: a percent is shown and the pool was not read in this process.
   assert.equal(held('reserve-alarm-blind', rec, { projection: readPool, contentNewAtMs: 5_000 }), true, '★ the percent of before the restart');
-  assert.equal(held('reserve-alarm-blind', rec, { projection: readPool, contentNewAtMs: 5_000, poolAtRestAtMs: 5_000 }), false, 'a panel at rest: its pool is read');
   assert.equal(held('reserve-alarm-blind', { ts: 1_000, sent: false, owed: true }, { projection: unreadPool, contentNewAtMs: 5_000 }), false, 'an owed end was read before the restart');
   assert.equal(held('shp2-near-reserve', rec, { projection: unreadPool, contentNewAtMs: 5_000 }), false, 'not this alarm (the evidence gate holds that one)');
 });

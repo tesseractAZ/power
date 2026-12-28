@@ -98,7 +98,7 @@ const MUTANTS = [
   {
     id: 'x. \u2605\u2605 force-charge gets the boolean collapse again',
     file: IDX,
-    find: '    gridPresent: gridNow.present ? true : gridNow.presenceUnknown ? null : false,\n    // Connected is gridSta === 1 ONLY',
+    find: '    gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord ? null : false,\n    // Connected is gridSta === 1 ONLY',
     to: "    gridPresent: typeof gridNow.present === 'boolean' ? gridNow.present : null, /* MUTANT */\n    // Connected is gridSta === 1 ONLY",
     why: 'An unknown grid switches force-charge OFF for the night.',
   },

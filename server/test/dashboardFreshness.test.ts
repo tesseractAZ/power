@@ -163,6 +163,12 @@ test('★★★ a panel replaying a cloud shadow is STALE even though every poll
   const d = devs(p, dpu('C1', NOW), dpu('C2', NOW), dpu('C5', NOW));
   assert.equal(readingAt(p), NOW - 6 * MIN, 'the panel’s figures are as old as the shadow');
   assert.equal(linkState('open', d, NOW), 'stale');
+  // v1.225.0 — the cloud goes back to readings it had served before: as old as the one on screen, with the replay counted or not yet.
+  p.shownBodySinceMs = NOW - 50 * MIN;
+  assert.equal(readingAt(p), NOW - 50 * MIN);
+  p.contentStaleSinceMs = null;
+  assert.equal(readingAt(p), NOW - 50 * MIN);
+  assert.equal(linkState('open', d, NOW), 'stale');
 });
 
 test('★★ a /status flip does not refresh the reading — lastTelemetryAtMs does, lastUpdated does not', () => {

@@ -74,7 +74,21 @@ export function circuitOverloadEndNotice(
   return { title: a.title, body: `${name} now reads ${pc.watts.toFixed(0)} W, under 90% of its ${pc.breakerAmps} A breaker (${Math.round(limitW)} W).${before}` };
 }
 
-/** Both, for the monitor's two resolve paths (dispatch and the boot orphan sweep). */
+/**
+ * v1.225.0 — dpu-err-<sn>. Read as gone only by a body that carries the code as 0: then null, and the monitor says "Resolved". A
+ * Core that answers without its code (the alarm has stood its half hour on the last one, alerts.ts standingErrCode, or was
+ * raised before a restart) says nothing of the fault: "Ended". One that reads a code has no alarm to end (standingErrCode).
+ */
+export function coreErrEndNotice(a: { id: string; title: string }, devices: Record<string, Dev>): EndNotice | null {
+  if (!a.id.startsWith('dpu-err-')) return null;
+  const d = devices[a.id.slice('dpu-err-'.length)];
+  const p = d?.projection as { kind?: string; sysErrCode?: number | null } | undefined;
+  if (p?.kind !== 'dpu' || p.sysErrCode != null) return null;
+  const name = d?.deviceName ?? 'The Core';
+  return { prefix: 'Ended', title: a.title, read: `${name} sent no error code`, body: `${name} now answers without its error code. This alarm ended on that, not on a reading that shows the fault cleared: whether it has cleared is not known here.` };
+}
+
+/** All of them, for the monitor's two resolve paths (dispatch and the boot orphan sweep). */
 export function readingEndNotice(a: { id: string; title: string; sourceSn?: string; detail?: string }, devices: Record<string, Dev>): EndNotice | null {
-  return mpptErrEndNotice(a, devices) ?? circuitOverloadEndNotice(a, devices);
+  return mpptErrEndNotice(a, devices) ?? coreErrEndNotice(a, devices) ?? circuitOverloadEndNotice(a, devices);
 }

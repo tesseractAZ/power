@@ -29,6 +29,9 @@ import { socAlarmMessage, socAlarmMessageEs } from '../src/batterySocAlarm.js';
 import { publishReadiness } from '../src/publishReadiness.js';
 import { findHousePanel, allPanels } from '../../web/src/shp2Membership.js';
 
+// Every store here starts without the file of what the panel last said (snapshot.ts loadContentFreshness): the panel of one test is not that of the next.
+process.env.SHADOW_WITNESS_PATH = '/dev/null/none';
+
 type Any = any;
 const NOW = Date.now();
 const entity = (state: string): Any => ({ entity_id: 'input_boolean.grid_available', state, last_updated: new Date(NOW).toISOString() });

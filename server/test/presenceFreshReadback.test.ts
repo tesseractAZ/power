@@ -244,6 +244,46 @@ test('★★ presenceUnknown: true only when presence is false for lack of any e
   assert.equal(present.presenceUnknown, false, 'present is never unknown');
 });
 
+/* ── staleWord: an old "the grid is gone" is not "the grid is gone" ──────────────────────── */
+
+test('★★★ staleWord: only a panel that is not being read now reports the grid absent; to the night charge it is unknown then, not gone', () => {
+  const now = Date.now();
+  const panel = (sn: string, connected: boolean | null, o: Any = {}): Any => ({
+    sn, deviceName: sn, productName: 'Smart Home Panel 2', online: true, contentStaleSinceMs: null, lastQuotaAtMs: now - 30_000, lastUpdated: now - 30_000,
+    projection: { kind: 'shp2', gridConnected: connected, gridSta: connected == null ? null : connected ? 1 : 0, gridWatt: 0, sources: [] }, ...o,
+  });
+  const read = (panels: Any[], extra: Any = {}): Array<boolean | null> => {
+    const g = resolve(Object.fromEntries(panels.map((p) => [p.sn, p])), { nowMs: now, ...extra });
+    return [g.staleWord, g.present ? true : g.presenceUnknown || g.staleWord ? null : false]; // the second: what both deciders are given (below)
+  };
+  const [GONE, OLD, THERE, UNKNOWN] = [[false, false], [true, null], [false, true], [false, null]];
+  for (const gridAvailableFallback of [false, true]) { // a grid that is declared changes nothing: the panel's last word vetoes it
+    const declared = { gridAvailableFallback };
+    assert.deepEqual(read([panel('A', false)], declared), GONE, 'read now');
+    assert.deepEqual(read([panel('A', false, { lastQuotaAtMs: now - 5 * MIN })], declared), GONE, 'five minutes ago');
+    for (const [what, old] of Object.entries({
+      'its last answer came more than five minutes ago': { lastQuotaAtMs: now - 5 * MIN - 1 },
+      'it is listed offline': { online: false },
+      'the cloud serves one body over and over': { contentStaleSinceMs: now - 6 * MIN },
+      'the answer has just come and was sent before the cut was over': { shownBodySinceMs: now - 20 * MIN },
+      'nothing of it since the restart': { projection: undefined, lastQuotaAtMs: 0, lastGridReading: { connected: false, sta: 0, atMs: now - 20 * MIN } },
+    })) assert.deepEqual(read([panel('A', false, old)], declared), OLD, `★ ${what}`);
+    assert.deepEqual(read([panel('A', false, { shownBodySinceMs: now - 4 * MIN })], declared), GONE, 'sent four minutes ago: as an answer of four minutes ago');
+    assert.deepEqual(read([panel('A', null, { lastGridReading: { connected: false, sta: 0, atMs: now - 3 * 60 * MIN } })], declared), GONE,
+      'it is read, and its answers say nothing of the grid: its last word stands, whatever its age, as before');
+    assert.deepEqual(read([panel('A', false, { online: false }), panel('B', false)], declared), GONE, 'two panels, and one is read');
+    assert.deepEqual(read([panel('A', false, { online: false }), panel('B', false, { online: false })], declared), OLD);
+    assert.deepEqual(read([panel('A', false, { online: false }), panel('B', null)], declared), OLD);
+    assert.deepEqual(read([panel('A', false, { online: false }), panel('B', true)], declared), THERE);
+    assert.deepEqual(read([], { ...declared, persistedGridAbsent: { sta: 0, atMs: now - 20 * MIN } }), OLD, 'no panel in the list: the reading from before the restart');
+  }
+  assert.deepEqual(read([panel('A', true, { online: false })]), UNKNOWN, 'an old Grid OK, and nothing declared: nothing reports it absent');
+  const entity = (state: string): Any => ({ gridEntityConfigured: true, gridEntity: { entity_id: 'input_boolean.grid_available', state, last_updated: new Date(now).toISOString() } });
+  assert.deepEqual(read([panel('A', false, { online: false })], entity('off')), GONE, 'Home Assistant says so now');
+  assert.deepEqual(read([panel('A', false, { online: false })], entity('on')), OLD);
+  assert.deepEqual(read([panel('A', false, { online: false })], { ...entity('off'), gridEntityStale: true }), OLD, 'and its word is an old one, too');
+});
+
 const here = dirname(fileURLToPath(import.meta.url));
 const src = (f: string) => readFileSync(resolvePath(here, '../src/', f), 'utf8');
 
@@ -252,7 +292,16 @@ test('★★ both night-charge deciders get a tri-state: null (never act) when p
   const sites = idx.match(/gridPresent: [^\n]+,/g) ?? [];
   const wired = sites.filter((l) => !l.includes('gridPresent: null'));
   assert.equal(wired.length, 2, `decideActuation + decideForceCharge: ${JSON.stringify(sites)}`);
-  for (const l of wired) assert.equal(l.trim(), 'gridPresent: gridNow.present ? true : gridNow.presenceUnknown ? null : false,');
+  for (const l of wired) assert.equal(l.trim(), 'gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord ? null : false,');
+});
+
+test('★★★ index.ts: a grid-loss abort is on the record before its write goes out, and off it where the grid is back first', () => {
+  const idx = src('index.ts');
+  const step = idx.slice(idx.indexOf('async function runNightActuationTickInner('), idx.indexOf('\nif (nightChargeEnabled) {'));
+  const decides = step.indexOf('const action = decideActuation(state, nowMs, {'), begins = step.indexOf('  if (action.gridLossAbort) {\n'), writes = step.indexOf('const r = await setBackupReserveSoc({\n    sn: shp2.sn, targetPct: action.restorePct');
+  const back = step.indexOf("  if (gridNow.present && state.revertGridLossAbort && state.revertedAtMs == null) {\n    persistNightActuation({ ...nightActuationMem, revertGridLossAbort: false });\n    state = nightActuationMem;\n  }\n  if (action.kind === 'none' || !shp2) return;\n");
+  assert.ok(decides > 0 && decides < back && back < begins && begins < writes, `${[decides, back, begins, writes]}`);
+  assert.ok(step.slice(begins, writes).includes('    if (!state.revertGridLossAbort) persistNightActuation({ ...nightActuationMem, revertGridLossAbort: true });\n'));
 });
 
 test('the EcoFlow REST READS carry an explicit bound well inside the readback window; WRITES keep the default', () => {

@@ -54,7 +54,7 @@ const readTarget = (abs) => {
   return targetCache.get(abs);
 };
 
-let checked = 0, bad = 0;
+let checked = 0, bad = 0, named = 0;
 const harnesses = readdirSync(SCRIPTS).filter((f) => /^mutate-.*\.mjs$/.test(f)).sort();
 
 for (const h of harnesses) {
@@ -106,14 +106,25 @@ for (const h of harnesses) {
   // had been dead since v1.148.0 while this checker reported every anchor resolving.
   // A backtick literal with `${` interpolation cannot be resolved statically, so it
   // FAILS the run instead of being skipped.
-  const lits = [...src.matchAll(/\n\s*find:\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`)/g)].map((m) => m[1]);
+  // v1.225.0 — and each in the file ITS mutant names, where it names one. "Once in one of the harness's files" was also true of an anchor
+  // whose code had moved to another of them: the harness aborts on it, and this checker counted it as fine. `namedAt`: the target of the
+  // `file: IDENT` that stands between the entry's `id:` and its `find:`, IDENT a `const` of this harness; null for the rest, as before.
+  const files = new Map([...src.matchAll(/\nconst\s+([A-Za-z_$][\w$]*)\s*=\s*resolve\((SERVER|REPO|ROOT),\s*'([^']+)'\)/g)]
+    .map((m) => [m[1], join(m[2] === 'SERVER' ? SERVER : ROOT, m[3])]));
+  const namedAt = (at) => {
+    const entry = src.slice(src.lastIndexOf('id:', at), at);
+    const file = files.get(entry.match(/\bfile:\s*([A-Za-z_$][\w$]*)\s*,/)?.[1]);
+    return file != null && targets.includes(file) ? file : null;
+  };
+  const found = [...src.matchAll(/\n\s*find:\s*('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`)/g)];
+  const lits = found.map((m) => m[1]);
   const interpolated = lits.filter((l) => l[0] === '`' && l.includes('${'));
   if (interpolated.length) {
     checked += interpolated.length;
     bad += interpolated.length;
     console.log(`  DEAD   ${h} — ${interpolated.length} interpolated backtick anchor(s) cannot be checked statically`);
   }
-  const finds = lits.filter((l) => !interpolated.includes(l)).map((l) => unescape(l.slice(1, -1)));
+  const finds = found.filter((m) => !interpolated.includes(m[1])).map((m) => ({ f: unescape(m[1].slice(1, -1)), file: namedAt(m.index) }));
   // v1.205.0 (review) — IDENTIFIER ANCHORS. A harness may name an anchor by a same-file constant (`find: LATE,` beside
   // `const LATE = '…';`), usually one line two mutants change two ways, or a concatenation of such constants (`find: A + B,`).
   // The regex above reads quoted literals only, so every one of them went unchecked: 32 anchors in six harnesses, while this
@@ -126,13 +137,13 @@ for (const h of harnesses) {
     [...src.matchAll(new RegExp(`\\nconst\\s+([A-Za-z_$][\\w$]*)\\s*=\\s*((?:${LIT.source})(?:\\s*\\+\\s*(?:${LIT.source}))*)\\s*;`, 'g'))]
       .map((m) => [m[1], [...m[2].matchAll(new RegExp(LIT.source, 'g'))].map((x) => x[0])]),
   );
-  const idents = [...src.matchAll(/\n\s*find:\s*([A-Za-z_$][\w$]*(?:\s*\+\s*[A-Za-z_$][\w$]*)*)\s*,/g)].map((m) => m[1]);
+  const idents = [...src.matchAll(/\n\s*find:\s*([A-Za-z_$][\w$]*(?:\s*\+\s*[A-Za-z_$][\w$]*)*)\s*,/g)].map((m) => [m[1], m.index]);
   const unresolved = [];
-  for (const expr of idents) {
+  for (const [expr, at] of idents) {
     const parts = expr.split('+').map((x) => x.trim()).map((name) => ({ name, lits: consts.get(name) }));
     const missing = parts.filter((x) => x.lits == null || x.lits.some((l) => l[0] === '`' && l.includes('${')));
     if (missing.length) { unresolved.push(`${expr} (${missing.map((x) => x.name).join(', ')}: no top-level literal const)`); continue; }
-    finds.push(parts.flatMap((x) => x.lits).map((l) => unescape(l.slice(1, -1))).join(''));
+    finds.push({ f: parts.flatMap((x) => x.lits).map((l) => unescape(l.slice(1, -1))).join(''), file: namedAt(at) });
   }
   if (unresolved.length) {
     checked += unresolved.length;
@@ -143,21 +154,23 @@ for (const h of harnesses) {
   if (finds.length === 0) { console.log(`  skip   ${h} (no literal find: anchors)`); continue; }
 
   const misses = [];
-  for (const f of finds) {
+  for (const { f, file } of finds) {
     checked += 1;
-    const hits = targets.reduce((n, t) => n + ((readTarget(t) ?? '').split(f).length - 1), 0);
-    if (hits !== 1) misses.push({ f, hits });
+    if (file != null) named += 1;
+    const hits = (file != null ? [file] : targets).reduce((n, t) => n + ((readTarget(t) ?? '').split(f).length - 1), 0);
+    if (hits !== 1) misses.push({ f, hits, file });
   }
   if (misses.length) {
     bad += misses.length;
     console.log(`  DEAD   ${h} — ${misses.length}/${finds.length} anchors do not resolve:`);
-    for (const m of misses) console.log(`           (${m.hits} matches) ${m.f.trim().slice(0, 96)}`);
+    for (const m of misses) console.log(`           (${m.hits} matches${m.file ? ` in ${m.file.replace(ROOT + '/', '')}` : ''}) ${m.f.trim().slice(0, 96)}`);
   } else {
     console.log(`  ok     ${h} (${finds.length} anchors)`);
   }
 }
 
 console.log(`\n${checked - bad}/${checked} mutant anchors resolve across ${harnesses.length} harnesses.`);
+console.log(`${named} of them were looked for in the file their mutant names, the others in every file of their harness.`);
 if (bad > 0) {
   console.error(
     `\nFAIL: ${bad} anchor(s) no longer match their source. The mutant cannot be applied, so the\n` +

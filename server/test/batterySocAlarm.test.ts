@@ -215,6 +215,19 @@ test('v0.54.4/v0.75.0 — after a long gap (stale baseline) a large real change 
   assert.deepEqual(fired, [20]);
 });
 
+test('★★★ v1.225.0 — a far fall the panel itself bears out is taken on that tick, and is the baseline of the next', () => {
+  const fired: number[] = [];
+  const alarm = makeAlarm((t) => fired.push(t.pct));
+  alarm.update(80, 0);
+  alarm.update(80, 1 * MIN);
+  alarm.update(9, 2 * MIN);
+  assert.deepEqual(fired, [], 'one body: refused, as ever');
+  alarm.update(9, 3 * MIN, null, true);
+  assert.deepEqual(fired, [10], '★ borne out (LadderFeed.borneOut): the deepest level, once');
+  alarm.update(3, 4 * MIN);
+  assert.deepEqual(fired, [10, 4], 'and judged from 9 from here on: a fall to 3 is no far one');
+});
+
 test('v0.54.4 — throttled persist keeps the slew guard active across a quick restart', () => {
   const sp = join(tmpdir(), `soc-restart-${process.pid}-${Date.now()}-${seq++}.json`);
   tmpPaths.push(sp);

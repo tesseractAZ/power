@@ -26,7 +26,8 @@ const AC = resolve(REPO, 'server/src/nightChargeActuator.ts');
 const AD = resolve(REPO, 'server/src/nightChargeAdvisor.ts');
 const CT = resolve(REPO, 'web/src/cards/nightChargeText.ts');
 const CC = resolve(REPO, 'server/src/chargeCycle.ts');
-const SUBSET = ['test/eveningNotice.test.ts', 'test/nightCloseFlag.test.ts', 'test/eveningWait.test.ts', 'test/consentNoticeReplay.test.ts', 'test/eveningPushOrder.test.ts', 'test/cancelDuringWrite.test.ts'];
+// v1.225.0 (harness) — K19 and V9 lived through the first six files: test/chargeCycle.test.ts pins both lines, and kills them without the whole suite.
+const SUBSET = ['test/eveningNotice.test.ts', 'test/nightCloseFlag.test.ts', 'test/eveningWait.test.ts', 'test/consentNoticeReplay.test.ts', 'test/eveningPushOrder.test.ts', 'test/cancelDuringWrite.test.ts', 'test/chargeCycle.test.ts'];
 
 const DUE = 'return !o.spokenUnconfirmed && o.nowMs - o.spokenAtMs >= SPOKEN_NOTICE_RETRY_GAP_MS;';
 const DUEHEAD = 'if (!o.speakersAlone || o.spokenAtMs == null) return true;';

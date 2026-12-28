@@ -132,12 +132,13 @@ test('★ …but firstSeenMs is RE-STAMPED at rehydrate, not carried', () => {
   assert.ok(!/firstSeenMs: v\./.test(body), 'the persisted clock must never be trusted');
 });
 
-test('only the witness STRING is persisted — never the clock or count', () => {
+test('of the content clock only the witness STRING is persisted — never its time or its count', () => {
   const s = src('snapshot.ts');
   const i = s.indexOf('private saveContentFreshness');
-  const body = s.slice(i, i + 500);
-  assert.match(body, /\{ witness: f\.witness \}/);
-  assert.ok(!/firstSeenMs: f\./.test(body));
+  const body = s.slice(i, s.indexOf('\n  }\n', i));
+  // v1.225.0 — beside it the last bodies, the pool's last reading, and what the next one is judged by: no clock of the replay latch.
+  assert.match(body, /out\[sn\] = \{ witness, bodies: bodiesToFile\(this\.poolBodies\.get\(sn\)\), poolLastRead: this\.poolLastRead\.get\(sn\), poolHold: this\.backupPoolHoldBySn\.get\(sn\), poolRun: this\.poolRuns\.get\(sn\) \};/);
+  assert.ok(!/firstSeenMs|repeats/.test(body));
 });
 
 // ── §4: emission count, not level ────────────────────────────────────────────

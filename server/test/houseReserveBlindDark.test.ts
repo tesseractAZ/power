@@ -123,7 +123,7 @@ const blinds = (s: Store, nowMs: number, grid = OFF_GRID) => alertsAt(s, nowMs, 
 const houseBlind = (s: Store, nowMs: number, grid = OFF_GRID) => blinds(s, nowMs, grid).find((a) => a.id === 'reserve-alarm-blind');
 /** The pending list as the alert monitor computes it (with the device map computeAlerts reads). */
 const pendingAt = (s: Store, nowMs: number) => debouncedOnsetsPending(connOf(s, nowMs) as any, nowMs, s.get().devices);
-const CARRIED_LINE = `reserve-alarm-blind ${PANEL} (carried onset; the panel not projected yet)`;
+const CARRIED_LINE = `reserve-alarm-blind ${PANEL} (carried onset; the pool not read yet)`;
 
 /** The first process: the house pool unknown from T0, then the panel goes dark; the poll loop keeps
  *  the file's entry current until `untilMs`. */

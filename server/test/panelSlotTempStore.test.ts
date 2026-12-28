@@ -154,6 +154,38 @@ test('★★★ an older body the cloud serves again with no replay latch set is
   assert.deepEqual(p.alerts(), [], 'new content from a current panel ends it');
 });
 
+test('★★★ v1.225.0 — the same with the panel\'s own upload mark: nothing of an older body is shown, the critical stands on the newest one, and is said to be held once that is no reading of now', () => {
+  clock = T0;
+  S.restorePanelSlotTemp(join(ROOT, 'older-marked.json'), clock, () => {});
+  const p = newStore();
+  /** The upload of the minute it is made in; fed again, it is that upload again. */
+  const sent = (seq: number, temp: number) => ({ ...body(seq, temp), 'pd303_mc.uploadMark.index': 5_000_000 + 27 * seq, 'pd303_mc.uploadMark.time': Math.floor((clock + MIN) / 1000) - 20 });
+  const first = sent(300, 25);
+  p.feed(first); // the baseline
+  assert.deepEqual(p.alerts(), []);
+  const second = sent(301, 25);
+  p.feed(second);
+  assert.deepEqual(p.alerts(), []);
+  p.feed(sent(302, 48));
+  p.alerts();
+  p.feed(sent(303, 48));
+  const crit = `temp-slot-${CORE_SNS[0]}-critical`;
+  assert.deepEqual(p.alerts().map((a) => a.id), [crit]);
+  const held: number[] = [];
+  for (let i = 1; i <= 7; i++) {
+    p.feed(i % 2 ? second : first);
+    assert.deepEqual([p.panel().contentStaleSinceMs != null, p.panel().projection.sources[0].emsBatTemp], [i > 4, 48], `served again ${i}: not shown, and a replay from the fifth on`);
+    const a = p.alerts();
+    assert.deepEqual(a.map((x) => x.id), [crit], `served again ${i}`);
+    assert.ok(a[0].detail.includes('at 13:04, was 118°F (48 °C)'), a[0].detail);
+    if (a[0].detail.includes('The alarm is held, not cleared.')) held.push(i);
+  }
+  assert.deepEqual(held, [5, 6, 7]);
+  p.feed(sent(304, 48));
+  p.feed(sent(305, 25));
+  assert.deepEqual(p.alerts(), [], 'new content from a current panel ends it');
+});
+
 test('★★★ the first body after a start, back after a report has been counted: the hold does not say that none has been', () => {
   clock = T0;
   S.restorePanelSlotTemp(join(ROOT, 'first-again.json'), clock, () => {}); // the start, at 13:00

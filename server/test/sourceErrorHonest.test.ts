@@ -339,6 +339,36 @@ test('★★ (b) the end waits for the quiet hours to pass', { timeout: 60_000 }
   } finally { h.stop(); }
 });
 
+test('★★★ (b) an end that waits for 05:00 is of the last absence, and of a reading where one came: read clear at 03:00 it is "Resolved" (v1.225.0)', { timeout: 60_000 }, async () => {
+  // Unread since 22:50. The alarm left the list at 23:20 and its end waits for the quiet hours to pass.
+  const waits = async (name: string) => {
+    const h = house(name);
+    await h.start(at(22, 30), OK());
+    await h.hold(22, 31, 36, ERR(533));
+    for (const [hh, m] of [[22, 50], [22, 59], [23, 25]] as const) await h.go(at(hh, m), OUT());
+    assert.equal(h.onScreen(), undefined, 'control: off the list');
+    assert.deepEqual(h.ours(), [RAISED], 'control: and its end not said yet');
+    return h;
+  };
+  const h = await waits('slot-lost-night-twice');
+  try {
+    // Back with the fault at 02:00, and no evaluation until its three minutes have passed (a stalled host).
+    h.feed(at(2, 0, 1), ERR(533)());
+    await h.go(at(2, 4, 1), ERR(533)());
+    assert.ok(h.onScreen(), 'control: it stands again');
+    for (const [hh, m] of [[3, 0], [3, 20], [3, 31], [4, 59]] as const) await h.go(at(hh, m, 1), OUT());
+    await h.go(at(5, 0, 1) + 30_000, OUT());
+    assert.deepEqual(h.ours(), [RAISED, ENDED]);
+    assert.match(h.pushes.at(-1)!.body, /Since 3:00 AM/, '★ not since 10:50 PM: the slot was read, in fault, between the two');
+  } finally { h.stop(); }
+  const g = await waits('slot-lost-night-then-clear');
+  try {
+    for (const [hh, m] of [[3, 0], [4, 59]] as const) await g.go(at(hh, m, 1), OK());
+    await g.go(at(5, 0, 1) + 30_000, OK());
+    assert.deepEqual(g.ours(), [RAISED, RESOLVED], '★ connected and code 0 at 03:00: that reading is the end');
+  } finally { g.stop(); }
+});
+
 test('★★★ (b) held overnight, then the Core leaves its slot: the digest does not call it "self-resolved", nor does the cleared ledger', { timeout: 60_000 }, async () => {
   const h = house('slot-lost-held');
   try {

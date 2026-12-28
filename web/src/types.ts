@@ -208,6 +208,9 @@ export interface DeviceSnapshot {
    *  still answering has been replaying an identical payload (a cloud shadow), else null.
    *  Its figures are frozen while this is set; the server already zeroes its grid reading. */
   contentStaleSinceMs?: number | null;
+  /** v1.225.0 — mirrored from the server (snapshot.ts): while the cloud goes back to readings of this panel it had served before,
+   *  when the one on screen first arrived. Hours can lie between it and the start of the replay above. */
+  shownBodySinceMs?: number;
   // v0.37.0 — the SHP2 device carries its own grid backstop + off_grid flag,
   // attached server-side by snapshotForClient(). GridBackstop is defined below.
   grid?: GridBackstop;

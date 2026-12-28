@@ -16,6 +16,9 @@ import assert from 'node:assert/strict';
 import { computeAlerts, type ConnectivityContext } from '../src/alerts.js';
 import { SnapshotStore, type DeviceSnapshot } from '../src/snapshot.js';
 
+// Every store here starts without the file of what the panel last said (snapshot.ts loadContentFreshness): the panel of one test is not that of the next.
+process.env.SHADOW_WITNESS_PATH = '/dev/null/none';
+
 const WAVE = 'WAVEXXX00XXX0001';
 const CORE = 'COREXXX00XXX0001';
 const H = 3_600_000;

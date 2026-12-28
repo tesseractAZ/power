@@ -45,7 +45,7 @@ const MUTANTS = [
   },
   {
     id: 'iv. ★ readback success inverts — still-ON verifies as OFF',
-    find: "    if (i.slots != null && pv.slots.every((n) => !(i.slots!.find((s) => s.slot === n)?.on))) {",
+    find: "    if (open.length === 0) {",
     to: "    if (i.slots != null) {",
     why: 'The v1.79.0 phantom, reborn: a write that never took effect would be declared verified.',
   },
@@ -54,6 +54,66 @@ const MUTANTS = [
     find: "  if (i.mode === 'advisory') {\n    state.episodeLatched = true;\n    return { kind: 'advise', on: named };\n  }",
     to: "  /* MUTANT */",
     why: 'Every installation on the default option would start issuing device writes.',
+  },
+  {
+    id: 'vi. ★★★ the readback takes a body of before the write',
+    find: "(readAfterMs > 0 ? i.slots",
+    to: "((true as boolean) ? i.slots",
+    why: 'An OFF that landed "did not take effect" while the cloud serves older bodies, and one of before Charge Now was on confirms a lost one.',
+  },
+  {
+    id: 'vii. ★★ the retry goes out inside the write path\'s own cooldown',
+    find: "export const FORCE_OFF_RETRY_AFTER_MS = 6 * 60_000;",
+    to: "export const FORCE_OFF_RETRY_AFTER_MS = 3 * 60_000;",
+    why: 'It is refused every time, and the push says that there was one.',
+  },
+  {
+    id: 'viii. ★★ the retry goes out with the draw over',
+    find: "sinceMs >= FORCE_OFF_RETRY_AFTER_MS && i.verdictActive && ",
+    to: "sinceMs >= FORCE_OFF_RETRY_AFTER_MS && ",
+    why: 'Charge Now that was switched on again after the peak is switched off.',
+  },
+  {
+    id: 'ix. ★★★ the night\'s own force charge is switched off by a late retry',
+    find: "    if (i.nightCharging) {",
+    to: "    if (false as boolean) {",
+    why: 'Its slots read ON after an OFF of ours, and are written OFF inside the charge window.',
+  },
+  {
+    id: 'x. ★ a body seconds after the write says that it did not take',
+    find: "readAfterMs >= FORCE_OFF_VERIFY_AFTER_MS ? open",
+    to: "readAfterMs > 0 ? open",
+    why: 'The panel had not had its three minutes: the push says something nobody has read.',
+  },
+  {
+    id: 'xi. ★ a slot the body says nothing of counts as OFF',
+    find: "pv.slots.filter((n) => reads(n) !== false);",
+    to: "pv.slots.filter((n) => reads(n) === true);",
+    why: 'An absence confirms the write.',
+  },
+  {
+    id: 'xii. ★ the retry is of every slot, the confirmed one too',
+    find: "state.pendingVerify = { ...pv, slots: open, off };",
+    to: "/* MUTANT */",
+    why: 'A slot that was read OFF, and that someone has switched ON again since, is switched off by the retry of the other.',
+  },
+  {
+    id: 'xiii. ★ with the draw over it is given up after six minutes',
+    find: "(pv.retries > 0 ? 1 : 2) * FORCE_OFF_RETRY_AFTER_MS",
+    to: "FORCE_OFF_RETRY_AFTER_MS",
+    why: 'The new body two minutes later would have confirmed it.',
+  },
+  {
+    id: 'xiv. ★★★ the retry goes out ahead of a storm',
+    find: "i.verdictActive && !i.stormPrepActive && pv.retries",
+    to: "i.verdictActive && pv.retries",
+    why: 'A storm advisory comes up a minute after the first write: someone who charges ahead of it is switched off.',
+  },
+  {
+    id: 'xv. ★ what the first try had confirmed is forgotten with the second',
+    find: "state.pendingVerify = { slots: open, off, writtenAtMs",
+    to: "state.pendingVerify = { slots: open, off: [], writtenAtMs",
+    why: 'The log names one slot of two as switched off.',
   },
 ];
 

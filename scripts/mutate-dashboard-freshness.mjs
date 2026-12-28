@@ -113,7 +113,7 @@ const MUTANTS = [
   {
     id: 'xii. \u2605\u2605\u2605 a panel replaying a cloud shadow counts as fresh',
     file: FRESH,
-    find: '  return d.contentStaleSinceMs != null ? Math.min(t, d.contentStaleSinceMs) : t;',
+    find: '  return Math.min(t, d.shownBodySinceMs ?? d.contentStaleSinceMs ?? t);',
     to: '  return t; /* MUTANT */',
     why: 'Every replayed 200 OK refreshes the panel\u2019s clock: LIVE through a "Panel data is stale" CRITICAL, with frozen Loads and backup figures on screen.',
   },

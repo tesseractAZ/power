@@ -253,7 +253,7 @@
 
 import {
   APPLY_LATE_MS, RESERVE_WRITE_MAX_PCT, PANEL_RESERVE_HOLD_UNDERSHOOT_PCT, armedForceChargeCeilingPct, clampReserveTarget, type NightActuationState,
-  writeWindowEndMs, ON_PEAK_PAGE_LEAD_MS, REVERT_VERIFY_AFTER_MS, REVERT_DEADLINE_HOLD_MAX_MS,
+  writeWindowEndMs, ON_PEAK_PAGE_LEAD_MS, REVERT_VERIFY_AFTER_MS, REVERT_DEADLINE_HOLD_MAX_MS, readBeforeWrite,
 } from './nightChargeActuator.js';
 import type { ForceChargeCommands } from './settingsDrift.js';
 import { FORCE_CHARGE_CEILING_MIN_PCT, FORCE_CHARGE_CEILING_MAX_PCT, SHP2_SOURCE_SLOTS } from './hwSpec.js';
@@ -398,6 +398,12 @@ export const FORCE_CHARGE_OFF_PERSIST_EVERY_MS = 15 * 60_000;
 export const FORCE_CHARGE_CEILING_VERIFY_AFTER_MS = 6 * 60_000;
 export const FORCE_CHARGE_CEILING_SYNC_RETRIES = 1;
 export const FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS = 2;
+/** v1.225.0 — for this long after the night has lowered the panel's charge ceiling an answer can still show the panel's own value: the order is under way,
+ *  and the time an answer was sent is known to some seconds only. On the nights on record the lowered one was read back within one to three minutes. */
+export const FORCE_CHARGE_CEILING_UNDER_WAY_MS = 3 * 60_000;
+/** v1.225.0 — and for this long after an order to switch the slots on an answer can still show them off: as long as the night itself waits before it
+ *  sends a switch-on again (FORCE_CHARGE_ON_EARLY_RETRY_AFTER_MS; a slot that takes the order reads ON one to two minutes after it). */
+export const FORCE_CHARGE_ON_UNDER_WAY_MS = 6 * 60_000;
 /** v1.168.0 — the wall-clock deadline: this long after the first OFF, or this long after
  *  the window closes, whichever is LATER. The later of the two keeps a 3 a.m. target OFF
  *  that is merely slow to verify from waking the house — force-charge left on inside the
@@ -442,6 +448,8 @@ export interface ForceChargeOpts {
   ceilingReadbackPct: number | null;
   /** Slots whose LIVE readback reads FORCE_CHARGE_ON; null = no fresh readback. */
   slotsOn: number[] | null;
+  /** v1.225.0 — when the panel sent the answer that `slotsOn` and `ceilingReadbackPct` are read from (readBeforeWrite); absent: not said. */
+  slotsReadAtMs?: number | null;
   /** v1.200.1 — the reserve (backupReserveSoc) from the SAME fresh readback as slotsOn; null = no fresh number. Read on a stood night
    *  alone (reserveStandingAtMs), by strict equality with the target, on the tick of the ceiling sync and the ON. Absent ⇒ no reading. */
   reservePct?: number | null;
@@ -1454,6 +1462,20 @@ export function forceChargeOffDeadlineMs(s: NightActuationState): number | null 
   // deadline (06:00) is ten hours inside the cap.
   const p = s.nextOnPeakStartMs;
   return p != null && Number.isFinite(p) ? Math.min(later, p - ON_PEAK_PAGE_LEAD_MS) : later;
+}
+
+/** v1.225.0 — the night's latest order to switch its slots on that they may not have shown yet: the ON (its stamp, and the end of its writes), its
+ *  early and its 15-minute re-issue, until the ON is verified (forceChargeOnVerifiedAtMs: every slot of ours has read ON, but one whose Core sits at
+ *  the panel's ceiling, which the panel switches off itself; none of the three is sent after that), and a line re-ON, which is. Null where there is
+ *  none. Slots that have read ON and read OFF in an answer of after the switch-off have been switched off: with that answer held up as well, a night
+ *  whose grid went three minutes after the switch-on verified its switch-off two minutes later, put the charge ceiling back into the outage that
+ *  followed, and left it lowered. PURE. */
+export function forceChargeOnUnderWayOrderMs(
+  s: Pick<NightActuationState, 'forceChargeOnAtMs' | 'forceChargeOnLastAttemptMs' | 'forceChargeOnEarlyRetryAtMs' | 'forceChargeLineReOnAtMs' | 'forceChargeOnVerifiedAtMs'>,
+): number | null {
+  const unseen = s.forceChargeOnVerifiedAtMs == null ? [s.forceChargeOnAtMs, s.forceChargeOnLastAttemptMs, s.forceChargeOnEarlyRetryAtMs] : [];
+  const orders = [...unseen, s.forceChargeLineReOnAtMs].filter((at): at is number => typeof at === 'number' && Number.isFinite(at));
+  return orders.length > 0 ? Math.max(...orders) : null;
 }
 
 /** When blind OFF re-sends (no live readback, after the escalation) stop: the first OFF +
@@ -2592,6 +2614,11 @@ export function decideForceCharge(s: NightActuationState, nowMs: number, o: Forc
         : { kind: 'none' };
     }
     const stillOn = ours.filter((n) => o.slotsOn!.includes(n));
+    // v1.225.0 — not by an answer of before that OFF: it may be of before the ON too.
+    if (stillOn.length === 0 && readBeforeWrite(o.slotsReadAtMs, s.forceChargeOffLastAttemptMs ?? s.forceChargeOffAtMs, nowMs)) return { kind: 'none' };
+    // v1.225.0 — nor by one sent while an order to switch them on may still be under way: it shows the slots off as if the OFF had been carried
+    // out, and the slots that take the order after it charge on with the OFF booked as verified.
+    if (stillOn.length === 0 && readBeforeWrite(o.slotsReadAtMs, forceChargeOnUnderWayOrderMs(s), nowMs, FORCE_CHARGE_ON_UNDER_WAY_MS)) return { kind: 'none' };
     if (stillOn.length === 0) return { kind: 'offVerified' };
     if (s.forceChargeOffEscalated) {
       // Escalated: keep switching it off, slowly, for as long as it reads ON. An OFF
@@ -2637,9 +2664,15 @@ export function decideForceCharge(s: NightActuationState, nowMs: number, o: Forc
   const forceDone = s.forceChargeOnAtMs != null ? s.forceChargeOffVerifiedAtMs != null : nightOver;
   if (forceDone && s.forceChargeCeilingPriorPct != null && s.forceChargeCeilingRestoredAtMs == null) {
     if (o.ceilingReadbackPct == null) return { kind: 'none' };
-    if (o.ceilingReadbackPct === s.forceChargeCeilingPriorPct) return { kind: 'ceilingRestored' };
     const last = s.forceChargeCeilingRestoreLastAttemptMs;
-    if (last != null && nowMs - last < FORCE_CHARGE_CEILING_VERIFY_AFTER_MS) return { kind: 'none' };
+    // v1.225.0 — nor the ceiling by one of before it was last written, up or down. Where the night ends just after it lowered the ceiling, nothing has
+    // been written since, and an answer of before the panel has done so reads as if it had been put back.
+    if (o.ceilingReadbackPct === s.forceChargeCeilingPriorPct
+      && readBeforeWrite(o.slotsReadAtMs, last ?? s.forceChargeCeilingAttemptedAtMs, nowMs, last == null ? FORCE_CHARGE_CEILING_UNDER_WAY_MS : 0)) return { kind: 'none' };
+    if (o.ceilingReadbackPct === s.forceChargeCeilingPriorPct) return { kind: 'ceilingRestored' };
+    // v1.225.0 — nor within that time of the lowering: the write path refuses a second order for five minutes, and a try lost to that is one of the two.
+    const lastOrder = last ?? s.forceChargeCeilingAttemptedAtMs;
+    if (lastOrder != null && nowMs - lastOrder < FORCE_CHARGE_CEILING_VERIFY_AFTER_MS) return { kind: 'none' };
     if (s.forceChargeCeilingRestoreAttempts >= FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS) return { kind: 'none' };
     return {
       kind: 'restoreCeiling', pct: s.forceChargeCeilingPriorPct,

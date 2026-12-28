@@ -38,7 +38,7 @@ import { slotSocSpark, slotWattsSpark, type SparkSpec } from '../charts/sparklin
 /** Why the panel's reading is not fresh, in the server's order (nightPlanPanelVerdict); 'fresh' when it is. */
 export type PanelReadingCause = 'fresh' | 'offline' | 'replay' | 'no-new-reading';
 
-type PanelFreshFields = Pick<DeviceSnapshot, 'online' | 'readbackFresh' | 'contentStaleSinceMs' | 'lastTelemetryAtMs' | 'lastQuotaAtMs'>;
+type PanelFreshFields = Pick<DeviceSnapshot, 'online' | 'readbackFresh' | 'contentStaleSinceMs' | 'shownBodySinceMs' | 'lastTelemetryAtMs' | 'lastQuotaAtMs'>;
 
 /** The chip beside the online/offline badge: the Battery tab's EMS chip word. */
 export const PANEL_STALE_CHIP = 'stale';
@@ -83,7 +83,7 @@ const validMs = (t: unknown): number | null => (typeof t === 'number' && Number.
 export function panelReadingCause(d: PanelFreshFields | null | undefined): PanelReadingCause {
   if (panelReadingFresh(d)) return 'fresh';
   if (d?.online !== true) return 'offline';
-  if (d.contentStaleSinceMs != null) return 'replay';
+  if ((d.shownBodySinceMs ?? d.contentStaleSinceMs) != null) return 'replay'; // v1.225.0 — a cloud that goes back to old readings is one, too
   return 'no-new-reading';
 }
 
@@ -104,7 +104,8 @@ export interface PanelFreshView {
  * it freezes while the device list cannot be fetched (an internet or cloud outage) and while a list leaves the panel out
  * (snapshot.ts setDeviceList), so the words are "last known". The replay onset is the first sighting, since the add-on
  * started, of the first body that was then repeated: a restart re-stamps it and a later body that froze in turn keeps it
- * (shp2Shadow.ts), so its age is a lower bound on the FIRST repeated reading.
+ * (shp2Shadow.ts), so its age is a lower bound on the FIRST repeated reading. v1.225.0 — where the cloud goes back to readings it had
+ * served before, it is the first arrival of the one on the card (shownBodySinceMs), whenever the latch set.
  */
 export function panelFreshView(d: PanelFreshFields | null | undefined, serverNowMs: number): PanelFreshView {
   const cause = panelReadingCause(d);
@@ -114,7 +115,7 @@ export function panelFreshView(d: PanelFreshFields | null | undefined, serverNow
   // The last REST quota's arrival (for a panel the same instant as lastTelemetryAtMs), and the replay latch's onset.
   const quota = validMs(d?.lastQuotaAtMs);
   const last = quota ?? validMs(d?.lastTelemetryAtMs);
-  const onset = validMs(d?.contentStaleSinceMs);
+  const onset = validMs(d?.shownBodySinceMs ?? d?.contentStaleSinceMs);
   // No new reading: the server built this frame more than the window after the last quota (shp2ReadbackFresh), but the
   // card's clock is App's 5 s tick, which can still be up to 5 s short of that. That age is read no earlier than the
   // window's end, so a frame just past the boundary never reads "4m ago" beside "for more than 5 minutes".

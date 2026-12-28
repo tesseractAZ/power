@@ -21,7 +21,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { rig, core, PANEL, GARAGE, CORE9, MIN, type PanelAnswer } from './helpers/ladderOutageRig.js';
 import { night, type Evening, type NightStep } from './helpers/wholeHouse.js';
-const { advanceRounds } = await import('../src/shp2Shadow.js');
 const { newHeldVerdicts, standingReserveBlindSince } = await import('../src/alerts.js');
 
 type Rig = ReturnType<typeof rig>;
@@ -68,7 +67,7 @@ for (const cores of [60, 'offline'] as const) {
     });
   }
 
-  test(`★★ (Cores ${cores}) an OLDER copy of the panel's body, served once after an outage, is no reading: new to the body before it, and older than the outage`, async (t) => {
+  test(`★★ (Cores ${cores}) an OLDER copy of the panel's body, served once after an outage, is no reading, and nothing of it is shown (v1.225.0): it differs from the body before it, and it is older than the outage`, async (t) => {
     const r = rig(t);
     await r.polls(3, { panel: 80, cores: core(cores) });
     await r.poll({ panel: { pool: 79, as: 'old' } });
@@ -77,8 +76,8 @@ for (const cores of [60, 'offline'] as const) {
     assert.ok(blindMin(r)! >= 15, 'premise: the alarm stands');
     await standsThrough(r, [{ again: 'old' }], 'the older copy');
     const d = r.device(PANEL) as any;
-    assert.deepEqual([shown(r), latched(r), d.contentNewAtMs === d.lastQuotaAtMs], [79, false, true], 'premise: its percent is shown, no latch, and it differs from the body before it');
-    assert.ok(r.blind()!.detail.includes(NOT_LIVE(79)), `★ and its percent is not called a possible reading — ${r.blind()!.detail}`);
+    assert.deepEqual([shown(r), latched(r), d.contentNewAtMs === d.lastQuotaAtMs], [78, false, false], 'the percent of the newest body, no latch, and nothing new');
+    assert.ok(r.blind()!.detail.includes(NOT_LIVE(78)), `★ and that percent is not called a possible reading — ${r.blind()!.detail}`);
     await standsThrough(r, times(4, 'offline'), 'dark again');
     await r.poll({ panel: 74 });
     assert.equal(blindMin(r), null, 'a new body with its pool figure: it ends');
@@ -180,46 +179,34 @@ test('★★ and a critical one stays a critical: its age goes back with the clo
   }
 });
 
-/* ══ (1b) A PANEL AT REST ══════════════════════════════════════════════════════════════════════════════ */
+/* ══ (1b) THE SAME FIGURES AGAIN ═══════════════════════════════════════════════════════════════════════ */
 
 /** The bodies `names`, each served before, in turn for `n` polls. */
 const inTurn = (names: string[], n: number): PanelAnswer[] => Array.from({ length: n }, (_, i) => ({ again: names[i % names.length]! }));
-/** A panel whose pool stands still at 80 % and whose small load gives it these bodies; then dark for twenty minutes. */
-async function restingOutage(r: Rig, names: string[], who: 'panel' | 'garage' = 'panel'): Promise<void> {
+/** A panel whose pool stands still at 80 % and whose few loads give it these bodies; then dark for twenty minutes. */
+async function fewLoadsOutage(r: Rig, names: string[], who: 'panel' | 'garage' = 'panel'): Promise<void> {
   await r.poll({ panel: 80, cores: { ...core('offline'), ...(who === 'garage' ? { [CORE9]: 'offline' as const } : {}) }, ...(who === 'garage' ? { garage: 80 } : {}) });
   for (const name of names) await r.poll({ [who]: { pool: 80, as: name } });
   await r.polls(20, { [who]: 'offline' });
   assert.ok(blindMin(r, who === 'garage' ? GARAGE : undefined)! >= 15, 'premise: the alarm stands');
 }
 
-test('★★★ a panel at rest sends the same few bodies in turn, none of them new: after half an hour of answers its pool counts as read, and the alarm ends; the ladder\'s own clock does not move on', async (t) => {
-  const r = rig(t);
-  await restingOutage(r, ['a', 'b', 'c']);
-  const readAt = (r.device(PANEL) as any).poolRead.atMs;
-  await standsThrough(r, inTurn(['a', 'b', 'c'], 30), 'inside the half hour');
-  await r.poll({ panel: { again: 'a' } });
-  assert.equal(blindMin(r), null, '★ it had stood for as long as the panel was at rest');
-  for (const panel of inTurn(['b', 'c', 'a'], 60)) {
-    await r.poll({ panel });
-    assert.equal(blindMin(r), null, 'and it stays ended');
+test('★★★ a panel whose pool stands still and whose few loads give it the same figures again and again: the first upload after the outage reads the pool and ends the alarm, though it says nothing that was not said before; told by its figures it was an old body for half an hour (v1.223.0)', async (t) => {
+  for (const [who, sn, stepMin] of [['panel', PANEL, 0], ['garage', GARAGE, 0], ['panel', PANEL, -60]] as const) {
+    const r = rig(t, { garage: who === 'garage' });
+    await fewLoadsOutage(r, ['a', 'b', 'c'], who);
+    if (stepMin) r.advance(stepMin * MIN); // the host clock is set back an hour
+    for (const [i, name] of [...'bcabcab'].entries()) {
+      await r.poll({ [who]: { same: name } });
+      const { poolRead } = r.device(sn) as { poolRead?: { pct: number; atMs: number } };
+      assert.deepEqual([blindMin(r, who === 'garage' ? GARAGE : undefined), poolRead?.pct, Date.now() - poolRead!.atMs, r.feed(sn)?.reads], [null, 80, 0, 'panel'], `${who}, clock ${stepMin} min, answer ${i + 1}`);
+    }
   }
-  assert.ok((r.device(PANEL) as any).poolRead.atMs <= readAt, '★ to the SoC ladder a figure is as old as its body: what v1.221.0 protects stays');
-  assert.notEqual((r.feed() as any)?.reads, 'panel');
-});
-
-test('★★ the same with the host clock set back an hour: the pool of a panel at rest counts as read after the same half hour, not when the clock is back where it was', async (t) => {
-  const r = rig(t);
-  await restingOutage(r, ['a', 'b', 'c']);
-  r.advance(-60 * MIN);
-  await r.poll({ panel: { again: 'a' } });
-  await standsThrough(r, inTurn(['b', 'c', 'a'], 29), 'inside the half hour');
-  await r.poll({ panel: { again: 'b' } });
-  assert.equal(blindMin(r), null, '★ it had stood ten minutes longer: the reading lay behind the marks of before the step');
 });
 
 test('★★★ two old bodies served in turn are what a replaying cloud does: for two hours they do not end it, and a new body does', async (t) => {
   const r = rig(t);
-  await restingOutage(r, ['a', 'b', 'c']);
+  await fewLoadsOutage(r, ['a', 'b', 'c']);
   for (const panel of inTurn(['a', 'b'], 120)) {
     await r.poll({ panel });
     assert.ok(r.blind(), `minute ${r.minute()}`);
@@ -228,80 +215,17 @@ test('★★★ two old bodies served in turn are what a replaying cloud does: f
   assert.equal(blindMin(r), null);
 });
 
-test('★★ the half hour is one unbroken run of answers: a pause of more than three minutes, a body without its pool figure, and the replay latch each begin it again; two missed polls do not', async (t) => {
-  for (const [name, breaks, begins] of [
-    ['two missed polls', times(2, 'fails'), false], ['three missed polls', times(3, 'fails'), true],
-    ['a body without its pool figure', [{ pool: null }], true], ['one body five times over', times(5, 'replay'), true],
-  ] as Array<[string, PanelAnswer[], boolean]>) {
-    const r = rig(t);
-    await restingOutage(r, ['a', 'b', 'c']);
-    await standsThrough(r, inTurn(['a', 'b', 'c'], 24), `${name}: before`);
-    await standsThrough(r, breaks, name);
-    // On to the 31st minute of the first run, and past it.
-    let ended: number | null = null;
-    for (let i = 0; ended == null && i < 60; i++) {
-      await r.poll({ panel: { again: ['a', 'b', 'c'][i % 3]! } });
-      if (blindMin(r) == null) ended = 24 + breaks.length + i;
-    }
-    assert.equal(ended != null && ended <= 31, !begins, `${name}: ended after ${ended} min`);
-    assert.ok(ended! <= 24 + breaks.length + 40, `${name}: and it does end`);
-  }
-});
-
-test('★★ another panel\'s alarm by the same rule: a garage at rest', async (t) => {
-  const r = rig(t, { garage: true });
-  await restingOutage(r, ['a', 'b', 'c'], 'garage');
-  let ended = 0;
-  for (const [i, garage] of inTurn(['a', 'b', 'c'], 40).entries()) {
-    await r.poll({ garage });
-    if (!ended && blindMin(r, GARAGE) == null) ended = i;
-  }
-  assert.deepEqual([ended, blindMin(r, GARAGE)], [30, null]);
-});
-
-test('★★ two bodies between two evaluations: the first of them read the pool, and that counts though the second did not; of a busy panel and of one at rest', () => {
+test('★★ two bodies between two evaluations: the first of them read the pool, and that counts though the second did not', () => {
   const T = 1_800_000_000_000;
-  for (const at of ['its own new body', 'at rest']) {
-    const held = newHeldVerdicts();
-    const dark = { sn: PANEL, poolRead: { pct: 80, atMs: T - 30 * MIN }, contentNewAtMs: T - 30 * MIN, contentStaleSinceMs: null };
-    assert.equal(standingReserveBlindSince(held, dark, T - 30 * MIN, T), T - 30 * MIN, 'premise: it stands');
-    const read = at === 'at rest' ? { poolAtRestAtMs: T + MIN } : { poolRead: { pct: 79, atMs: T + MIN } };
-    assert.equal(standingReserveBlindSince(held, { ...dark, ...read, contentNewAtMs: T + 2 * MIN }, null, T + 3 * MIN), null, `★ ${at}`);
-  }
-});
-
-test('★★ advanceRounds, at its bounds: thirty minutes, three bodies that came round within them, three minutes between two answers', () => {
-  type Rounds = Parameters<typeof advanceRounds>[0];
-  /** Answers at the given minutes, the bodies in turn; the last one's verdict. */
-  const run = (minutes: number[], names: string[], from?: Rounds): boolean => {
-    let rounds = from, atRest = false;
-    for (const [i, min] of minutes.entries()) ({ rounds, atRest } = advanceRounds(rounds, { witness: names[i % names.length]!, cameRound: true }, min * MIN));
-    return atRest;
-  };
-  const upTo = (n: number) => Array.from({ length: n + 1 }, (_, i) => i);
-  assert.deepEqual([run(upTo(29), ['a', 'b', 'c']), run(upTo(30), ['a', 'b', 'c'])], [false, true], 'thirty minutes, not one less');
-  assert.deepEqual([run(upTo(300), ['a', 'b']), run(upTo(300), ['a'])], [false, false], 'three bodies');
-  const every3 = Array.from({ length: 11 }, (_, i) => i * 3);
-  assert.equal(run(every3, ['a', 'b', 'c']), true, 'three minutes between two answers');
-  assert.equal(run([...every3.slice(0, 5), ...every3.slice(5).map((m) => m + 0.01)], ['a', 'b', 'c']), false, 'a moment more is a break');
-  // A body that came round longer than the half hour ago no longer counts, and a body that is new does not count at all.
-  const old = upTo(40).map((min) => ({ min, name: min < 5 ? 'c' : ['a', 'b'][min % 2]! }));
-  let rounds: Rounds, atRest = false; const at: boolean[] = [];
-  for (const { min, name } of old) { ({ rounds, atRest } = advanceRounds(rounds, { witness: name, cameRound: true }, min * MIN)); at.push(atRest); }
-  assert.deepEqual([at[30], at[33], at[34]], [true, true, false], 'c was last seen at minute 4');
-  rounds = undefined;
-  for (const min of upTo(40)) ({ rounds, atRest } = advanceRounds(rounds, { witness: `n${min}`, cameRound: false }, min * MIN));
-  assert.equal(atRest, false, 'new bodies are readings of their own, and no sign of rest');
-  // A clock set back begins the run again; an answer that shows nothing ends it.
-  let half: Rounds; for (const min of upTo(29)) ({ rounds: half } = advanceRounds(half, { witness: ['a', 'b', 'c'][min % 3]!, cameRound: true }, min * MIN));
-  assert.equal(advanceRounds(half, { witness: 'a', cameRound: true }, 30 * MIN).atRest, true, 'control');
-  assert.deepEqual(advanceRounds(half, { witness: 'a', cameRound: true }, -30 * MIN), { rounds: { sinceMs: -30 * MIN, lastMs: -30 * MIN, back: new Map([['a', -30 * MIN]]) }, atRest: false });
-  assert.deepEqual(advanceRounds(half, null, 30 * MIN), { rounds: undefined, atRest: false });
+  const held = newHeldVerdicts();
+  const dark = { sn: PANEL, poolRead: { pct: 80, atMs: T - 30 * MIN }, contentNewAtMs: T - 30 * MIN, contentStaleSinceMs: null };
+  assert.equal(standingReserveBlindSince(held, dark, T - 30 * MIN, T), T - 30 * MIN, 'premise: it stands');
+  assert.equal(standingReserveBlindSince(held, { ...dark, poolRead: { pct: 79, atMs: T + MIN }, contentNewAtMs: T + 2 * MIN }, null, T + 3 * MIN), null);
 });
 
 /* ══ (2) A FIGURE THE STORE REFUSES, AND WHAT IT IS CALLED ═════════════════════════════════════════════ */
 
-test('★★★ the panel is back at 20 % after an outage at 80: while the store holds the 80 (a drop of more than 25 points, for up to ten minutes) the alarm stands and calls it "not live"; it ends at the poll that shows the 20', async (t) => {
+test('★★★ the panel is back at 20 % after an outage at 80: while the store holds the 80 (a drop of more than 25 points, until three bodies in a row bear it out) the alarm stands and calls it "not live"; it ends at the poll that shows the 20', async (t) => {
   const r = rig(t);
   await outage(r, 'offline');
   await r.polls(10, { panel: 'replay' });
@@ -315,7 +239,7 @@ test('★★★ the panel is back at 20 % after an outage at 80: while the store
     assert.ok(r.blind()!.detail.includes(NOT_LIVE(80)), `★ poll ${i + 1}: 80 % is not that body's own figure — ${r.blind()!.detail}`);
     assert.equal(r.blind()!.facts!.find((f) => f.label === 'Alarm ladder reads')?.value, "80% (the panel's last figure, not live)");
   }
-  assert.ok(held >= 8, `premise: the store held the 80 for ${held} polls`);
+  assert.equal(held, 2, 'the third body in a row that says 20 is believed (v1.225.0, project.ts poolFallBorneOut)');
   assert.equal(shown(r), 20);
   assert.equal(blindMin(r), null, 'shown: read, and the alarm ends at that very poll');
 });
@@ -329,7 +253,7 @@ test('★★ control: a new body whose figure the store TAKES, with the latch st
   assert.ok(r.blind()!.detail.includes(UNCONFIRMED(70)), r.blind()!.detail);
 });
 
-test('★★ the cloud alternates a true body at 20 % (refused) and the copy of before the outage: at every one of ten polls the alarm stands and the 80 % is "not live"', async (t) => {
+test('★★ the cloud alternates a true body at 20 % and the copy of before the outage: at every one of ten polls the alarm stands (the latch is set); the 80 % is "not live", and the 20 %, once three bodies have borne it out, "not confirmed as live" at its own bodies alone', async (t) => {
   const r = rig(t);
   await r.polls(5, { panel: 80, cores: core('offline') });
   await r.poll({ panel: { pool: 80, as: 'old' } });
@@ -338,10 +262,31 @@ test('★★ the cloud alternates a true body at 20 % (refused) and the copy of 
   for (let i = 0; i < 5; i++) {
     for (const panel of [20, { again: 'old' }] as PanelAnswer[]) {
       await standsThrough(r, [panel], 'alternating');
-      assert.equal(shown(r), 80, 'premise');
-      assert.ok(r.blind()!.detail.includes(NOT_LIVE(80)), `round ${i + 1}, ${JSON.stringify(panel)} — ${r.blind()!.detail}`);
+      const pct = i < 2 ? 80 : 20; // the third true body bears the fall out, and the copy never takes its place (v1.225.0)
+      assert.equal(shown(r), pct, `round ${i + 1}, ${JSON.stringify(panel)}`);
+      assert.ok(r.blind()!.detail.includes(pct === 20 && panel === 20 ? UNCONFIRMED(20) : NOT_LIVE(pct)), `round ${i + 1}, ${JSON.stringify(panel)} — ${r.blind()!.detail}`);
     }
   }
+});
+
+test('★★★ the body the cloud had frozen on, ONE new body of a lower percent, the frozen one again and again: the replay goes on; two new bodies in a row end it (v1.225.0: with the new percent shown over it the frozen body had passed for a second new one)', async (t) => {
+  const r = rig(t);
+  const logs: string[] = [];
+  r.store.setLogger((m: string) => logs.push(m));
+  await r.polls(4, { panel: 45, cores: core('offline') });
+  await r.poll({ panel: { pool: 45, as: 'frozen' } });
+  await r.polls(6, { panel: { again: 'frozen' } });
+  assert.equal(latched(r), true, 'premise: seven polls of one body');
+  await r.poll({ panel: 24 });
+  assert.deepEqual([latched(r), shown(r)], [true, 24], 'premise: one new body does not end it, and its percent is shown');
+  for (let i = 1; i <= 6; i++) {
+    await r.poll({ panel: { again: 'frozen' } });
+    assert.deepEqual([latched(r), shown(r)], [true, 24], `the frozen body again, ${i}`);
+  }
+  assert.equal(logs.filter((l) => /the frozen payload reappeared/.test(l)).length, 1, 'and it is known for what it is');
+  assert.equal(logs.filter((l) => /payload is moving again/.test(l)).length, 0);
+  await r.polls(2, { panel: 23 });
+  assert.deepEqual([latched(r), shown(r)], [false, 23]);
 });
 
 test('★★ one true body at 20 % and then only repeats of it: when the store\'s hold runs out on a repeat, the 20 % is ten minutes old, and is not called a possible reading; the alarm stands until a newer body', async (t) => {
@@ -393,9 +338,14 @@ const card = (e: Evening, step: number): string | undefined => e.cards[step].fin
 /** Why the boot sweep held the alarm's "Resolved", from the log. */
 const whyHeld = (e: Evening) => e.log.filter((l) => /orphan resolve HELD — "Reserve alarm blind/.test(l)).map((l) => /\(\S+ (.*); not a recovery\)/.exec(l)?.[1]);
 
+/** The file of the pools' onsets is gone at the restart (v1.224.0 keeps the outage there, and the alarm then stands from the start on: the sweep has
+ *  nothing to hold). What it says without that file is the subject here. */
+const loseOnsets = (dir: string): void => rmSync(join(dir, 'pool_unknown.json'));
+
 test('★★ after a restart the sweep finds new bodies without a pool figure, the percent of before the outage still shown over them: it holds the "Resolved", and the log does not say that only the old reading came', (t) => {
   const dir = folder(t);
   night({ dir, reserve: 10, steps: [{ min: 6, pool: 80, gridSta: 0, cores: 'dark' }, { panel: 'offline', min: 20 }] });
+  loseOnsets(dir);
   const e = night({ dir, reserve: 10, steps: [{ panel: 'offline', min: 7, cores: 'dark' }, { panel: 'replay', min: 1 }, { panel: 'no-pool', min: 22 }, { panel: 'ok', min: 6 }] });
   assert.deepEqual(e.unhandled, []);
   assert.deepEqual(whyHeld(e), ['has answered since the restart with no pool figure of its own that could be taken']);
@@ -415,19 +365,35 @@ for (const cores of ['ok', 'dark'] as const) {
     assert.equal(ofBlind(e).filter((p) => p.severity === 'critical').length, 1, 'and the critical is pushed once');
   });
 
-  test(`★★★ (Cores ${cores}) the same across a restart: the boot sweep does not push "Resolved" on bodies without a pool figure that follow a repeated one`, (t) => {
+  for (const onFile of [true, false]) test(`★★★ (Cores ${cores}) the same across a restart, the outage's onset ${onFile ? 'on file: the alarm stands from the start on, through a repeated body and bodies without a pool figure' : 'lost with its file: the boot sweep holds the "Resolved"'}`, (t) => {
     const dir = folder(t);
     const before = night({ dir, reserve: 10, steps: [START, { panel: 'offline', min: 20 }] });
     assert.deepEqual([card(before, 1), ofBlind(before).length], ['warning', 1], 'premise: pushed before the restart');
+    if (!onFile) loseOnsets(dir);
     const e = night({ dir, reserve: 10, steps: [{ panel: 'offline', min: 9 }, { panel: 'replay', min: 1 }, { panel: 'no-pool', min: 22 }, { panel: 'ok', min: 6 }] });
     assert.deepEqual(e.unhandled, []);
     assert.ok(e.log.some((l) => l.includes('boot reconcile')), 'premise: the sweep ran');
     const read = 26 + 9 + 1 + 22;
     assert.deepEqual(resolved(e).map((p) => p.min > read), [true], `one "Resolved", once the pool is read (after minute ${read}): ${JSON.stringify(ofBlind(e))}`);
     assert.equal(ofBlind(e).length, 1, 'and no second push of the alarm');
-    assert.deepEqual(whyHeld(e), ['has answered since the restart only with the reading it had sent before it'], 'and the log says why, as it was when the sweep ran');
+    assert.deepEqual(whyHeld(e), onFile ? [] : ['has answered since the restart only with readings that were old when they came'], 'and the log says why, as it was when the sweep ran');
+    if (onFile) assert.deepEqual([0, 1, 2, 3].map((s) => card(e, s) != null), [true, true, true, false], 'the alarm stands until the pool is read');
   });
 }
+
+test('★★★ the grid is lost at 45 %, and the cloud serves the body of before it (Grid OK) for ten minutes, one true body, and the old one again: no "Resolved", no "All clear", and nothing is raised twice', (t) => {
+  const e = night({ dir: folder(t), reserve: 20, steps: [
+    { min: 20, cores: 'ok', gridSta: 1, importW: 900, pool: 45, panel: 'ok' },
+    { min: 10, panel: 'replay', gridSta: 0, importW: 0, pool: 24 },
+    { min: 1, panel: 'ok' }, // the one true body: no grid, 24 %
+    { min: 10, panel: 'older' },
+  ] });
+  assert.deepEqual(e.unhandled, []);
+  assert.ok(e.pushed.some((p) => p.min <= 31), 'premise: the replay was raised before the true body');
+  // "Backup approaching reserve" is left out: 24 % with a reserve of 20 is what the true body said.
+  const after = [...e.pushed.filter((p) => !/approaching reserve/.test(p.title)).map((p) => ({ min: p.min, what: p.title })), ...e.heard.map((h) => ({ min: h.min, what: h.words }))];
+  assert.deepEqual(after.filter((x) => x.min > 31 && x.min < 41), []);
+});
 
 test('★★ an older copy served once in the middle of a critical outage: the phone hears nothing of it', (t) => {
   const e = night({ dir: folder(t), reserve: 10, steps: [{ min: 6, pool: 80, gridSta: 0, cores: 'dark' }, { panel: 'offline', min: 70 }, { panel: 'older', min: 1 }, { panel: 'offline', min: 20 }, { panel: 'ok', min: 4 }] });

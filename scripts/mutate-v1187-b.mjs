@@ -191,8 +191,8 @@ const MUTANTS = [
   {
     id: 'xxii. ★★ the re-present ignores quiet hours',
     file: BC,
-    find: "          : inQuiet() && !(held.level === 'red' && cfg.criticalBreakThrough) ? 'quiet hours' : null;",
-    to: '          : null; /* MUTANT */',
+    find: "          : inQuiet() && !(held.level === 'red' && cfg.criticalBreakThrough) ? 'quiet hours'\n",
+    to: '          /* MUTANT */\n',
     why: 'A deferred all-clear wakes the house overnight.',
   },
   {
@@ -269,8 +269,8 @@ const MUTANTS = [
   {
     id: 'xxxiii. ★★ review: a red re-present is silenced by quiet hours despite the breakthrough',
     file: BC,
-    find: "          : inQuiet() && !(held.level === 'red' && cfg.criticalBreakThrough) ? 'quiet hours' : null;",
-    to: "          : inQuiet() ? 'quiet hours' : null; /* MUTANT */",
+    find: "          : inQuiet() && !(held.level === 'red' && cfg.criticalBreakThrough) ? 'quiet hours'\n",
+    to: "          : inQuiet() ? 'quiet hours' /* MUTANT */\n",
     why: 'A refused critical is never re-presented overnight although criticals are set to break through.',
   },
   {

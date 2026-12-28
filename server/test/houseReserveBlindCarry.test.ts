@@ -124,7 +124,7 @@ const houseBlind = (s: Store, nowMs: number) => blinds(s, nowMs).find((a) => a.i
 /** The pending list as the alert monitor computes it (with the device map computeAlerts reads). */
 const pendingAt = (s: Store, nowMs: number) => debouncedOnsetsPending(connOf(s, nowMs) as any, nowMs, s.get().devices);
 const onFile = (poolFile: string) => JSON.parse(readFileSync(join(tmp, poolFile), 'utf8'));
-const CARRIED_LINE = `reserve-alarm-blind ${PANEL} (carried onset; the panel not projected yet)`;
+const CARRIED_LINE = `reserve-alarm-blind ${PANEL} (carried onset; the pool not read yet)`;
 
 /* ══ (1) the onset of a panel dark since a cold boot is saved ══════════════════════════════════════ */
 

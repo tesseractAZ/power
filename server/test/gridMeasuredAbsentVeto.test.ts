@@ -26,13 +26,14 @@ type Any = any;
 const entity = (state: string): Any => ({ entity_id: 'input_boolean.grid_available', state, last_updated: new Date().toISOString() });
 
 /** An online, fresh panel reporting `gridSta`, no grid flow, the pool discharging. */
-function devices(gridSta: number | null, opts: { online?: boolean; shadowed?: boolean; gridWatt?: number; quotaAgoMs?: number; onlineChangedAgoMs?: number } = {}): Any {
+function devices(gridSta: number | null, opts: { online?: boolean; shadowed?: boolean; shownAgoMs?: number; gridWatt?: number; quotaAgoMs?: number; onlineChangedAgoMs?: number } = {}): Any {
   return {
     SHP2: {
       sn: 'SHP2', deviceName: 'Smart Home Panel 2', productName: 'Smart Home Panel 2',
       online: opts.online ?? true, lastUpdated: Date.now(), lastQuotaAtMs: Date.now() - (opts.quotaAgoMs ?? 20_000),
       onlineChangedAtMs: opts.onlineChangedAgoMs == null ? undefined : Date.now() - opts.onlineChangedAgoMs,
       contentStaleSinceMs: opts.shadowed ? Date.now() - 6 * 60_000 : null,
+      ...(opts.shownAgoMs == null ? {} : { shownBodySinceMs: Date.now() - opts.shownAgoMs }),
       projection: {
         kind: 'shp2', gridSta, gridConnected: gridSta == null ? null : gridSta === 1,
         gridWatt: opts.gridWatt ?? 0, backupBatPercent: 60, backupReserveSoc: 16,
@@ -91,6 +92,7 @@ test('★★★ the veto clears on EVIDENCE, not silence: an offline or cloud-re
   for (const [name, d, re] of [
     ['offline', devices(0, { online: false }), /last reading; panel offline/],
     ['shadowed', devices(0, { shadowed: true }), /last reading; panel data replayed/],
+    ['the cloud goes back to older replies (v1.225.0)', devices(0, { shownAgoMs: 50 * 60_000 }), /last reading; panel data replayed/],
   ] as const) {
     const g = resolve(d);
     assert.equal(g.backstopping, false, name);

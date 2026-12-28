@@ -126,7 +126,7 @@ const MUTANTS = [
   {
     id: 'x-c. ★ BLOCKER 1: alerts.ts stops threading the dpu-err code out',
     file: ALERTS,
-    find: '          fault: `err${code}`,',
+    find: '        fault: `err${code}`,',
     to: '          /* MUTANT — fault dropped */',
     why: 'The fingerprint would be blind to a code change on the standing Core-3 fault.',
   },

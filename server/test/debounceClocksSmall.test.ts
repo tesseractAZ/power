@@ -216,8 +216,8 @@ test('★★ F3.1 (b) the store alone: the time from the first body that omits t
   for (const [name, lost] of Object.entries(UNREAD)) {
     const before = store.shp2SrcErrOnsets().get(KEY)!.sinceMs;
     const m0 = Math.round((t - at(14)) / MIN) + 1;
-    assert.deepEqual(put(at(14, m0), lost()), { count: 533, sinceMs: before }, `★ ${name}: the record is kept as it stood`);
-    assert.deepEqual(put(at(14, m0 + 3), lost()), { count: 533, sinceMs: before }, 'and through every later such body');
+    assert.deepEqual(put(at(14, m0), lost()), { count: 533, sinceMs: before, unreadSinceMs: at(14, m0) }, `★ ${name}: the record is kept as it stood, with the time it went unread (v1.225.0)`);
+    assert.deepEqual(put(at(14, m0 + 3), lost()), { count: 533, sinceMs: before, unreadSinceMs: at(14, m0) }, 'and through every later such body');
     assert.deepEqual(put(at(14, m0 + 4), ERR(533)()), { count: 533, sinceMs: before + 4 * MIN }, `★ ${name}: the four unread minutes are not counted`);
     assert.deepEqual(put(at(14, m0 + 5), ERR(533)()), { count: 533, sinceMs: before + 4 * MIN }, 'and are taken off once');
   }

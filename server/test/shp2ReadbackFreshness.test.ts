@@ -79,6 +79,23 @@ test('★ BRIDGE: the night-charge actuator actually gates its readback', () => 
   );
 });
 
+test('★★★ BRIDGE v1.225.0 — so is every other reading of the panel that the night charge writes, stops, reports or explains by', () => {
+  const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/index.ts'), 'utf8');
+  for (const [name, start, asFrozen] of [
+    ['the pool in the morning summary', 'function freshPoolSocPct(nowMs: number): number | null {', 0],
+    ['the reserve that an open leg reads', 'function freshReserveReadingPct(nowMs: number): number | null {', 0],
+    ['the force charge, on and off', 'async function runForceChargeTick(', 2], // `frozenFullWh` and `slotCount`: the words for a start that waits for a reading
+    ['a leg whose window is over', 'async function runTrailingLegTick(): Promise<void> {', 0],
+    ['why nothing was written', 'async function runMissedApplyStep(): Promise<void> {', 0],
+  ] as const) {
+    assert.equal(src.split(start).length, 2, name);
+    const from = src.slice(src.indexOf(start));
+    const body = from.slice(0, from.indexOf('\n}\n'));
+    assert.equal([...body.matchAll(/&& shp2ReadbackFresh\(shp2, nowMs\) \? shp2\.projection : null;/g)].length, 1, `${name}: its one reading is a readback`);
+    assert.equal([...body.matchAll(/shp2\.projection(?!\?\.kind)/g)].length, 1 + asFrozen, `${name}: and there is no other way to the panel's figures`);
+  }
+});
+
 // ── v1.142.0 — the clock, and the shadow ─────────────────────────────────────
 /**
  * F6: `setDeviceOnline` bumps `lastUpdated` on a bare /status flip that carries

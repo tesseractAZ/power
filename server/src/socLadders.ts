@@ -271,7 +271,7 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
     return { before, now: coresPct == null ? before : deps.poolGrid(devices, sn, coresPct, atMostPct) };
   };
   /** v1.221.0 — what the pass over the criticals still owed is told of the pool besides the figure its ladder is fed. */
-  const ofPool = (feed: LadderFeed | null): { own: number | null; mean: number | null } => ({ own: feed?.kept ?? null, mean: coresMeanBeside(feed) });
+  const ofPool = (feed: LadderFeed | null): { own: number | null; older: number | null; mean: number | null } => ({ own: feed?.kept ?? null, older: feed?.olderPct ?? null, mean: coresMeanBeside(feed) });
   // Re-escalate a previously grid-downgraded crossing if the grid is no longer
   // backstopping while the pool is still at/below that threshold — closes the
   // one-shot fail-silent window on a grid drop.
@@ -371,7 +371,7 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
         holdFeed(hold, sn, read, () => alarm.save());
         fed = read.feed;
         said = null;
-        alarm.update(soc, undefined, readsStandIn(fed) ? fed.kept : null); // v1.221.0 — as the house ladder's
+        alarm.update(soc, undefined, readsStandIn(fed) ? fed.kept : null, fed.borneOut); // v1.221.0 — as the house ladder's
         const onRecord = recordsKey(downgraded, hold.marks);
         const by = { marks: hold.marks, now: gridWord(poolGrid), before: gridWord(poolGridBefore), ...ofPool(fed) };
         for (const { pct, priority } of reEscalateGridDrop(downgraded, soc, poolGrid.backstopping, isPriorityEnabled, alarm.armed(), by)) {
@@ -448,7 +448,7 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
       const old = heldMs >= LADDER_PANEL_KEPT_MS;
       const opens = was?.said !== 'below';
       if (opens) {
-        say(`its pool figure (${pct(feed.kept)}) was read ${Math.round(LADDER_PANEL_KEPT_MS / 60_000)} min ago or longer, or before the add-on started — its SoC `
+        say(`its pool figure (${pct(feed.kept)}) was read ${Math.round(LADDER_PANEL_KEPT_MS / 60_000)} min ago or longer, or before the add-on started, or before the older bodies the cloud serves — its SoC `
           + `ladder ${reading ? `reads the mean of its Cores (${mean})` : `holds the mean of its Cores read ${heldMin} min ago (${mean})`}, which is lower`);
       } else if (old && !was.oldNoted) {
         say(`no newer mean of its Cores has stood for ${Math.round(STAND_IN_CONFIRM_MS / 1000)} s — its SoC ladder still holds the one read ${heldMin} min ago (${mean}), below ${kept}`);
@@ -531,7 +531,7 @@ export function startSocLadders(store: SocLadderStore, deps: SocLaddersDeps): So
       if (roleMoved) batterySocAlarm.forgetCores();
       // v1.221.0 — a stand-in goes in with the panel's kept figure it is read beside: the engine's guard does not hold it
       // back, and that figure stays the guard's baseline (batterySocAlarm.ts update).
-      batterySocAlarm.update(soc, undefined, readsStandIn(houseFeed) ? houseFeed.kept : null); // fires onCross synchronously, reading socGridForTick
+      batterySocAlarm.update(soc, undefined, readsStandIn(houseFeed) ? houseFeed.kept : null, houseFeed.borneOut); // fires onCross synchronously, reading socGridForTick
       // v1.185.0 — every OTHER panel's pool on its own ladder, against its own panel's grid — including
       // a panel with no projection (dark since a restart): its own Cores, from its persisted roster.
       for (const p of secondaryPanels(snap.devices)) {

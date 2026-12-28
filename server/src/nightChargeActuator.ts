@@ -32,6 +32,8 @@
  * ═════════════════════════════════════════════════════════════════════════ */
 
 import { RESERVE_WRITE_MIN_PCT, RESERVE_WRITE_MAX_PCT, PANEL_RESERVE_HOLD_UNDERSHOOT_PCT, SHP2_SOURCE_SLOTS, FORCE_CHARGE_CEILING_MIN_PCT, FORCE_CHARGE_CEILING_MAX_PCT } from './hwSpec.js';
+import { SHP2_READBACK_STALE_MS } from './shp2Membership.js';
+import { SHP2_LATE_MS } from './shp2Shadow.js';
 
 export type NightChargeMode = 'advisory' | 'supervised' | 'auto';
 
@@ -722,7 +724,8 @@ export interface NightActuationState {
    *  REVERT_DEADLINE_HOLD_MAX_MS from here. */
   revertDeadlineHeldAtMs: number | null;
   /** v1.189.0 (review) — the restore was decideActuation's grid-loss abort (gridLossAbort): what
-   *  the summary says ended the night, when it goes after the restore's ACK (restoreSummaryDue). */
+   *  the summary says ended the night, when it goes after the restore's ACK (restoreSummaryDue).
+   *  v1.225.0 — set before the abort's first write, so that it goes on until one gets out; false again where the grid reads present first. */
   revertGridLossAbort: boolean;
   /** v1.189.0 (review) — when the summary of the restore went (the morning summary, or a mid-day
    *  leg's own): once the restore read back, or once its readback grace ran with none
@@ -1321,6 +1324,24 @@ export type ActuationAction =
    *  no write has. */
   | { kind: 'gridLost' };
 
+/**
+ * v1.225.0 — THE ANSWER WAS SENT BEFORE THE WRITE IT WOULD CONFIRM. An answer is a reading of now for five minutes (shp2ReadbackFresh). Where a raise and
+ * its undoing lie closer together than that (the grid is lost just after the switch-on), one of before the raise is still on show: the slots off, the
+ * reserve low, the charge ceiling high, as if everything had been taken back. A switch-off the cloud had refused was booked as verified on it, and
+ * the slots charged on past the close. `readAtMs`: when the panel sent the answer (SnapshotStore.settingsReadAtMs); null, the answer on show is
+ * itself an older one, which confirms nothing; undefined, the caller does not say, and it is taken as before. The two times are
+ * compared for ten minutes, and no longer, since a clock that is wrong must keep no write unconfirmed for good: the five that an answer counts
+ * after it came, and the five that it may have come after it was sent (shp2Shadow.ts SHP2_LATE_MS). With the first five alone, what the cloud lets go
+ * with in an outage, sent before the switch-off and come four minutes late, verified that switch-off six minutes after it had been refused. An answer
+ * served a SECOND time within five minutes of its first arrival counts for five after that: sent before the write, it confirms once the ten are over.
+ * `underWayMs`: as long as the panel may take to carry the write out and show it, where an answer of that time would be read as the undoing of it. PURE.
+ */
+export function readBeforeWrite(readAtMs: number | null | undefined, writtenAtMs: number | null | undefined, nowMs: number, underWayMs = 0): boolean {
+  if (readAtMs === undefined || writtenAtMs == null) return false;
+  if (readAtMs === null) return true;
+  return readAtMs < writtenAtMs + underWayMs && nowMs >= writtenAtMs && nowMs - writtenAtMs <= SHP2_READBACK_STALE_MS + SHP2_LATE_MS + underWayMs;
+}
+
 export interface ActuationTickOpts {
   mode: NightChargeMode;
   /** Readiness-gate verdict (getLatestReadiness()?.writeReady === true). Gates
@@ -1337,6 +1358,8 @@ export interface ActuationTickOpts {
    *  compatibility; the semantic is "no device writes from a struggling
    *  process" (reverts still run — restoring the floor is the safe direction). */
   vitalsRed: boolean;
+  /** v1.225.0 — when the panel sent the answer `currentReservePct` is read from (readBeforeWrite); absent: not said. */
+  reserveReadAtMs?: number | null;
   /** v1.79.0 — live grid presence (gridSta-derived); null = unknown. False
    *  during an applied window aborts the buy and reverts immediately. */
   gridPresent: boolean | null;
@@ -1401,7 +1424,10 @@ export function decideActuation(
     // the raised reserve only manufactures a false AT-RESERVE-FLOOR posture on
     // top of a real outage. Restore the true floor now. gridPresent === null
     // (unknown) never aborts — fail to the normal schedule.
-    if (opts.gridPresent === false && restorable) {
+    // v1.225.0 — but an abort that has begun (revertGridLossAbort) goes on while the grid is unknown. The cut that took the grid often takes the
+    // house's way out as well: the write fails, and five minutes later the panel's word is an old one, which no longer counts (GridBackstop.staleWord).
+    const gridLost = opts.gridPresent === false || (opts.gridPresent == null && state.revertGridLossAbort);
+    if (gridLost && restorable) {
       return { kind: 'revert', restorePct: state.priorReservePct!, gridLossAbort: true };
     }
     // FOREIGN. Once the write has read back, a reserve reading that is an in-envelope whole
@@ -1472,6 +1498,8 @@ export function decideActuation(
     state.foreignSettledAtMs == null
   ) {
     const restorePct = state.priorReservePct;
+    // v1.225.0 — not by an answer of before that restore: it may be of before the raise too.
+    if (opts.currentReservePct === restorePct && readBeforeWrite(opts.reserveReadAtMs, state.revertLastAttemptMs ?? state.revertedAtMs, nowMs)) return { kind: 'none' };
     if (opts.currentReservePct === restorePct) return { kind: 'revertVerified' };
     // A value that is neither ours nor the restore, standing on two readings, settles the night
     // as someone else's (foreignStep) — the wait for our restore to read back ends there. Only once

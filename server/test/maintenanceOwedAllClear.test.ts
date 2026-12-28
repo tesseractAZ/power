@@ -20,6 +20,10 @@
  * the held critical restarts it), across a restart only on a settled set, and dropped as before when the
  * gate is held by a critical whose all-clear it always drops (the reserve floor). Any commit cancels it.
  *
+ * v1.224.0 — and the all-clear an UNREAD POOL holds back is owed the same way, at the same places: the tick's own green, the
+ * storm gate's re-present, the spoken retry and the deferred retry. What the store calls unread, and whole nights of it, are in
+ * allClearPoolUnread.test.ts.
+ *
  * The rig is restartRecoveryAllClear.test.ts's, cut to what these cases use: Home Assistant mocked at
  * the HTTP layer (undici MockAgent), the Wyoming renderer injected, and a controllable clock.
  */
@@ -55,6 +59,8 @@ const { generateAudioAssets } = await import('../src/audioAssets.js');
 const { pcmToWav } = await import('../src/wyomingTts.js');
 const { MUTE_REASON_MAINTENANCE } = await import('../src/alerts.js');
 const { MAINT_MAX_MS } = await import('../src/maintenanceWindow.js');
+const { updateAlertSettings } = await import('../src/alertSettings.js');
+const { siteHour } = await import('../src/siteTime.js');
 
 const STATUS_PATH = resolve(ROOT, 'broadcast-last.json');
 const MIN = 60_000;
@@ -101,7 +107,11 @@ const renderTts = async () => (ttsDown
   ? { ok: false as const, error: 'wyoming render timeout' }
   : { ok: true as const, wav: pcmToWav(Buffer.alloc(2 * 1100), 22050, 2, 1), durationMs: 1 });
 let alerts: Alert[] = [];
-const store = { get: () => ({ alerts }) } as any;
+/** v1.224.0 — the panels whose pool is unread (SnapshotStore.poolsUnread). */
+let unread: Array<{ sn: string; name: string }> = [];
+/** v1.225.0 — what the store last heard of Core 1's error code (SnapshotStore.errCodeLast). */
+let lastCode: 'in error' | 'unread' | null = null;
+const store = { get: () => ({ alerts }), poolsUnread: () => unread, errCodeLast: (key: string) => (key === 'DPU-A' ? lastCode : null) } as any;
 /** BroadcastMonitorOpts.alertSetSettledSince — 0: settled since long before the restart's green; null:
  *  not settled (a boot store not yet populated). */
 let settledSince: number | null = 0;
@@ -152,8 +162,8 @@ const GATED = 'green adopted silently — a critical alert is still active (all-
 const GREEN_SPOKEN = 'condition transition → green';
 const OWED_NOW = 'the all-clear is owed, not dropped: a critical a maintenance window holds is among those that gate it';
 const OWED_SAID = 'the all-clear it held back (owed for';
-const OWED_DROPPED = 'the all-clear a shelved critical held back is dropped';
-const OWED_RESTORED = 'an all-clear a shelved critical held back was owed when the add-on stopped';
+const OWED_DROPPED = 'the all-clear held back is dropped';
+const OWED_RESTORED = 'an all-clear held back was owed when the add-on stopped';
 const owedAt = (): unknown => statusFile().shelvedAllClearOwedAt;
 
 /** A monitor past its warm-up that has announced the red for CRIT_A, stopped while that red's
@@ -180,6 +190,10 @@ beforeEach(() => {
   rmSync(process.env.BROADCAST_RED_REPLAY_STATE_PATH!, { force: true });
   announces = 0;
   alerts = [];
+  unread = [];
+  lastCode = null;
+  process.env.BROADCAST_QUIET_HOURS = '';
+  updateAlertSettings({ priorityEnabled: { critical: true } });
   settledSince = 0;
   ttsDown = false;
   failNext = 0;
@@ -296,6 +310,123 @@ test('★★★ a heard red, its Core shelved, the fault then FIXED inside the w
   offset += DWELL + MIN;
   await sleep(80);
   assert.equal(announces, 2, 'said once');
+});
+
+test('★★★ the shelved fault is read in error all the while (v1.225.0): a held alarm is not over, so its all-clear is still owed, and said once the fault is fixed', async () => {
+  lastCode = 'in error';
+  const { a } = await heardRedThenShelved();
+  assert.equal(a.count('not on its error code read as cleared'), 0, '★★★ not dropped as that of a Core which left in fault');
+  lastCode = null; // repaired: its code is read as 0
+  alerts = [];
+  await sleep(60);
+  offset += DWELL + MIN;
+  await until(a, () => played(a, 'green') === 1, '★★★ the all-clear it held back');
+  assert.equal(announces, 2);
+});
+
+test('★★★ …and so where its code is not sent as the window opens (v1.225.0): held all the same, so owed, and said once the fault is read as gone', async () => {
+  lastCode = 'unread';
+  const { a } = await heardRedThenShelved(); // owed: dropped here, it was never said
+  assert.equal(a.count('not on its error code read as cleared'), 0);
+  lastCode = null; // read as 0 inside the window
+  alerts = [];
+  await sleep(60);
+  offset += DWELL + MIN;
+  await until(a, () => played(a, 'green') === 1, '★★★ the all-clear it held back');
+  assert.equal(announces, 2);
+});
+
+const CRIT_B = { ...CRIT_A, id: 'dpu-err-DPU-B', device: 'Core 2', fault: 'err9' } as Alert;
+for (const [how, last] of [['its Core is switched off in the window, in fault', 'in error'], ['its code is no longer sent, and the alarm ends after its half hour', 'unread']] as const) {
+  test(`★★★ the held fault is over and nobody has read it as gone (${how}): the all-clear held back for it is dropped, and the next condition's is said as ever`, async () => {
+    lastCode = 'in error';
+    const { a } = await heardRedThenShelved();
+    lastCode = last;
+    alerts = []; // the alarm is off the list, in the very tick after the green that owes
+    await sleep(60);
+    offset += DWELL + MIN;
+    await until(a, () => a.has(OWED_DROPPED), 'the owed all-clear settled');
+    assert.ok(a.has('dpu-err-DPU-A: over, but not on its error code read as cleared'), a.logs.filter((l) => l.includes('held back')).join('\n'));
+    assert.equal(announces, 1, '★★★ no "All clear. All stations report normal." over a fault nobody has read as gone');
+    assert.equal(owedAt(), null);
+    // Another Core's fault, announced and read as gone: its all-clear is its own.
+    offset += 30 * MIN;
+    alerts = [CRIT_B];
+    await until(a, () => played(a, 'red') === 2, 'the red of Core 2');
+    alerts = [];
+    await until(a, () => a.count('red → green held') === 2, 'its hold');
+    offset += DWELL + MIN;
+    await until(a, () => played(a, 'green') === 1, '★★ the all-clear of Core 2');
+  });
+}
+
+test('★★★ …dropped, and not kept waiting for the reading: the Core comes back repaired inside its window, and no all-clear is said then either', async () => {
+  // One that waited would stand on record meanwhile, and a restart knows no code of before it: it would be said then, with the Core still
+  // switched off in fault. The phone has the "Resolved".
+  lastCode = 'in error';
+  const { a } = await heardRedThenShelved();
+  alerts = []; // switched off in its window, in fault
+  await sleep(60);
+  offset += DWELL + MIN;
+  await until(a, () => a.has(OWED_DROPPED), '★★★ dropped');
+  assert.equal(owedAt(), null, 'nothing on record that a restart could say');
+  lastCode = null; // back, repaired: its code is read as 0
+  await sleep(60);
+  offset += DWELL + MIN;
+  await sleep(60);
+  assert.equal(announces, 1, '★★ no all-clear then either');
+});
+
+test('★★★ …and so where the fault arose inside the window and never counted: the all-clear of another Core\'s fault, held back for it, is dropped when its Core is switched off in fault', async () => {
+  const a = rig();
+  await sleep(80);
+  offset += 11 * MIN;
+  alerts = [CRIT_B];
+  await until(a, () => played(a, 'red') === 1, 'the red of Core 2');
+  await sleep(40);
+  lastCode = 'in error';
+  alerts = [shelved(Date.now() + 2 * 60 * MIN)]; // Core 2 read as gone; Core 1, under maintenance, in fault
+  await until(a, () => a.has('red → green held'), 'the hold');
+  offset += DWELL + MIN;
+  await until(a, () => a.has(OWED_NOW), 'owed');
+  await sleep(60); // some ticks with it owed
+  alerts = [];
+  await sleep(60);
+  offset += DWELL + MIN;
+  await until(a, () => a.has(OWED_DROPPED), '★★★ dropped');
+  assert.equal(announces, 1);
+});
+
+test('★★★ a fault that never counted (a Core muted as a spare) is no part of the condition: the all-clear of another Core\'s fault is said beside it', async () => {
+  const SPARE = { ...CRIT_A, annunciate: false, muteReason: 'bench spare' } as Alert;
+  lastCode = 'in error'; // the spare's, all the while
+  const a = rig();
+  await sleep(80);
+  offset += 11 * MIN;
+  alerts = [SPARE, CRIT_B];
+  await until(a, () => played(a, 'red') === 1, 'the red of Core 2');
+  alerts = [SPARE];
+  await until(a, () => a.has('red → green held'), 'the hold');
+  offset += DWELL + MIN;
+  await until(a, () => played(a, 'green') === 1, '★★★ the all-clear of Core 2');
+  assert.equal(a.count('not on its error code read as cleared'), 0);
+});
+
+test('★★★ the priority of criticals switched off while a window holds the fault: the announcer does not see the held alarm, so nothing is owed, and no "All clear" is said over the fault', async () => {
+  const a = await heardRed();
+  lastCode = 'in error';
+  updateAlertSettings({ priorityEnabled: { critical: false } });
+  try {
+    alerts = [shelved(Date.now() + 2 * 60 * MIN)];
+    await until(a, () => a.has('red → green held'), 'the hold');
+    offset += DWELL + MIN;
+    await until(a, () => a.has('dpu-err-DPU-A: over, but not on its error code read as cleared'), '★★★ dropped');
+    await sleep(80);
+    assert.equal(announces, 1);
+    assert.equal(a.has(OWED_NOW), false);
+  } finally {
+    updateAlertSettings({ priorityEnabled: { critical: true } });
+  }
 });
 
 test('★★★ a heard red on Core 1 that CLEARS while Core 2\'s critical is shelved: its all-clear is said once Core 2\'s is fixed', async () => {
@@ -432,7 +563,233 @@ test('★★ an all-clear whose deferred retry a shelved critical holds back: ow
   await until(a, () => played(a, 'green') === 1, '★★ the all-clear the retry owed');
 });
 
+/* ── v1.224.0: the all-clear an unread pool holds back is owed the same way ── */
+
+const PANEL_UNREAD = [{ sn: 'PANEXXX00XXX0001', name: 'House Panel' }];
+const NOT_READ = 'the pool of House Panel is not being read (nothing new for over 5 minutes, or older answers from the cloud)';
+const OWED_UNREAD = `the all-clear is owed, not dropped: ${NOT_READ}`;
+const TELEMETRY: Alert = { id: 'telemetry-blind', severity: 'critical', category: 'Connectivity', device: 'Power add-on', title: 'Alarm system is blind — no telemetry', detail: 'x' } as Alert;
+
+/** The red heard and cleared while the pool is unread: green commits with nothing said. */
+async function heardRedClearedUnread(): Promise<Rig> {
+  const a = await heardRed();
+  unread = PANEL_UNREAD;
+  alerts = [];
+  await until(a, () => a.has('red → green held'), 'the hold');
+  offset += DWELL + MIN;
+  await until(a, () => a.has(OWED_UNREAD), 'the all-clear owed');
+  assert.ok(a.has(`green adopted silently — ${NOT_READ} (all-clear speech gated)`));
+  assert.equal(a.mon.status().conditionLevel, 'green', 'the level is adopted: whatever comes next is new');
+  assert.equal(announces, 1);
+  assert.equal(typeof owedAt(), 'number', 'on record');
+  return a;
+}
+
+test('★★★ a heard red clears while the pool is unread: "All stations report normal." waits for the reading and three minutes more, and is said once', async () => {
+  const a = await heardRedClearedUnread();
+  offset += 10 * MIN;
+  await sleep(80);
+  assert.equal(announces, 1, 'nothing while it is unread');
+  unread = [];
+  await sleep(60);
+  offset += 2 * MIN;
+  await sleep(60);
+  unread = PANEL_UNREAD; // read once, then not again: the clock starts over
+  await sleep(60);
+  unread = [];
+  await sleep(60);
+  offset += 2 * MIN;
+  await sleep(80);
+  assert.equal(announces, 1, '★ four minutes after the first reading, two after the pool is being read again');
+  offset += 2 * MIN;
+  await until(a, () => played(a, 'green') === 1, '★★★ the all-clear');
+  assert.ok(a.has(OWED_SAID));
+  offset += DWELL + MIN;
+  await sleep(80);
+  assert.equal(announces, 2, 'once');
+  assert.equal(owedAt(), null);
+});
+
+test('★★★ a new critical while that all-clear is owed is announced at once, and its own clearing says the one all-clear', async () => {
+  const a = await heardRedClearedUnread();
+  alerts = [{ ...CRIT_A, id: 'pack-temp-DPU-B-1', device: 'Core 2', title: 'Pack temperature critical', fault: 'temp' } as Alert]; // other words: the same within ten minutes are said once
+  await until(a, () => played(a, 'red') === 2, '★★★ the second critical');
+  assert.equal(owedAt(), null, 'its commit cancels the owed one');
+  unread = [];
+  alerts = [];
+  await until(a, () => a.count('red → green held') === 2, 'its clearing');
+  offset += DWELL + MIN;
+  await until(a, () => played(a, 'green') === 1, 'the all-clear');
+  offset += DWELL + MIN;
+  await sleep(80);
+  assert.equal(announces, 3);
+});
+
+test('★★ a restart with it owed: kept, never said while the pool is unread, said once it is read', async () => {
+  const a = await heardRedClearedUnread();
+  a.stop();
+  offset += MIN;
+  const b = rig();
+  await until(b, () => b.has(OWED_RESTORED), 'resumed');
+  await sleep(60);
+  offset += DWELL + MIN;
+  await sleep(80);
+  assert.equal(announces, 1, '★ the set is settled, the pool is not read');
+  assert.equal(typeof owedAt(), 'number');
+  unread = [];
+  await sleep(60);
+  offset += DWELL + MIN;
+  await until(b, () => played(b, 'green') === 1, '★★ the all-clear of before the restart');
+});
+
+test('★★ the telemetry alarm in its silent first minutes over an unread pool: the owed all-clear waits through them, where it was dropped', async () => {
+  const a = await heardRedClearedUnread();
+  alerts = [{ ...TELEMETRY, annunciate: false } as Alert]; // held while the session is rebuilt (blindRemediation.ts)
+  await sleep(60);
+  offset += 4 * MIN;
+  await sleep(80);
+  assert.equal(announces, 1);
+  assert.ok(!a.has(OWED_DROPPED));
+  alerts = [];
+  unread = [];
+  await sleep(60);
+  offset += DWELL + MIN;
+  await until(a, () => played(a, 'green') === 1, '★★ said once the pool is read');
+});
+
+test('★★ the same alarm in its silent minutes when the green commits: owed, where it was dropped; in quiet hours it is dropped still', async () => {
+  for (const quiet of [false, true]) {
+    const a = await heardRed();
+    const before = announces;
+    unread = PANEL_UNREAD;
+    const h = siteHour(new Date().getTime()); // inQuiet reads the clock itself, not Date.now, and takes the hour in the site's zone
+    if (quiet) process.env.BROADCAST_QUIET_HOURS = `${h}-${(h + 2) % 24}`;
+    alerts = [{ ...TELEMETRY, annunciate: false } as Alert];
+    await until(a, () => a.has('red → green held'), 'the hold');
+    offset += DWELL + MIN;
+    await until(a, () => a.has(GATED), 'adopted silently over the telemetry alarm');
+    assert.equal(a.has(OWED_UNREAD), !quiet);
+    assert.equal(owedAt() != null, !quiet, `quiet hours ${quiet}`);
+    process.env.BROADCAST_QUIET_HOURS = '';
+    alerts = [];
+    unread = [];
+    await sleep(60);
+    offset += DWELL + MIN;
+    if (quiet) await sleep(80); else await until(a, () => played(a, 'green') === 1, '★★ said once the pool is read');
+    assert.equal(announces, before + (quiet ? 0 : 1));
+    a.stop();
+    rmSync(STATUS_PATH, { force: true });
+    rmSync(process.env.BROADCAST_RED_REPLAY_STATE_PATH!, { force: true });
+    offset += 20 * MIN;
+  }
+});
+
+test('★★ the all-clear\'s spoken retry with the pool unread by then: its words are owed, and said once it is read', async () => {
+  const a = await heardRed();
+  ttsDown = true;
+  alerts = [];
+  await until(a, () => a.has('red → green held'), 'the hold');
+  offset += DWELL + MIN;
+  await until(a, () => a.has('spoken render failed — one retry scheduled in 90s'), 'the spoken retry scheduled');
+  ttsDown = false;
+  unread = PANEL_UNREAD;
+  offset += 2 * MIN;
+  await until(a, () => a.has('spoken retry dropped'), 'gated');
+  assert.ok(a.has(`the all-clear's spoken retry gated — ${OWED_UNREAD}`), '★ owed');
+  const before = announces;
+  unread = [];
+  await sleep(60);
+  offset += DWELL + MIN;
+  await until(a, () => announces === before + 1 && a.has(OWED_SAID), '★★ the all-clear\'s words');
+});
+
+test('★★ a storm-gated all-clear with the pool unread when it is due again: owed, and said once it is read', async () => {
+  const a = rig();
+  await sleep(80);
+  offset += 11 * MIN;
+  let endClip!: () => void;
+  holdPlay = new Promise<void>((res) => { endClip = res; });
+  alerts = [CRIT_A];
+  await until(a, () => announces === 1, 'the red reaching the speakers');
+  alerts = [];
+  await until(a, () => a.has('red → green held'), 'the green observed mid-clip');
+  offset += 90_000;
+  holdPlay = null;
+  endClip();
+  await until(a, () => played(a, 'red') === 1, 'the red to end');
+  offset += DWELL - 90_000 + 1000;
+  await until(a, () => a.has('green will be re-presented once the storm gate'), 'the storm gate refusing the green');
+  unread = PANEL_UNREAD;
+  offset += 2 * MIN;
+  await until(a, () => a.has(`storm-gated green is not re-presented — ${NOT_READ}`), 'the re-present gated');
+  assert.ok(a.has(`the storm-gated green gated — ${OWED_UNREAD}`), '★ owed');
+  assert.equal(announces, 1);
+  unread = [];
+  await sleep(60);
+  offset += DWELL + MIN;
+  await until(a, () => played(a, 'green') === 1, '★★ the all-clear');
+  assert.equal(announces, 2);
+});
+
+test('★★ an all-clear that failed at the speakers, the pool unread at its deferred retry: owed, and said once it is read', async () => {
+  const a = await heardRed();
+  alerts = [];
+  await until(a, () => a.has('red → green held'), 'the hold');
+  failNext = 1;
+  offset += DWELL + MIN;
+  await until(a, () => a.has('deferred retry 1/3'), 'the all-clear failing, its retry armed');
+  unread = PANEL_UNREAD;
+  await until(a, () => a.has(`deferred green retry dropped — ${NOT_READ} (all-clear speech gated)`), 'the retry gated');
+  assert.ok(a.has(`the all-clear's deferred retry gated — ${OWED_UNREAD}`), '★ owed');
+  assert.equal(played(a, 'green'), 0);
+  unread = [];
+  await sleep(60);
+  offset += DWELL + MIN;
+  await until(a, () => played(a, 'green') === 1, '★★ the all-clear');
+});
+
+test('★★ quiet hours: an all-clear they drop is not owed for an unread pool, or a night\'s green would be said at their end', async () => {
+  const a = await heardRed();
+  unread = PANEL_UNREAD;
+  const h = siteHour(new Date().getTime()); // inQuiet reads the clock itself, not Date.now, and takes the hour in the site's zone
+  process.env.BROADCAST_QUIET_HOURS = `${h}-${(h + 2) % 24}`;
+  alerts = [];
+  await until(a, () => a.has('red → green held'), 'the hold');
+  offset += DWELL + MIN;
+  await until(a, () => a.has('broadcast: green suppressed by quiet hours'), 'dropped, as any green is');
+  assert.equal(owedAt(), null, '★ not owed');
+  process.env.BROADCAST_QUIET_HOURS = '';
+  unread = [];
+  await sleep(60);
+  offset += DWELL + MIN;
+  await sleep(80);
+  assert.equal(announces, 1);
+});
+
+test('★★ the alarm that tells of the unread pool switched off by hand (its priority): an all-clear is said over it, as over any other', async () => {
+  const a = await heardRed();
+  updateAlertSettings({ priorityEnabled: { critical: false } });
+  unread = PANEL_UNREAD;
+  alerts = [TELEMETRY];
+  await until(a, () => a.has('red → green held'), 'the red\'s critical is no longer voiced either');
+  offset += DWELL + MIN;
+  await until(a, () => played(a, 'green') === 1, 'the all-clear');
+  assert.ok(!a.has(OWED_UNREAD));
+});
+
 /* ── the pure parts ── */
+
+test('unreadPoolsUntold: every unread pool, by name, but the one whose own alarm (or the telemetry alarm) stands in the store and may not be spoken', () => {
+  const two = [{ sn: 'A', name: 'House Panel' }, { sn: 'B', name: 'Garage Panel' }];
+  const blind = (sn: string): Alert => ({ ...TELEMETRY, id: sn === 'A' ? 'reserve-alarm-blind' : `reserve-alarm-blind-${sn}`, sourceSn: sn } as Alert);
+  assert.deepEqual(B.unreadPoolsUntold([], [blind('A')], []), []);
+  assert.deepEqual(B.unreadPoolsUntold(two, [], []), ['House Panel', 'Garage Panel']);
+  assert.deepEqual(B.unreadPoolsUntold(two, [blind('A')], [blind('A')]), ['House Panel', 'Garage Panel'], 'an alarm that may be spoken keeps the condition from green by itself');
+  assert.deepEqual(B.unreadPoolsUntold(two, [blind('A')], []), ['Garage Panel'], 'switched off: that pool only');
+  assert.deepEqual(B.unreadPoolsUntold(two, [blind('B')], []), ['House Panel']);
+  assert.deepEqual(B.unreadPoolsUntold(two, [TELEMETRY], []), [], 'the telemetry alarm tells of every pool');
+  assert.deepEqual(B.unreadPoolsUntold(two, [CRIT_A], []), ['House Panel', 'Garage Panel'], 'another alarm switched off tells of none');
+});
 
 test('shelvedCriticalStands: a critical carrying shelvedUntilMs, nothing else', () => {
   assert.equal(B.shelvedCriticalStands([shelved(1)]), true);

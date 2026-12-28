@@ -283,7 +283,7 @@ below.
 ```ts
 { sn, deviceName, nameFallback?, productName, online, lastUpdated, lastError?, lastErrorAt?,
   lastQuotaAtMs?, lastTelemetryAtMs?, contentChangedAtMs?, contentStaleSinceMs?, contentNewAtMs?,
-  poolRead?, bodyOlder?, stream?,
+  poolRead?, bodyOlder?, olderBodyPct?, shownBodySinceMs?, stream?,
   onlineChangedAtMs?, onlineChangedVia?, lastGridReading?, gridVetoClearedAtMs?,
   housePanel?, housePanelMissing?, lastRoster?,
   projection?, raw? /* only if SNAPSHOT_INCLUDE_RAW=1 */, grid?, off_grid?,
@@ -491,10 +491,109 @@ full twelve-channel vector never held identical for even one minute. Staleness
 requires **both** a repeat count and an elapsed duration; an unmeasurable poll
 resets rather than accumulating. Release has hysteresis (v1.154.0): once latched,
 the panel must show `SHP2_SHADOW_CLEAR_DISTINCT` (2) distinct new witnesses before it
-reads live again (`advanceShadowLatch`), so one refreshed body that the cloud then replays stays one latch with its original onset; the frozen body reappearing starts the count over. The recorder does not wait for the release (v1.188.1): `contentNewAtMs` stamps the arrival of a body not seen since the content froze (`advanceBodySeen`), and the freshness gate writes that body as a reading (`latchedBodyNew`), while the alarm path still reads the latch. The memory of bodies seen starts from the witness the process before it saved (v1.220.3), so the body of before a restart, replayed, is not stamped as new. `computeHomeGridWatts` and
+reads live again (`advanceShadowLatch`), so one refreshed body that the cloud then replays stays one latch with its original onset; the frozen body reappearing starts the count over. The recorder does not wait for the release (v1.188.1): `contentNewAtMs` stamps the arrival of a body not seen since the content froze (`advanceBodySeen`) nor served before (v1.225.0), and the freshness gate writes that body as a reading (`latchedBodyNew`), while the alarm path still reads the latch. The memory of bodies seen starts from the witness the process before it saved (v1.220.3), so the body of before a restart, replayed, is not stamped as new. `computeHomeGridWatts` and
 `computeShp2GridConnected` then treat a shadowed panel exactly as v0.88.0 already
 treats an offline one. `sensor.ecoflow_panel_shp2_payload_frozen` publishes the
 held duration.
+
+A cloud can also go back and forth between old bodies. The latch compares each body with the one
+before it, so two bodies of an hour ago served in turn never set it, and each was shown as it came:
+its reserve, its grid word and its watts beside the pool percent of a newer one. Since v1.225.0 the
+store tells which upload of the panel's an answer is, and nothing of an older one is shown.
+
+Every answer carries the panel's own mark of that upload (`shp2UploadMark`): a count that goes up by one
+with each (`pd303_mc.uploadMark.index`), and the panel's clock then in unix seconds
+(`pd303_mc.uploadMark.time`). A body's key is the mark and a digest of all it says (`shp2BodyKey`), for
+the cloud puts an answer together from more than one message, and part of it can move under one mark.
+`advanceBodies` keeps the bodies of the last 64 answers (`SHP2_BODIES_KEPT`) and says of each what it is:
+
+| an answer is | when | and is |
+|---|---|---|
+| **new** | it is none of the others | shown, a reading of now |
+| the newest **again** | no other has come since it first did, five minutes ago at the most | shown, as old as its first arrival |
+| **older** | another has come since, or its count and its clock both say that the panel sent it before the newest one | not shown |
+| **late** | it came more than five minutes (`SHP2_LATE_MS`) after the panel sent it, for the first time or again, and nothing newer is known | shown, as old as it is, and no reading of now |
+
+An older or a late one need not have been served before. The panel uploads every two seconds or so and is
+asked once a minute, so the upload the cloud was left with when the panel fell silent is mostly one that
+no poll has seen. In 170 days of the reference plant's records the panel was silent for more than twelve
+minutes 18 times. Each time the first answer after it was ONE old state, a copy of the last polled one or
+an upload from before the return (29 % where the next said 26), and it stood for up to 13 minutes.
+The newest one served over and over WITHOUT a break has set the replay latch before it is five minutes
+old. It stays with that latch and is not counted as late: the SoC ladder goes on by its percent until
+that is ten minutes old, as before.
+
+How late an answer is, is measured between two clocks that need not agree. It can only come after it was
+sent, so the one that came with the least delay tells best how far they are apart (`clockMs`, handed on
+from body to body, with a second each for clocks that drift). Either clock can also be SET, and everything
+after that looks as late as the step was long. So an answer is not late where the clocks were apart before
+and agree now; and of a panel that goes on the fifth in a row is believed (`panelGoesOn`): each of the five
+was sent after the one before it and yet before that one came, and the last is no less late than the first.
+One that was on time is among them where it was as late as the last but for less than a minute: after a step
+of almost five minutes some answers are over the bound and some under it.
+(Of one that is not late, and older by its count and its clock alone, only that it was not sent before the
+last: a panel that starts anew after a blackout with its clock behind, on a host whose clock is behind too.)
+Old ones out of the cloud's store come in no such order, and what an outage leaves behind each time it lets
+go was sent after the time before. The count
+begins anew when the panel does, which is why neither it nor the clock alone says "before". Under a mark
+whose clock stands still an answer is as late as the last new one is old.
+
+An answer without a mark cannot be told from another: it is taken as it comes, an older one served again
+too (in v1.221.0 to v1.223.0 one of the last hour was known by its figures), and the log says so once
+for each panel in a process. It says so as well where the time in the mark stands still
+(`markStandsStill`): an older answer is known then only while the count in its mark tells it from the newest.
+
+From the first older or late body to the next new one:
+
+- `shownBodySinceMs` is the first arrival of the body on show, for a late one the time it was sent, and
+  `shp2ReadbackFresh` refuses it once that is more than five minutes ago. Its grid import then no longer counts as the grid being
+  there, a control readback waits, and the night charge plan is told that age
+  (`nightPlanPanelVerdict`), as are the panel card and the dashboard's header.
+- What an older body says of a setting is never the confirmation of a write. One of the evening,
+  served for some minutes after the night charge had ended, was taken for the word that the panel's
+  own charge ceiling was back, and the ceiling stayed at 80 %; a restore of the reserve that had been
+  lost read as done in the same way.
+- Nor is what an answer of now says, where the panel sent it before the write (`settingsReadAtMs`, `readBeforeWrite`). With the grid
+  lost just after the night's switch-on, the answer of before it still showed the slots off, the reserve low and the charge
+  ceiling at 100: a switch-off the cloud had refused counted as verified, and the slots charged past the close. The two times
+  are compared for ten minutes after the write: an answer of before it may come five minutes after it was sent (`SHP2_LATE_MS`)
+  and is a reading of now for five more. One that is served a second time within five minutes of its first arrival is a reading
+  for five minutes after that: where nothing newer has come, it confirms the write once the ten are over. The ceiling
+  is not taken as back by an answer of the first three minutes after the night lowered it either (`FORCE_CHARGE_CEILING_UNDER_WAY_MS`):
+  the order may still be under way. The first of the two orders that put the ceiling back goes out six minutes after the lowering at the earliest
+  (`FORCE_CHARGE_CEILING_VERIFY_AFTER_MS`): the write path refuses a second one for five, and a refused one is one of the two.
+  Nor is the switch-off verified by an answer of the first six minutes after an order to switch the
+  slots on (`FORCE_CHARGE_ON_UNDER_WAY_MS`; the ON and its re-issues until the switch-on is verified, a line night's re-ON
+  whenever it is sent): a slot that takes the order reads ON a minute or
+  two after it, and a switch-off the cloud had refused in between counted as verified on an answer that did not show the slots on yet.
+- The grid word of an older body is no reading of the grid, and that of a late one is as old as it is
+  (`lastGridReading`). Neither of the two, nor the newest one served again, is new content for the recorder.
+- The settings-drift watchdog (configuration chapter, 12b) reads the settings of the body on show
+  (`getSettingsRaw`), and none while that is itself an older one.
+- After `SHP2_SHADOW_MIN_MS` (4 min), as long as makes one body served over and over a replay, the panel
+  counts as replayed (`contentStaleSinceMs`, from the first of them), and the log says so. One that counted as replayed when it began stays so until a
+  new body comes.
+- The clock of a slot's error code runs on while each of the older bodies carries a code for that slot,
+  and stands still from the first that carries none to the next new body (`trackShp2SrcErrOnsets`). The
+  newest stays on show and says nothing of now, so the code of one single body does not become a fault
+  that stood for three minutes. An alarm that has stood them stays, and the next body with the code
+  counts on.
+- An older body is no evidence that an alert has ended (`deviceEvidencePositive`,
+  [chapter 8.2](08-2-alert-monitor.md)).
+- The telemetry-blind clock (`panelContentSinceMs`) goes by the replay once the panel counts as
+  replayed. Before that each older body is an answered poll, so one failed quota among them is one
+  failed poll.
+
+An older body is shown in two cases, and `bodyOlder` is then set, as it is over a late one. Where the
+grace hold (below) takes its pool figures as the likelier ones, it is shown as it came. After a restart
+of the add-on there is nothing else to show. The older body is shown then, and gives way to one less
+old, but its pool reads unknown until the panel's next new body: what it says of the pool is known to
+be out of date.
+
+A body is judged by its own figures, before the grace hold puts another percent in the place of its
+own (`takePanelBody`). With the percent ON SHOW in the witness one body was two: the frozen one
+counted as new once the hold over it had run out, and released the latch. The pool-out tracker reads
+the same witness.
 
 **Three clocks, three meanings — do not collapse them:**
 
@@ -515,7 +614,7 @@ nothing else); the dashboard's header age reads it, and so does the recorder's f
 (architecture chapter, 4.3). A REST 200 replaying a cached body still moves it, so two more
 clocks sit under it: `contentChangedAtMs` (a Core's content witness changed; the grid resolver's
 Core-import gate, `dpuContentFresh` and the recorder's gate for a Core read it) and, for the
-SHP2, `contentNewAtMs` (a body not seen since the content froze, `advanceBodySeen`), which lets
+SHP2, `contentNewAtMs` (a body not seen since the content froze, `advanceBodySeen`, nor served before), which lets
 the recorder write the first new body under a shadow latch that the alarm path still holds.
 `setDeviceList` carries all three across its rebuild of each device.
 
@@ -524,25 +623,16 @@ Two more clocks serve the SoC ladders (v1.221.0; [chapter 5](05-runway-and-soc-a
 showed at its last REST body that was not a repeat and whose own pool figure the store took,
 stamped with the arrival of that body. Where the store first shows a body's own percent on a
 repeat of it (it held its last-good figure over the body when it arrived, and the hold ran out
-ten minutes later), the stamp is the body's arrival: the content witness is taken over what the
-store shows and reads that poll as new content, so the body's own arrival is kept apart
-(`poolBodies`: a panel's last 64 bodies by witness, each with its first arrival, `advanceBodies`).
+ten minutes later), the stamp is still the body's arrival, which is kept apart
+(`poolBodies`: the bodies of a panel's last hour of answers, each with its first arrival, `advanceBodies`).
 An old body served again after another one, or two old ones served in turn, have therefore not
-arrived anew. A standing "Reserve alarm blind" ends on this clock too (v1.223.0,
-`standingReserveBlindSince`), and on one more. A panel AT REST (its pool standing still, one
-small load on it) has a handful of bodies to send, each sent within the hour: none is new, and
-`poolRead` stands still over a pool that is read every minute. `poolAtRestAtMs` (v1.223.0,
-`advanceRounds`) is the last poll at which such a panel sent a body it had sent before. It is
-stamped once the panel has answered for 30 minutes without a break (no pause of more than three
-minutes, no replay latch, the pool figure of each body its own) and at least three different
-bodies have come round in those minutes. Two served in turn never stamp it: that is what a
-replaying cloud does, and the longest replay on record lasted 16 minutes. (A panel at rest with
-no more than two bodies to send therefore reads as blind after an outage of fifteen minutes,
-until a third one comes.) The alarm ends on the later of the two clocks (`poolReadAtMs`), and
-nothing else reads this one: to the ladders a figure is as old as its body. With the HOST clock
-set back while the alarm stands, its onset goes back by the same step, so its age and its level
-stay, and a reading is told by the panel's own marks (`standingPoolRead`): one that was not there
-at the last evaluation, not one that merely lies ahead of the clock. `bodyOlder` is set while the body held is one that a newer one has followed: what it
+arrived anew, and a late one is stamped with the time it was sent. A standing "Reserve alarm blind" ends on
+this clock too (v1.223.0, `standingReserveBlindSince`), and so do the words "All clear" and the onset on
+file. Until v1.225.0 a body was told by what it says. A panel with few loads has a handful of values to
+send, and its own readings were old ones by that, hour after hour: a pool that was read every minute counted
+as unread, and rules of their own had to tell such a panel from a cloud that repeats itself. With the HOST clock set back
+while the alarm stands, its onset goes back by the same step, so its age and its level stay, and a reading is told by the panel's own marks (`standingPoolRead`): one that was not there
+at the last evaluation, not one that merely lies ahead of the clock. `bodyOlder` is set while the body on show is one that a newer one has followed, or a late one: what it
 says of the grid is what the panel saw then (chapter 5, `oldWord`). `stream {lastAtMs, soc?, odd?}` is the device's own MQTT stream as this
 process has heard it (`coreStream.ts`): the newest message of the present unbroken run (a
 silence of more than `SHP2_READBACK_STALE_MS`, or a message stamped before the one before it,
@@ -554,7 +644,8 @@ within a point; one that shows the percent last taken instead, and is not the bo
 served again, marks the odd one `denied` (`streamAfterBody`, `dpuBodyIsNew`: the Core's last body
 is remembered on its own, because the stream's messages move the projection between two polls and
 an old body moves it back). It neither begins a run nor keeps one alive. All of these are in
-memory, and `setDeviceList` carries them. Each pack of a Core also carries the power its stream
+memory, and `setDeviceList` carries them; the memory of bodies `poolRead` goes by is on file since
+v1.225.0 (*The onset across a restart* below). Each pack of a Core also carries the power its stream
 itself last sent, at any age, `streamInputW` (v1.187.0) and `streamOutputW` (v1.221.0), each with
 its time: the resolver's test for a measured drain reads the pair (chapter 5, *Signals combined*).
 
@@ -588,7 +679,7 @@ not recovered.**
 | Gate | Was | Now |
 |---|---|---|
 | `alarmPathShp2Sns()` | roster filtered on `projection.kind === 'shp2'` — a projection only exists after a SUCCESSFUL fetch, so a restart while the panel was dark left it `[]` for the whole window | resolved by IDENTITY via `shp2Panels` (`productName`), which `setDeviceList` keeps for offline devices |
-| `shp2ReadbackFresh()` | the actuator compared a FROZEN projection to its target by strict equality | a control readback requires `online === true` and a sample newer than `SHP2_READBACK_STALE_MS` |
+| `shp2ReadbackFresh()` | the actuator compared a FROZEN projection to its target by strict equality | a control readback requires `online === true` and a sample newer than `SHP2_READBACK_STALE_MS`; while the cloud goes back to old bodies, a body on show no older than that (v1.225.0) |
 | `orphanedNotifiedIds()` | any persisted id absent from (current ∪ tracked) was resolve-pushed at boot | ids whose source device is absent/stale are **held**; the hold has a deadline and expiry **drops**, never resolves. An id replaced by a worse alert while the add-on was down is not resolved until that alert ends (v1.220.1) |
 | `retireAbsentPacks()` | deleted a confirmed record after 48 h of absence, however that absence arose | retirement requires the pack's LAST SEEN chassis to be online and reporting; a `DEFECTIVE_PACK_ABSOLUTE_RETIRE_MS` backstop bounds the hold |
 
@@ -789,10 +880,76 @@ over-alarm, never mask a low). The rise-gate specifically stops a stale-HIGH rep
 becoming the "healthy" baseline that then arms the drop-guard to mask every subsequent
 real low.
 
+Two cases the age of the held figure does not tell apart, since v1.225.0:
+
+- **An older body served again.** A body that the panel sent before the newest one (`advanceBodies`)
+  does not replace what is held: the figure shown stays the newest. Nor does it
+  replace one that has run out: after three minutes of bodies without pool figures the pool reads
+  unknown, the figure is kept out of sight (`BackupPoolHold.expired`), and what comes next is judged
+  beside it as before. The older body's own percent is kept apart (`DeviceSnapshot.olderBodyPct`) for the SoC ladder's pass over the criticals still
+  owed. Where it agrees with the held figure to within the 25 points it keeps the ten minutes running,
+  as it did when it still replaced the figure; without that, one false answer after an hour of old
+  copies was believed at once. Where nothing but such a copy keeps the guard on, a newer body it
+  refuses may be a true fall, and old copies in between would keep that out for good. So its percent is
+  remembered (`BackupPoolHold.refused`), and for one that says the same again, to within three points and
+  half a point for each minute since, the ten minutes count from the copy before the first of them. A RISE
+  goes by that only where three bodies agree on it: a false 57 % said twice is no truer than once. One
+  refused within ten minutes of a reading of the panel's own is false for certain, and leaves nothing
+  behind. An older body does replace the held figure in two cases: that figure is of one body or two that no third has
+  borne out in ten minutes and the older one says less, or it is itself of an older body taken by this rule, and the next one is
+  less old. A false 57 % as the panel's last word would otherwise stay over the true 22 for as long as the cloud served it.
+- **A fall that came while the pool was not read.** A panel often comes back from an outage with a
+  copy of its last body. That copy made the held figure new again, so a pool that had fallen from
+  80 to 9 % in eight hours was shown at 80 for ten more minutes. A far fall is now believed as soon
+  as it is borne out (`poolFallBorneOut`): `POOL_FALL_BODIES` (3) different bodies in a row give it
+  over `POOL_FALL_STOOD_MS` (90 s) or more, each within five points of the one before and the first
+  three within `POOL_FALL_SPREAD_PCT` (3) of the first (`advancePoolRun`: false answers on their way
+  back to the true percent, 52, 48 and 44, agree each with the one before); the pool had last been
+  read more than ten minutes before the first of them; and the capacity is that of the last reading
+  within 5 %. One single answer between that reading and these three does not count as a reading, for
+  ten minutes at the most: the first after an outage is often a false one. Such a fall carries
+  `poolRead.borneOut`, which the SoC ladder's own guard reads
+  ([chapter 5](05-runway-and-soc-alarms.md), *Coherence guard vs. transient zero*).
+
+What the guard is there for is refused as before: one false body of a panel registering again (on
+record 44, 17, 57 and 35 % in four bodies, and a coherent 0 %), a fall in a pool read within the
+last ten minutes, and a percent of another capacity (with a Core out of the pool it is the mean of
+the others). A far rise is not believed early whatever says it. Repeats of one body are one body,
+and one with no pool figures neither joins a run nor ends it. `test/poolReturnsLow.test.ts` plays
+the returns, with a restart and without one, and `test/oldBodyScenes.test.ts` the orders in which
+true, false and old bodies can come.
+
+A restart of the add-on changes nothing of this. What is held and the run are on file with the bodies
+(*The onset across a restart* below), and the next body is judged as it would have been. The figures
+themselves are not shown again (`expired`): the pool reads unknown until a body gives one that the
+store takes. Before v1.225.0 nothing was held after a restart and the first answer was believed
+whatever it said. A copy of 54 % from hours before kept the panel's own 28 % off the screen for ten
+minutes, though 29 had been read a minute before the restart, and a false zero as the first answer
+was announced. `test/oldBodyRestarts.test.ts` plays every one of those orders again with a restart
+before its answers: no other percent is shown and nothing else is said than without it.
+
+What is left. The FIRST body after more than ten minutes without one is believed whatever it says,
+as in every release; a false zero there is shown and said, and since v1.225.0 it stays until the
+panel's next own body where the cloud then serves only the last true one. (That stream is the same as
+the one of a pool that did run empty.) While the cloud serves an older body whose percent is above a rung,
+a critical owed at that rung waits, unless the grid is known to be gone: until the panel's next own body,
+or until it has given no answer for five minutes. Two false
+zeros with nothing but older bodies between them, more than ten minutes apart, are believed, for two such
+bodies cannot be told from a pool that did run empty, and so is one that the cloud serves again after as
+long; it stays until the panel's next own answer, and for ten minutes at the least. Three in a row right after an outage from which one true
+body had just come are believed as well. A false answer that says up to 25 points MORE than the pool holds is
+shown at once, as in every release, and where the cloud then goes back to the last true one, that one takes
+its place after ten minutes. One own body that nothing has borne out in ten minutes gives way to an older one that says
+less: the percent is then too low until ten minutes after the panel's next own bodies began, a critical is announced that is not
+true, and a force charge whose start is reckoned from it begins early. After three minutes of bodies without pool figures the pool
+reads unknown, and an older body with a percent does not stand in for it: a rung that had not been announced by then is announced
+with the panel's next own body, as where the polls fail. None of these is on record.
+
 `snapshot.ts` also tracks `backupPoolUnknownSince` (onset of a published-null pool, for
 the reserve-blind compensating alert), `dpuErrOnset` (per-DPU `sysErrCode` onset,
-re-baselined on a clear; a change of code keeps it since v1.220.2 — debounces the "Inverter error code" CRITICAL through
-20–160 s reconnect blips), `shp2SrcErrOnsets` (per-slot `errorCodeNum` onset), and `mpptErrOnsets` (v1.174.0: per-Core
+re-baselined on a clear; a change of code keeps it since v1.220.2, and a body without the code neither clears nor runs it
+since v1.225.0 — debounces the "Inverter error code" CRITICAL through 20–160 s reconnect blips), `shp2SrcErrOnsets`
+(per-slot `errorCodeNum` onset; both with `unreadSinceMs` while the code is not read), and `mpptErrOnsets` (v1.174.0: per-Core
 HV/LV MPPT string-error onset, whose clock runs only while the code is non-zero AND the string
 is producing). Since v1.187.4 the pool-unknown onset is persisted (`pool-unknown.json`,
 `POOL_UNKNOWN_PATH`), so a restart inside a blind window carries the onset instead of
@@ -811,6 +968,53 @@ carried entry it holds is kept instead, being earlier), and its first projection
 so a pool that reads retires it there and then. Before, a panel dark since a cold boot had nothing on
 file, and a second restart while it stayed dark started its clock again. Not while the file is
 untrusted.
+
+#### The onset across a restart (v1.224.0)
+
+"Reserve alarm blind" counts how long the pool has not been read, and the file does the same. The onset
+of every outage is on it from the poll that shows it:
+
+- a pool that reads unknown: since it did, or since the outage before it, where the panel came back
+  without a pool figure;
+- a panel listed offline, dropped by the device list, or listed online without a body for
+  `POOL_NO_BODY_DARK_MS` (3 min): since its last new upload, whatever that said (`panelSilentSinceMs`,
+  `darkListedOnsets`). One old answer in an outage does not begin the clock anew (v1.225.0).
+
+It leaves the file with a reading of the pool (`poolReadAgain`: a body whose own pool figure the store
+took, `DeviceSnapshot.poolRead`, that first came after the onset and was not late) and with nothing else. A
+body without a pool figure and the body of before the outage served again leave it there. So does a single new body while the panel counts as replayed, where the alarm
+has stood in this process (`poolBlindStood`): it does not end that alarm either. Where none has stood
+it is a reading like any other (v1.225.0); left on file, the onset raised a critical after a restart
+over a pool read minutes before. With the host clock set back an onset can lie ahead of it: any
+reading ends that one, and a restart takes it for one of now. After a restart the
+carried onset holds the alarm until the pool is read, whether or not the panel answers
+(`alerts.carriedBlindSince`), and it holds the alert set unsettled until that alarm stands.
+
+Before, a panel the cloud listed offline kept its last percent, so its outage was on no file: restarted
+57 minutes into it, off-grid, the critical push came 58 minutes late, and one already pushed left the
+list and came back as a warning. `test/blindOnsetAcrossRestart.test.ts` runs each outage with the
+restart and without it and compares the alarm minute by minute.
+
+Since v1.225.0 `shadow-witness.json` carries, beside each panel's last witness, the bodies of its last hour
+(the mark of each with a digest, its first arrival, its number and, where it is known, when the panel
+sent it) and the last reading of its pool (`bodiesToFile`, `bodiesFromFile`). With the arrival alone an
+answer that had come some minutes late and was served again after a restart was one "sent" when it
+came, and confirmed a write of the minutes between (`settingsReadAtMs`); and the next one after it
+counted as sent that much later than it was. A body of before the restart, served again, is known by it, an upload of
+before the newest of them by its mark, and neither is a reading of this process. Before, only the very last
+body was known, and an older copy took the outage off the file and ended the alarm. It carries as well
+what the grace hold judges the next body by: the figures held, with all that belongs to them
+(`poolHold`, `holdFromFile`), and the run of bodies that agree (`poolRun`, `runFromFile`). The bodies are
+numbered anew when they are read, and the numbers in the hold with them (`placeOnFile`); of a longer file
+the last `SHP2_BODIES_KEPT` are taken, and the newest wherever it stands. A time ahead of
+this host's clock counts as now, and a damaged entry is left out. The file is written at every answer
+that says something of the pool or the circuits, a repeated one too, and whole or not at all, for a
+power cut is when it counts. One without these entries, as an older version leaves it, is read as
+before: the first answer after that start is a new one.
+
+Two limits. A panel that no device list names after the restart is not in the device map: nothing is raised for it, and its entry lapses after an hour. And
+where an outage changes its form (listed online without bodies, then offline), the carried onset is that
+of the whole outage, so the alarm can stand sooner than in a process that did not restart.
 
 ---
 

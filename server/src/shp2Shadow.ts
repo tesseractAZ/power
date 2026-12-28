@@ -18,6 +18,8 @@
  * v1.138.0 closed "never ASKED". This is "asked, answered 200 OK, and handed a
  * stale body" — which neither of those gates can see, because both key on the
  * fetch, and `lastUpdated` is bumped whether or not the payload MOVED.
+ * (v1.225.0 — the answer does say which upload of the panel's it is, shp2UploadMark. That tells an OLDER one served again;
+ * whether the content moves is still judged by the content, as below.)
  *
  * ── Why the witness is a VECTOR, not a scalar ──
  * The obvious rule — "this value has not changed in N polls" — was measured
@@ -38,6 +40,7 @@
  * judged stale. Absence of a witness is not evidence of a shadow — the same
  * doctrine this codebase states as `fallingEdgeFrozenByEvidence`.
  */
+import { createHash } from 'node:crypto';
 
 /** Consecutive byte-identical payloads before the content is called stale. */
 export const SHP2_SHADOW_MIN_REPEATS = 5;
@@ -86,6 +89,40 @@ export function shp2ContentWitness(projection: unknown): string | null {
 }
 
 /**
+ * v1.225.0 — THE PANEL'S OWN UPLOAD MARK, as the cloud's answer carries it (pd303_mc.uploadMark): a count that goes up with every upload, and
+ * the panel's clock then, in seconds. Read on 2026-12-26: an upload every 2.2 s, a new mark at every poll with a new body, eight seconds old
+ * at the least. The count does not go on for ever: at that pace this one began in August. Null where either is missing or no whole number
+ * above zero: nothing tells such an answer, served again, from a new one. PURE.
+ */
+export interface UploadMark { index: number; timeS: number }
+export function shp2UploadMark(raw: Record<string, unknown>): UploadMark | null {
+  const [index, timeS] = [raw['pd303_mc.uploadMark.index'], raw['pd303_mc.uploadMark.time']];
+  const isOne = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0;
+  return isOne(index) && isOne(timeS) ? { index, timeS } : null;
+}
+
+/**
+ * v1.225.0 — WHICH BODY IS THIS? The mark of its upload, and a digest of all it says: the cloud puts its answer together from more than one
+ * message of the panel's, so that figures can move under one mark. What the cloud serves again is an answer it has given before, whole.
+ * Its FIGURES do not tell that. On a panel with few loads the watts come round every few minutes, and where nothing moves the same figures
+ * come at every poll; told by them alone (v1.221.0) the panel's own readings were old ones there, a pool that was read every minute
+ * counted as unread, and the night charge was left out. The witness above still judges whether the content MOVES.
+ * Of the projection as the body gave it, before the store holds another pool percent over it. A release that gives the projection another
+ * field knows none of the bodies on file: its first answers are new ones, as after an upgrade from a version without them. Null without
+ * a witness or a mark. PURE.
+ */
+export function shp2BodyKey(projection: unknown, mark: UploadMark | null): string | null {
+  if (mark == null || shp2ContentWitness(projection) == null) return null;
+  return `${mark.index}.${mark.timeS}.${createHash('sha256').update(JSON.stringify(projection)).digest('base64url').slice(0, 16)}`;
+}
+/** The mark in such a key, its count, and its time (ms, the panel's clock). */
+const markOf = (key: string): string => key.slice(0, key.lastIndexOf('.'));
+const countOf = (key: string): number => Number(key.split('.')[0]);
+const uploadedMs = (key: string): number => Number(key.split('.')[1]) * 1000;
+/** Its count AND its clock say that the panel sent it before the other: the count begins anew when the panel does, and a clock can be set. */
+const sentBefore = (key: string, other: string): boolean => countOf(key) < countOf(other) && uploadedMs(key) < uploadedMs(other);
+
+/**
  * Fold one freshly-received witness into the running state.
  *
  * A null witness RESETS the state rather than extending it: we cannot tell a
@@ -130,8 +167,10 @@ export function isContentStale(
  * Two distinct new witnesses is sustained movement. A live panel produces a new
  * twelve-channel vector on essentially every poll (1,558 sampled minutes, never
  * one repeat), so a genuine recovery pays about one extra poll. A cloud that
- * serves one refreshed body and then replays it — or alternates between two cached
- * bodies — never reaches it.
+ * serves one refreshed body and then replays it — or alternates between that one and
+ * the frozen one — never reaches it. (Two OTHER old bodies in turn do: the store knows
+ * them for old ones and keeps the panel's replay state over them, v1.225.0,
+ * snapshot.ts setDeviceQuota.)
  */
 export const SHP2_SHADOW_CLEAR_DISTINCT = 2;
 
@@ -215,12 +254,19 @@ export function advanceBodySeen(
   return { seen: { last: witness, sinceLatch }, isNew };
 }
 
-/** v1.221.0 — how many of a panel's last bodies are remembered (advanceBodies): an hour of polls. */
+/** v1.221.0 — for how many of a panel's ANSWERS a body is remembered after it was last served (advanceBodies): an hour of polls. v1.225.0 — one
+ *  of before that is told by its mark: sent before the newest one, or late. */
 export const SHP2_BODIES_KEPT = 64;
 
-/** v1.221.0 — a panel's last bodies by witness: when each FIRST arrived, and its number in the order of arrival. In the
- *  order they were last served, the latest at the end. */
-export type BodyArrivals = ReadonlyMap<string, { sinceMs: number; n: number }>;
+/** v1.225.0 — how long after its upload an answer may come. Later, and it is no word of now: the bound of a reading that is acted on
+ *  (shp2Membership.ts SHP2_READBACK_STALE_MS; test/uploadMark.test.ts holds the two equal). */
+export const SHP2_LATE_MS = 5 * 60_000;
+
+/** v1.221.0 — a panel's last bodies (v1.225.0 — each by its key, shp2BodyKey): since when each is served, its number in the order of arrival,
+ *  and (v1.225.0) the number of the last answer that was it. In the order they were last served, the latest at the end. `lateMs`: how
+ *  long after its upload it first came, for one that was late (advanceBodies); its `sinceMs` is that upload, on the host's clock.
+ *  `clockMs`: how far that clock was ahead of the panel's then, as far as known. `sentMs`: for one that was not late, its upload on that clock. */
+export type BodyArrivals = ReadonlyMap<string, { sinceMs: number; n: number; at: number; clockMs?: number; lateMs?: number; sentMs?: number }>;
 
 /**
  * v1.221.0 — SINCE WHEN IS THIS BODY SERVED, AND HAS A NEWER ONE FOLLOWED IT? The cloud answers a poll with what it has: the
@@ -228,46 +274,139 @@ export type BodyArrivals = ReadonlyMap<string, { sinceMs: number; n: number }>;
  * with the body of the poll before alone, each was one: a panel whose last two bodies were served in turn at 80 % read as
  * fresh for as long as that went on, and its SoC ladder said nothing while the pool ran empty behind it.
  *
- * `sinceMs`: the first arrival of this very body, or `nowMs` for one that is not among the last SHP2_BODIES_KEPT.
+ * `sinceMs`: the first arrival of this very body, or `nowMs` for one that is not among the last SHP2_BODIES_KEPT answers (the newest body is known
+ * however long ago it was served).
  * `older`: another body has arrived since. Told by the order of arrival and not by the clock, which the host can set back:
- * every true body after that would have read as older than those before it. PURE.
+ * every true body after that would have read as older than those before it. `n`: its number in that order. `first`: it is
+ * not among them, this poll is its first. `isNew`: that, and neither older nor late. `sentMs`: when the panel sent it, as far as known, and its first
+ * arrival otherwise. One that came four minutes late is a reading of now, and no answer to what was written to the panel two minutes ago.
+ *
+ * v1.225.0 — AND WHAT HAS NEVER BEEN SERVED CAN BE OLD AS WELL. The panel uploads every few seconds and is polled once a minute, so the upload
+ * the cloud was left with when the panel fell silent is mostly one that no poll has seen; the first answer after an outage said 29 % with
+ * the pool at 26 (2026-08-25). Where its count AND its clock say that the panel sent it before the newest body, it is an `older` one.
+ * `late`: it came more than SHP2_LATE_MS after its upload. Its time is then that of the upload, on the host's clock. So is the newest one, served
+ * again that long after it first came: the copy that the cloud answers with when an outage is over was a reading of now until the replay latch
+ * set, four minutes, and the evening's reserve was written over the owner's own on the word of one half an hour old. (One served without a break
+ * has set that latch by then: snapshot.ts leaves it to the latch.)
+ * The two clocks need not agree. An answer can only come after it was sent, so the one that came with the least delay tells best how far
+ * they are apart (`clockMs`; a second a body is given, for clocks that drift). Against the body before it alone, one that was five minutes
+ * old itself made ten of the next. But either can be SET, and all that comes after it looks as late as that step was long. So one is
+ * not late where the clocks were apart before and agree now (the host's has been put right); and neither is the fifth in a row of a panel
+ * that goes on (panelGoesOn).
+ * A mark that stands still tells nothing (markStandsStill): a body under the newest one's time is as late as that one is old, and one served again
+ * under its mark counts as new. PURE.
  */
-export function advanceBodies(prev: BodyArrivals | undefined, witness: string, nowMs: number): { bodies: BodyArrivals; sinceMs: number; older: boolean } {
-  const bodies = new Map<string, { sinceMs: number; n: number }>(prev);
-  const newest = Math.max(0, ...[...bodies.values()].map((b) => b.n));
-  const body = bodies.get(witness) ?? { sinceMs: nowMs, n: newest + 1 };
-  bodies.delete(witness); // served now, so the last one to be forgotten
-  bodies.set(witness, body);
-  while (bodies.size > SHP2_BODIES_KEPT) bodies.delete(bodies.keys().next().value as string);
-  return { bodies, sinceMs: body.sinceMs, older: body.n < newest };
+export function advanceBodies(prev: BodyArrivals | undefined, key: string, nowMs: number): { bodies: BodyArrivals; sinceMs: number; sentMs: number; n: number; first: boolean; isNew: boolean; older: boolean; late: boolean } {
+  type Body = { sinceMs: number; n: number; clockMs?: number; lateMs?: number; sentMs?: number };
+  const bodies = new Map<string, Body & { at: number }>(prev);
+  const newest = newestBodyNumber(bodies);
+  const [newestKey = '', newestBody] = [...bodies].find(([, b]) => b.n === newest) ?? [];
+  const known = bodies.get(key);
+  const served = known != null && (known.n === newest || markOf(key) !== markOf(newestKey));
+  const apartMs = nowMs - uploadedMs(key);
+  let body: Body = served ? known : { sinceMs: nowMs, n: newest + 1, clockMs: apartMs };
+  if (!served && newestBody != null) {
+    const clockMs = newestBody.clockMs ?? sentAtMs(newestBody) - uploadedMs(newestKey); // read from the file: by when it was sent
+    const lateMs = uploadedMs(key) === uploadedMs(newestKey) ? nowMs - newestBody.sinceMs : apartMs - clockMs;
+    const before = sentBefore(key, newestKey);
+    const putRight = Math.abs(clockMs) > SHP2_LATE_MS && Math.abs(apartMs) <= SHP2_LATE_MS;
+    const late: Body = { sinceMs: nowMs - Math.max(0, lateMs), n: before ? 0 : newest + 1, clockMs, lateMs };
+    const goesOn = panelGoesOn([...[...bodies].slice(1 - SHP2_SHADOW_MIN_REPEATS), [key, late]]);
+    if ((before || (lateMs > SHP2_LATE_MS && !putRight)) && !goesOn) {
+      body = late;
+    } else if (lateMs <= SHP2_LATE_MS) {
+      body.clockMs = clockMs + Math.min(lateMs, 1000);
+      if (uploadedMs(key) !== uploadedMs(newestKey)) body.sentMs = nowMs - Math.max(0, lateMs);
+    }
+  }
+  const at = Math.max(0, ...[...bodies.values()].map((b) => b.at)) + 1;
+  bodies.delete(key); // served now, so the last of them
+  bodies.set(key, { ...body, at });
+  for (const [k, b] of bodies) if (at - b.at >= SHP2_BODIES_KEPT && b.n < Math.max(newest, body.n)) bodies.delete(k);
+  const older = body.n < newest;
+  const late = !older && (body.lateMs != null || nowMs - body.sinceMs > SHP2_LATE_MS);
+  return { bodies, sinceMs: body.sinceMs, sentMs: sentAtMs(body), n: body.n, first: !served, isNew: !served && body.lateMs == null, older, late };
 }
 
-/** v1.223.0 — a panel AT REST (advanceRounds): for how long it has to have answered without a break, how many different bodies have to
- *  have come round again in that time, and the longest pause between two of its answers that is no break (two missed polls). The longest
- *  replay of a panel in 106 days on record was 16 minutes, and of ONE body. */
-export const SHP2_AT_REST_MS = 30 * 60_000;
-export const SHP2_AT_REST_BODIES = 3;
-export const SHP2_AT_REST_GAP_MS = 3 * 60_000;
-
-/** v1.223.0 — a panel's unbroken run of answers (advanceRounds): since when, the last one, and the bodies that came round again in it,
- *  each with the last time it did. */
-export interface BodyRounds { sinceMs: number; lastMs: number; back: ReadonlyMap<string, number> }
-
 /**
- * v1.223.0 — A PANEL AT REST SENDS THE SAME FEW BODIES IN TURN. Its pool stands still and one small load runs on it, so the twelve circuit
- * watts take a handful of values, and each has been sent within the hour. None of them is new by advanceBodies, and "Reserve alarm blind",
- * which ends on a new one, stood for hours over a pool that was read every minute. The cloud serving old bodies looks the same for a
- * while: it is told apart by how long it goes on, and by how many bodies take part (two served in turn is what a replay does).
- *
- * `body`: this poll's, with whether it came ROUND (another body was served since it was last), or null for an answer that shows nothing of
- * this kind: the replay latch is set, the store did not take the pool figure of the body, or it has no witness. Such an answer ends the
- * run, as a pause does and a clock set back. `atRest`: the run is long enough and has enough bodies that came round. PURE.
+ * v1.225.0 — THE PANEL GOES ON, AND IT IS THE CLOCKS. One of them was set, and every answer since looks late. That is so where the last five in a
+ * row were late (SHP2_SHADOW_MIN_REPEATS), each sent after the one before it and yet before that one came, and the fifth is no less late than the
+ * first. Old ones that the cloud takes out of its store come in no such order: with the last condition alone the fifth of them passed for one of now
+ * every few minutes, and the reserve of the evening before for a change that somebody had made to the night charge. What an outage
+ * leaves behind each time it lets go for a moment was sent after that moment before; and a panel that hands in what it had kept is less late with
+ * each. One that is no more than SHP2_LATE_MS late is in the row for its count and its clock alone: after a blackout the panel had started anew with
+ * its clock an hour behind, and so had the host's. Nothing was late then, every answer was an older one for that hour, and the pool ran from 45 % to
+ * nothing without a word.
+ * One that was on time is in the row as well where it was as late as this one but for less than a minute. An answer comes some seconds after its upload,
+ * or most of a minute: a clock set by almost five minutes puts some over the bound and some under it, no five in a row were late, and a healthy panel went
+ * in and out for up to an hour. PURE.
  */
-export function advanceRounds(prev: BodyRounds | undefined, body: { witness: string; cameRound: boolean } | null, nowMs: number): { rounds: BodyRounds | undefined; atRest: boolean } {
-  if (body == null) return { rounds: undefined, atRest: false };
-  const goesOn = prev != null && nowMs >= prev.lastMs && nowMs - prev.lastMs <= SHP2_AT_REST_GAP_MS;
-  const back = new Map([...(goesOn ? prev.back : [])].filter(([, atMs]) => nowMs - atMs < SHP2_AT_REST_MS));
-  if (body.cameRound) back.set(body.witness, nowMs);
-  const rounds = { sinceMs: goesOn ? prev.sinceMs : nowMs, lastMs: nowMs, back };
-  return { rounds, atRest: nowMs - rounds.sinceMs >= SHP2_AT_REST_MS && back.size >= SHP2_AT_REST_BODIES };
+function panelGoesOn(row: ReadonlyArray<readonly [string, Arrival]>): boolean {
+  const lateMs = behindMs(row.at(-1)![1]);
+  if (row.length < SHP2_SHADOW_MIN_REPEATS || row.some(([, b]) => b.lateMs == null && behindMs(b) <= lateMs - 60_000)) return false;
+  const inOrder = row.slice(1).every(([key, b], i) => {
+    const [keyBefore, was] = row[i]!;
+    return !sentBefore(key, keyBefore) && (was.lateMs! <= SHP2_LATE_MS || sentAtMs(b) < sentAtMs(was) + behindMs(was));
+  });
+  return inOrder && lateMs > behindMs(row[0]![1]) - 60_000;
+}
+
+type Arrival = { sinceMs: number; lateMs?: number; sentMs?: number };
+/** When the panel sent a body, on the host's clock and as far as known; and how long after that it first came. PURE. */
+const sentAtMs = (b: Arrival): number => b.sentMs ?? b.sinceMs;
+const behindMs = (b: Arrival): number => b.lateMs ?? b.sinceMs - sentAtMs(b);
+
+/** v1.225.0 — has another body come under this one's upload time? Then the panel's mark stands still. PURE. */
+export function markStandsStill(bodies: BodyArrivals | undefined, key: string): boolean {
+  return [...(bodies?.keys() ?? [])].some((k) => k !== key && uploadedMs(k) === uploadedMs(key));
+}
+
+/** v1.225.0 — the number of the newest body in the memory (0: it is empty). PURE. */
+export function newestBodyNumber(bodies: BodyArrivals | undefined): number {
+  return Math.max(0, ...[...(bodies?.values() ?? [])].map((b) => b.n));
+}
+
+/** v1.225.0 — the memory of bodies as the witness file carries it, and back. An entry that is not one is left out. Read back they are numbered
+ *  anew, 1 for the first that arrived: nothing but that order is asked of the numbers, and one that a damaged file gives as 1e300 has none
+ *  after it (one more is the same number), so that every body of the process after it was an old one. That a body was late is not on file:
+ *  served again after the restart it is the newest that is known. Of a file with more than SHP2_BODIES_KEPT the last ones are taken, and the
+ *  newest wherever it stands: with each restart the hour for which they are remembered begins anew, and the file grew without end.
+ *  When the panel SENT a body is on file beside its arrival, where that is known (`sentMs`: one that came no more than SHP2_LATE_MS after
+ *  it): a write is confirmed by an answer that was sent after it (SnapshotStore.settingsReadAtMs), and with the arrival alone an answer of
+ *  before the write, come some minutes late and served again to a process that had started anew, was one of after it. By that time, too,
+ *  the two clocks are held against each other for the first body after the restart (advanceBodies): by the arrival of one that had come
+ *  four minutes late, the next counted as sent four minutes later than it was. PURE. */
+export function bodiesToFile(bodies: BodyArrivals | undefined): Array<[string, number, number, number?]> {
+  return [...(bodies ?? [])].map(([key, b]) => (b.sentMs == null ? [key, b.sinceMs, b.n] : [key, b.sinceMs, b.n, b.sentMs]));
+}
+/** A body's upload as the file gives it: a time, not after the body's arrival and no more than SHP2_LATE_MS before it (advanceBodies keeps no
+ *  other). What is none is left out, and the body is as old as its arrival. PURE. */
+const sentOnFile = (sentMs: unknown, sinceMs: number): sentMs is number => typeof sentMs === 'number' && sentMs <= sinceMs && sinceMs - sentMs <= SHP2_LATE_MS;
+const onFile = (raw: unknown): Array<[string, number, number, unknown?]> => {
+  const isOne = (e: unknown): e is [string, number, number, unknown?] => Array.isArray(e) && typeof e[0] === 'string' && e[0].length > 0
+    && Number.isFinite(e[1]) && Number.isInteger(e[2]) && e[2] >= 0;
+  const all = Array.isArray(raw) ? raw.filter(isOne) : [];
+  const newest = all.reduce((at, e, i) => (at < 0 || e[2] >= all[at]![2] ? i : at), -1);
+  return all.filter((_, i) => i === newest || i >= all.length - SHP2_BODIES_KEPT);
+};
+/** The number that the body with number `n` on file has, read back: how many there are up to it. PURE. */
+export function placeOnFile(raw: unknown, n: number): number {
+  return onFile(raw).filter((e) => e[2] <= n).length;
+}
+export function bodiesFromFile(raw: unknown): BodyArrivals {
+  const kept = onFile(raw);
+  const place = new Map([...kept].sort((a, b) => a[2] - b[2]).map(([key], i) => [key, i + 1]));
+  return new Map(kept.map(([key, sinceMs, , sentMs]) => [key, { sinceMs, n: place.get(key)!, at: 0, ...(sentOnFile(sentMs, sinceMs) ? { sentMs } : {}) }]));
+}
+
+/** v1.225.0 — since when a panel that has fallen silent has said nothing: since its last body, or, where the cloud had served that one before
+ *  or it was a late one, since the last that was neither (DeviceSnapshot.spokeAtMs). Counted from every body, one old answer in an
+ *  outage began the fifteen minutes of "Reserve alarm blind" anew. PURE. */
+export function panelSilentSinceMs(panel: { lastUpdated: number; spokeAtMs?: number }): number | null {
+  return panel.lastUpdated == null ? null : Math.min(panel.lastUpdated, panel.spokeAtMs ?? Infinity);
+}
+
+/** v1.223.0 — when this panel's pool was last READ (DeviceSnapshot.poolRead), 0 for never in this process. PURE. */
+export function poolReadAtMs(panel: { poolRead?: { atMs: number } }): number {
+  return panel.poolRead?.atMs ?? 0;
 }

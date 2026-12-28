@@ -681,7 +681,9 @@ only once the pool has climbed back roughly 20 points above it (36–38% against
 between.
 
 **Condition** (`classifyIdlePool`, one tick, pure): grid present; `rateAt(model, now).isOnPeak`;
-the house panel's reading live (`deviceEvidencePositive`); SHP2 `gridWatt` ≥
+the house panel's reading live (`deviceEvidencePositive`) and of now (`shp2AnswerCurrent`,
+v1.225.0: an answer the cloud sends again, or that stays on show while it goes back to older
+ones, is no reading after five minutes, so one of them is not ten minutes of buying); SHP2 `gridWatt` ≥
 `IDLE_MIN_IMPORT_W` (300 W); the pool idle — Σ|`sourceWatts`| (per-channel `chWatt`: negative
 discharging, positive charging) ≤ `IDLE_MAX_POOL_FLOW_W` (150 W); and SoC above
 `strategy.backupReserveSoc + IDLE_HEADROOM_PCT` (5). Suppressions: `outage`, `off-peak`,

@@ -5,8 +5,8 @@
  * is asked of it), while its quota fails and while the cloud replays one body. A ladder fed the kept percent sat on it
  * for the whole outage: with the panel dark at 80 % and its Cores falling through 40, 30 and 20 %, no rung sounded.
  *
- * THE RULE. While the panel's figure is only KEPT (no reading of the pool for LADDER_PANEL_KEPT_MS: panelPoolFigureAtMs),
- * the ladder is fed the LOWER of that figure and the pool's STAND-IN: the mean of the pool's Cores, weighed and rounded
+ * THE RULE. While the panel's figure is only KEPT (no reading of the pool for LADDER_PANEL_KEPT_MS, or, v1.225.0, older bodies of the panel
+ * served since: panelPoolFigureKept), the ladder is fed the LOWER of that figure and the pool's STAND-IN: the mean of the pool's Cores, weighed and rounded
  * as the panel does its own percent, read only at a tick where EVERY Core of the panel's roster shows a percent its own
  * stream carried and has not been silent since (coreStreamPercent).
  *   - Never above the panel's figure: the stand-in adds announcements and takes none away. The engine goes on crossing,
@@ -56,7 +56,7 @@
  *   - HELD between complete readings. With a Core briefly not heard, the ladder keeps the last stand-in it read
  *     (LadderStandIn) instead of going back up to the panel's older figure: going back re-armed the rungs between the
  *     two, and the same rung was spoken again when the Cores were next read. A held stand-in is never OLDER than the
- *     figure it stands in for: it was read while the panel's figure was already LADDER_PANEL_KEPT_MS old, and one read
+ *     figure it stands in for: it was read while the panel's figure was already a kept one, and one read
  *     before the body that brought the figure now shown is dropped (ladderFeed). It is kept in the ladder's state file,
  *     so a restart inside the outage neither forgets it nor repeats a rung.
  *   - FOR THIRTY MINUTES, AND BESIDE ITS OWN PANEL. A mean that is no longer read says less every minute: the pool may
@@ -102,7 +102,9 @@ export const STAND_IN_CONFIRM_MS = 90 * 1000;
  * polls change nothing, it is inside the fifteen minutes after which "Reserve alarm blind" first says what the ladder
  * reads (alerts.ts RESERVE_BLIND_AFTER_MS), and it is longer than the silence after which a Core's stream no longer
  * counts (SHP2_READBACK_STALE_MS, five minutes), so a stand-in read beside a kept figure rests on stream messages heard
- * after the panel's figure was read.
+ * after the panel's figure was read. Not so while the cloud serves older bodies (v1.225.0, panelPoolFigureKept): there the Cores are
+ * read beside a figure of a minute ago, and a Core that fell silent just before it may stand at a percent of up to five minutes before,
+ * two points of the pool at the fastest.
  */
 export const LADDER_PANEL_KEPT_MS = 10 * 60 * 1000;
 
@@ -143,7 +145,7 @@ export function coreStreamPercent(
   return read.pct;
 }
 
-type PanelRead = Pick<DeviceSnapshot, 'poolRead' | 'projection'> & { sn?: string };
+type PanelRead = Pick<DeviceSnapshot, 'poolRead' | 'projection' | 'olderBodyPct' | 'shownBodySinceMs'> & { sn?: string; online?: boolean; lastQuotaAtMs?: number };
 
 /**
  * WHEN THE POOL PERCENT A PANEL SHOWS WAS LAST READ IN THIS PROCESS: the store's own stamp for it (DeviceSnapshot
@@ -165,9 +167,14 @@ export function panelPoolFigureAtMs(p: PanelRead): number | undefined {
 /**
  * IS THIS PANEL'S POOL FIGURE ONLY KEPT (no reading of the pool for LADDER_PANEL_KEPT_MS)? A figure with no arrival in
  * this process is kept: it is at least as old as the process. A host clock set back reads as "not kept": the figure is
- * then read alone, as before this version. PURE.
+ * then read alone, as before this version.
+ *
+ * v1.225.0 — AND WHILE THE CLOUD SERVES OLDER BODIES (shownBodySinceMs), however young it is: the store keeps it on show over them. Until
+ * then the older one was shown, with its own age, and the Cores were read from the first of them on; by the age of the newest the ladder
+ * would have waited ten minutes, and a critical that was due in the second was said in the ninth. PURE.
  */
 export function panelPoolFigureKept(p: PanelRead, nowMs: number): boolean {
+  if (p.shownBodySinceMs != null) return true;
   const atMs = panelPoolFigureAtMs(p);
   return atMs == null || nowMs - atMs >= LADDER_PANEL_KEPT_MS;
 }
@@ -288,7 +295,7 @@ export interface LadderStandIn {
 
 /**
  * What one pool's SoC ladder is fed on a tick, and why.
- *   panel        the panel's own figure, read within LADDER_PANEL_KEPT_MS;
+ *   panel        the panel's own figure, read within LADDER_PANEL_KEPT_MS and with no older body served since;
  *   kept         the panel's kept figure: no stand-in is held, or it is not below that figure;
  *   cores-below  the pool's Cores as read on THIS tick (the stand-in, or a complete reading above the one held), BELOW
  *                the panel's kept figure;
@@ -303,6 +310,14 @@ export interface LadderFeed {
   kept: number | null;
   /** When the panel's figure arrived, where it is the one read (`reads: 'panel'`); absent otherwise. */
   readAtMs?: number;
+  /** v1.225.0 — that figure is borne out by three different bodies since the pool was last read (DeviceSnapshot.poolRead):
+   *  the engine's guard does not refuse a far fall to it. Absent otherwise. */
+  borneOut?: true;
+  /** v1.225.0 — the percent of an OLDER body of the panel's that the cloud serves now (DeviceSnapshot.olderBodyPct), where that is
+   *  higher than `kept`. The store shows the newer figure all the same; the version before is fed this one, and says no critical that is
+   *  owed under it (socGridDispatch.ts reEscalateGridDrop `older`). Absent otherwise, and once the panel is listed offline or has given no
+   *  answer for SHP2_READBACK_STALE_MS: nothing is served then, and what it owes is said as in any other silence. */
+  olderPct?: number;
   /** The stand-in to hold for the next tick (null: none). */
   standIn: LadderStandIn | null;
   /** `standIn` came from the state file and the panel has shown no figure to check it against yet. */
@@ -417,7 +432,11 @@ export function ladderFeed(
     return { soc: mean, reads: mean != null ? 'cores' : 'nothing', kept: null, standIn: waits, restored: waits != null && restored };
   }
   const figureAtMs = panelPoolFigureAtMs(panel);
-  if (!panelPoolFigureKept(panel, nowMs)) return { soc: own, reads: 'panel', kept: own, readAtMs: figureAtMs, standIn: null, restored: false };
+  const answers = panel.online !== false && nowMs - (panel.lastQuotaAtMs ?? nowMs) <= SHP2_READBACK_STALE_MS;
+  const olderPct = answers && panel.olderBodyPct != null && panel.olderBodyPct > own ? { olderPct: panel.olderBodyPct } : {}; // v1.225.0
+  if (!panelPoolFigureKept(panel, nowMs)) {
+    return { soc: own, reads: 'panel', kept: own, readAtMs: figureAtMs, ...(panel.poolRead?.borneOut ? { borneOut: true as const } : {}), ...olderPct, standIn: null, restored: false };
+  }
   // A stand-in read before the body that brought the figure now shown is older than the figure it would stand in for.
   const older = still != null && figureAtMs != null && still.atMs < figureAtMs;
   const before = older || (restored && still != null && still.beside !== own) ? null : still;
@@ -429,6 +448,6 @@ export function ladderFeed(
     ? { pct: read, atMs: nowMs, beside: own, of: sn }
     : before != null ? { ...before, beside: own } : null;
   return standIn != null && standIn.pct < own
-    ? { soc: standIn.pct, reads: read != null ? 'cores-below' : 'held-below', kept: own, standIn, restored: false }
-    : { soc: own, reads: 'kept', kept: own, standIn, restored: false };
+    ? { soc: standIn.pct, reads: read != null ? 'cores-below' : 'held-below', kept: own, ...olderPct, standIn, restored: false }
+    : { soc: own, reads: 'kept', kept: own, ...olderPct, standIn, restored: false };
 }

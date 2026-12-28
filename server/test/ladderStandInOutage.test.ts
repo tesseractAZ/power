@@ -375,7 +375,7 @@ test('★★ the add-on log says where a ladder\'s reading beside a kept figure 
   await r.polls(9, { panel: 'offline', ...live(49) });
   assert.deepEqual(lines(r), [], 'the panel\'s figure is read alone for ten minutes: nothing to say');
   await r.poll();
-  const READS = 'soc-ladder: House Panel: its pool figure (80.0%) was read 10 min ago or longer, or before the add-on started — its SoC ladder reads the mean of its Cores (49.0%), which is lower';
+  const READS = 'soc-ladder: House Panel: its pool figure (80.0%) was read 10 min ago or longer, or before the add-on started, or before the older bodies the cloud serves — its SoC ladder reads the mean of its Cores (49.0%), which is lower';
   assert.deepEqual(lines(r), [READS]);
   // A fall of the Cores is the ladder's business (it speaks the rung), not a change of what it reads: no line.
   await r.polls(3, live(39));
@@ -414,7 +414,7 @@ test('★★ the log after a restart with no Core heard yet: the ladder HOLDS th
   r.logs.length = 0;
   await r.polls(20, { panel: 'replay', cores: core('replay'), streams: stream('silent') });
   assert.equal(lines(r).length, 1, lines(r).join('\n'));
-  assert.match(lines(r)[0], /^soc-ladder: House Panel: its pool figure \(80\.0%\) was read 10 min ago or longer, or before the add-on started — its SoC ladder holds the mean of its Cores read \d+ min ago \(39\.0%\), which is lower$/);
+  assert.match(lines(r)[0], /^soc-ladder: House Panel: its pool figure \(80\.0%\) was read 10 min ago or longer, or before the add-on started, or before the older bodies the cloud serves — its SoC ladder holds the mean of its Cores read \d+ min ago \(39\.0%\), which is lower$/);
   await r.polls(3, live(85));
   assert.equal(r.feed()?.reads, 'kept');
   assert.equal(lines(r).at(-1), 'soc-ladder: House Panel: the mean of its Cores (85.0%) is not below the panel\'s last figure (80.0%) — its SoC ladder reads that figure');
@@ -444,7 +444,7 @@ test('★★ the log says what ANOTHER panel\'s ladder reads too', async (t) => 
   const r = rig(t, { garage: true });
   await r.polls(6, { panel: 60, garage: 80, ...both(80) });
   await r.polls(12, { garage: 'offline', ...both(39) });
-  assert.deepEqual(lines(r), ['soc-ladder: Garage Panel: its pool figure (80.0%) was read 10 min ago or longer, or before the add-on started — its SoC ladder reads the mean of its Cores (39.0%), which is lower']);
+  assert.deepEqual(lines(r), ['soc-ladder: Garage Panel: its pool figure (80.0%) was read 10 min ago or longer, or before the add-on started, or before the older bodies the cloud serves — its SoC ladder reads the mean of its Cores (39.0%), which is lower']);
 });
 
 // ─── The stand-in is never older than the figure it replaces ────────────────────────────────────────────────────────
@@ -689,15 +689,16 @@ test('★★★ the panel comes back with a pool of 0 %: refused as it is with t
     await r.poll({ panel: 0 });
     assert.equal(shown(r), 0, what);
     assert.deepEqual(r.said(), followed ? [say(30)] : [], `${what}: refused`);
-    await r.polls(4, { panel: 24 });
+    await r.polls(2, { panel: 24 });
     assert.equal(shown(r), 24);
-    // The panel's own 24 %: 56 points under the figure it last gave. Refused in its turn where nothing bears it out,
-    // until the baseline is ten minutes old (as in every release before this one); where the ladder last read 24 % from
-    // the Cores it is taken at once.
-    assert.deepEqual(r.said(), followed ? [say(30)] : [], what);
+    assert.deepEqual(r.said(), followed ? [say(30)] : [], `${what}: two bodies bear out nothing`);
+    await r.poll({ panel: 24 });
+    assert.deepEqual(r.said(), followed ? [say(30), say(30)] : [say(30)], `${what}: the third`);
+    // The panel's own 24 %: 56 points under the figure it last gave. Refused in its turn until something bears it out: the
+    // third body in a row that says so (v1.225.0), and not the ten minutes of the guard's baseline (every release before).
     await r.polls(12, { panel: 24 });
     // What the panel's own figure crosses is spoken when it crosses it, spoken before on the Cores' word or not: at the
-    // same minute in both, the minute at which every release before this one spoke it.
+    // same minute in both.
     assert.deepEqual(r.said(), followed ? [say(30), say(30)] : [say(30)], what);
     last.push(r.announced[r.announced.length - 1].atMin);
   }

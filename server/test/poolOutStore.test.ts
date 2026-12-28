@@ -61,7 +61,11 @@ function rig(opts: { file?: string; events?: string | null; panels?: string[]; n
   store.setDeviceList(listed(...panels));
   return {
     store, lines, warns, clock, file, events: events ?? '',
-    feed: (atMs, body, sn = PANEL_SN) => { clock.ms = atMs; store.setDeviceQuota(sn, body); },
+    feed: (atMs, body, sn = PANEL_SN) => {
+      clock.ms = atMs;
+      process.env.SHADOW_WITNESS_PATH = `${file}.witness.json`; // read by the store at its first body; kept over a restart, as the state file is
+      store.setDeviceQuota(sn, body);
+    },
   };
 }
 const pool = (lines: string[]): string[] => lines.filter((l) => /^pool-(out|diag)/.test(l));
@@ -360,6 +364,56 @@ test('★★ the grid source is asked for THIS panel, at this body', () => {
   r.feed(at(0), healthyBody(0));
   r.feed(at(1), healthyBody(1));
   assert.deepEqual(asked, [PANEL_SN, PANEL_SN]);
+});
+
+// v1.225.0 — AN OLD ANSWER IS NO NEW READING OF THE POOL. The store tells one by the panel's upload mark, whether a poll had seen it or not.
+// An answer without the mark the tracker knows by the body's witness, among the last it has read. That was taken from what is SHOWN, and
+// where the store refuses a body's percent the one before it stays: as the pool drained, one body with a Core out was a different one at
+// every repeat, each a new reading of the loss. A house that draws 2 kW all the time; every body's percent is its own remaining energy over
+// its own capacity.
+const draining = (m: number, out: boolean, slots: number[], gridSta: number, marked: boolean): Body => {
+  const wh = slots.map((pct) => (pct / 100) * fx.SLOT_WH - ((m + 15) * 2000) / 60 / 3);
+  const inPool = out ? [1, 2] : [0, 1, 2];
+  const capWh = inPool.length * fx.SLOT_WH;
+  const remainWh = Math.round(inPool.reduce((sum, i) => sum + wh[i]!, 0));
+  return fx.synthBody({
+    seq: Math.round(100 * m), capWh, remainWh, gridSta, poolPct: Math.round((remainWh / capWh) * 1000) / 10,
+    slots: wh.map((x, i) => ({ pct: Math.round((x / fx.SLOT_WH) * 100), w: inPool.includes(i) ? -Math.round(2000 / inPool.length) : 0 })),
+    set: marked ? { 'pd303_mc.uploadMark.index': 5_000_000 + Math.round(27 * m), 'pd303_mc.uploadMark.time': Math.floor(at(m) / 1000) - 20 } : {},
+  });
+};
+const thrice = (m: number): boolean => [0, 20, 40].some((from) => m >= from && m < from + 3);
+/** `again`: the minute whose upload the cloud serves instead (one between two polls is an upload that no poll has seen); 'fails': no answer. */
+interface OldAnswers { what: string; out: (m: number) => boolean; again: (m: number) => number | 'fails' | null; until: number; grid?: false; slots?: number[]; alarm: string[]; unseen?: true }
+const UNSEEN: Record<number, number> = { 5: 0.5, 8: 1.5, 11: 0.7 };
+const OLD_ANSWERS: OldAnswers[] = [
+  { what: 'the Core is out for three minutes; the body of minute 1 comes again at 5, 8 and 11', out: (m) => m >= 0 && m < 3, again: (m) => ([5, 8, 11].includes(m) ? 1 : null), until: 60, alarm: [] },
+  { what: 'out for eight minutes, and one of those bodies again two minutes later', out: (m) => m >= 0 && m < 8, again: (m) => (m === 10 ? 7 : null), until: 60, alarm: [] },
+  { what: 'the same with no grid', out: (m) => m >= 0 && m < 8, again: (m) => (m === 10 ? 7 : null), until: 60, grid: false, alarm: [] },
+  { what: 'slots far apart (the store refuses the short pool\'s percent): out for three minutes, and then every other answer is the one of minute 1', out: (m) => m >= 0 && m < 3, again: (m) => (m >= 3 && m % 2 === 1 ? 1 : null), until: 60, slots: [100, 25, 20], alarm: [] },
+  { what: 'out for three minutes; three uploads of those minutes that no poll had seen come at 5, 8 and 11', out: (m) => m >= 0 && m < 3, again: (m) => UNSEEN[m] ?? null, until: 60, alarm: [], unseen: true },
+  { what: 'the same with no grid', out: (m) => m >= 0 && m < 3, again: (m) => UNSEEN[m] ?? null, until: 60, grid: false, alarm: [], unseen: true },
+  { what: 'out for three minutes; no answer for five; then four uploads of the minute after the last one read, each six minutes late or more', out: (m) => m >= 0 && m < 3, again: (m) => (m < 3 || m > 11 ? null : m < 8 ? 'fails' : 2 + (m - 7) / 5), until: 60, alarm: [], unseen: true },
+  { what: 'control: out for good, and three healthy bodies come again in its seventh to ninth minute: the ten minutes are not begun again', out: (m) => m >= 0, again: (m) => (m >= 7 && m < 10 ? m - 12 : null), until: 30, alarm: ['10 warning'] },
+  { what: 'control: the Core leaves for three minutes three times, and the middle answer of each is a healthy one of before it', out: thrice, again: (m) => ([1, 21, 41].includes(m) ? m - 4 : null), until: 50, alarm: ['42 warning'] },
+  { what: 'the same with no grid', out: thrice, again: (m) => ([1, 21, 41].includes(m) ? m - 4 : null), until: 50, grid: false, alarm: ['42 critical'] },
+];
+for (const marked of [true, false]) for (const o of OLD_ANSWERS) if (marked || !o.unseen) test(`★★★ an old answer is no new reading of the pool, ${marked ? 'by the panel\'s upload mark' : 'where it carries no upload mark'} — ${o.what}`, () => {
+  const r = rig({ events: null });
+  r.store.setPoolOutGridSource(() => ({ present: o.grid !== false, presenceUnknown: false }));
+  const alarm: string[] = [];
+  let was: string | null = null;
+  for (let m = -15; m <= o.until; m++) {
+    const of = o.again(m) ?? m;
+    if (of === 'fails') continue;
+    r.feed(at(m), draining(of, o.out(of), o.slots ?? [72, 66, 63], o.grid === false ? 0 : 1, marked));
+    const skip = (r.store.poolOutDebug(at(m)) as any).panels[0].lastSkip;
+    assert.equal(skip, of === m ? null : marked ? 'latched' : 'replayed', `minute ${m}: the upload of minute ${of}`);
+    const now = r.store.poolOutAlerts(at(m)).get(PANEL_SN)?.severity ?? null;
+    if (now !== was) alarm.push(`${m} ${now}`);
+    was = now;
+  }
+  assert.deepEqual(alarm, o.alarm);
 });
 
 test('★★★ the change log reads only NEW content: a replayed older body between two new ones invents no transition', () => {

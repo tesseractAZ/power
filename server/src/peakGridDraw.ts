@@ -259,6 +259,8 @@ export interface PeakDrawObservation {
   /** Slot-numbered force-charge states (the responder needs channel numbers
    *  to write; the verdict itself carries only labels). null = not reported. */
   forceChargeSlots: { slot: number; label: string; on: boolean }[] | null;
+  /** v1.225.0 — when the panel sent the body that gives them (snapshot.ts settingsReadAtMs). */
+  slotsReadAtMs: number | null;
   atMs: number;
 }
 

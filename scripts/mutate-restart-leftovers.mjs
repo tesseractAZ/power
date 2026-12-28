@@ -312,8 +312,9 @@ const MUTANTS = [
     // v1.197.1 — re-pointed: the pinned house panel with no projection now raises its own alarm and
     // is in the set (pinnedDarkHousePanel); what remains outside it is a pin missing from the
     // account, which has no reserve-blind alarm (the shp2-multi-panel critical stands).
-    find: '  for (const panel of darkHouse ? [...secondaryPanels(devices), darkHouse] : secondaryPanels(devices)) {\n    if (panel.projection?.kind === \'shp2\') continue;\n    const since = darkPanelBlindSince(panel.sn, connectivity);',
-    to: '  for (const panel of Object.values(devices).filter((d) => isShp2Product(d.productName))) { /* MUTANT */\n    if (panel.projection?.kind === \'shp2\') continue;\n    const since = darkPanelBlindSince(panel.sn, connectivity);',
+    // v1.224.0 — re-pointed: a panel that answers is in the loop too, while the store carries its onset.
+    find: '  for (const panel of house ? [...secondaryPanels(devices), house] : secondaryPanels(devices)) {',
+    to: '  for (const panel of Object.values(devices).filter((d) => isShp2Product(d.productName))) { /* MUTANT */',
     why: 'A missing house panel has no alarm while dark: a green read before it reports is taken as an all-clear.',
   },
   {

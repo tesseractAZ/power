@@ -2,6 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SnapshotStore } from '../src/snapshot.js';
 
+// Every store here starts without the file of what the panel last said (snapshot.ts loadContentFreshness): the panel of one test is not that of the next.
+process.env.SHADOW_WITNESS_PATH = '/dev/null/none';
+
 /* ===================================================================
  * v1.3.0 (audit rank 1) — an MQTT message we cannot translate is NOT telemetry.
  *
