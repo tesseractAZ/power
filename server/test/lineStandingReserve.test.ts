@@ -196,7 +196,10 @@ test('★★★ S2 a grid read lost where the stamp would go is one-way, never a
   assert.deepEqual(dac(armed(), OPEN, { gridPresent: false, currentReservePct: null }), { kind: 'none' });
   assert.deepEqual(dac(armed({ targetPct: 45 }), OPEN, { gridPresent: false, currentReservePct: 50 }), { kind: 'none' }, 'above the target: strict equality');
   assert.deepEqual(dac(armed({ applyAttemptedAtMs: OPEN, attemptBaselinePct: 50 }), OPEN + 2 * M, { gridPresent: false }), { kind: 'none' }, 'an attempt on record');
-  assert.deepEqual(dac(armed(), OPEN, { gridPresent: false, currentReservePct: 45 }), { kind: 'apply', targetPct: 50 }, 'a reading under the target: a written night, as it was');
+  // v1.228.0 — a reading under the target: a written night, and its raise waits for the grid (it went, and was taken back five minutes later with the night over).
+  assert.deepEqual(dac(armed(), OPEN, { gridPresent: false, currentReservePct: 45 }), { kind: 'none' });
+  assert.deepEqual(dac(armed(), OPEN + 12 * M, { gridPresent: true, currentReservePct: 45 }), { kind: 'apply', targetPct: 50 }, 'back inside the apply window: it goes');
+  assert.deepEqual(dac(armed(), OPEN, { gridPresent: null, currentReservePct: 45 }), { kind: 'apply', targetPct: 50 }, 'unknown holds nothing back');
 });
 
 /* ══ S3 — after the stamp ══════════════════════════════════════════════════════════════════════════════════════════════════════ */
@@ -553,7 +556,7 @@ test('★★★ S7 the card\'s footer holds on both kinds of night, on both shap
   assert.equal(note.lines[note.lines.length - 1], 'The reserve-floor alarms are independent of this path.');
   for (const line of [note.lead, ...note.lines]) assert.doesNotMatch(line, /on charge nights|performs one/, line);
   const src = SRC('../../web/src/cards/NightChargeCard.tsx');
-  assert.equal(src.split('<AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} />').length - 1, 2, 'the charge shape and the hold shape');
+  assert.equal(src.split('<AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} daytimeWindow={status.daytimeWindow} />').length - 1, 3, 'the charge shape, the hold shape and (v1.228.0) the one of a night left without a charge');
 });
 
 test('★★★ S7 the card\'s reserve label reads plan.lineReserveStands: no write sets a standing reserve, and a written night keeps its words', () => {
@@ -844,7 +847,7 @@ test('★★★ S10 a grid the panel still reads lost at the open loses the ride
   // The grid as index.ts reads it: the panel's last quota, through the real freshness gate and resolver (panelGridAt), not the grid of the tick.
   const tick = reserveTick();
   assert.ok(tick.includes('  const gridNow = liveGridBackstop(store.get().devices);\n  const action = decideActuation(state, nowMs, {'), 'the reserve step reads the resolver');
-  assert.ok(tick.includes('    gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord ? null : false,\n  });'), 'tri-stated: null where the panel is not being read');
+  assert.ok(tick.includes('    gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord ? null : false,\n    gridGoneNow: gridNow.goneNow, // v1.228.0\n  });'), 'tri-stated: null where the panel is not being read');
   const via = (g: GridAt) => (t: number): boolean | null => g(t, OPEN);
   for (const declared of [false, true]) {
     // A loss that ended 10 s before the open, in the quota the first tick of the window reads: 30 s old, or near the 5-min freshness bound.
@@ -895,14 +898,18 @@ test('★★★ S10 a stamped record is unchanged: its stamp stands, the loss is
   assert.equal(r.log.filter((l) => l.startsWith('gridLost@')).length, 1);
 });
 
-test('★★★ S10 a written night and a record with no ask never carry it: the same blip, as they were', () => {
+test('★★★ S10 a written night and a record with no ask never carry it: a blip after the raise aborts it, one before it is waited out', () => {
   const reading = (_t: number, s: Rec): number => (s.revertedAtMs != null || s.appliedAtMs == null ? 30 : 50);
-  const w = walkGrid(armed(), OPEN, (t) => t > OPEN + 5 * M, reading);
+  const w = walkGrid(armed(), OPEN, (t) => t === OPEN || t > OPEN + 5 * M, reading);
   assert.deepEqual(w.log, ['apply@0', 'revert@1', 'revertVerified@2'], 'its abort, on the first grid-false tick after the apply');
   assert.equal(w.s.gridLostAtMs, null);
-  const one = walkGrid(armed(), OPEN, (t) => t > OPEN, reading);
-  assert.equal(one.log.slice(0, 2).join(' '), 'apply@0 applyVerified@1', 'one false tick, on the apply\'s own: a written night reads no loss');
-  assert.equal(one.s.gridLostAtMs, null);
+  // v1.228.0 — lost at the open: the raise waits. It went out into the loss, was taken back a minute later, and the blip of five minutes had cost the night.
+  for (const [until, first] of [[OPEN, 1], [OPEN + 5 * M, 6], [OPEN + 29 * M, 30]] as const) {
+    const late = walkGrid(armed(), OPEN, (t) => t > until, reading);
+    assert.deepEqual(late.log.slice(0, 2), [`apply@${first}`, `applyVerified@${first + 1}`]);
+    assert.equal(late.s.gridLostAtMs, null, 'a written night records no loss');
+  }
+  assert.deepEqual(walkGrid(armed(), OPEN, (t) => t > OPEN + 31 * M, reading).log, [], 'past the half hour it no longer starts');
   assert.deepEqual(walkGrid(noAsk(), OPEN, (t) => t > OPEN + 5 * M).log, []);
   assert.deepEqual(walkGrid(noAsk(), OPEN, () => false).log, []);
   assert.deepEqual(walkGrid(noAsk({ forceChargeCeilingPct: 90, forceChargeRides: true }), OPEN, (t) => t > OPEN + 5 * M).log, []);

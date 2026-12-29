@@ -32,6 +32,7 @@
  * ═════════════════════════════════════════════════════════════════════════ */
 
 import { RESERVE_WRITE_MIN_PCT, RESERVE_WRITE_MAX_PCT, PANEL_RESERVE_HOLD_UNDERSHOOT_PCT, SHP2_SOURCE_SLOTS, FORCE_CHARGE_CEILING_MIN_PCT, FORCE_CHARGE_CEILING_MAX_PCT } from './hwSpec.js';
+import type { ChargeWindowKind } from './chargeWindows.js';
 import { SHP2_READBACK_STALE_MS } from './shp2Membership.js';
 import { SHP2_LATE_MS } from './shp2Shadow.js';
 
@@ -292,6 +293,11 @@ export function setReserveArbitrageRaised(v: boolean): void { reserveArbitrageRa
 export function getReserveArbitrageRaised(): boolean { return reserveArbitrageRaised; }
 /** Test seam. */
 export function resetReserveArbitrageRaised(): void { reserveArbitrageRaised = false; }
+/** v1.228.0 — whose raise it is: index.ts says whether the record the posture is taken from is a daytime charge's. */
+let daytimeRaiseSource: () => boolean = () => false;
+export function setDaytimeRaiseSource(f: () => boolean): void { daytimeRaiseSource = f; }
+/** v1.228.0 — a daytime charge holds the house panel's reserve raised (or its restore has not read back yet). */
+export function getDaytimeRaise(): boolean { return reserveArbitrageRaised && daytimeRaiseSource(); }
 
 /**
  * v1.133.1 — the device's backup-reserve write envelope, named.
@@ -439,6 +445,15 @@ export const REVERT_VERIFY_AFTER_MS = REVERT_READBACK_GRACE_MS;
 /** v1.131.0 - re-issues of the restore after a cloud-ACK'd revert fails
  *  readback. Mirrors APPLY_MAX_RETRIES. */
 export const REVERT_MAX_RETRIES = 2;
+/** v1.228.0 — with those spent it is said (revertFailed), and the restore goes on being sent on this cadence while the panel reads the raise, for a day from
+ *  the window's close (undoStillOurs): the alarm is how loudly it is reported, never whether it goes on (nightForceCharge FORCE_CHARGE_OFF_PERSIST_EVERY_MS,
+ *  the same rule for Charge Now's OFF). It was sent three times within ten minutes, and a panel that took orders again a quarter of an hour later kept the
+ *  raise into the expensive hours: an hour after a daytime charge. */
+export const REVERT_PERSIST_EVERY_MS = 15 * 60_000;
+/** v1.228.0 — …and on an answer that the panel sent no longer ago than this. Every other order rests on one of the last five minutes (shp2ReadbackFresh). These can wait for
+ *  the next, which comes within a minute: with the cloud not answering, a reserve that somebody had set four minutes before was written over. Where its answers are always
+ *  older than that, every second one goes out all the same, on what counts as an answer elsewhere. */
+export const REVERT_PERSIST_READ_MS = 90_000;
 
 /*
  * THE ON-PEAK GUARD. A raise left standing into the on-peak period is the expensive end
@@ -724,6 +739,9 @@ export interface NightActuationState {
   /** When that reading was read again, FOREIGN_RESERVE_SETTLE_MS or more later: the reserve is
    *  someone else's. Nothing more is written to it for this night, and the night is resolved. */
   foreignSettledAtMs: number | null;
+  /** v1.228.0 — when a daytime charge ended because its reserve was set back outside the add-on to the value the charge restores
+   *  (reserveReading): it ends as a cancelled one does, and `cancelled` is stamped with it. Only a record it happened to holds the key. */
+  setBackAtMs?: number;
   /** When the unconfirmed-restore page went (decideRevertDeadline): once at the deadline, once
    *  at the on-peak start. */
   revertDeadlinePagedAtMs: number | null;
@@ -938,6 +956,7 @@ export function coerceActuationState(raw: unknown): NightActuationState {
     foreignReservePct: num(o.foreignReservePct),
     foreignSeenAtMs: num(o.foreignSeenAtMs),
     foreignSettledAtMs: num(o.foreignSettledAtMs),
+    ...(num(o.setBackAtMs) != null ? { setBackAtMs: num(o.setBackAtMs)! } : {}),
     revertDeadlinePagedAtMs: num(o.revertDeadlinePagedAtMs),
     revertDeadlineOnPeakPagedAtMs: num(o.revertDeadlineOnPeakPagedAtMs),
     revertDeadlinePassedAtMs: num(o.revertDeadlinePassedAtMs),
@@ -1239,6 +1258,13 @@ export interface ArmRefusalRecord {
   reason: string;
   windowStartMs: number;
   windowEndMs: number;
+  /** ★★★ v1.228.0 — nothing was refused: the evening planned the next day's charge in place of this window's (middayEvening.ts). It is
+   *  no refusal (servedArmRefusal is null on it, so a warning that this window later needs a charge is not "already said" by it): the
+   *  card says it in its own words (servedStandDown), and the night entities say that no charge runs (overnightStandDownFields). */
+  standDown?: true;
+  /** v1.228.0 — beside it: this window came to need a charge for an outage after all, and the push that says so went (middayEvening.standDownNeedDue).
+   *  False: it did not get through, and is tried again; its card may stand. */
+  needSaid?: boolean;
 }
 
 /** v1.187.22 — a persisted refusal record read back (the latch file, restart path): anything
@@ -1248,7 +1274,10 @@ export function coerceArmRefusalRecord(raw: unknown): ArmRefusalRecord | null {
   const o = raw as Record<string, unknown>;
   const fin = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
   if (typeof o.reason !== 'string' || o.reason.length === 0 || !fin(o.windowStartMs) || !fin(o.windowEndMs)) return null;
-  return { reason: o.reason, windowStartMs: o.windowStartMs, windowEndMs: o.windowEndMs };
+  return {
+    reason: o.reason, windowStartMs: o.windowStartMs, windowEndMs: o.windowEndMs,
+    ...(o.standDown === true ? { standDown: true as const, ...(typeof o.needSaid === 'boolean' ? { needSaid: o.needSaid } : {}) } : {}),
+  };
 }
 
 /**
@@ -1265,9 +1294,21 @@ export function servedArmRefusal(
   mode: NightChargeMode,
   nowMs: number,
 ): string | null {
-  if (rec == null || mode === 'advisory' || plan == null || !plan.chargeTonight || plan.window == null) return null;
+  if (rec == null || rec.standDown === true || mode === 'advisory' || plan == null || !plan.chargeTonight || plan.window == null) return null;
   if (plan.window.startMs !== rec.windowStartMs || plan.window.endMs !== rec.windowEndMs) return null;
   return nowMs < rec.windowEndMs ? rec.reason : null;
+}
+
+/** ★★★ v1.228.0 — why the window the plan names has no charge, when the evening planned the next day's in its place; null otherwise.
+ *  By servedArmRefusal's rule, but also beside a plan that finds nothing to buy: the window has no charge either way. PURE. */
+export function servedStandDown(
+  rec: ArmRefusalRecord | null | undefined,
+  plan: { window: { startMs: number; endMs: number } | null } | null,
+  mode: NightChargeMode,
+  nowMs: number,
+): string | null {
+  if (rec?.standDown !== true || mode === 'advisory' || plan?.window == null) return null;
+  return plan.window.startMs === rec.windowStartMs && plan.window.endMs === rec.windowEndMs && nowMs < rec.windowEndMs ? rec.reason : null;
 }
 
 /** v1.187.22 — the reason recorded when armFromPlan returned a write but no announcement channel
@@ -1335,6 +1376,9 @@ export type ActuationAction =
   /** The same foreign value FOREIGN_RESERVE_SETTLE_MS or more after it was first read: it is
    *  someone else's. Stamp foreignSettledAtMs, write nothing, and send an info push. */
   | { kind: 'foreignSettled'; pct: number }
+  /** v1.228.0 — a daytime charge whose reserve reads the value it restores again, on two answers of after the raise (reserveReading): it was
+   *  set back outside the add-on. Stamp setBackAtMs and `cancelled`: the restore, the Charge Now OFF and the summary are a cancel's. */
+  | { kind: 'setBack'; pct: number }
   /** A night whose write the panel granted only in part (applyCeiling) now reads another value
    *  within what the night asked for (ceilingMovedPct): the panel moved on our own write. Adopt it
    *  as the target, as applyCeiling does, so the restore's readback, the revertDeadline pages and
@@ -1405,6 +1449,9 @@ export interface ActuationTickOpts {
   /** v1.79.0 — live grid presence (gridSta-derived); null = unknown. False
    *  during an applied window aborts the buy and reverts immediately. */
   gridPresent: boolean | null;
+  /** v1.228.0 — beside a `gridPresent` of false: is it a reading of now (GridBackstop.goneNow)? False: the word has stood still in the panel's answers for
+   *  too long to say what is now, and holds no raise back. Absent: not said, and the reading counts. */
+  gridGoneNow?: boolean;
 }
 
 /**
@@ -1427,7 +1474,7 @@ export function effectiveActuationMode(mode: NightChargeMode, writeReady: boolea
  * observed outcome.
  */
 export function decideActuation(
-  state: NightActuationState,
+  state: NightActuationState & { windowKind?: ChargeWindowKind | null },
   nowMs: number,
   opts: ActuationTickOpts,
 ): ActuationAction {
@@ -1489,7 +1536,7 @@ export function decideActuation(
     // wins over the clock: the restore would overwrite it. A pending one does not hold the
     // restore — the window-end revert stays clock-driven, and blind on a null or out-of-envelope
     // reading (the first one: v1.227.0, restoreAsksFirst above). Before the write reads back, a short reading is the apply ladder's (applyCeiling).
-    const foreign = state.applyVerifiedAtMs != null ? foreignStep(state, opts.currentReservePct, nowMs) : null;
+    const foreign = state.applyVerifiedAtMs != null ? reserveReading(state, opts.currentReservePct, opts.reserveReadAtMs, nowMs) : null;
     if (foreign?.kind === 'foreignSettled') return foreign;
     // The restore falls due at the window close, or an hour before on-peak if that is sooner
     // (revertDueMs: the on-peak guard).
@@ -1581,8 +1628,11 @@ export function decideActuation(
       // v1.227.0 — a restore of before the close (a cancel's, the undo's) that the panel never took: at the close its orders begin again, as on any night,
       // or the raise stood into on-peak for having been called off early.
       const closeMs = revertDueMs(state);
-      if (restoreOrdersLeft(state) && closeMs != null && nowMs >= closeMs && undoStillOurs(state, nowMs)) return { kind: 'retryRevert', restorePct, anew: true };
+      const goesOn = restoreGoesOn(state, nowMs);
+      if (goesOn && closeMs != null && attemptedAt < closeMs && nowMs >= closeMs) return { kind: 'retryRevert', restorePct, anew: true };
       if (!state.revertReadbackEscalated) return { kind: 'revertFailed', restorePct };
+      const lately = opts.reserveReadAtMs === undefined || (opts.reserveReadAtMs != null && nowMs - opts.reserveReadAtMs <= REVERT_PERSIST_READ_MS);
+      if (goesOn && nowMs - attemptedAt >= (lately ? 1 : 2) * REVERT_PERSIST_EVERY_MS) return { kind: 'retryRevert', restorePct }; // v1.228.0 — said, and not given up
     }
   }
 
@@ -1626,6 +1676,11 @@ export function decideActuation(
     if (cur !== state.targetPct || state.forceChargeLineAskPct == null || state.applyAttemptedAtMs != null) return { kind: 'none' };
     return opts.gridPresent === false ? { kind: 'gridLost' } : { kind: 'reserveStanding' };
   }
+  // v1.228.0 — no raise into a loss of the grid already read. Nothing can be bought, the raised reserve only reads as a pool at its floor on top of the outage, and
+  // the abort above took it back five minutes later, with the night's charge ended by it. A grid that returns inside the apply window still gets its charge.
+  // Only on a reading of now: on a "no grid" that merely stands still in the panel's answers the raise goes as before, and with the pool under it the import shows
+  // that the grid is there. Held back, a house whose outage had ended before the open got nothing all night.
+  if (opts.gridPresent === false && opts.gridGoneNow !== false) return { kind: 'none' };
   return { kind: 'apply', targetPct: state.targetPct };
 }
 
@@ -1744,6 +1799,27 @@ export function foreignStep(
 }
 
 /**
+ * v1.228.0 — WHAT A RESERVE READING SAYS OF A VERIFIED WRITE. foreignStep's answer; and of a daytime charge one thing more. The value the charge
+ * restores, read again before its close, is the reserve set back by somebody (the EcoFlow app, the panel). At night that goes unnoticed: nobody is
+ * about, and the close would write the same. By day somebody is, and setting the reserve back is how the app ends a charge, while Charge Now would go
+ * on to the close. Two readings FOREIGN_RESERVE_SETTLE_MS apart, as for a foreign value, and each from an answer the panel sent after the raise had
+ * read back: an answer of before the raise holds the same value (`readAtMs`: readBeforeWrite's), and one that does not say when it was sent counts
+ * for nothing. It then ends as a cancelled charge does, so the restore is still written and read back, whatever the two readings were. PURE.
+ */
+export function reserveReading(
+  s: OwnReserveFields & Pick<NightActuationState, 'foreignReservePct' | 'foreignSeenAtMs' | 'applyVerifiedAtMs'> & { windowKind?: ChargeWindowKind | null },
+  liveReservePct: number | null,
+  readAtMs: number | null | undefined,
+  nowMs: number,
+): Extract<ActuationAction, { kind: 'foreignSeen' | 'foreignCleared' | 'foreignSettled' | 'setBack' }> | null {
+  const back = s.windowKind === 'super_off_peak' && liveReservePct != null && liveReservePct === s.priorReservePct && s.priorReservePct !== s.targetPct;
+  if (!back) return foreignStep(s, liveReservePct, nowMs);
+  if (readAtMs == null || s.applyVerifiedAtMs == null || readAtMs <= s.applyVerifiedAtMs) return null;
+  const step = foreignStep({ ...s, priorReservePct: s.targetPct }, liveReservePct, nowMs);
+  return step?.kind === 'foreignSettled' ? { kind: 'setBack', pct: step.pct } : step;
+}
+
+/**
  * A write of ours may still hold the reserve. PURE. One was applied — unless proven never to have
  * taken effect (applyUnlandedAtMs) and not verified since — or attempted and never confirmed either
  * way, and not proven never to have landed (attemptUnlandedAtMs); its restore has not read back,
@@ -1810,9 +1886,15 @@ export function reserveUndoDue(s: NightActuationState, nowMs: number): boolean {
 }
 
 /** v1.227.0 — its other end: that day is over, and the panel has not read the reserve back as restored. Nothing more is written to it while night
- *  charging stays switched off; what is said of the restore ends there too. PURE. */
+ *  charging stays switched off; what is said of the restore ends there too. v1.228.0 — nor with it on, once the cloud had accepted the restore (one it
+ *  refuses is sent for good) and none of its orders is left (restoreGoesOn): "the add-on keeps retrying the restore" stood on the page for as long as it was
+ *  left there. The first re-issues go out on a reading of the raise at whatever hour it comes: an add-on that was down for that day has them all before it. And
+ *  the last order has its time to be read back. PURE. */
 export function undoGivenUp(s: NightActuationState, nowMs: number, featureOn: boolean): boolean {
-  return !featureOn && s.day != null && s.appliedAtMs != null && revertOutstanding(s) && !undoStillOurs(s, nowMs);
+  if (s.day == null || s.appliedAtMs == null || !revertOutstanding(s)) return false;
+  if (featureOn ? s.revertedAtMs == null || restoreGoesOn(s, nowMs) : undoStillOurs(s, nowMs)) return false;
+  const orderedAt = s.revertLastAttemptMs ?? s.revertedAtMs;
+  return orderedAt == null || nowMs - orderedAt >= REVERT_VERIFY_AFTER_MS;
 }
 
 /**
@@ -1972,27 +2054,27 @@ export function decideRevertDeadline(
   return { kind: 'page', stage, unknown: reading == null };
 }
 
-/** v1.227.0 — whether an accepted restore that the panel has not carried out is sent again on a reading of the raise: a re-issue is left, or its last order
- *  went before the close (a cancel's, the undo's), from where on they begin again (decideActuation). One rule for the order and for what is said of it. PURE. */
-function restoreOrdersLeft(s: NightActuationState): boolean {
-  const last = s.revertLastAttemptMs ?? s.revertedAtMs, closeMs = revertDueMs(s);
-  return s.revertRetries < REVERT_MAX_RETRIES || (last != null && closeMs != null && last < closeMs);
+/** Whether an accepted restore that the panel has not carried out is sent again on a reading of the raise: one of the first re-issues is left, or its window
+ *  closed no more than a day ago (v1.227.0: again from the close; v1.228.0: every quarter of an hour, REVERT_PERSIST_EVERY_MS). One rule for the order
+ *  (decideActuation) and for what is said of it. PURE. */
+export function restoreGoesOn(s: NightActuationState, nowMs: number): boolean {
+  return s.revertRetries < REVERT_MAX_RETRIES || undoStillOurs(s, nowMs);
 }
 
 /**
  * Whether a restore of ours will still be sent, for what a revertDeadline page says of it. PURE.
  *  - an applied write whose restore the cloud has not accepted: decideActuation sends it on every
  *    tick from its due moment while its prior is a valid reserve;
- *  - an accepted restore whose readback re-issues are not spent (restoreOrdersLeft), with the
+ *  - an accepted restore that goes on being sent (restoreGoesOn), with the
  *    panel reading the raise (readsOwnRaise: retryRevert re-issues only then, a partly granted
  *    night's other value once decideActuation has adopted it);
  *  - an attempt never confirmed that the panel reads at our target (it is adopted, then restored).
  * Never with the panel missing from the device list (nothing is sent to it), nor once the restore
- * read back or the reserve settled as someone else's. A stuck restore whose re-issues are spent,
+ * read back or the reserve settled as someone else's. A stuck restore more than a day past its close,
  * or one the panel cannot be read for, is not re-sent: the page must not say it is.
  * v1.227.0 — `undoOnly`: with night charging switched off none is sent on no reading (restoreAsksFirst).
  */
-export function revertRetryPending(s: NightActuationState, liveReservePct: number | null, panelListed: boolean, undoOnly = false): boolean {
+export function revertRetryPending(s: NightActuationState, liveReservePct: number | null, panelListed: boolean, nowMs: number, undoOnly = false): boolean {
   if (!panelListed || s.revertVerifiedAtMs != null || s.foreignSettledAtMs != null) return false;
   if (s.appliedAtMs != null && s.revertedAtMs == null) {
     if (undoOnly && !readsOwnRaise(s, liveReservePct)) return false;
@@ -2001,7 +2083,7 @@ export function revertRetryPending(s: NightActuationState, liveReservePct: numbe
   }
   const readsTarget = liveReservePct != null && liveReservePct === s.targetPct;
   if (s.appliedAtMs != null) {
-    return readsOwnRaise(s, liveReservePct) && s.targetPct !== s.priorReservePct && restoreOrdersLeft(s);
+    return readsOwnRaise(s, liveReservePct) && s.targetPct !== s.priorReservePct && restoreGoesOn(s, nowMs);
   }
   return s.applyAttemptedAtMs != null && s.revertedAtMs == null && readsTarget;
 }
@@ -2019,7 +2101,7 @@ export type RevertResendOnReport = 'listed' | 'raise';
  *  - 'listed': an applied write whose restore the cloud has not accepted, its prior a valid reserve,
  *    with the panel missing from the device list: decideActuation sends it on the first tick the
  *    panel is listed again, whatever it reads then;
- *  - 'raise': an accepted restore whose readback re-issues are not spent (retryRevert re-issues it on
+ *  - 'raise': an accepted restore that goes on being sent (restoreGoesOn; retryRevert re-issues it on
  *    a reading of our target), or an attempt never confirmed (adopted on a reading of its target,
  *    then restored): sent only if the panel reads the raise once it reports. v1.227.0 — `undoOnly`: so is every other, with night charging off.
  * null otherwise: one is being sent (revertRetryPending), the reading is known, the restore read
@@ -2027,14 +2109,14 @@ export type RevertResendOnReport = 'listed' | 'raise';
  * re-sending" for a dark readback, and then the add-on re-sent the restore on the first readback of
  * the raise.
  */
-export function revertResendOnReport(s: NightActuationState, liveReservePct: number | null, panelListed: boolean, undoOnly = false): RevertResendOnReport | null {
+export function revertResendOnReport(s: NightActuationState, liveReservePct: number | null, panelListed: boolean, nowMs: number, undoOnly = false): RevertResendOnReport | null {
   if (s.revertVerifiedAtMs != null || s.foreignSettledAtMs != null) return null;
-  if (isReserveSetting(liveReservePct) || revertRetryPending(s, liveReservePct, panelListed, undoOnly)) return null;
+  if (isReserveSetting(liveReservePct) || revertRetryPending(s, liveReservePct, panelListed, nowMs, undoOnly)) return null;
   if (undoOnly && s.appliedAtMs != null && s.revertedAtMs == null) return isReserveSetting(s.priorReservePct) ? 'raise' : null;
   if (s.appliedAtMs != null && s.revertedAtMs == null) return isReserveSetting(s.priorReservePct) ? 'listed' : null;
   if (s.appliedAtMs != null) {
     return s.targetPct != null && s.priorReservePct != null && s.targetPct !== s.priorReservePct
-      && restoreOrdersLeft(s) ? 'raise' : null;
+      && restoreGoesOn(s, nowMs) ? 'raise' : null;
   }
   return s.applyAttemptedAtMs != null && s.revertedAtMs == null && s.attemptUnlandedAtMs == null
     && s.targetPct != null && isReserveSetting(s.attemptBaselinePct) && s.targetPct !== s.attemptBaselinePct ? 'raise' : null;

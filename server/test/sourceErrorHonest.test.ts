@@ -36,8 +36,10 @@ Object.assign(process.env, {
 for (const k of ['NOTIFY_CHANNEL', 'SUPERVISOR_TOKEN', 'NOTIFY_RESOLVED', 'NOTIFY_MIN_SEVERITY', 'CRITICAL_BREAKS_QUIET_HOURS', 'GRID_PRESENCE_ENTITY']) delete process.env[k];
 
 const realNow = Date.now.bind(Date);
-let offset = 0;
-Date.now = () => realNow() + offset;
+/** Set at every step, and standing until the next: one that ran on made "three minutes" a fraction too short where a slow machine paused between the
+ *  setting of the clock and the first reading, and the push of 21:03 came at 21:04. */
+let clock = realNow();
+Date.now = () => clock;
 after(() => { Date.now = realNow; });
 
 const { makeRecorderStub } = await import('./helpers/recorderStub.js');
@@ -97,7 +99,7 @@ function house(name: string, coresOnline = true) {
     while (mon!.stats().evalPasses < from + n) { if (realNow() - t0 > 15_000) throw new Error(`timed out waiting for ${n} passes\n${logs.slice(-15).join('\n')}`); await sleep(5); }
   };
   const feed = (ms: number, q: Record<string, unknown>) => {
-    offset = ms - realNow(); notePollOk(Date.now()); list(); store.setDeviceQuota(PANEL, q, 'rest');
+    clock = ms; notePollOk(Date.now()); list(); store.setDeviceQuota(PANEL, q, 'rest');
     if (h.core != null) store.setDeviceQuota(CORES[0], coreBody(h.core), 'rest');
   };
   const h = {
@@ -113,7 +115,7 @@ function house(name: string, coresOnline = true) {
     start: async (ms: number, q: Record<string, unknown>) => {
       mon?.stop();
       Object.assign(process.env, { NOTIFY_STATE_PATH: files.notify, DIGEST_STATE_PATH: files.digest, CLEARED_LOG_PATH: files.cleared, ALERT_ONSET_PATH: files.onset });
-      offset = ms - realNow(); notePollOk(Date.now());
+      clock = ms; notePollOk(Date.now());
       store = new SnapshotStore({ poolOutPath: null, poolEventsDir: null });
       list(); store.setDeviceQuota(PANEL, q, 'rest');
       if (h.core != null) store.setDeviceQuota(CORES[0], coreBody(h.core), 'rest');
@@ -133,7 +135,7 @@ function house(name: string, coresOnline = true) {
     },
     /** One poll at `ms` with the PANEL listed offline and no body from it. */
     dark: async (ms: number) => {
-      offset = ms - realNow(); notePollOk(Date.now());
+      clock = ms; notePollOk(Date.now());
       store.setDeviceList([{ sn: PANEL, productName: 'Smart Home Panel 2', deviceName: 'Smart Home Panel 2', online: 0 },
         ...CORES.map((sn, i) => ({ sn, productName: 'DELTA Pro Ultra', deviceName: `Core ${i + 1}`, online: coresOnline ? 1 : 0 }))]);
       await passes(3);
@@ -141,7 +143,7 @@ function house(name: string, coresOnline = true) {
     /** One poll at `ms`: the device list, one panel body, three evaluations. */
     go: async (ms: number, q: Record<string, unknown>) => { feed(ms, q); await passes(3); },
     /** The clock moves to `ms` and NO poll lands (no device list, no body): three evaluations on what the store holds. */
-    noPoll: async (ms: number) => { offset = ms - realNow(); await passes(3); },
+    noPoll: async (ms: number) => { clock = ms; await passes(3); },
     /** The evaluations this add-on has completed since its last start. */
     evals: () => mon!.stats().evalPasses,
     /** A poll a minute from h:m0 to h:m1, each followed by `each` (if given). */

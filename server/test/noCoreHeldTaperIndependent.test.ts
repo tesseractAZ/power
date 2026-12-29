@@ -390,14 +390,14 @@ test('safe side, the mid-day cost leg: its taper line and cost target never unde
     if (c.fresh.every(Boolean)) assert.equal(now, truth);
     for (const surplus of [0, 4, 9, 20]) assert.ok(target(now, surplus) >= target(truth, surplus) - 1e-9, JSON.stringify({ c, surplus }));
   }
-  // The readers of the ceiling take this one function: the capture, the shadow's evening and refresh, and the live morning refresh
-  // of a mid-day cost leg. The overnight plan's sizing is not among them.
+  // The readers of the ceiling take this one function: the capture, the daytime evening (v1.228.0), the shadow's evening and refresh, and
+  // the live morning refresh of a mid-day cost leg. The overnight plan's sizing is not among them.
   const callers = [...INDEX.matchAll(/(?<!function )homeChgMaxSocPcts\(\)/g)].map((m) => {
     const before = INDEX.slice(0, m.index);
     const from = Math.max(before.lastIndexOf('\nfunction '), before.lastIndexOf('\nasync function '));
     return /^\n(?:async )?function (\w+)\(/.exec(before.slice(from))?.[1];
   });
-  assert.deepEqual(callers, ['scoreNightRow', 'runMiddayShadowTickInner', 'runMiddayShadowTickInner', 'runMorningRefreshTickInner']);
+  assert.deepEqual(callers, ['scoreNightRow', 'sizeMiddayEvening', 'runMiddayShadowTickInner', 'runMiddayShadowTickInner', 'runMorningRefreshTickInner']);
 });
 
 test('a fresh Core with no ceiling of its own counts at the default, so the line never falls under the true one', () => {

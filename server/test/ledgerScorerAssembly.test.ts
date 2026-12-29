@@ -119,7 +119,7 @@ test('★★ the plan of record: on-peak measured over the governed span, cost o
   // 6 h × 15 kW overnight + 11 h off-peak + 3 h on-peak + 2 h off-peak at 1.3 kW (+ the 1-min step).
   const expect = 6 * 15 * 12.59 + 13 * 1.3 * 16.91 + 3 * 1.3 * 44.2;
   assert.ok(cols.cost.cents != null && Math.abs(cols.cost.cents - expect) < 3, `got ${cols.cost.cents}, ~${expect}`);
-  assert.match(cols.cost.note, /^Cost: [\d.]+¢ of metered import/);
+  assert.match(cols.cost.note, /^Cost: [\d.]+¢ of metered import, window open to close \+ 16 h \(/);
   assert.match(cols.cost.note, /not a bill/);
   assert.equal(cols.hold, null, 'not actuated: no delivered span');
   assert.equal(cols.deliveredKwh, null);
@@ -186,6 +186,16 @@ test('no samples at all: cost unmeasured, never $0', () => {
   const c = realizedCostOutcome({ span: { startMs: WS, endMs: WE }, supersededBy: null, pts: [], rateAt: (t) => rateAt(REV, t) });
   assert.equal(c.cents, null);
   assert.match(c.note, /coverage 0% < 90%/);
+});
+
+test('★ the cost note counts the hours that its span runs past the close: sixteen after a night, eight after a daytime charge (the next night opens at eleven)', () => {
+  const note = (openMs: number, closeMs: number, endMs: number): string => realizedCostOutcome({
+    span: { startMs: openMs, endMs }, closeMs, supersededBy: null, rateAt: () => ({ centsPerKwh: 10 }),
+    pts: Array.from({ length: (endMs - openMs) / MIN + 1 }, (_, i) => ({ ts: openMs + i * MIN, value: 1_000 })),
+  }).note;
+  assert.match(note(WS, WE, WE + 16 * HOUR), /, window open to close \+ 16 h \(/);
+  const ten = phx(2026, 12, 22, 10);
+  assert.match(note(ten, ten + 5 * HOUR, ten + 13 * HOUR), /, window open to close \+ 8 h \(/);
 });
 
 /* ── the delivered-energy span ───────────────────────────────────────────── */

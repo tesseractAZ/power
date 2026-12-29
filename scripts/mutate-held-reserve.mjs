@@ -29,7 +29,7 @@ const SUBSET = ['test/heldReserveQuiet.test.ts', 'test/reserveFloorPosture.test.
 
 const HOUSE_OK = '  const houseGridOk = housePoolGrid?.okUndisputed === true && grid?.okUndisputed === true;';
 const RAISED_FROM = '    const raisedFrom = arbitrageRaised ? ownRaiseFloorPct(reserve, getChargeWriteHold()) : null;';
-const RAISED = '        const raisedUnmeasured = !onGrid && houseGridOk && raisedFrom != null && sp.backupBatPercent > raisedFrom;';
+const RAISED = '        const raisedUnmeasured = byWordAlone || (!onGrid && houseGridOk && raisedFrom != null && sp.backupBatPercent > raisedFrom);';
 const NEAR = '        const nearOwnerFloor = raisedFrom != null && sp.backupBatPercent < raisedFrom + RESERVE_NEAR_BAND_PCT;';
 const BAND = 'export const RESERVE_NEAR_BAND_PCT = 10;';
 const OVER = '        const overOurRaise = !onGrid && houseGridOk && raisedFrom != null && sp.backupBatPercent >= raisedFrom + RESERVE_NEAR_BAND_PCT && lowBandOf(sp.backupBatPercent) == null;';
@@ -44,7 +44,7 @@ const LOW_ANSWER = "  return band != null && socAlertSeverity(band.priority).sev
 const OK = '  const okUndisputed = panelSaysGridOkNow(input.devices, nowMs) && !absenceEvidence && !coresMeasureDrain(input.devices, nowMs);';
 const SAYS = '  return allShp2s(devices).some((p) => p.projection.gridConnected === true && shp2ReadbackFresh(p, nowMs)';
 const WORD_AGE = '    && p.gridWordAtMs != null && Math.abs(nowMs - p.gridWordAtMs) <= SHP2_READBACK_STALE_MS);';
-const STAMP = '      cur.gridWordAtMs = dated?.connected != null && dated.connected === cur.projection.gridConnected ? dated.atMs : undefined;';
+const STAMP = '      if (cur.projection.gridConnected != null) cur.gridWordAtMs = dated?.connected === cur.projection.gridConnected ? dated.atMs : undefined;';
 const TAKEN = '      if (served != null && !older) {\n        const word = gridWordAfter(this.gridWords.get(sn), served.bodies, asItCame?.gridConnected ?? null);';
 const CARRY = '        gridWordAtMs: existing?.gridWordAtMs, // v1.226.0 — same trap, same carry';
 const ON_FILE = '        out[sn] = { witness, bodies: bodiesToFile(this.poolBodies.get(sn)), poolLastRead: this.poolLastRead.get(sn), poolHold: this.backupPoolHoldBySn.get(sn), poolRun: this.poolRuns.get(sn), gridWord: this.gridWords.get(sn) };';
@@ -54,7 +54,7 @@ const MARK_TIMES = '  const times = all.filter(([key]) => markOf(key) === mark).
 const MARK_AGE = '  return { connected, mark, atMs: Math.min(...times, ...(prev?.mark === mark ? [prev.atMs] : [])) };';
 const FLOOR_GUARD = '  if (hold == null || hold.requestedPct != null || hold.priorPct >= hold.targetPct) return null;';
 const FLOOR_EXACT = '  return liveReservePct === hold.targetPct ? hold.priorPct : null;';
-const NOW_CLAUSE = 'The panel reports the grid connected; the grid is not measured carrying the house now.`';
+const NOW_CLAUSE = "the grid connected; the grid is not measured carrying the house now.`";
 const TWO_PANELS = "      return { ...plant, backstopping: false, knownGone: pool.knownGone, oldWord: pool.oldWord, reason: `${devices[sn]?.deviceName ?? sn}: ${pool.reason}` };";
 
 const MUTANTS = [
@@ -145,6 +145,13 @@ const MUTANTS = [
     why: 'Each answer in which the pool moved makes the word young again: the hole this field closes.',
   },
   {
+    id: 'g6b. ★ an answer that leaves the word out takes its time away',
+    file: STORE,
+    find: STAMP,
+    to: '      cur.gridWordAtMs = dated?.connected != null && dated.connected === cur.projection.gridConnected ? dated.atMs : undefined; /* MUTANT */',
+    why: 'The last word stands on, and nothing tells how old it is: "no grid" of a minute ago holds no raise back any more.',
+  },
+  {
     id: 'g7. ★ the device list drops the word\'s clock',
     file: STORE,
     find: CARRY,
@@ -197,7 +204,7 @@ const MUTANTS = [
     id: 'g14. an answer without a mark has no time',
     file: STORE,
     find: STAMP,
-    to: '      cur.gridWordAtMs = served != null && dated?.connected != null && dated.connected === cur.projection.gridConnected ? dated.atMs : undefined; /* MUTANT */',
+    to: '      if (cur.projection.gridConnected != null) cur.gridWordAtMs = served != null && dated?.connected === cur.projection.gridConnected ? dated.atMs : undefined; /* MUTANT */',
     why: 'One answer in ten without its circuits, and the house hears the red alarm and the all-clear twelve times in two hours.',
   },
   {
@@ -326,28 +333,28 @@ const MUTANTS = [
     id: 'd1. ★ without the panel\'s word',
     file: ALERTS,
     find: RAISED,
-    to: '        const raisedUnmeasured = !onGrid && raisedFrom != null && sp.backupBatPercent > raisedFrom; /* MUTANT */',
+    to: '        const raisedUnmeasured = byWordAlone || (!onGrid && raisedFrom != null && sp.backupBatPercent > raisedFrom); /* MUTANT */',
     why: 'Every outage under a hold is a notice, and a warning in the last ten points, until the pool is down at the owner\'s floor.',
   },
   {
     id: 'd2. ★ at the owner\'s floor too',
     file: ALERTS,
     find: RAISED,
-    to: '        const raisedUnmeasured = !onGrid && houseGridOk && raisedFrom != null && sp.backupBatPercent >= raisedFrom; /* MUTANT */',
+    to: '        const raisedUnmeasured = byWordAlone || (!onGrid && houseGridOk && raisedFrom != null && sp.backupBatPercent >= raisedFrom); /* MUTANT */',
     why: 'The pool rests at exactly the integer reserve for hours: the floor itself must stay the critical.',
   },
   {
     id: 'd3. ★ at any level of the pool',
     file: ALERTS,
     find: RAISED,
-    to: '        const raisedUnmeasured = !onGrid && houseGridOk && raisedFrom != null; /* MUTANT */',
+    to: '        const raisedUnmeasured = byWordAlone || (!onGrid && houseGridOk && raisedFrom != null); /* MUTANT */',
     why: 'A pool under the owner\'s floor is no longer an emergency.',
   },
   {
     id: 'd8. the pool is rounded before it is judged',
     file: ALERTS,
     find: RAISED,
-    to: '        const raisedUnmeasured = !onGrid && houseGridOk && raisedFrom != null && Math.round(sp.backupBatPercent) > raisedFrom; /* MUTANT */',
+    to: '        const raisedUnmeasured = byWordAlone || (!onGrid && houseGridOk && raisedFrom != null && Math.round(sp.backupBatPercent) > raisedFrom); /* MUTANT */',
     why: 'A pool at 16.4 % over a floor of 16 is reported as at it.',
   },
   {
@@ -468,7 +475,7 @@ const MUTANTS = [
     id: 'e5. the card denies a flow the meter shows',
     file: ALERTS,
     find: NOW_CLAUSE,
-    to: 'The panel reports the grid connected; no flow from it is measured now.`',
+    to: 'the grid connected; no flow from it is measured now.`',
     why: 'Under 25 W the main does show a flow: it is one that carries no house.',
   },
   {

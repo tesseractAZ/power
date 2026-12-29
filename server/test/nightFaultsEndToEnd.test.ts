@@ -14,8 +14,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { HOUR, MIN, OPTIONS, hm, rig, settle, story } from './helpers/nightIndexRig.js';
 
-const { coerceActuationState, decideActuation, emptyActuationState, nightUndone, restoreTaken } = await import('../src/nightChargeActuator.js');
+const { armOpenItem, coerceActuationState, decideActuation, emptyActuationState, nightUndone, restoreTaken } = await import('../src/nightChargeActuator.js');
 const { ceilingUndoDue } = await import('../src/chargeCycle.js');
+const { classifyChange } = await import('../src/settingsDrift.js');
 const { actuationBannerState, neverHeldLead } = await import('../../web/src/cards/nightChargeText.js');
 type BannerTextActuation = import('../../web/src/cards/nightChargeText.js').BannerTextActuation;
 
@@ -307,7 +308,7 @@ test('★★★ off and on again before anything was raised: the night goes on, 
   });
 });
 
-test('★★★ a restore of before the close that the panel never took gets its orders again at the close, after a cancel and with night charging off too', async () => {
+test('★★★ a restore that the panel never took is sent every quarter of an hour, and quicker again at the close: after a cancel and with night charging off too', async () => {
   for (const [what, walk] of [
     ['off, and on again', async (r) => { await r.restart(45_000, SWITCHED_OFF); await r.run(at(1, 30)); r.channels.panel = 'does'; await r.run(at(2)); await r.restart(45_000, OPTIONS); }],
     ['off', async (r) => { await r.restart(45_000, SWITCHED_OFF); await r.run(at(1, 30)); r.channels.panel = 'does'; }],
@@ -315,14 +316,17 @@ test('★★★ a restore of before the close that the panel never took gets its
   ] as Array<[string, (r: Rig) => Promise<void>]>) await night(async (r) => { await r.run(at(1)); r.channels.panel = 'ignores'; await walk(r); }, (r, happened) => {
     const orders = r.effects.filter((e) => /reserve 16/.test(JSON.stringify(e))).length;
     assert.equal(r.world.reserve, 16, `${what}: ${orders} ${happened.join('\n')}`);
-    assert.equal(happened.filter((l) => /^Tue 05:0\d reserve 16$/.test(l)).length, 1, `${what}\n${happened.join('\n')}`);
-    assert.deepEqual(happened.filter((l) => /card gone: night_charge_revert/.test(l)).map((l) => l.replace(/:\d\d /, ': ')), ['Tue 05: card gone: night_charge_revert_readback_failure'], `${what}: back, and no card says that it is stuck`);
+    // The panel does what it is told again from 01:30: the next order comes within a quarter of an hour (v1.228.0; it was five o'clock).
+    assert.match(restores(happened).at(-1)!, /^01:(3\d|4[0-6])$/, `${what}\n${happened.join('\n')}`);
+    assert.deepEqual(happened.filter((l) => /card gone: night_charge_revert/.test(l)).map((l) => l.replace(/:\d\d /, ': ')), ['Tue 01: card gone: night_charge_revert_readback_failure'], `${what}: back, and no card says that it is stuck`);
   });
-  // Not taken at the close either: three orders there, and it is said by the page of half an hour later. A day after the close nothing is sent.
+  // Not taken at the close either: three orders there within ten minutes, and it is said by the page of half an hour later. A day after the close nothing is sent.
   await night(async (r) => { await r.run(at(1)); r.channels.panel = 'ignores'; await r.cancel(); }, (r, happened) => {
     assert.equal(r.world.reserve, 50); assert.ok(said(happened).some((l) => /^Tue 05:3\d .*reserve still raised/.test(l)), said(happened).join('\n'));
-    assert.deepEqual(r.logs.filter((l) => l.msg.includes('re-issuing 16%')).map((l) => `${hm(l.at).slice(4, 9)} ${/\(([^)]*)\)\.$/.exec(l.msg)?.[1]}`),
-      ['01:05 retry 1/2', '01:10 retry 2/2', '05:00 again, at the close of the window', '05:05 retry 1/2', '05:10 retry 2/2']);
+    const sent = r.logs.filter((l) => l.msg.includes('re-issuing 16%')).map((l) => `${hm(l.at).slice(4, 9)} ${/\(([^)]*)\)\.$/.exec(l.msg)?.[1]}`);
+    assert.deepEqual(sent.filter((l) => !/every quarter of an hour/.test(l)), ['01:05 retry 1/2', '01:10 retry 2/2', '05:00 again, at the close of the window', '05:05 retry 1/2', '05:10 retry 2/2']);
+    const slow = sent.filter((l) => /every quarter of an hour/.test(l)).map((l) => l.slice(0, 5));
+    assert.deepEqual([slow.slice(0, 3), slow.filter((t) => t > '05').slice(0, 3)], [['01:25', '01:40', '01:55'], ['05:25', '05:40', '05:55']], sent.join('\n'));
     assert.equal(said(happened).filter((l) => /reserve stuck raised/.test(l)).length, 1, 'that it is stuck is said once, and the page of 05:30 follows');
   });
   // The page of 05:30 says what follows: the add-on back at 05:24, or the panel not read since two o'clock.
@@ -334,10 +338,112 @@ test('★★★ a restore of before the close that the panel never took gets its
     assert.ok(page.length === 1 && page[0]!.includes(words), `${what}\n${said(happened).join('\n')}`);
     assert.equal(r.world.reserve, 16, what);
   });
-  const s = { ...emptyActuationState(), day: '2026-12-21', targetPct: 50, priorReservePct: 16, windowStartMs: at(23), windowEndMs: at(5), appliedAtMs: at(23), applyVerifiedAtMs: at(23, 1), cancelled: true, revertedAtMs: at(1), revertRetries: 2, revertReadbackEscalated: true, revertLastAttemptMs: at(1, 11) };
+  const s = { ...emptyActuationState(), day: '2026-12-21', targetPct: 50, priorReservePct: 16, windowStartMs: at(23), windowEndMs: at(5), appliedAtMs: at(23), applyVerifiedAtMs: at(23, 1), cancelled: true, revertedAtMs: at(1), revertRetries: 2, revertReadbackEscalated: true, revertLastAttemptMs: at(4, 50) };
   const o = (reads: number) => ({ mode: 'auto', writeReady: true, vitalsRed: false, socCoherent: true, currentReservePct: reads, gridPresent: true, reserveReadAtMs: null }) as unknown as Parameters<typeof decideActuation>[2];
   assert.deepEqual([at(4, 59), at(5), at(5) + DAY, at(5) + DAY + 1].map((t) => decideActuation(s, t, o(50)).kind), ['none', 'retryRevert', 'retryRevert', 'none']);
   assert.notEqual(decideActuation(s, at(5), o(30)).kind, 'retryRevert', 'over our own value only');
+});
+
+test('★★★ v1.228.0 a restore the panel never carries out, and its Charge Now limit neither: ordered for a day, the last order and the end said, no night armed over it; back, the cards go', async () => {
+  const r = await rig({ startMs: START, pool: 20 });
+  try {
+    await r.run(at(4)); r.channels.limit = 'ignores';
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(at(5, 20) + DAY);
+    const orders = (what: string): string[] => story(r.effects).filter((l) => l.endsWith(what)).map((l) => l.slice(0, 9));
+    for (const what of [' reserve 16', ' ceiling 100']) {
+      const all = orders(what);
+      assert.ok(all.length > 95 && all.at(-1)! >= 'Wed 04:45' && all.at(-1)! <= 'Wed 05:00', `${what}: ${all.length} orders, ${all.slice(0, 5)} … ${all.slice(-3)}`);
+    }
+    // In the log: that it goes on, at the second order; and which one is the last.
+    const warned = r.logs.filter((l) => l.level === 'warn' && /force-charge ceiling/.test(l.msg)).map((l) => [hm(l.at).slice(0, 9), /— LAST attempt/.test(l.msg)]);
+    assert.deepEqual(warned, [[orders(' ceiling 100')[1], false], [orders(' ceiling 100').at(-1), true]]);
+    const after = story(r.effects).filter((l) => l.startsWith('Wed 05') && !device(l));
+    assert.deepEqual(after.filter((l) => l.includes('card gone')).map((l) => l.slice(10)).sort(), ['card gone: night_charge_revert_deadline', 'card gone: night_charge_revert_readback_failure'], 'no card goes on saying that it is sent');
+    const push = after.filter((l) => l.includes('push'));
+    assert.equal(push.length, 1, after.join('\n'));
+    const ordered = r.effects.filter((e) => e.kind === 'reserve').at(-1)!.at, ended = r.effects.filter((e) => e.kind === 'push' && e.at > at(5) + DAY).at(-1)!.at;
+    assert.ok(ended - ordered >= 5 * MIN && ended - at(5) - DAY <= 6 * MIN, `the last order goes ${hm(ordered)}, and has its time to be read back: ${hm(ended)}`);
+    assert.match(push[0]!, /^Wed 05:0[0-5] push\+card: Night-charge: reserve not restored \| .* the restore is not sent again, and the add-on starts no charge while the panel shows 50%\. If the EcoFlow app still shows 50%, set it to 16% there\. /);
+    assert.equal(story(r.effects).filter((l) => /^Tue 21:30 push\+card: Night-charge: planned reserve hold NOT armed tonight \| .*the panel still reads 50%/.test(l)).length, 1);
+    const banner = async () => actuationBannerState(((await r.status()) as { actuation: BannerTextActuation }).actuation, null).text;
+    assert.match(await banner(), /^Not restored — .* and a day after its window nothing more is written to it\. Set it in the EcoFlow app if it still reads 50%\.$/);
+    assert.notEqual(armOpenItem(r.mem.nightActuationMem, 50), null);
+    // Set back in the EcoFlow app: nothing is ordered, the last card goes, and the next evening is free.
+    const from = r.now();
+    r.channels.panel = 'does'; r.channels.limit = null; r.world.reserve = 16;
+    await r.run(at(6) + DAY);
+    const then = story(r.at(from)).map((l) => l.slice(10));
+    assert.ok(then.includes('card gone: night_charge_undo_ended') && then.every((l) => l.startsWith('card gone: ')), then.join());
+    assert.equal(armOpenItem(r.mem.nightActuationMem, 16), null);
+    assert.doesNotMatch(await banner(), /Not restored/);
+  } finally { r.end(); await settle(); }
+});
+
+const changed = (key: string, from: string | number, to: string | number) => ({ key: `Smart Home Panel 2 · ${key}`, from, to });
+test('★★★ v1.228.0 the settings watch on a day of repeated orders: the add-on\'s restore is its own at whatever hour the panel carries it out, and a change somebody makes is reported', async () => {
+  const says = (r: Rig, ...c: Parameters<typeof changed>) => classifyChange(changed(...c), r.mem.driftActuatorContext(r.now()));
+  await night(async (r) => {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(at(8, 5)); r.channels.panel = 'does';
+    await r.run(at(8, 14));
+    assert.equal(r.world.reserve, 16);
+    assert.equal(says(r, 'backupReserveSoc', 50, 16), 'own-write', 'three hours after the first order, a minute or three after the last');
+    await r.run(at(8, 40));
+    assert.equal(says(r, 'backupReserveSoc', 16, 50), 'external');
+  }, (r) => back(r));
+  const ON = ['ch1ForceCharge', 'FORCE_CHARGE_OFF', 'FORCE_CHARGE_ON'] as const;
+  await night(async (r) => {
+    await r.run(at(22, 50)); r.channels.limit = 'ignores';
+    await r.run(at(23, 5));
+    assert.deepEqual([says(r, ...ON), says(r, 'foceChargeHight', 100, 80)], ['panel-side', 'own-write'], 'after the orders of an ordinary night: as ever');
+    await r.run(at(1, 30));
+    assert.deepEqual([says(r, ...ON), says(r, 'foceChargeHight', 100, 60), says(r, 'foceChargeHight', 100, 80)], ['external', 'external', 'own-write']);
+  }, (r) => back(r));
+});
+
+test('★★★ v1.228.0 a limit somebody sets after the panel had taken the night\'s is written over once, as before, and not every quarter of an hour', async () => {
+  await night(async (r) => {
+    await r.run(at(0)); assert.equal(r.world.ceiling, 80); r.world.ceiling = 100;
+    await r.run(at(0, 20)); assert.equal(r.world.ceiling, 80); r.world.ceiling = 100;
+  }, (r, happened) => {
+    assert.deepEqual(happened.filter((l) => l.endsWith(' ceiling 80')).map((l) => l.slice(0, 9)), ['Mon 23:01', 'Tue 00:01'], happened.join('\n'));
+    assert.ok(!happened.some((l) => l.includes('Charge Now on')), 'and Charge Now never runs past a level nobody announced');
+    back(r);
+  });
+});
+
+test('★★★ v1.228.0 a reserve the owner sets through the add-on while a restore is still being sent: that value is the one restored, the raised one too', async () => {
+  const sent = (r: Rig): string[] => story(r.at(at(7, 5))).filter((l) => / reserve \d+$/.test(l)).map((l) => l.slice(4));
+  for (const pct of [50, 40]) await night(async (r) => {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(at(7, 2)); r.channels.panel = 'does';
+    await r.run(at(7, 6)); assert.equal((await r.setReserve(pct)).status, 200);
+  }, (r) => {
+    assert.deepEqual([r.world.reserve, sent(r)], [pct, [`07:06 reserve ${pct}`]], 'it was ordered back to 16 at ten past seven');
+    assert.deepEqual(r.published(), { raised: false, floor: pct, hold: null });
+  });
+  // Not carried out either: it is that value that is sent again.
+  await night(async (r) => {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(at(7, 6)); assert.equal((await r.setReserve(40)).status, 200);
+    await r.run(at(8)); r.channels.panel = 'does';
+  }, (r) => { assert.equal(r.world.reserve, 40); assert.ok(sent(r).length > 3 && sent(r).every((l) => l.endsWith(' reserve 40')), sent(r).join()); });
+  // An ordinary morning: the record of the night is closed, and stays as it was.
+  await night(async (r) => { await r.run(at(7)); assert.equal((await r.setReserve(30)).status, 200); }, (r) => {
+    assert.equal(r.world.reserve, 30); assert.equal(r.mem.nightActuationMem.priorReservePct, 16);
+  });
+});
+
+test('★★★ v1.228.0 a reserve somebody sets while the cloud does not answer, minutes before one of the orders of that day: the order waits for an answer, and what they set stays', async () => {
+  for (const [answers, from, set] of [['fails', at(5, 36, 10), at(5, 36, 40)], ['replay', at(5, 37, 10), at(5, 37, 40)]] as const) await night(async (r) => {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(from); r.world.answers = answers;
+    await r.run(set); r.world.reserve = 30; r.channels.panel = 'does';
+    await r.run(at(5, 44)); r.world.answers = 'new';
+  }, (r, happened) => {
+    assert.deepEqual([r.world.reserve, restores(happened)], [30, ['05:00', '05:05', '05:10', '05:25']], `${answers}\n${happened.join('\n')}`);
+  });
 });
 
 test('★★ a value set by hand in the last minutes before a restore is overwritten, as before, but nobody is told that it stays', async () => {
@@ -497,12 +603,265 @@ test('★★★ switched off and never set back: a day after the close that is s
   }
 });
 
+test('★★★ v1.228.0 the add-on is down from the night to a day after its close: the restore goes out then, and its end is said only once none of its orders is left', async () => {
+  const over = (l: string): boolean => /reserve not restored/.test(l);
+  // The panel does what it is told: one order, one message.
+  await night(async (r) => { await r.run(at(2)); await r.restart(28 * HOUR); await r.run(at(7) + DAY); }, (r, happened) => {
+    assert.deepEqual(happened.filter((l) => l.startsWith('Wed') && device(l)).filter((l) => /reserve/.test(l)).map((l) => l.slice(10)), ['reserve 16']);
+    const pushes = said(happened).filter((l) => l.includes('push'));
+    assert.equal(pushes.length, 1, `"not restored, and the restore is not sent again" went out a minute before it: ${pushes.join('\n')}`);
+    assert.match(pushes[0]!, /^Wed 06:0\d push\+card: Night-charge: .*reserve restored to 16% \| /);
+    back(r);
+  });
+  // It takes the orders and does nothing: three of them, the last with its five minutes, then the alarm that says so, and that it was the last. One message, not two.
+  const stuck = (l: string): boolean => /reserve stuck raised/.test(l);
+  let page = '';
+  await night(async (r) => {
+    await r.run(at(2)); r.channels.panel = 'ignores'; await r.restart(28 * HOUR);
+    await r.run(at(12) + 2 * DAY);
+    page = actuationBannerState(((await r.status()) as { actuation: BannerTextActuation }).actuation, null).text;
+  }, (r, happened) => {
+    const orders = r.effects.filter((e) => e.kind === 'reserve' && e.at > at(6) + DAY).map((e) => e.at);
+    const alarms = r.effects.flatMap((e) => (e.kind === 'push' && stuck(e.msg.title) ? [{ at: e.at, body: e.msg.body }] : []));
+    assert.deepEqual([orders.length, alarms.length, happened.filter((l) => l.includes('push') && over(l)).length], [3, 1, 0], happened.join('\n'));
+    const [alarm] = alarms;
+    assert.ok(alarm!.at - orders[2]! >= 5 * MIN && alarm!.at - orders[2]! <= 7 * MIN, `${orders.map(hm)} / ${hm(alarm!.at)}`);
+    assert.match(alarm!.body, /after 2 re-issues\. .* The restore is not sent again, and the add-on starts no charge while the panel shows 50%\.$/);
+    assert.equal(happened.filter((l) => /spoken: .*stuck at 50 percent/.test(l)).length, 1);
+    assert.match(page, /^Not restored — .*nothing more is written to it/);
+    const later = story(r.effects.filter((e) => e.at > alarm!.at)).filter((l) => l.startsWith('Wed'));
+    assert.ok(later.every((l) => /card gone|Charge plan|Night-charge: planned/.test(l)), `nothing is ordered after it: ${later.join('\n')}`);
+  });
+  // The same with nobody to be reached in that minute: the end is said on its own then, by the quarter of an hour after they are back.
+  await night(async (r) => {
+    await r.run(at(2)); r.channels.panel = 'ignores'; await r.restart(28 * HOUR);
+    await r.run(at(6, 10) + DAY); r.channels.card = false; r.channels.push = false;
+    await r.run(at(7) + DAY); r.channels.card = true; r.channels.push = true;
+    await r.run(at(11) + DAY);
+  }, (_r, happened) => {
+    assert.deepEqual(happened.filter((l) => l.startsWith('Wed') && l.includes('push') && (over(l) || stuck(l))).map((l) => [l.slice(0, 7), over(l)]), [['Wed 07:', true]], happened.join('\n'));
+  });
+});
+
+test('★★ v1.228.0 the end was said with the panel not read, and it reads again after that, still raised: the alarm that the restore does not take says it all, on the one card left', async () => {
+  await night(async (r) => {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(at(5, 10, 30)); r.world.answers = 'offline';
+    await r.run(at(6) + DAY); r.world.answers = 'new';
+    await r.run(at(8) + DAY);
+  }, (_r, happened) => {
+    const wed = happened.filter((l) => l.startsWith('Wed') && !device(l)).map((l) => l.slice(0, l.includes(' | ') ? l.indexOf(' | ') : 90));
+    assert.deepEqual(wed.filter((l) => l.includes('push')).map((l) => l.replace(/\d push/, '# push')), ['Wed 05:0# push+card: Night-charge: reserve not restored', 'Wed 06:0# push+card: Night-charge: reserve stuck raised'], happened.join('\n'));
+    assert.equal(wed.filter((l) => /^Wed 06:0\d card gone: night_charge_undo_ended$/.test(l)).length, 1, wed.join('\n'));
+  });
+  // The phone is away at that alarm: that nothing more is sent is said once more, when it is back.
+  await night(async (r) => {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(at(5, 10, 30)); r.world.answers = 'offline';
+    await r.run(at(6) + DAY); r.world.answers = 'new'; r.channels.push = false;
+    await r.run(at(6, 40) + DAY); r.channels.push = true;
+    await r.run(at(8) + DAY);
+  }, (r, happened) => {
+    const heard = r.effects.filter((e) => e.kind === 'push' && e.at > at(4) + DAY).map((e) => (e.kind === 'push' ? `${hm(e.at).slice(0, 8)} ${e.msg.title}` : ''));
+    assert.deepEqual(heard, ['Wed 05:0 Night-charge: reserve not restored', 'Wed 06:4 Night-charge: reserve not restored'], happened.join('\n'));
+  });
+});
+
+test('★ v1.228.0 the reserve is moved and put back in the very minutes in which the restore is given up: that is said once', async () => {
+  await night(async (r) => {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(at(4, 59, 10) + DAY); r.world.reserve = 30;
+    await r.run(at(5, 1, 10) + DAY); r.world.reserve = 50;
+    await r.run(at(7) + DAY);
+  }, (_r, happened) => {
+    assert.deepEqual(happened.filter((l) => l.startsWith('Wed') && l.includes('push')).map((l) => l.slice(0, 55)), ['Wed 05:02 push+card: Night-charge: reserve not restored'], happened.join('\n'));
+  });
+});
+
+test('★★★ v1.228.0 the end of a restore is told once somebody can be reached, and until then no card goes on saying that it is sent', async () => {
+  for (const [what, away] of [['Home Assistant away', ['card', 'push']], ['the phone away', ['push']]] as Array<[string, Array<'card' | 'push'>]>) {
+    const r = await rig({ startMs: START, pool: 20 });
+    try {
+      await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+      await r.run(at(4, 58) + DAY);
+      for (const c of away) r.channels[c] = false;
+      await r.run(at(6, 10) + DAY);
+      const heard = () => r.effects.filter((e) => e.kind === 'push' && /reserve not restored/.test(e.msg.title)).map((e) => hm(e.at).slice(0, 9));
+      assert.deepEqual(heard(), [], what);
+      const banner = actuationBannerState(((await r.status()) as { actuation: BannerTextActuation }).actuation, null).text;
+      assert.match(banner, /^Not restored — /, `${what}: the page says it all the same`);
+      for (const c of away) r.channels[c] = true;
+      await r.run(at(11) + DAY);
+      assert.equal(heard().length, 1, `${what}: ${heard()}`);
+      assert.ok(heard()[0]! >= 'Wed 06:10' && heard()[0]! <= 'Wed 06:26', `${what}: with the next quarter of an hour: ${heard()}`);
+      const gone = story(r.effects.filter((e) => e.at > at(5) + DAY)).filter((l) => /card gone: night_charge_revert_(deadline|readback_failure)$/.test(l)).map((l) => l.slice(10));
+      assert.deepEqual([...new Set(gone)].sort(), ['card gone: night_charge_revert_deadline', 'card gone: night_charge_revert_readback_failure'], `${what}: the cards that promise another order are gone`);
+      // Set back in the EcoFlow app: its own card goes too.
+      const from = r.now(); r.world.reserve = 16;
+      await r.run(from + 10 * MIN);
+      assert.ok(story(r.at(from)).some((l) => l.endsWith('card gone: night_charge_undo_ended')), `${what}: ${story(r.at(from)).join('\n')}`);
+    } finally { r.end(); await settle(); }
+  }
+  // Nobody reached for a day: it is left at that.
+  const r = await rig({ startMs: START, pool: 20 });
+  try {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(at(4, 58) + DAY); r.channels.push = false;
+    await r.run(at(8) + 2 * DAY);
+    const tries = r.logs.filter((l) => /the notification that the restore was given up could not be sent/.test(l.msg));
+    assert.ok(tries.length >= 90 && tries.length <= 98, String(tries.length));
+    assert.deepEqual([/goes again in a quarter of an hour/.test(tries.at(-2)!.msg), /goes again/.test(tries.at(-1)!.msg)], [true, false]);
+  } finally { r.end(); await settle(); }
+  // Home Assistant has its card and the phone has nothing, so it counts as not said; the reserve is put right before the next try: the card goes all the same.
+  await night(async (n) => {
+    await n.run(at(4, 59, 50)); n.channels.panel = 'ignores';
+    await n.run(at(4, 58) + DAY); n.channels.push = false;
+    await n.run(at(5, 7) + DAY); n.world.reserve = 16; n.channels.push = true;
+    await n.run(at(8) + DAY);
+  }, (_n, happened) => {
+    const its = happened.filter((l) => l.startsWith('Wed') && /reserve not restored|night_charge_undo_ended/.test(l)).map((l) => l.replace(/ \| .*/, '').slice(4));
+    assert.deepEqual(its.map((l) => l.slice(6)), ['card: Night-charge: reserve not restored', 'card gone: night_charge_undo_ended'], happened.join('\n'));
+  });
+});
+
+test('★ v1.228.0 two such ends in one week, nobody to be reached at either: each is tried for a day of its own', async () => {
+  const WEEK = 7 * DAY;
+  const r = await rig({ startMs: START - WEEK, pool: 20 });
+  try {
+    for (const [nights, day] of [[0, '2026-12-14'], [2, '2026-12-16']] as const) {
+      const on = (h: number, m = 0): number => at(h, m) - WEEK + nights * DAY;
+      r.world.pool = 20; r.channels.panel = 'does';
+      await r.run(on(4, 59)); r.channels.panel = 'ignores';
+      assert.deepEqual([r.world.reserve, r.mem.nightActuationMem.day], [50, day], 'premise: that night has its charge');
+      await r.run(on(4, 58) + DAY); r.channels.push = false;
+      await r.run(on(5, 40) + DAY);
+      const tries = r.logs.filter((l) => l.at > on(4) + DAY && /the notification that the restore was given up could not be sent/.test(l.msg)).map((l) => /goes again in a quarter of an hour$/.test(l.msg));
+      assert.deepEqual(tries, [true, true, true], day);
+      r.channels.push = true; r.world.reserve = 16;
+      await r.run(on(12) + 2 * DAY); // noon of the same day
+    }
+  } finally { r.end(); await settle(); }
+});
+
+test('★★ v1.228.0 the panel cannot be read from the close to noon of the next day, still raised then: ordered again as any restore is that has not taken, and one alarm says that and that nothing follows', async () => {
+  await night(async (r) => {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(at(5, 1)); r.world.answers = 'offline';
+    await r.run(at(12) + 2 * DAY); r.world.answers = 'new'; // at() of noon is the Monday's
+    await r.run(at(16) + 2 * DAY);
+  }, (_r, happened) => {
+    const wed = happened.filter((l) => l.startsWith('Wed'));
+    assert.deepEqual(wed.filter((l) => device(l)).map((l) => l.slice(4)), ['12:01 reserve 16', '12:06 reserve 16'], happened.join('\n'));
+    assert.deepEqual(wed.filter((l) => /push|card gone/.test(l)).map((l) => l.replace(/ \| .*/, '').slice(10)), ['push+card: Night-charge: reserve stuck raised', 'card gone: night_charge_revert_deadline'], happened.join('\n'));
+  });
+});
+
+test('★ v1.228.0 night charging off, and the cloud takes the restore only in the last minutes of the day: the end waits until that order could have been read back', async () => {
+  await night(async (r) => {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'refuses';
+    await r.run(at(6)); await r.restart(45_000, SWITCHED_OFF);
+    await r.run(at(4, 55, 30) + DAY); r.channels.panel = 'ignores';
+    await r.run(at(7) + DAY);
+  }, (r, happened) => {
+    const taken = r.effects.filter((e) => e.kind === 'reserve' && e.at > at(4, 55, 30) + DAY).map((e) => e.at);
+    const end = r.effects.filter((e) => e.kind === 'push' && /reserve not restored/.test(e.msg.title)).map((e) => e.at);
+    assert.ok(taken.length === 1 && end.length === 1 && end[0]! - taken[0]! >= 5 * MIN && end[0]! - taken[0]! <= 7 * MIN, `${taken.map(hm)} / ${end.map(hm)}\n${happened.slice(-12).join('\n')}`);
+  });
+});
+
+test('★★★ v1.228.0 the restore was set right while the add-on was down and the panel is not read at once after it: nobody is told that it is not restored', async () => {
+  for (const env of [OPTIONS, SWITCHED_OFF]) await night(async (r) => {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(at(5, 14)); // ordered three times: no order is left once the day is over
+    r.world.reserve = 16; r.world.answers = 'offline';
+    await r.restart(25 * HOUR, env);
+    await r.run(at(6, 18) + DAY); r.world.answers = 'new';
+    await r.run(at(8) + DAY);
+  }, (r, happened) => {
+    assert.deepEqual(said(happened).filter((l) => l.startsWith('Wed') && l.includes('push')), []);
+    assert.equal(r.world.reserve, 16);
+  });
+});
+
+test('★★ v1.228.0 a value set by hand has settled the night: the owner\'s next one, set through the add-on, is not taken for the value to restore', async () => {
+  await night(async (r) => {
+    await r.run(at(4, 59, 50)); r.channels.panel = 'ignores';
+    await r.run(at(5, 2)); r.world.reserve = 30;
+    await r.run(at(5, 20)); assert.notEqual(r.mem.nightActuationMem.foreignSettledAtMs, null, 'premise: settled');
+    r.channels.panel = 'does'; assert.equal((await r.setReserve(40)).status, 200);
+  }, (r) => { assert.equal(r.world.reserve, 40); assert.equal(r.mem.nightActuationMem.priorReservePct, 16); });
+});
+
 test('★★★ the panel cannot be read over the open: nothing is written, and that is said once', async () => {
   await night(async (r) => { await r.run(at(22, 50)); r.world.answers = 'offline'; }, (r, happened) => {
     assert.deepEqual(happened, ['Mon 23:30 push+card: Charge plan: tonight\'s charge did not start | Tonight\'s 11pm–5am charge did not start — the panel could not be read. '
       + 'Nothing was written; the reserve was not changed.']);
     assert.deepEqual([r.world.reserve, r.world.ceiling], [16, 100]);
   });
+});
+
+test('★★★ v1.228.0 an outage before the open: one that lasts gets no raise; one that is over gets its charge, though the panel\'s word on the grid stands still', async () => {
+  const outage = (word: Rig['world']['gridWord'], over: boolean) => async (r: Rig): Promise<void> => {
+    await r.run(at(22, 40)); r.world.grid = false;
+    await r.run(at(22, 45)); r.world.gridWord = word;
+    await r.run(at(22, 50)); if (over) r.world.grid = true;
+  };
+  await night(outage('moves', false), (r, happened) => {
+    assert.deepEqual(happened, ["Mon 23:30 push+card: Charge plan: tonight's charge did not start | Tonight's 11pm–5am charge did not start — the grid reads as lost. Nothing was written; the reserve stays at 16%."]);
+    assert.equal(r.world.reserve, 16);
+  });
+  // At 23:00 the battery carries the house, above its own reserve: no import says that the grid is there, only the old word that it is not. Raised, the panel charges
+  // the pool from the grid, and that import is the reading that says it.
+  for (const word of ['stands', 'leftOut'] as const) {
+    let atOpen: unknown = null, atFour = 0;
+    await night(async (r) => {
+      await outage(word, true)(r); await r.run(at(23, 5)); atOpen = [r.world.battery, r.world.gridW, r.world.reserve];
+      await r.run(at(4, 50)); atFour = r.world.pool;
+    }, (r, happened) => {
+      assert.deepEqual(atOpen, [true, 0, 16], word);
+      assert.match(happened[0]!, /^Mon 23:1[01] reserve 50$/, `${word}: once the word is 25 minutes old`);
+      assert.ok(!happened.some((l) => /did not start|grid lost/.test(l)), happened.join('\n'));
+      assert.ok(atFour > 48, `${word}: the pool is charged: ${atFour}`);
+      back(r);
+    }, { pool: 40 });
+  }
+});
+
+test('★★★ v1.228.0 an outage before the open, its word left out of the answers from eight past eleven on: it goes on ageing, and the night gets its charge', async () => {
+  let atFour = 0;
+  await night(async (r) => {
+    await r.run(at(22, 45)); r.world.grid = false;
+    await r.run(at(22, 47, 30)); r.world.gridWord = 'stands';
+    await r.run(at(22, 55)); r.world.grid = true;
+    await r.run(at(23, 8)); r.world.gridWord = 'leftOut';
+    await r.run(at(4, 50)); atFour = r.world.pool;
+  }, (r, happened) => {
+    assert.match(happened[0]!, /^Mon 23:1[2-4] reserve 50$/, `25 minutes after the panel sent it, and not after the last answer that bore it: ${happened.join('\n')}`);
+    assert.ok(!happened.some((l) => /did not start|grid lost/.test(l)), happened.join('\n'));
+    assert.ok(atFour > 48, String(atFour));
+    back(r);
+  }, { pool: 40 });
+});
+
+test('★★★ v1.228.0 an outage over the open of which the panel has sent one word: the raise waits for it, and the grid that is back gets its charge', async () => {
+  // The panel's message with the grid word comes in bursts, twenty minutes and more apart: here at the start of the outage, and at its end.
+  // And the add-on may start anew in between, with answers since that leave the word out.
+  for (const [then, anew] of [['stands', false], ['stands', true], ['leftOut', false], ['leftOut', true]] as const) {
+    let atFour = 0;
+    const what = `${then}${anew ? ', and a new start' : ''}`;
+    await night(async (r) => {
+      await r.run(at(22, 50)); r.world.grid = false;
+      await r.run(at(22, 53)); r.world.gridWord = then;
+      await r.run(at(22, 56)); if (anew) await r.restart();
+      await r.run(at(23, 12)); r.world.grid = true; r.world.gridWord = 'moves';
+      await r.run(at(4, 50)); atFour = r.world.pool;
+    }, (r, happened) => {
+      assert.match(happened[0]!, /^Mon 23:1[23] reserve 50$/, `${what}: not at 23:00, to be taken back five minutes later with the charge of the night`);
+      assert.ok(!happened.some((l) => /did not start|grid lost/.test(l)), `${what}\n${happened.join('\n')}`);
+      assert.ok(atFour > 48, `${what}: the pool is charged: ${atFour}`);
+      back(r);
+    });
+  }
 });
 
 test('★★★ what is said of a charge that did not start is what is known of it, and once', async () => {

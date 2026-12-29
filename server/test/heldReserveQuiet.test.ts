@@ -2,8 +2,7 @@ import { test, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  chargeWriteHold, emptyActuationState, isReserveArbitrageRaised, isRevertSettling, ownRaiseFloorPct, resetChargeWriteHold, resetReserveArbitrageRaised,
-  setChargeWriteHold, setReserveArbitrageRaised, type NightActuationState,
+  chargeWriteHold, emptyActuationState, isReserveArbitrageRaised, isRevertSettling, ownRaiseFloorPct, resetChargeWriteHold, resetReserveArbitrageRaised, setChargeWriteHold, setReserveArbitrageRaised, type NightActuationState, getDaytimeRaise, setDaytimeRaiseSource,
 } from '../src/nightChargeActuator.js';
 import { computeAlerts, gridBackupClause, resetOnScreenSocBandForTesting, RESERVE_NEAR_BAND_PCT, type Alert, type AlertGrid } from '../src/alerts.js';
 import { liveGridBackstop, livePoolGridBackstop, resolveGridBackstop } from '../src/gridState.js';
@@ -196,6 +195,64 @@ test('★★★ okUndisputed: a current Grid OK of the panel with nothing agains
   assert.deepEqual([by('off'), by('on'), by('unavailable'), by('off', true)], [false, true, true, true], '★ a presence sensor that reads off disputes it; one that is not read says nothing');
   process.env.GRID_AVAILABLE = 'true';
   assert.equal(ok({ quotaAgeMs: 20 * MIN }), false, 'a declared grid is no reading of the panel');
+});
+
+test('★★★ v1.228.0 goneNow: "no grid" in a message of now, and not in one that stands still beside a pool that moves', () => {
+  const gone = (o: PanelState, last?: { connected: boolean; ageMs: number }): boolean => {
+    const d = house(40, 50, { gridConnected: false, ...o });
+    if (last != null) d[PANEL] = { ...d[PANEL], lastGridReading: { connected: last.connected, sta: last.connected ? 1 : 0, atMs: Date.now() - last.ageMs } } as DeviceSnapshot;
+    const g = liveGridBackstop(d);
+    if (g.goneNow) assert.equal(g.present, false);
+    return g.goneNow;
+  };
+  assert.equal(gone({}), true, 'grid not detected, on an answer of the minute');
+  assert.deepEqual([6 * MIN, 24 * MIN, 26 * MIN, 3 * HOUR, -26 * MIN].map((wordAgeMs) => gone({ wordAgeMs })), [true, true, false, false, false], '★ its message stands still for 19 minutes and more; after 25 the word may be one of an outage that is over');
+  assert.equal(gone({ wordAgeMs: null }), false, 'without an upload mark nothing tells how old it is');
+  assert.equal(gone({ wordAgeMs: null }, { connected: false, ageMs: 0 }), false, '★ …and the time of the answer it stands in is not its own');
+  // The latest answer leaves the word out: the last one counts, as old as its message, however lately an answer that bore it came.
+  assert.deepEqual([[false, 24], [false, 26], [true, 2]].map(([connected, min]) => gone({ gridConnected: null, wordAgeMs: (min as number) * MIN }, { connected: connected as boolean, ageMs: MIN })), [true, false, false]);
+  assert.equal(gone({ gridConnected: null, wordAgeMs: null }, { connected: false, ageMs: 0 }), false);
+  // A panel that is not being read says nothing of now, and a grid that is measured or said to be there is not gone.
+  assert.equal(gone({ quotaAgeMs: 20 * MIN, wordAgeMs: MIN }), false);
+  assert.equal(gone({ replayedForMs: 6 * MIN }), false);
+  assert.equal(gone({ gridWatt: 15_500 }), false, 'an import at the main');
+  assert.equal(gone({ gridConnected: true }), false);
+  const by = (state: string, stale = false): boolean => resolveGridBackstop({
+    devices: house(40, 50, { gridConnected: null }), gridEntity: { state } as never, gridEntityConfigured: true, gridAvailableFallback: false, gridEntityStale: stale, atReserveFloor: true,
+  }).goneNow;
+  assert.deepEqual([by('off'), by('on'), by('unavailable'), by('off', true)], [true, false, false, false], 'a presence sensor is read with every answer of Home Assistant: off is off now');
+});
+
+test('★★★ v1.228.0 goneNow is the house panel\'s: a second panel without a grid of its own holds no raise back', () => {
+  const two = (house_: PanelState, garage: PanelState): boolean => liveGridBackstop({ ...house(40, 50, house_), [GARAGE]: panel(GARAGE, 90, 16, ['COREXXX00XXX0009'], garage) }).goneNow;
+  assert.equal(two({ gridConnected: false }, { gridConnected: false }), true, 'control');
+  // The house panel's message stands still (its Grid OK, or a "no grid" of an outage that is over), and the garage panel reports none in one of now: its feed is off.
+  for (const wordAgeMs of [MIN, 30 * MIN]) assert.equal(two({ gridConnected: null, wordAgeMs }, { gridConnected: false }), false, `the house panel's word left out, ${wordAgeMs}`);
+  assert.equal(two({ gridConnected: false, wordAgeMs: 30 * MIN }, { gridConnected: false }), false);
+  assert.equal(two({ gridConnected: true }, { gridConnected: false }), false);
+});
+
+test('★★★ v1.228.0 by day: "filling" only where an import is measured; on the panel\'s word alone the card says what is read', () => {
+  publish(record());
+  setDaytimeRaiseSource(() => true);
+  try {
+    assert.equal(getDaytimeRaise(), true);
+    const card = (pool: number, o: PanelState & { cores?: CoreState } = {}): string[] => { const a = below(alertsOf(house(pool, 50, o)))!; return [a.severity, a.title, a.detail]; };
+    const read = (pool: number, says = 'reports'): string[] => ['info', RAISED_TITLE, `Backup pool ${pool}% is at or under the 50% reserve, which the night-charge plan raised from 16%. The panel ${says} the grid connected; the grid is not measured carrying the house now.`];
+    // A dim noon: the battery has carried the house down to the reserve, and nothing comes from the grid yet.
+    for (const pool of [50, 49, 48.6]) assert.deepEqual(card(pool), read(pool), `${pool}%`);
+    assert.deepEqual(card(49, { cores: { outW: 700 } }), read(49, 'last reported'), 'the Cores measure what they give: a word that something disputes is told as the last one');
+    assert.deepEqual(card(49, { wordAgeMs: 3 * HOUR }), read(49, 'last reported'), '★ "this is the charge window filling, not a shortfall", over a battery that falls');
+    // With the main carrying the house it is the card of the charge window; and the band of the owner's floor is a warning by day too.
+    assert.deepEqual(card(49, { gridWatt: 15_500 }).slice(0, 2), ['info', 'Backup filling to arbitrage reserve']);
+    // Clearly under the raise the verdict turns, and the word has to be one of now, as at night.
+    assert.deepEqual([card(48, { wordAgeMs: 3 * HOUR })[0], card(48)[0]], ['critical', 'info']);
+    // A panel that is not being read says nothing of the grid.
+    process.env.GRID_AVAILABLE = 'true';
+    assert.deepEqual(card(49, { quotaAgeMs: 6 * MIN }).slice(0, 2), ['critical', 'Backup at or below reserve']);
+  } finally { setDaytimeRaiseSource(() => false); }
+  delete process.env.GRID_AVAILABLE;
+  assert.deepEqual(below(alertsOf(house(49, 50, { wordAgeMs: 3 * HOUR })))!.severity, 'critical', 'control: the same reading under a raise of the night');
 });
 
 /* ── 3. every other state, against v1.225.0 word for word ─────────────────────────────────── */

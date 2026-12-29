@@ -106,8 +106,12 @@ test('★★★ the cloud refuses, the panel ignores, the readback is dark: the 
   assert.equal(refused.writes.length, 26, 'sent again each tick until the cloud takes it');
   assert.equal(refused.reserve, 16);
   const ignored = switchedOff(raised(), at, CLOSE + 3 * H, { reserve: 50, takes: () => false });
-  assert.deepEqual(ignored.writes.map(([t]) => (t < CLOSE ? t - at : t - CLOSE) / M), [0, 5, 10, 0, 5, 10], 'three orders, and three again from the close: bounded');
-  assert.ok(ignored.kinds.includes('revertFailed'), 'and end in the failure, which pages');
+  // Three orders within ten minutes, and one every quarter of an hour after that; from the close the same again (v1.228.0: it was the first three only).
+  const every = (toMin: number): number[] => [0, 5, ...Array.from({ length: Math.floor((toMin - 10) / 15) + 1 }, (_, k) => 10 + 15 * k)];
+  assert.deepEqual(ignored.writes.map(([t]) => (t < CLOSE ? t - at : t - CLOSE) / M), [...every((CLOSE - at) / M - 1), ...every(3 * 60)]);
+  assert.equal(ignored.kinds.filter((k) => k === 'revertFailed').length, 1, 'and that it failed is said once');
+  const taken = switchedOff(raised(), at, CLOSE + 3 * H, { reserve: 50, takes: (t) => t >= at + 90 * M });
+  assert.deepEqual([taken.reserve, (taken.writes.at(-1)![0] - at) / M], [16, 100], 'a panel that takes orders again has the next one within a quarter of an hour');
   // With night charging off no restore goes blind: who switched it off may have set the reserve too, and only a reading tells.
   const dark = switchedOff(raised(), at, at + 30 * M, { reserve: 50, reads: (t) => t >= at + 20 * M });
   assert.deepEqual(dark.writes, [[at + 20 * M, 16]], 'it waits for the first reading');
@@ -165,11 +169,11 @@ test('★★★ with night charging on: a restore at its moment asks nothing; on
 test('★★ what is said of a restore that waits: with night charging off, sent once the panel reads the raise, and only then', () => {
   const s = raised({ cancelled: true, revertTriedAtMs: OPEN + H });
   for (const [live, off, on] of [[50, 'sends', 'sends'], [null, 'raise', 'sends'], [30, null, 'sends']] as Array<[number | null, string | null, string]>) {
-    const say = (undoOnly: boolean) => (revertRetryPending(s, live, true, undoOnly) ? 'sends' : revertResendOnReport(s, live, true, undoOnly));
+    const say = (undoOnly: boolean) => (revertRetryPending(s, live, true, OPEN + 2 * H, undoOnly) ? 'sends' : revertResendOnReport(s, live, true, OPEN + 2 * H, undoOnly));
     assert.deepEqual([say(true), say(false)], [off, on], String(live));
   }
-  assert.equal(revertResendOnReport(s, null, false, true), 'raise', 'the panel not even listed');
-  assert.equal(revertResendOnReport(s, null, false, false), 'listed');
+  assert.equal(revertResendOnReport(s, null, false, OPEN + 2 * H, true), 'raise', 'the panel not even listed');
+  assert.equal(revertResendOnReport(s, null, false, OPEN + 2 * H, false), 'listed');
 });
 
 test('★★★ the grid back before the abort\'s order was confirmed: the night goes on, whatever became of that order', () => {

@@ -23,7 +23,8 @@ for (const k of ['NOTIFY_CHANNEL', 'SUPERVISOR_TOKEN', 'NOTIFY_RESOLVED', 'NOTIF
 const keep = setInterval(() => {}, 1000);
 const realNow = Date.now.bind(Date);
 let offset = 0;
-Date.now = () => realNow() + offset;
+let still: number | null = null;
+Date.now = () => still ?? realNow() + offset;
 
 export const { makeRecorderStub } = await import('./recorderStub.js');
 export const monitorMod = await import('../../src/alertMonitor.js');
@@ -36,7 +37,10 @@ export const peak = await import('../../src/peakGridDraw.js');
 
 /** Site time (UTC-7) on 2026-12-21 + day. */
 export const at = (h: number, m = 0, day = 0, s = 0) => Date.UTC(2026, 11, 21 + day, h + 7, m, s);
-export const setClock = (ms: number) => { offset = ms - realNow(); notePollOk(Date.now()); };
+export const setClock = (ms: number) => { still = null; offset = ms - realNow(); notePollOk(Date.now()); };
+/** The clock stands at this minute until it is set again. For a test that walks minute by minute to a limit that lies on a minute: what a busy machine
+ *  takes between two steps does not count, or the limit is met on this step or on the next as it happens (a hundred milliseconds were enough). */
+export const holdClock = (ms: number) => { still = ms; notePollOk(ms); };
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const clock = () => new Date(Date.now() - 7 * 3600e3).toISOString().slice(5, 16).replace('T', ' ');
 export const MIN = 60_000;

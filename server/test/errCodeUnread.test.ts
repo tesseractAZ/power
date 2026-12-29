@@ -19,7 +19,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { startRig, closeRig, at, setClock, PANEL, CORE, CORE2, listed, coreQuota, panelQuota, SnapshotStore, MIN, type Rig } from './helpers/monitorStoreRig.js';
+import { startRig, closeRig, at, setClock, holdClock, PANEL, CORE, CORE2, listed, coreQuota, panelQuota, SnapshotStore, MIN, type Rig } from './helpers/monitorStoreRig.js';
 import { night, type NightStep } from './helpers/wholeHouse.js';
 
 const alertsMod = await import('../src/alerts.js');
@@ -54,7 +54,7 @@ const flat = (s: Script): Array<[Says, number]> => s.flatMap(([says, n, every]) 
 async function afternoon(of: 'a Core' | 'a slot' | 'a slot of the second panel', script: Script, core2?: Script) {
   stop(); wipe();
   const t0 = at(14);
-  setClock(t0);
+  holdClock(t0);
   const make = (): Rig => startRig({ analytics: async (n) => (n === 'alarmForecast' ? null : []) });
   rig = make();
   const says: Array<[Says, number]> = [[0, 0], ...flat(script)];
@@ -69,11 +69,11 @@ async function afternoon(of: 'a Core' | 'a slot' | 'a slot of the second panel',
     m += min;
     if (now === 'RESTART') {
       const { pushes } = rig!;
-      stop(); setClock(t0 + m * MIN); rig = make(); rig.pushes.push(...pushes);
+      stop(); holdClock(t0 + m * MIN); rig = make(); rig.pushes.push(...pushes);
       first = true;
       continue;
     }
-    setClock(t0 + m * MIN);
+    holdClock(t0 + m * MIN);
     const { store } = rig!;
     const dark = (what: typeof of): number => (of === what && now === 'offline' ? 0 : 1);
     store.setDeviceList([

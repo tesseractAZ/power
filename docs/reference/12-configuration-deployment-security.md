@@ -1165,7 +1165,10 @@ Consumers, each of which had the bug independently:
   warning. The title, "Backup at or below raised reserve", can stand for a whole
   episode in the history and in the morning digest (in the digest one that
   reaches the critical has the critical's title), so nothing in it is of one
-  reading; the detail names both reserves and what is read of the grid now.
+  reading; the detail names both reserves and what is read of the grid now. Under
+  a daytime charge's raise (v1.228.0, [chapter 15.6](15-6-night-charge-daytime-cycle.md))
+  the same card stands for the point and a half in which the panel's word alone
+  counts as the grid carrying the house.
   Every other state is what it was: at or under the raise the critical, a panel
   that is listed online and not being read among them. The one critical on record
   under a raise (2026-11-16 04:22, pool 49 %) was a cloud repeating one answer for
@@ -1181,7 +1184,9 @@ change made underneath a live write would be silently reverted hours later. The
 refusal names when that is (`reserveRestoreNote`, `restoreAtMs`): the window
 close, or an hour before on-peak if that is sooner (`revertDueMs`); within a
 minute on a cancelled night; or that the restore was due and has not completed.
-`GET` is not provided — the device value is authoritative and already published.
+Once the cloud has accepted the restore the endpoint is open again; where the panel has
+not carried that restore out, it is still being sent, and the value set here is the one
+sent from then on (v1.228.0). `GET` is not provided — the device value is authoritative and already published.
 
 **Drift disclosure (v1.119.0).** A `backupReserveSoc` change carries its own
 dedupId (`settings_drift_reserve_floor`) and a title naming the consequence, so

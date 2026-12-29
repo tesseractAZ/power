@@ -20,6 +20,10 @@ export interface BannerActuation {
   foreignReservePct?: number | null;
   /** v1.200.1 — the reserve stood at the target (the server's reserveStandingAtMs): no write went and nothing is restored. */
   reserveStandingAtMs?: number | null;
+  /** v1.228.0 — a daytime charge by its name, "Tuesday 10am–3pm" (the server's daytimeLegStatus); absent on an overnight one. */
+  daytimeWhen?: string;
+  /** v1.228.0 — a daytime charge ended because its reserve was set back outside the add-on. */
+  setBackAtMs?: number | null;
 }
 
 /** A restore the cloud acknowledged but the panel has not confirmed, and the actuator is retrying
@@ -77,6 +81,10 @@ export interface BannerTextActuation extends BannerActuation {
   /** v1.200.0 (Fix10 review 1) — the server's chargeCycle.lineWriteUnreadStatus: a line night's write the panel has not read back.
    *  Absent on any other night. */
   lineWriteUnread?: boolean;
+  /** What the evening announced: the level, the expected draw, and whether the window closes before that level (the daytime banner states them). */
+  announcedLevelPct?: number | null;
+  announcedExpectedKwh?: number | null;
+  announcedWindowBound?: boolean | null;
 }
 
 /** v1.189.0 — the banner's words, its tone and its Cancel control. */
@@ -100,6 +108,7 @@ export interface BannerState {
 export function actuationBannerState(a: BannerTextActuation, deadline: string | null, reservePct: number | null = null, far = false): BannerState {
   // v1.206.0 — `far`: the write's window opens a day or more after the card is drawn (farBannerState).
   const s = tonightBannerState(a, deadline, reservePct);
+  if (a.daytimeWhen != null) return daytimeBannerState(a, a.daytimeWhen, deadline, reservePct, farBannerState(s));
   return far ? farBannerState(s) : s;
 }
 function tonightBannerState(a: BannerTextActuation, deadline: string | null, reservePct: number | null): BannerState {
@@ -247,6 +256,8 @@ export function cancelOutcome(httpStatus: number, body: unknown): { ok: boolean;
     const applied = typeof rec(b?.actuation)?.appliedAtMs === 'number';
     const stood = typeof rec(b?.actuation)?.reserveStandingAtMs === 'number';
     const tried = writeUnconfirmed(rec(b?.actuation) ?? {});
+    // v1.228.0 — a daytime charge: nothing of it is "tonight".
+    if (rec(b?.actuation)?.windowKind === 'super_off_peak') return { ok: true, done: true, text: applied ? DAYTIME_CANCELLED_TEXT : tried ? CANCELLED_UNCONFIRMED_TEXT : FAR_CANCELLED_TEXT };
     return { ok: true, done: true, text: applied ? 'Cancelled — the applied write reverts within a minute.' : stood ? CANCELLED_STOOD_TEXT : tried ? CANCELLED_UNCONFIRMED_TEXT : 'Cancelled — no write tonight.' };
   }
   if (httpStatus === 409) {
@@ -680,8 +691,10 @@ export interface HoldSummaryPlan {
  */
 export function holdSummary(
   plan: HoldSummaryPlan,
-  o: { writeStands?: boolean; reserveStood?: boolean; mayLand?: boolean } = {},
+  o: { writeStands?: boolean; reserveStood?: boolean; mayLand?: boolean; daytime?: boolean } = {},
 ): { headline: string; detail: string; tone: 'ok' | 'warn' | 'muted' } {
+  // v1.228.0 — the write that stands, or may land yet, is a daytime charge's: it is no part of the night this plan is for, whose own verdict stands.
+  if (o.daytime === true && (o.writeStands === true || o.mayLand === true)) return holdVerdict(plan, 'nothing will be charged overnight');
   const stands = o.writeStands === true;
   const hold = holdVerdict(plan, stands || o.mayLand === true ? 'the latest recompute would charge nothing' : 'nothing will be charged');
   if (stands && o.reserveStood === true) return { headline: RESERVE_STOOD_HEADLINE, detail: `${hold.detail} ${RESERVE_STOOD_NOTE}`, tone: 'warn' };
@@ -825,6 +838,71 @@ export function farBannerState(s: BannerState): BannerState {
   };
 }
 
+/* ── v1.228.0 — a daytime charge, planned in place of the night's ──────────────────────────── */
+
+/** After a cancel once the reserve is raised: the restore waits until five minutes after the raise, so "within a minute" is not said. */
+export const DAYTIME_CANCELLED_TEXT = 'Cancelled — the reserve goes back within a few minutes.';
+
+/**
+ * The banner of a daytime charge: it is named as the push names it (`when`, "Tuesday 10am–3pm"), states what was announced, and nothing of it is
+ * "tonight". `s`: the same state in the words of a write a day or more out (farBannerState), whose Cancel it keeps. PURE.
+ */
+export function daytimeBannerState(a: BannerTextActuation, when: string, deadline: string | null, reservePct: number | null, s: BannerState): BannerState {
+  const prior = a.priorReservePct ?? '—';
+  const target = a.targetPct ?? '—';
+  if (a.foreignSettledAtMs != null) return { ...s, text: `The reserve was set to ${a.foreignReservePct ?? '—'}% outside the add-on — the ${when} charge no longer holds it.` };
+  if (a.undoEnded || revertUnconfirmed(a)) return s;
+  if (a.setBackAtMs != null) return { ...s, text: `The ${when} charge ended — the reserve was set back to ${prior}% outside the add-on.` };
+  // A finished one says how it ended, in the summary's words (the server's closeFlag); a restore the cloud has not confirmed is not "tonight" either.
+  if (a.revertedAtMs != null) {
+    const how = a.closeFlag || (a.cancelled ? 'cancelled' : 'completed');
+    return { ...s, text: `${when} charge: ${how} — reserve ${a.revertVerifiedAtMs != null ? `restored to ${prior}%` : `restore to ${prior}% sent`}.` };
+  }
+  if (a.appliedAtMs != null && a.revertTriedAtMs != null) return s;
+  if (a.cancelled) {
+    const text = a.appliedAtMs != null ? a.restoreWaits ?? DAYTIME_CANCELLED_TEXT : writeUnconfirmed(a) ? CANCELLED_UNCONFIRMED_TEXT : `Cancelled — the ${when} charge does not run.`;
+    return { ...s, text };
+  }
+  const to = a.announcedLevelPct != null ? `${a.announcedWindowBound === true ? 'toward' : 'to'} ~${fmtPct(a.announcedLevelPct)}` : null;
+  if (a.appliedAtMs != null) return { ...s, text: `${when} charge${to != null ? ` ${to}` : ''}: reserve raised to ${target}% (was ${prior}%); auto-restores after the window closes.` };
+  if (a.writeNeverHeld) return s;
+  const what = [to, fmtKwh(a.announcedExpectedKwh ?? null)].filter(Boolean).join(', ');
+  const write = a.targetPct != null && reservePct != null && reservePct >= a.targetPct
+    ? `the reserve reads ${reservePct}%, so no write is due while it does` : `reserve → ${target}%${deadline ? ` at ${deadline}` : ''}`;
+  return { ...s, text: `${when} charge armed${what ? `: ${what}` : ''} — ${write}.` };
+}
+
+/** What the card reads of the plan of a night left without a charge. */
+export interface StandDownPlan {
+  baselineMinSocPct: number | null; cushionLineSocPct?: number | null; cushionShortfall?: boolean; cushionOnly?: unknown; requiredExtraKwh?: number | null;
+}
+/** The server's rule for its warning (middayEvening.standDownShort, STAND_DOWN_LOW_PTS, STAND_DOWN_NEED_KWH), so that the card and the push speak of the same nights. PURE. */
+export function standDownShort(plan: StandDownPlan): 'low' | 'shortfall' | 'need' | null {
+  const [low, line, need] = [plan.baselineMinSocPct, plan.cushionLineSocPct, plan.requiredExtraKwh];
+  if (plan.cushionShortfall === true) return 'shortfall';
+  if (plan.cushionOnly == null && low != null && line != null && low <= line - 3) return 'low';
+  return need != null && need >= 1 ? 'need' : null;
+}
+
+/**
+ * The lead on an evening that planned the next day's daytime charge in place of tonight's (the server's armStandDown, e.g. "the Tuesday 10am–3pm
+ * charge is planned in its place"): the night has no charge on purpose, and what the pool would come to without the grid, beside the line it was
+ * held to. No figure of the overnight plan is shown, since nothing makes that charge. `risk`: a later recompute no longer holds that line. PURE.
+ */
+export function standDownLead(reason: string, plan: StandDownPlan): { headline: string; detail: string; risk: string | null } {
+  const low = plan.baselineMinSocPct;
+  const line = plan.cushionOnly == null && plan.cushionLineSocPct != null ? `, against the ~${fmtPct(plan.cushionLineSocPct)} outage line` : '';
+  const short = standDownShort(plan);
+  return {
+    headline: `No overnight charge tonight — ${reason}.`,
+    detail: `The overnight window is left without a charge.${low != null && Number.isFinite(low)
+      ? ` If the grid were lost, the whole-house low is projected at ~${fmtPct(low)} (${plan.cushionOnly != null ? 'no PV' : 'P10 PV'}, P90 load)${line}.` : ''}`,
+    risk: short === 'shortfall' ? 'The latest recompute cannot meet the outage cushion tonight — residual risk remains.'
+      : short === 'low' ? 'The latest recompute puts that low under the outage line, and nothing is armed for tonight — residual risk remains.'
+        : short === 'need' ? `The latest recompute would charge for the outage backup tonight (~${Math.round(plan.requiredExtraKwh! * 10) / 10} kWh short), and nothing is armed for it — residual risk remains.` : null,
+  };
+}
+
 /* ── v1.189.0 (R4) — the winter mid-day cycle in shadow ─────────────────────────────────── */
 
 /** One leg of the mid-day cycle as /api/night-charge/status → middayShadow serves it. */
@@ -848,6 +926,9 @@ export interface MiddayShadowStatus {
   /** v1.205.1 — the configured write mode the record was computed in ('advisory' arms nothing); with the cost leg's verdict, whether
    *  the cycle is refused (the server's shadowCycleRefusal). Absent ⇒ read as not refused. */
   mode?: string;
+  /** v1.228.0 — with the daytime window switched on: the evening armed this charge (`live`: the banner's), or kept tonight's, and why (`fallback`). */
+  live?: boolean;
+  fallback?: string;
   backup: MiddayShadowLeg | null;
   cost: MiddayShadowLeg | null;
   refresh: {
@@ -888,7 +969,12 @@ export function middayShadowView(
   hhmm: (ms: number) => string | null,
   /** R5 — the evening notice it would have sent; its title closes the lines ("not sent"). */
   preview?: MiddayShadowPreviewStatus | null,
+  /** v1.228.0 — the site's date now: a `fallback` speaks of "tomorrow", so it is shown on its own evening only. */
+  today?: string | null,
 ): { title: string; lines: string[]; note: string } | null {
+  // v1.228.0 — decided live, so nothing of it is a shadow: a charge that runs is in the banner, with its Cancel.
+  if (s?.live === true) return null;
+  if (s?.fallback != null) return s.day === today ? { title: 'Mid-day charge', lines: [s.fallback], note: '' } : null;
   if (s == null || s.cost == null) return null;
   const span = (l: MiddayShadowLeg): string => `${hhmm(l.windowStartMs) ?? '—'}–${hhmm(l.windowEndMs) ?? '—'}`;
   const lines: string[] = [];
@@ -988,6 +1074,10 @@ export function readinessReasonText(r: (Pick<WriteReadinessText, 'blocking'> & {
   return `Write readiness ${label}: ${reasons.join(' ')}`;
 }
 
+/** v1.228.0 — with ARB_COST_WINDOW on the daytime window. */
+export const DAYTIME_WINDOW_NOTE = "Daytime charge: where the evening run finds its conditions met, it arms the next day's daytime window (super off-peak) in place of "
+  + "tonight's charge, with the same writes and the same Cancel. Otherwise tonight's charge is planned as before.";
+
 /**
  * v1.216.7 (F10) — the write-mode note under the plan, in supervised and auto mode (null in advisory: the card keeps its
  * own advisory note). It names every panel write a charge night may make, and no other (server: nightChargeActuator.ts
@@ -1005,6 +1095,8 @@ export function writeModeNote(
   mode: NightWriteMode,
   readiness: Pick<WriteReadinessText, 'writeReady'> | null | undefined,
   maxPct: number | null = null,
+  /** v1.228.0 — the options ask the evening to look at the next day's daytime window (the status's daytimeWindow). */
+  daytimeWindow = false,
 ): { lead: string; lines: string[] } | null {
   if (mode === 'advisory') return null;
   const max = maxPct != null && maxPct > 0 ? maxPct : 50;
@@ -1018,6 +1110,7 @@ export function writeModeNote(
     lines: [
       "Reserve: raised to the night's target only when it reads under it — one bounded value for the night, re-sent if it does not read back — and the prior reserve is restored afterwards. A reserve that already reads the target gets no write and no restore.",
       `Force-charge, only on a night one rides (the cost objective with a charge ceiling above the ${max}% reserve maximum, or an outage line the ${max}% reserve cannot hold) and only once the reserve reads the night's target: the panel's force-charge ceiling is set for the night where it reads another value, and restored afterwards; Charge Now is switched on for the panel's connected slots in its backup pool at a start timed to reach the night's level by the close, and off by the window close at the latest — at the night's target on a cost night, while a line night runs to the close and switches a slot back on after the panel's own stop at its ceiling, at most ${LINE_REON_TIMES_TEXT}. A switch that does not read back may be re-sent.`,
+      ...(daytimeWindow ? [DAYTIME_WINDOW_NOTE] : []),
       'The reserve-floor alarms are independent of this path.',
     ],
   };

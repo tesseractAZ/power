@@ -1007,7 +1007,7 @@ export const LOW_FINISH_TOLERANCE_PTS = 1;
 /** ★★★ v1.213.0 — a LOW FINISH: the pool read, at the close, more than LOW_FINISH_TOLERANCE_PTS under the level the evening notice named.
  *  Whatever the force-charge did: a charge that reached its stop and was drawn down again before the close finished low too. null: it did
  *  not, or it cannot be said (no level on the record, no reading, or one taken too long after the close). PURE. */
-export function lowFinish(cost: NightChargeCostClose | null | undefined): { read: number; announced: number } | null {
+export function lowFinish(cost: Pick<NightChargeCostClose, 'poolPct' | 'announcedLevelPct' | 'readLate' | 'announcedWindowBound'> | null | undefined): { read: number; announced: number } | null {
   // v1.213.2 — a close the evening notice itself said the window ends short of is what was announced, not a failure: the record
   // carries it from the plan (announcedWindowBound), so this follows any tariff's short windows with no list of days. A force-charge
   // that did not take effect is still named by its own lead.
@@ -1271,6 +1271,26 @@ export function buildLineNightNotArmed(o: { linePct: number; windowStartMs: numb
   };
 }
 
+/** The card of buildStandDownNeed: taken down once that night is over. */
+export const STAND_DOWN_NEED_CARD = 'night_charge_stood_down_need';
+
+/** ★★★ v1.228.0 — a night left without a charge for the next day's, which would need one for an outage after all (middayEvening.standDownNeedDue): nothing makes it.
+ *  With a low and its line it answers the evening's own sentence ("projected to stay at or above ~32% until Tuesday night"); without them the plan is short for an
+ *  outage at the window's close. PURE. */
+export function buildStandDownNeed(o: { reason: string; atText: string; untilDay: string; lowPct: number | null; linePct: number | null; poolPct: number | null; closeText: string }): NotifyMessage {
+  const pool = o.poolPct != null && Number.isFinite(o.poolPct) ? ` (it reads ${round1(o.poolPct)}%)` : '';
+  const lacks = o.lowPct != null && o.linePct != null
+    ? `would not stay above the outage line until ${o.untilDay} night if the grid were lost: its lowest is projected at ~${Math.round(o.lowPct)}%, and the line is ~${Math.round(o.linePct)}%`
+    : 'holds less than an outage would need';
+  return {
+    severity: 'warning',
+    dedupId: STAND_DOWN_NEED_CARD,
+    title: 'Night-charge: the outage backup has run short on a night without a charge',
+    body: `Worked out again at ${o.atText}, the battery${pool} ${lacks}. `
+      + `No charge runs tonight: ${o.reason}. ${lineChargeNowByHandWords(o.closeText)}`,
+  };
+}
+
 /** v1.200.0 (Fix9 review 1) — the reserve set by hand while a start can still come (the apply failure, an attempt never confirmed).
  *  Never "starts" and never "holds the line": the start has its other gates, and on a night whose write failed the pool drains on its
  *  normal reserve until the reading, so `startByText` (decideForceCharge's last start, the close less 20 min) is only that: a start
@@ -1324,13 +1344,14 @@ export function buildNightChargeRevertDeadline(o: {
 }
 
 /** v1.227.0 — with night charging switched off, the restore was not read back within the day it is sent for (nightChargeActuator.undoGivenUp): the last
- *  word on it, in place of the cards that say it is being sent again. PURE. */
-export function buildNightChargeUndoEnded(o: { day: string | null; targetPct: number; restorePct: number | null }): NotifyMessage {
+ *  word on it, in place of the cards that say it is being sent again. v1.228.0 — with it on as well (`featureOn`): then the evenings go without a charge too,
+ *  for as long as the panel shows the raise (nightChargeActuator.armOpenItem). PURE. */
+export function buildNightChargeUndoEnded(o: { day: string | null; targetPct: number; restorePct: number | null; featureOn?: boolean }): NotifyMessage {
   const to = o.restorePct != null ? `${o.restorePct}%` : 'its usual level';
   return {
     severity: 'warning', dedupId: 'night_charge_undo_ended', title: 'Night-charge: reserve not restored',
     body: `The backup reserve was raised to ${o.targetPct}% for the ${o.day ?? '—'} night charge and has not been read back at ${to} since. Its window ended more than a day ago: `
-      + `as long as night charging stays switched off, nothing more is written to the reserve. If the EcoFlow app still shows ${o.targetPct}%, set it to ${to} there. `
+      + `${o.featureOn === true ? `the restore is not sent again, and the add-on starts no charge while the panel shows ${o.targetPct}%.` : 'as long as night charging stays switched off, nothing more is written to the reserve.'} If the EcoFlow app still shows ${o.targetPct}%, set it to ${to} there. `
       + `While the reserve stays raised the panel holds it as its floor and buys grid power to refill to it.`,
   };
 }

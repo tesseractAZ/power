@@ -548,8 +548,12 @@ with the mark (`pd303_mc`), the pool and the watts are in others: an answer in w
 its grid word is as old as the mark (`gridWordAfter`, asked of each newest marked answer: its word, its mark and the time
 of the first answer that came with it; the memory of answers alone loses that time where the same figures come once more
 under one mark). An answer without a mark, or an older one that is on show, has that time only where it says the same of
-the grid as the newest marked one, and none otherwise. One reader: `okUndisputed`
-([chapter 5](05-runway-and-soc-alarms.md)). A host clock set forward by 220 to 300 s makes the word pass its five minutes
+the grid as the newest marked one, and none otherwise. One that leaves the word out leaves the time as it is (v1.228.0):
+the last word stands on in `lastGridReading`. After a restart a "no grid" is as old as the newest message on file, where
+that one says it, and otherwise as the first one of its outage (`grid-reading.json`). The message does not come with every answer: in the night of
+2026-12-28, with the grid there and a new answer every minute, it came for some minutes and then stood still for 19, 19
+and 37 minutes. For more than half of the time the word was over five minutes old. Two readers: `okUndisputed`
+and `goneNow` ([chapter 5](05-runway-and-soc-alarms.md)). A host clock set forward by 220 to 300 s makes the word pass its five minutes
 between two polls until the distance of the clocks is known again, a second an answer; and a cloud behind by a constant
 time of more than five minutes is taken for a clock that was set, from the fifth answer on (`panelGoesOn`).
 

@@ -320,8 +320,8 @@ const MUTANTS = [
   {
     id: 'S-v. ★★★ the shadow is a recommendation',
     file: MS,
-    find: "    midday_charge_recommended: false,\n    midday_charge_target_soc_percent: charges ? pick('levelPct') : null,",
-    to: "    midday_charge_recommended: charges && rec!.cost!.wouldArm, /* MUTANT */\n    midday_charge_target_soc_percent: charges ? pick('levelPct') : null,",
+    find: '    midday_charge_recommended: live && charges && !cancelled,',
+    to: '    midday_charge_recommended: charges && !cancelled, /* MUTANT */',
     why: 'An advisory automation charges at 10:00 on a computation nobody armed.',
   },
   {

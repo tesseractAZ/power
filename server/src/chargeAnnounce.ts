@@ -9,12 +9,11 @@
  * golden test (overnightTextGolden.test.ts) holds every overnight shape byte-identical through
  * this route.
  *
- * Until the switch (R6) the mid-day route is reached by the shadow's preview (middayShadow.ts:
- * logged, shown on the card, never sent) and by the restore and revert-deadline paths of a super
- * off-peak leg (index.ts branches on isMiddayLeg ahead of the overnight calls, which stay as they
- * were), and nothing arms a super off-peak leg. The evening job's own two calls are the overnight
- * route of eveningAnnouncement, argument for argument; the mid-day switch moves the evening job onto
- * it.
+ * The mid-day route is reached by the shadow's preview (middayShadow.ts: logged, shown on the card,
+ * never sent), and by a super off-peak leg: its evening (middayEvening.ts, which arms one only with
+ * ARB_COST_WINDOW on super_off_peak) and its restore and revert-deadline paths (index.ts branches on
+ * isMiddayLeg ahead of the overnight calls, which stay as they were). The evening job's own two calls
+ * for tonight's charge are the overnight route of eveningAnnouncement, argument for argument.
  */
 import { buildNightChargeMessage, type NotifyMessage } from './notify.js';
 import { nightChargeSpokenNotice, RESERVE_WRITE_MAX_PCT, type NightChargeMode, type RevertResendOnReport } from './nightChargeActuator.js';
@@ -93,6 +92,7 @@ export function middaySummaryFromLeg(
   leg: {
     windowStartMs: number | null; windowEndMs: number | null; targetPct: number | null;
     forceChargeOffAtMs: number | null; forceChargeOffReason: string | null;
+    forceChargeOnAtMs?: number | null; forceChargeOffVerifiedAtMs?: number | null; forceChargeOffRetries?: number;
   },
   o: {
     restorePct: number; restoredAtMs: number; expectedKwh: number | null;
@@ -100,6 +100,8 @@ export function middaySummaryFromLeg(
     ended: MiddaySummaryText['ended'];
     /** v1.189.0 (review) — the restore read back, or was only sent and acknowledged. */
     restore?: MiddaySummaryText['restore'];
+    /** v1.228.0 — the pool at the close beside the level announced. */
+    close?: MiddaySummaryText['close'];
   },
 ): MiddaySummaryText {
   return {
@@ -112,9 +114,13 @@ export function middaySummaryFromLeg(
     forceCharge: o.forceCharge,
     forceChargeOffAtMs: leg.forceChargeOffAtMs,
     forceChargeOffReason: leg.forceChargeOffReason,
+    // v1.228.0 — switched on, and not read off: its OFF went once, or it did not go, or not only once.
+    ...(leg.forceChargeOnAtMs != null && leg.forceChargeOffVerifiedAtMs == null
+      ? { forceChargeStillOn: leg.forceChargeOffAtMs != null && (leg.forceChargeOffRetries ?? 0) === 0 ? 'ordered' as const : 'unconfirmed' as const } : {}),
     onPeak: o.onPeak,
     ended: o.ended,
     restore: o.restore ?? 'readBack',
+    ...(o.close != null ? { close: o.close } : {}),
   };
 }
 

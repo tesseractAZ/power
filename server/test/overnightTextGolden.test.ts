@@ -185,8 +185,9 @@ const INDEX = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
 const ROUTE = readFileSync(new URL('../src/chargeAnnounce.ts', import.meta.url), 'utf8');
 
 test('★★★ index.ts: the evening job\'s overnight calls are the route\'s overnight branch, argument for argument', () => {
-  // The push.
-  assert.match(INDEX, /\n {4}const msg = buildNightChargeMessage\(plan, shape, supervisedCtx, armRefused, NIGHT_CHARGE_MODE\);\n/);
+  // The push. v1.228.0 — with the sentence that says why no daytime charge is planned, on an evening that has one (chargeText.fallbackNoted
+  // hands the message back untouched without it); a daytime charge brings its own (middayEvening.MiddayArm.push).
+  assert.match(INDEX, /\n {4}const msg = mdArm\?\.push \?\? fallbackNoted\(buildNightChargeMessage\(plan, shape, supervisedCtx, armRefused, NIGHT_CHARGE_MODE\), md\?\.line\);\n/);
   assert.match(ROUTE, /\n {2}const push = buildNightChargeMessage\(plan, shape, supervised, armRefused, mode\);\n/);
   // The speech: the same six arguments, in the same order, from the same sources.
   const args = (src: string, ctx: string): string[] => {

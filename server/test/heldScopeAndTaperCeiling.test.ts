@@ -328,8 +328,9 @@ test('★★★ SOURCE PIN: the rebuilt 1.210.1 functions differ from today\'s o
   assert.ok(!SCORER_V1210_1.includes('pvScope') && !SCORER_V1210_1.includes('panelPvHeld') && !REPAIR_V1210_1.includes('ledgerPvHeldScope'));
   assert.ok(REPAIR_V1210_1.includes('      const r = heldLedgerRepair(y, { spans, coreSns, panelSn: shp2Sn, nowMs, horizonMs, restored });'));
   // The four callers of the ceilings read the same function, unchanged: the ledger's saturation, the shadow's evening and its refresh,
-  // and the live morning refresh of a mid-day cost leg.
-  assert.equal(INDEX.split('homeChgMaxSocPcts()').length - 1, 5, 'its definition and four calls');
+  // and the live morning refresh of a mid-day cost leg. v1.228.0 — and the daytime evening, which sizes the same two legs.
+  assert.equal(INDEX.split('homeChgMaxSocPcts()').length - 1, 6, 'its definition and five calls');
+  assert.ok(INDEX.includes('nowMs, day, model, cfg, mode: NIGHT_CHARGE_MODE, chgMaxSocPcts: homeChgMaxSocPcts(),'));
   assert.ok(INDEX.includes("socPts: recorder.query(shp2Sn, 'backup_pct', fcSpanStart, fcSpanEnd),\n    chgMaxSocPcts: homeChgMaxSocPcts(),"));
   assert.ok(INDEX.includes('nowMs, day: today, model, cfg, mode: NIGHT_CHARGE_MODE, chgMaxSocPcts: homeChgMaxSocPcts(),'));
   assert.ok(INDEX.includes('const sizing = refreshSizing(model, cur, cfg, homeChgMaxSocPcts());'));

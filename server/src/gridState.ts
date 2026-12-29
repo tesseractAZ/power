@@ -35,7 +35,7 @@ import type { CachedEntity } from './haStateCache.js';
 import * as haStateCache from './haStateCache.js';
 import type { AlarmPriority } from './alertPriority.js';
 import { isShp2Product } from './topology.js';
-import { getReserveArbitrageRaised, getOwnerReserveFloorPct } from './nightChargeActuator.js';
+import { getDaytimeRaise, getReserveArbitrageRaised, getOwnerReserveFloorPct } from './nightChargeActuator.js';
 
 /** acIn at/above this (W) is positive proof the grid is energized AND drawing. */
 export const GRID_IMPORT_WATTS = 5;
@@ -117,6 +117,12 @@ export interface GridBackstop {
    *  along, which is what the cloud still answers with once both are back. No night ends on it, as none starts on an old Grid OK: to
    *  the night charge the grid is unknown then (index.ts gridPresent), as with `presenceUnknown`. Every other reader takes it as before. */
   staleWord: boolean;
+  /** v1.228.0 — nothing reports the grid present, and what reports it absent is of NOW: a usable presence entity that reads off, or the house panel, being
+   *  read, whose message with the grid word is no older than 25 minutes (panelSaysNoGridNow). An answer is put together from several messages: a
+   *  "grid not detected" of an outage that is over can stand in one whose pool and watts move. Read by the raise of a charge alone (nightChargeActuator.ts),
+   *  and it is the house panel's reserve that is raised: a second panel that never has a grid held every night's charge back. On a word of now the raise
+   *  waits, on an older one it goes as before, and the import then measured says that the grid is there. */
+  goneNow: boolean;
   /** v1.226.0 — the panel says Grid OK NOW (panelSaysGridOkNow), and nothing else read here disputes it: no panel's last word is an absent grid (the
    *  declared-grid veto), a usable presence entity does not read off, and the Cores do not measure the pool draining. It says that the grid is THERE in
    *  a reading that measured no import, never that the grid carries the house (`backstopping`). False whenever the panel is not being read. Read by
@@ -558,6 +564,7 @@ export function resolveGridBackstop(input: GridBackstopInput): GridBackstop {
     && idPanels.every((p) => !panelSaysNoGrid(p) || p.bodyOlder === true);
   const staleWord = !present && absenceEvidence && !(entityUsable && entityPresent === false)
     && idPanels.every((p) => !panelSaysNoGrid(p) || !shp2ReadbackFresh(p, nowMs));
+  const goneNow = !present && ((entityUsable && entityPresent === false) || (panel != null && panelSaysNoGridNow(panel, nowMs)));
   // v1.221.0 — a drain does not outweigh a fresh Grid OK of the panel here: the pool goes on giving for a moment while the
   // panel hands the house over, and the ladder's own new crossings are judged by `backstopping` as before.
   const knownGone = !backstopping && ((!present && absenceEvidence && !oldWord)
@@ -571,7 +578,7 @@ export function resolveGridBackstop(input: GridBackstopInput): GridBackstop {
   // vetoing panel must be one that is not refreshing.
   const vetoClearable = declaredRaw && gridMeasuredAbsent
     && vetoers.every((p) => !(p.projection?.kind === 'shp2' && shp2ReadbackFresh(p, nowMs)));
-  return { present, backstopping, importLive, declared, importWatts, homeGridWatts, shp2GridConnected, reason, presenceUnknown, knownGone, oldWord, staleWord, okUndisputed, panelFresh, vetoClearable };
+  return { present, backstopping, importLive, declared, importWatts, homeGridWatts, shp2GridConnected, reason, presenceUnknown, knownGone, oldWord, staleWord, goneNow, okUndisputed, panelFresh, vetoClearable };
 }
 
 /** v1.180.0 — the panels by identity (the shp2Panels test: projected, or named a smart home
@@ -593,6 +600,26 @@ function panelSaysGridOkNow(devices: Record<string, DeviceSnapshot>, nowMs: numb
 /** v1.221.0 — is this panel's last word on the grid that it is not there? The word panelVetoes reads, an operator's clear aside. */
 function panelSaysNoGrid(p: DeviceSnapshot): boolean {
   return ((p.projection?.kind === 'shp2' ? (p.projection as Shp2Projection).gridConnected : null) ?? p.lastGridReading?.connected) === false;
+}
+
+/** v1.228.0 — the last word on the grid of a panel that is being read, and when it was sent: by the upload mark of its message (DeviceSnapshot.gridWordAtMs),
+ *  also where the latest answer leaves the word out; null there: nothing tells. Null: not being read, or no word yet. */
+function gridWordRead(p: DeviceSnapshot, nowMs: number): { ok: boolean; atMs: number | null } | null {
+  if (p.projection?.kind !== 'shp2' || !shp2ReadbackFresh(p, nowMs)) return null;
+  const ok = (p.projection as Shp2Projection).gridConnected ?? p.lastGridReading?.connected;
+  return ok != null ? { ok, atMs: p.gridWordAtMs ?? null } : null;
+}
+
+/** v1.228.0 — how old a "no grid" of the panel may be and still hold a raise back (GridBackstop.goneNow). The message that bears the word does not come with
+ *  every answer: in the night of 2026-12-28, with the grid there and an answer a minute, it stood still for 19, 19 and 37 minutes. The five minutes that
+ *  an answer as a whole may be old would let about every second outage through that the panel has told. And it is shorter than the half-hour in
+ *  which a charge may start (APPLY_LATE_MS): where the word of an outage that is over only stands still, the raise goes before that half-hour is. */
+const GRID_GONE_WORD_MS = 25 * 60_000;
+
+/** v1.228.0 — does this panel say "no grid" as of now? It is being read, and the word is no older than GRID_GONE_WORD_MS. One whose age nothing tells is not. */
+function panelSaysNoGridNow(p: DeviceSnapshot, nowMs: number): boolean {
+  const word = gridWordRead(p, nowMs);
+  return word != null && !word.ok && word.atMs != null && Math.abs(nowMs - word.atMs) <= GRID_GONE_WORD_MS;
 }
 
 /** v1.178.0 — does this panel's LAST reading veto a declared grid? The current projection's
@@ -654,6 +681,26 @@ export function floorSlackPct(): number {
   return Math.min(10, Math.max(0, n));
 }
 
+/** v1.228.0 — how far under a reserve that a daytime charge holds raised a pool must be before a grid that shows no current is not believed. */
+const DAYTIME_RAISE_UNDER_PTS = 1.5;
+
+/**
+ * v1.228.0 — THE PERCENT FROM WHICH ON DOWN A PANEL'S POOL COUNTS AS AT ITS RESERVE FLOOR. The slack stands above the reserve, as the early warning, except
+ * over a reserve that a daytime charge holds raised. There the battery carries the house by design until the pool has come down to the reserve, and only then
+ * does the panel hand the house to the grid: no current at the main says nothing of the grid. On a dim noon that took a pool 70 minutes from 51.5 to 50 %,
+ * and all that time a grid that was there was "not backstopping": the runway was spoken, a warning went out, the lighting turned amber, and with the Cores
+ * reporting "Backup at or below reserve" was a critical. A pool that has come clearly under the raised reserve with no current is one the grid does not
+ * carry: from there on it counts, and from the owner's own floor (with its slack) in any case. An overnight raise keeps the level it has always had.
+ * All of it on the word of a panel that is being read, and whose last word on the grid is Grid OK (gridWordRead): from one that is not read nothing is known of
+ * the grid, and the level is the ordinary one. How old the word is does not count: its message has stood still for 37 minutes with the grid there.
+ * `houseSn`: the panel the night charge writes to, told from the WHOLE fleet: on a map narrowed to one panel every panel would be it.
+ */
+function floorLevelPct(houseSn: string | undefined, panel: DeviceSnapshot, reserveSoc: number): number {
+  if (!getDaytimeRaise() || houseSn !== panel.sn || gridWordRead(panel, Date.now())?.ok !== true) return reserveSoc + floorSlackPct();
+  const owners = getOwnerReserveFloorPct();
+  return Math.max(reserveSoc - DAYTIME_RAISE_UNDER_PTS, owners != null ? owners + floorSlackPct() : 0);
+}
+
 /**
  * v1.185.0 (review) — the live verdict. One panel: exactly the resolver over the device map, as
  * before. Two or more: the PLANT verdict (presence, the veto, the summed flows — fail-loud across
@@ -665,8 +712,9 @@ export function liveGridBackstop(devices: Record<string, DeviceSnapshot>): GridB
   const panels = shp2Panels(devices).sns;
   const plant = liveGridBackstopOver(devices);
   if (panels.length <= 1 || !plant.backstopping) return plant;
+  const houseSn = findShp2(devices)?.sn;
   for (const sn of panels) {
-    const pool = liveGridBackstopOver(panelScopedDevices(devices, devices[sn]));
+    const pool = liveGridBackstopOver(panelScopedDevices(devices, devices[sn]), undefined, null, null, houseSn);
     if (!pool.backstopping) {
       return { ...plant, backstopping: false, knownGone: pool.knownGone, oldWord: pool.oldWord, reason: `${devices[sn]?.deviceName ?? sn}: ${pool.reason}` };
     }
@@ -699,7 +747,7 @@ export function livePoolGridBackstop(
   const panel = panelSn ? devices[panelSn] : undefined;
   if (!panel) return liveGridBackstop(devices);
   if (shp2Panels(devices).sns.length <= 1) return liveGridBackstopOver(devices, panel.sn, coresPct, atMostPct);
-  return liveGridBackstopOver(panelScopedDevices(devices, panel), panel.sn, coresPct, atMostPct);
+  return liveGridBackstopOver(panelScopedDevices(devices, panel), panel.sn, coresPct, atMostPct, findShp2(devices)?.sn);
 }
 
 /**
@@ -729,9 +777,9 @@ export function panelScopedDevices(devices: Record<string, DeviceSnapshot>, pane
   return out;
 }
 
-/** `coresPct`, `atMostPct`: the pool behind panel `poolSn` as its Cores read it, and at the most (livePoolGridBackstop). */
+/** `coresPct`, `atMostPct`: the pool behind panel `poolSn` as its Cores read it, and at the most (livePoolGridBackstop). `houseSn`: floorLevelPct. */
 function liveGridBackstopOver(
-  devices: Record<string, DeviceSnapshot>, poolSn?: string, coresPct: number | null = null, atMostPct: number | null = null,
+  devices: Record<string, DeviceSnapshot>, poolSn?: string, coresPct: number | null = null, atMostPct: number | null = null, houseSn = findShp2(devices)?.sn,
 ): GridBackstop {
   const entityId = gridPresenceEntityId();
   // v0.23.0 — getCacheAgeMs reports the age since the last SUCCESSFUL HA fetch
@@ -760,8 +808,8 @@ function liveGridBackstopOver(
         : null;
     const reserveSoc = shp2.projection.backupReserveSoc ?? null;
     // v1.221.0 — or by its Cores, where the caller reads them (livePoolGridBackstop).
-    if (shp2.sn === poolSn && coresPct != null && reserveSoc != null && coresPct <= reserveSoc + floorSlackPct()) return true;
-    return socPct != null && reserveSoc != null && socPct <= reserveSoc + floorSlackPct();
+    if (shp2.sn === poolSn && coresPct != null && reserveSoc != null && coresPct <= floorLevelPct(houseSn, shp2, reserveSoc)) return true;
+    return socPct != null && reserveSoc != null && socPct <= floorLevelPct(houseSn, shp2, reserveSoc);
   });
   const pool = poolSn != null ? devices[poolSn]?.projection : undefined;
   const reserve = pool?.kind === 'shp2' ? (pool as Shp2Projection).backupReserveSoc ?? null : null;

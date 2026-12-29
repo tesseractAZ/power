@@ -92,7 +92,7 @@
 // clamp). Imported rather than re-stated so the value published to the HA
 // automation and the value the supervised path writes can never drift apart.
 // (nightChargeActuator.ts imports nothing — no cycle.)
-import { clampReserveTarget, RESERVE_WRITE_MAX_PCT, PANEL_RESERVE_HOLD_UNDERSHOOT_PCT, armedForceChargeCeilingPct, isNoChargeKwh } from './nightChargeActuator.js';
+import { clampReserveTarget, RESERVE_WRITE_MAX_PCT, PANEL_RESERVE_HOLD_UNDERSHOOT_PCT, armedForceChargeCeilingPct, isNoChargeKwh, type ArmRefusalRecord } from './nightChargeActuator.js';
 // v1.187.22 — the level an armed write drives the pool to, and the just-in-time start the
 // force-charge times itself by, for the expected-buy disclosure.
 // (nightForceCharge.ts imports only nightChargeActuator.ts — no cycle.)
@@ -373,7 +373,8 @@ export interface NightChargeInputs {
    *     replaced it), and never below the house part of the same clock hour tomorrow;
    *   - `evP90W`: the committed-EV watts predicted for that stood-in hour (0 where none).
    *  `evBlockEndMs`: the end of the last horizon hour the committed block was placed on (null with no
-   *  block): the stood-in EV is drained only where the block reaches past the walk's mark.
+   *  block): the stood-in EV is drained only where the block reaches past the walk's mark. v1.228.0 — null as
+   *  well where the block is the rest of a running charge (NightEvCommit.rest): all of it is in the block.
    *  Hand-built inputs without it: the sizer finds the same gap and uses the first horizon hour's
    *  loadP90W as it is, with no EV rule. */
   horizonLead?: { hours: Array<{ ts: number; loadP90W: number; evP90W: number }>; evBlockEndMs: number | null };
@@ -3270,7 +3271,7 @@ function sizeNightChargePlan(inputs: NightChargeInputs, holdUndershootPct: numbe
     if (start < writtenPct) return `, and ${reserveDoer} charges it ${to} (the ${writtenPct}% reserve, then force-charge from ~${at})${asFar}`;
     return fcAt <= effChargeStartMs
       ? `, above the ${writtenPct}% reserve; the force-charge is due at once (~${at}) and charges it ${to}${asFar}`
-      : `, above the ${writtenPct}% reserve: the house should draw it to ~${expected.forceChargeFromPct}% before the just-in-time force-charge (~${at}) charges it ${to}${asFar}`;
+      : `, above the ${writtenPct}% reserve: ${(expected.forceChargeFromPct ?? start) > start ? 'solar should bring it' : 'the house should draw it'} to ~${expected.forceChargeFromPct}% before the just-in-time force-charge (~${at}) charges it ${to}${asFar}`;
   };
   const expectedNote = expected.buyKwh != null && expected.levelPct != null && expectedStartSocPct != null
     ? ` Expected: ${midWindow
@@ -3638,6 +3639,36 @@ export function nightChargeStateFields(
   };
 }
 
+/* ★★★ v1.228.0 — the evening's stand-down (ArmRefusalRecord.standDown), read from the evening latch, which index.ts names once as the
+ * source, for the two payload builders. */
+let standDownSource: () => ArmRefusalRecord | null | undefined = () => null;
+export function setNightStandDownSource(f: () => ArmRefusalRecord | null | undefined): void {
+  standDownSource = f;
+}
+export function getNightStandDown(): ArmRefusalRecord | null {
+  const r = standDownSource();
+  return r?.standDown === true ? r : null;
+}
+
+/**
+ * ★★★ v1.228.0 — THE NIGHT ENTITIES ON A NIGHT LEFT WITHOUT A CHARGE. An evening that armed tomorrow's daytime charge arms nothing for
+ * tonight's window, while the 30-minute recompute keeps a plan for it; its figures would announce a charge that no one makes. Spread
+ * after nightChargeStateFields and nightChargeRoleFields: charge_tonight off and no figures, for that window, until it closes. `{}`
+ * otherwise, so nothing else moves. PURE.
+ */
+export function overnightStandDownFields(
+  rec: ArmRefusalRecord | null,
+  plan: Pick<NightChargePlan, 'window'> | null,
+  nowMs: number = Date.now(),
+): Partial<ReturnType<typeof nightChargeStateFields> & ReturnType<typeof nightChargeRoleFields>> {
+  if (rec?.standDown !== true || plan?.window?.startMs !== rec.windowStartMs || plan.window.endMs !== rec.windowEndMs || nowMs >= rec.windowEndMs) return {};
+  return {
+    night_charge_target_soc_percent: null, night_charge_expected_soc_percent: null,
+    night_charge_buy_kwh: null, night_charge_expected_buy_kwh: null,
+    charge_tonight: false, night_charge_role: null,
+  };
+}
+
 /**
  * R4 (v1.189.0) — `ecoflow_night_charge_role`: what tonight's overnight window is for in the charge
  * cycle the add-on runs. 'cost' — it carries the cost buy (today's cycle, and every cycle until the
@@ -3694,6 +3725,9 @@ export interface NightEvCommit {
   p90SessionKwh: number | null;
   chargeStartMs: number | null;
   sessionCount: number;
+  /** v1.228.0 — the energy is what a charge that is RUNNING still takes from now on, this hour's part included (middayEvening.restOfCarSession): it is laid
+   *  down once, in place of all that the forecast carries of that charge. Absent: a whole session, as before. */
+  rest?: true;
 }
 
 export interface NightChargeInputDeps {
@@ -4386,6 +4420,14 @@ export function buildNightChargeInputs(deps: NightChargeInputDeps): NightChargeI
       remainingKwh -= addW / 1000;
       evBlockLastTs = h.ts;
     }
+    // v1.228.0 — the forecast carries a running charge in whole hours (analytics.evLoadByHour), beyond the hours that its rest fills: those go as well.
+    if (ev!.rest === true && evBlockLastTs != null) {
+      for (let ts = evBlockLastTs + HOUR_MS; (embByTs.get(ts) ?? 0) > 0; ts += HOUR_MS) {
+        const h = byTs.get(ts)!;
+        h.loadP90W = Math.max(0, h.loadP90W - embByTs.get(ts)!);
+        h.evP90W = 0;
+      }
+    }
   }
 
   // Trim to [nowHour, nextRecharge): hours that began before the hour in progress, and hours from the
@@ -4420,7 +4462,7 @@ export function buildNightChargeInputs(deps: NightChargeInputDeps): NightChargeI
       leadEvLeftKwh -= evP90W / 1000;
       hours.push({ ts, loadP90W: Math.max(leadHouseW, leadSameHourHouseW[i]), evP90W });
     }
-    horizonLead = { hours, evBlockEndMs: evBlockLastTs != null ? evBlockLastTs + HOUR_MS : null };
+    horizonLead = { hours, evBlockEndMs: evBlockLastTs != null && ev!.rest !== true ? evBlockLastTs + HOUR_MS : null };
   }
 
   // v1.198.0 — the long-gap headroom on a provisional basis: the same pre-peak hours, span and

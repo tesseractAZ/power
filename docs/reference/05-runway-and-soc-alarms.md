@@ -575,6 +575,17 @@ import, never that the grid carries the house (`backstopping`), and it is false 
 read. A panel that says Grid OK with the grid gone is told only by the falling pool where no Core reports. One
 reader: the reserve alarm, under a reserve this add-on raised ([chapter 12](12-configuration-deployment-security.md)).
 
+`goneNow` (v1.228.0) is the other side of it: `present` is false, and something reports the grid absent as of now.
+That is a usable presence entity that reads off, or the house panel, to which every charge is written, while it is being
+read and its "no grid" was sent in the last 25 minutes (`GRID_GONE_WORD_MS`) by `gridWordAtMs`, also where the latest
+answer leaves the word out (`gridWordRead`). The pool and the watts of an answer can move on beside a word of an outage
+that is over. The limit lies between two figures. The panel's message with the word stands still for more than five
+minutes half of the time and longer ([chapter 2.1](02-1-cloud-protocol-and-snapshot.md)). And a charge may start up to
+half an hour late, so a raise that waits on a word which only stands still goes all the same, unless that word was sent
+later than five minutes after the window's opening. It is read by the raise of a reserve
+([chapter 15.2](15-2-night-charge-writes.md)), which such a word would have held back all night, and for the reason given
+where a charge did not start. What ends a charge that runs asks for no age, as before.
+
 `knownGone` (v1.221.0) tells the two reasons for `backstopping` false apart. It is true where the
 grid is known not to carry the pool: nothing reports it present and something reports it absent
 (a panel's last reading not Grid OK, a fresh not-OK reading, a usable entity reading off), and not

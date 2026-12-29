@@ -449,6 +449,8 @@ export interface ForceChargeOpts {
   /** Live readback of the panel's force-charge ceiling (foceChargeHight); null = no
    *  fresh reading. ON waits until it reads the night's ceiling. */
   ceilingReadbackPct: number | null;
+  /** v1.228.0 — the panel has read the limit last ordered since that order: another value now is somebody's, not a refusal. Absent: not known to have. */
+  ceilingTaken?: boolean;
   /** Slots whose LIVE readback reads FORCE_CHARGE_ON; null = no fresh readback. */
   slotsOn: number[] | null;
   /** v1.225.0 — when the panel sent the answer that `slotsOn` and `ceilingReadbackPct` are read from (readBeforeWrite); absent: not said. */
@@ -1992,6 +1994,19 @@ export const FORCE_CHARGE_LINE_AT_RISK_LEAD_MS = FORCE_CHARGE_MIN_RUN_MS;
  *  number of these after this one — later by setInterval's drift and its own read lateness, sooner by this tick's. */
 export const FORCE_CHARGE_TICK_MS = 60_000;
 
+/**
+ * v1.228.0 — THE RECORD WITHOUT THE ORDERS OF THE PANEL'S LIMIT THAT WERE REPEATED past the two a night used to have. PURE. A limit just ordered counts for a
+ * quarter of an hour as this add-on's own change (index.ts forceChargeDriftActive), and while it does, a Charge Now or a limit somebody sets in the EcoFlow app is
+ * taken for the panel's and not reported. A repeat goes every quarter of an hour for hours: with those counted, nothing a person changed was reported all day.
+ */
+export function withoutLimitRepeats<S extends NightActuationState>(s: S): S {
+  return {
+    ...s,
+    ...(s.forceChargeCeilingSyncRetries > FORCE_CHARGE_CEILING_SYNC_RETRIES ? { forceChargeCeilingAttemptedAtMs: null } : {}),
+    ...(s.forceChargeCeilingRestoreAttempts > FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS ? { forceChargeCeilingRestoreLastAttemptMs: null } : {}),
+  };
+}
+
 /** ★★★ v1.205.0 — the at-open allowance: the window open to an at-open force-charge running on every Core, as the ticks decide it
  *  (the plan's claim reads it: nightChargeAdvisor.ts assuredClosePct). Five ticks and the ON's readback grace:
  *   1. the reserve write's tick, at or after the open (nightChargeActuator.ts APPLY_LEAD_MS 0): up to a tick of phase;
@@ -2687,11 +2702,14 @@ export function decideForceCharge(s: NightActuationState, nowMs: number, o: Forc
     const lastOrder = last ?? s.forceChargeCeilingAttemptedAtMs;
     if (lastOrder != null && nowMs - lastOrder < FORCE_CHARGE_CEILING_VERIFY_AFTER_MS) return { kind: 'none' };
     const spent = s.forceChargeCeilingRestoreAttempts >= FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS;
-    // v1.227.0 — and no later night is sure to put it back: it is sent again every quarter of an hour.
-    if (spent && !(undone && lastOrder != null && nowMs - lastOrder >= FORCE_CHARGE_OFF_PERSIST_EVERY_MS)) return { kind: 'none' };
+    // v1.227.0 — and no later night is sure to put it back: it is sent again every quarter of an hour. v1.228.0 — as after any other night, for a day
+    // from its close, over the night's own limit only.
+    const goesOn = undone || (undoStillOurs(s, nowMs) && isNightCeiling(s, o.ceilingReadbackPct));
+    if (spent && !(goesOn && lastOrder != null && nowMs - lastOrder >= FORCE_CHARGE_OFF_PERSIST_EVERY_MS)) return { kind: 'none' };
     return {
       kind: 'restoreCeiling', pct: s.forceChargeCeilingPriorPct,
-      lastAttempt: !undone && s.forceChargeCeilingRestoreAttempts + 1 >= FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS,
+      // v1.228.0 — of a day of orders, the one no other follows.
+      lastAttempt: goesOn ? o.undoOnly !== true && !undoStillOurs(s, nowMs + FORCE_CHARGE_OFF_PERSIST_EVERY_MS) : s.forceChargeCeilingRestoreAttempts + 1 >= FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS,
     };
   }
 
@@ -2759,9 +2777,19 @@ export function decideForceCharge(s: NightActuationState, nowMs: number, o: Forc
     // by armFromPlan while unrestored), so the restore always returns the ORIGINAL.
     const prior = s.forceChargeCeilingPriorPct ?? o.ceilingReadbackPct;
     if (s.forceChargeCeilingAttemptedAtMs == null) return { kind: 'syncCeiling', pct: desired, prior };
-    if (nowMs - s.forceChargeCeilingAttemptedAtMs < FORCE_CHARGE_CEILING_VERIFY_AFTER_MS) return { kind: 'none', why: `waiting for the panel's ceiling to read ${desired}% (reads ${o.ceilingReadbackPct}%)` };
+    const refused = `${W.ceilingRefused}${desired}% ceiling (still reads ${o.ceilingReadbackPct}%), and without it the charge would not stop there`;
+    // v1.228.0 — from the second refusal on that is the reason, also while a further order is on its way: a wait between two of them broke it off every quarter
+    // of an hour, and a line night whose start it held for hours never said so (lineDeclinedPushStep asks for ten minutes unbroken).
+    if (nowMs - s.forceChargeCeilingAttemptedAtMs < FORCE_CHARGE_CEILING_VERIFY_AFTER_MS) {
+      return { kind: 'none', why: s.forceChargeCeilingSyncRetries > FORCE_CHARGE_CEILING_SYNC_RETRIES ? refused : `waiting for the panel's ceiling to read ${desired}% (reads ${o.ceilingReadbackPct}%)` };
+    }
     if (s.forceChargeCeilingSyncRetries < FORCE_CHARGE_CEILING_SYNC_RETRIES) return { kind: 'syncCeiling', pct: desired, prior };
-    return { kind: 'none', why: `${W.ceilingRefused}${desired}% ceiling (still reads ${o.ceilingReadbackPct}%) — reserve-only tonight rather than overfill` };
+    // v1.228.0 — the panel still reads its own value: the order was refused or not carried out, and it is sent again every quarter of an hour. Two tries six minutes
+    // apart cost the whole charge, with hours left before its start. Any other value is someone's, and so is its own once the panel had taken the order: written over
+    // once (the retry above) and not again.
+    const refusal = o.ceilingReadbackPct === prior && o.ceilingTaken !== true;
+    if (refusal && nowMs - s.forceChargeCeilingAttemptedAtMs >= FORCE_CHARGE_OFF_PERSIST_EVERY_MS) return { kind: 'syncCeiling', pct: desired, prior };
+    return { kind: 'none', why: refused };
   }
   // v1.167.0 — JUST IN TIME. The ceiling above is synced once the reserve reads back. On a timed
   // start that is long before this, so its readback does not delay the start; on a start at the

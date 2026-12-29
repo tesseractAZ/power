@@ -434,8 +434,8 @@ const MUTANTS = [
   {
     id: 'C-xlix. ★★ the rationale names the window-open level as the pool at the start',
     file: NCA,
-    find: 'the house should draw it to ~${expected.forceChargeFromPct}% before the just-in-time force-charge',
-    to: 'the house should draw it to ~${start}% /* MUTANT */ before the just-in-time force-charge',
+    find: 'to ~${expected.forceChargeFromPct}% before the just-in-time force-charge',
+    to: 'to ~${start}% /* MUTANT */ before the just-in-time force-charge',
     why: 'The sentence that explains the larger figure says the pool is not drawn down at all.',
   },
   {
@@ -750,8 +750,9 @@ const MUTANTS = [
   {
     id: 'C-lxxxviii. ★★ the evening job never passes the refusal',
     file: IDX,
-    find: '    const msg = buildNightChargeMessage(plan, shape, supervisedCtx, armRefused, NIGHT_CHARGE_MODE);',
-    to: '    const msg = buildNightChargeMessage(plan, shape, supervisedCtx); /* MUTANT */',
+    // v1.228.0 — anchor moved: the daytime charge's own push, or this one with the sentence that says why there is none.
+    find: '    const msg = mdArm?.push ?? fallbackNoted(buildNightChargeMessage(plan, shape, supervisedCtx, armRefused, NIGHT_CHARGE_MODE), md?.line);',
+    to: '    const msg = mdArm?.push ?? fallbackNoted(buildNightChargeMessage(plan, shape, supervisedCtx), md?.line); /* MUTANT */',
     why: 'The builder can say "NOT armed", but the push that goes out still recommends the write.',
   },
   {
@@ -1071,8 +1072,8 @@ const MUTANTS = [
   {
     id: 'C-cxxxi. ★ an advisory card leads with a write-mode refusal',
     file: ACT,
-    find: "  if (rec == null || mode === 'advisory' || plan == null || !plan.chargeTonight || plan.window == null) return null;",
-    to: '  if (rec == null || plan == null || !plan.chargeTonight || plan.window == null) return null; /* MUTANT */',
+    find: "  if (rec == null || rec.standDown === true || mode === 'advisory' || plan == null || !plan.chargeTonight || plan.window == null) return null;",
+    to: '  if (rec == null || rec.standDown === true || plan == null || !plan.chargeTonight || plan.window == null) return null; /* MUTANT */',
     why: 'Advisory arms nothing; a refusal recorded before a mode change leads the advisory card.',
   },
   {
@@ -1198,8 +1199,9 @@ const MUTANTS = [
     file: IDX,
     // v1.189.0 — re-pointed: the arm goes through armCycle (chargeCycle.ts), the gate on its leg.
     // v1.200.0 — anchor moved (the outage line above the reserve envelope; mutate-line-force-charge.mjs).
-    find: "        role: 'cost', kind: 'overnight', plan, forceChargeEnabled: forceChargeOn(), lineForceChargeEnabled: lineForceChargeOn(), nextOnPeakStartMs: armOnPeakStartMs,",
-    to: "        role: 'cost', kind: 'overnight', plan, forceChargeEnabled: undefined, lineForceChargeEnabled: lineForceChargeOn(), nextOnPeakStartMs: armOnPeakStartMs, /* MUTANT */",
+    // v1.228.0 — anchor moved: the kind of the leg (a daytime charge, or tonight's).
+    find: "        role: 'cost', kind: mdArm?.kind ?? 'overnight', plan, forceChargeEnabled: forceChargeOn(), lineForceChargeEnabled: lineForceChargeOn(), nextOnPeakStartMs: armOnPeakStartMs,",
+    to: "        role: 'cost', kind: mdArm?.kind ?? 'overnight', plan, forceChargeEnabled: undefined, lineForceChargeEnabled: lineForceChargeOn(), nextOnPeakStartMs: armOnPeakStartMs, /* MUTANT */",
     why: 'Every armed record carries no stamp, so the morning reads the option at the restore.',
   },
   {

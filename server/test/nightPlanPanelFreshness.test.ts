@@ -81,5 +81,10 @@ test('★★ the 30-min tick and the warm-up stay STRICT (they keep the previous
   assert.ok(INDEX.includes('const r = await recomputeNightChargePlan({ allowStalePanel, shadowLeg: sizing, shadowPvBasis: true });'));
   assert.ok(INDEX.includes('sizeLeg: (sz) => sizeShadowLeg(sz, nowMin >= sched.staleDeferUntilMin),'));
   assert.ok(INDEX.includes('const sized = await sizeShadowLeg(sizing, false);'));
-  assert.equal((INDEX.match(/sizeShadowLeg\(/g) ?? []).length, 3, 'defined once, called by the evening and the refresh');
+  // v1.228.0 — and the daytime evening is sized on a fresh panel only: at the job's last resort, which plans tonight on the last reading there is, it is
+  // turned down for that (middayEvening.ts panelUnread), and the night keeps its own charge.
+  assert.ok(INDEX.includes('sizeLeg: (sz) => sizeShadowLeg(sz, false, (r) => {'));
+  assert.ok(INDEX.includes('if (lastResort) return { asked: { ...asked, panelUnread: true }, rec: null, backup: null, cost: null };'));
+  assert.ok(INDEX.includes('await sizeMiddayEvening(today, nowMs, nowMin >= deferUntilMin)'));
+  assert.equal((INDEX.match(/sizeShadowLeg\(/g) ?? []).length, 4, 'defined once, called by the daytime evening, the shadow\'s evening and the refresh');
 });

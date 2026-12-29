@@ -21,6 +21,11 @@
  * below a planner that sets no holder and persists no snapshot, and an arm probe that returns
  * verdicts only — the types here have no device, push or speech path to call.
  *
+ * v1.228.0 — THE RECORD OF A CHARGE THAT RUNS. With ARB_COST_WINDOW=super_off_peak the evening job sizes the same two legs with the
+ * same function before it arms, and on an evening the rule passes (middayEvening.ts) it arms the cost leg and stores this record with
+ * `live`: the entities then read `live` and recommended, no shadow refresh is made of it, and nothing here says "shadow only" of it.
+ * Every other evening keeps the shadow record above, with the sentence its push carried (`fallback`).
+ *
  * SIZING (plan §3.3). The backup leg is sized first, on option A: its walk runs from its close to the
  * next overnight open (the backup alone carries the house to 23:00 if the mid-day charge never
  * happens), and it arms when that walk dips under reserve + cushion (nightChargeAdvisor: the backup's
@@ -45,6 +50,7 @@ import { eveningAnnouncement } from './chargeAnnounce.js';
 import { buildMiddayRefreshMessage, lineOverReserveText, type MiddayAnnounceInput } from './chargeText.js';
 import type { NotifyMessage } from './notify.js';
 import { rateAt, type TariffModel } from './tariff.js';
+import type { PvBasisLatch } from './panelPvSelection.js';
 import type { NightLedgerRow } from './recorder.js';
 import { chargeLegStep } from './physics/chargeLeg.js';
 
@@ -389,6 +395,15 @@ export interface MiddayShadowRecord {
   refresh: ShadowRefresh | null;
   /** Why the legs were not sized, when they were not. */
   note: string | null;
+  /** ★★★ v1.228.0 — the evening job ARMED this cost leg: the figures are those of a charge that runs. Absent on every shadow record. */
+  live?: true;
+  /** Beside `live`: it was called off before it began (the card's Cancel, or the option switched off). */
+  cancelled?: true;
+  /** Beside `live`: tonight's overnight window, left without a charge on purpose, and the solar basis its plan was made on (panelPvSelection.PvBasisLatch):
+   *  the plans that watch the night are made on the same one. */
+  stoodDown?: { windowStartMs: number; windowEndMs: number; basis?: PvBasisLatch['basis'] };
+  /** With the option on: why this evening kept tonight's charge, in the words its push carried. */
+  fallback?: string;
 }
 
 /** A sized leg, as index.ts returns it: the plan and the P50 PV / load over its window. */
@@ -668,11 +683,11 @@ export function refreshLeg(i: RefreshInputs): Omit<ShadowRefresh, 'atMs' | 'disp
 /** Whether the shadow refresh is due now: 'run' inside [open − REFRESH_LEAD_MS, open −
  *  REFRESH_DEADLINE_MS) with no refresh yet; 'stand' once that has passed with none (the evening
  *  plan stands), until the window closes; null otherwise — no mid-day leg, a leg that holds, or a
- *  refresh already made. ★★★ v1.205.1 — a cycle the evening would not arm (shadowCycleRefusal) is never re-sized: from
+ *  refresh already made. v1.228.0 — a live record has none: the charge runs as it was announced. ★★★ v1.205.1 — a cycle the evening would not arm (shadowCycleRefusal) is never re-sized: from
  *  open − REFRESH_LEAD_MS until the window closes it is 'notArmed', and the refresh recorded is notArmedRefresh's. PURE. */
 export function shadowRefreshDue(rec: MiddayShadowRecord | null, nowMs: number): 'run' | 'stand' | 'notArmed' | null {
   const c = rec?.cost;
-  if (rec == null || c == null || rec.refresh != null || !c.basisComplete || !c.chargeTonight) return null;
+  if (rec == null || rec.live === true || c == null || rec.refresh != null || !c.basisComplete || !c.chargeTonight) return null;
   if (nowMs >= c.windowEndMs) return null;
   if (shadowCycleRefusal(rec) != null) return nowMs >= c.windowStartMs - REFRESH_LEAD_MS ? 'notArmed' : null;
   if (nowMs >= c.windowStartMs - REFRESH_DEADLINE_MS) return 'stand';
@@ -825,22 +840,31 @@ const iso = (ms: number | null | undefined): string | null => (ms != null && Num
  *  on each figure entity as its `basis` attribute, so a dashboard, an automation or the recorder's
  *  history can tell a preview from a charge that runs. */
 export type MiddayChargeBasis = 'shadow' | 'live';
-/** Every mid-day figure this release publishes is a shadow computation. */
+/** What every figure is but those of a leg the evening job armed (v1.228.0, MiddayShadowRecord.live). */
 export const MIDDAY_CHARGE_BASIS: MiddayChargeBasis = 'shadow';
+
+/** v1.228.0 — whether the live record's charge is still to run or running. The actuator's own record knows (index.ts sets this), and neither builder of
+ *  the entities can read it. */
+let liveLegStands: ((day: string) => boolean) | null = null;
+export function setMiddayLegSource(f: (day: string) => boolean): void {
+  liveLegStands = f;
+}
 
 /**
  * The ecoflow_midday_charge_* fields of the HA state payload (MQTT and /api/ha-state alike). PURE.
- *  - `midday_charge_recommended` is the LIVE mid-day leg's charge decision. Nothing arms a mid-day
- *    leg before the switch, so it is strictly false: a shadow computation is never a recommendation
- *    an automation may act on.
- *  - `midday_charge_basis`: MIDDAY_CHARGE_BASIS, with or without a current record.
+ *  - `midday_charge_recommended` is the LIVE mid-day leg's charge decision: true from the evening that armed it until its window
+ *    closes, or until it ends before that: cancelled, stopped by a lost grid, never started (its raise refused, or never taken by the
+ *    panel), its reserve set by someone else, or night charging switched off (`setMiddayLegSource`). It stayed on until 15:00 over a charge that had ended at 11:00, and the figures with it.
+ *    A shadow computation is never a recommendation an automation may act on.
+ *  - `midday_charge_basis`: 'live' on a leg the evening job armed; MIDDAY_CHARGE_BASIS on a shadow's, and with no current record.
  *  - the figures are the mid-day leg as computed — the refreshed figures once the morning refresh
  *    ran (a cancelled refresh nulls them) — null when there is no current record (shadowServed).
  *  - `midday_charge_refresh`: 'pending' before the refresh, then its disposition. ★★ v1.205.1 — a cycle the evening would not
  *    arm (shadowCycleRefusal) gets no re-check, so it reads 'not-armed' from the evening, as the card's row reads "none" and as
  *    the refresh recorded at open − REFRESH_LEAD_MS reads (notArmedRefresh); never 'pending' for a re-check that is not made.
+ *    v1.228.0 — null on a live leg, for the same reason.
  */
-export function middayChargeStateFields(rec: MiddayShadowRecord | null, nowMs: number = Date.now()): {
+export function middayChargeStateFields(rec: MiddayShadowRecord | null, nowMs: number = Date.now(), stands: boolean = rec == null || (liveLegStands?.(rec.day) ?? true)): {
   midday_charge_recommended: boolean;
   midday_charge_target_soc_percent: number | null;
   midday_charge_reserve_hold_percent: number | null;
@@ -863,21 +887,22 @@ export function middayChargeStateFields(rec: MiddayShadowRecord | null, nowMs: n
   const c = rec!.cost!;
   const r = rec!.refresh;
   const charges = c.basisComplete && c.chargeTonight;
-  const cancelled = r?.disposition === 'cancelled';
+  const live = rec!.live === true;
+  const cancelled = r?.disposition === 'cancelled' || rec!.cancelled === true || (live && !stands);
   const pick = <K extends 'levelPct' | 'reservePct' | 'expectedBuyKwh' | 'buyKwh'>(k: K): number | null => {
     if (!c.basisComplete || cancelled) return null;
     return refreshResized(r) ? r![k] : c[k];
   };
   return {
-    midday_charge_recommended: false,
+    midday_charge_recommended: live && charges && !cancelled,
     midday_charge_target_soc_percent: charges ? pick('levelPct') : null,
     midday_charge_reserve_hold_percent: charges ? pick('reservePct') : null,
     midday_charge_expected_buy_kwh: pick('expectedBuyKwh'),
     midday_charge_buy_kwh: pick('buyKwh'),
     midday_charge_window_start_at: iso(c.windowStartMs),
     midday_charge_window_end_at: iso(c.windowEndMs),
-    midday_charge_refresh: r?.disposition ?? (charges ? (shadowCycleRefusal(rec!) != null ? 'not-armed' : 'pending') : null),
-    midday_charge_basis: MIDDAY_CHARGE_BASIS,
+    midday_charge_refresh: r?.disposition ?? (charges && !live ? (shadowCycleRefusal(rec!) != null ? 'not-armed' : 'pending') : null),
+    midday_charge_basis: live ? 'live' : MIDDAY_CHARGE_BASIS,
   };
 }
 
@@ -1075,7 +1100,8 @@ export interface MiddayShadowPreview {
 }
 
 export function middayShadowPreview(rec: MiddayShadowRecord | null, model: TariffModel): MiddayShadowPreview | null {
-  const i = rec != null ? middayShadowAnnounceInput(rec, model) : null;
+  // v1.228.0 — a live record has no preview: its words were sent.
+  const i = rec != null && rec.live !== true ? middayShadowAnnounceInput(rec, model) : null;
   if (i == null) return null;
   const a = eveningAnnouncement({ cycle: 'midday', midday: i });
   return { push: a.push, spoken: a.spoken, spokenChars: a.spoken != null ? a.spoken.en.length + a.spoken.es.length : null };
@@ -1180,6 +1206,9 @@ export function coerceMiddayShadowRecord(raw: unknown): MiddayShadowRecord | nul
   const computedAtMs = fin(o.computedAtMs);
   if (o.version !== MIDDAY_SHADOW_VERSION || typeof o.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(o.day) || computedAtMs == null) return null;
   if (!WHYS.includes(o.why as ChargeCycleWhy)) return null;
+  const sd = o.stoodDown != null && typeof o.stoodDown === 'object' ? o.stoodDown as Record<string, unknown> : null;
+  const stoodDown: MiddayShadowRecord['stoodDown'] | null = sd != null && fin(sd.windowStartMs) != null && fin(sd.windowEndMs) != null
+    ? { windowStartMs: fin(sd.windowStartMs)!, windowEndMs: fin(sd.windowEndMs)!, ...(sd.basis === 'planning' || sd.basis === 'published' ? { basis: sd.basis } : {}) } : null;
   const r = o.refresh != null && typeof o.refresh === 'object' ? o.refresh as Record<string, unknown> : null;
   const refresh: ShadowRefresh | null = r != null && fin(r.atMs) != null && DISPOSITIONS.includes(r.disposition as ShadowRefreshDisposition)
     ? {
@@ -1199,6 +1228,10 @@ export function coerceMiddayShadowRecord(raw: unknown): MiddayShadowRecord | nul
     ...('backupB' in o ? { backupB: coerceLeg(o.backupB) } : {}),
     cost: coerceLeg(o.cost), refresh,
     note: typeof o.note === 'string' ? o.note : null,
+    ...(o.live === true ? { live: true as const } : {}),
+    ...(o.live === true && o.cancelled === true ? { cancelled: true as const } : {}),
+    ...(o.live === true && stoodDown != null ? { stoodDown } : {}),
+    ...(typeof o.fallback === 'string' && o.fallback !== '' ? { fallback: o.fallback } : {}),
   };
 }
 

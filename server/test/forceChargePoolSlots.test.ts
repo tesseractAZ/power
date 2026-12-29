@@ -2449,7 +2449,7 @@ test('★★★ index.ts: the ON-failure handler says which listed slots are out
   // ★ The added line, as written, and its guard: the slots of the failure that the tick left out for the pool alarm.
   const added = '    const outListed = action.slots.filter((n) => pool.leftOut.includes(n));\n'
     + "    if (outListed.length > 0) app.log.warn(`night-charge: of those, slot(s) ${outListed.join(',')} are listed because the pool alarm names their Core out of the panel's backup pool (a Core out of the pool takes no charge, whatever its Charge Now and its percent read): no slot in the pool took the ON.`);\n";
-  const push = '      await sendNotification(loadNotifyConfig(), buildNightForceChargeOnFailure({\n';
+  const push = '      await sendNotification(loadNotifyConfig(), noticeOfLeg(state, buildNightForceChargeOnFailure({\n';
   const at = [lineWarn, costWarn, added, '    try {\n', push].map((x) => f.indexOf(x));
   assert.ok(at.every((i, n) => i > 0 && (n === 0 || i > at[n - 1])), `★ in order: the line night's warn, the other nights' warn, the added line, the push — ${at.join(' < ')}`);
   // Directly between the second warn line and the push's try: nothing else is said or done there.
@@ -2474,7 +2474,7 @@ test('★★★ index.ts: the ON-failure handler says which listed slots are out
   assert.deepEqual([wholeOut.kind === 'onFailed' && outListed(wholeOut.slots, [1]), partOut.kind === 'onFailed' && outListed(partOut.slots, [1]), wholeNone.kind === 'onFailed' && outListed(wholeNone.slots, [])], [[1], [], []]);
 
   // ★ The push: the arguments of the release before, in their order, and outOfPoolSlots: pool.leftOut after them — the last.
-  assert.match(f, /      await sendNotification\(loadNotifyConfig\(\), buildNightForceChargeOnFailure\(\{\n        day: state\.day, slots: action\.slots, ourSlots: state\.forceChargeSlots, retries: reissues,\n        noRetry: action\.noRetry === true,\n        \.\.\.forceChargeOnFailureNight\(state\),\n        cores: slotCores,\n        outOfPoolSlots: pool\.leftOut,[^\n]*\n      \}\)\);\n/, '★ outOfPoolSlots: pool.leftOut is the last argument');
+  assert.match(f, /      await sendNotification\(loadNotifyConfig\(\), noticeOfLeg\(state, buildNightForceChargeOnFailure\(\{\n        day: state\.day, slots: action\.slots, ourSlots: state\.forceChargeSlots, retries: reissues,\n        noRetry: action\.noRetry === true,\n        \.\.\.forceChargeOnFailureNight\(state\),\n        cores: slotCores,\n        outOfPoolSlots: pool\.leftOut,[^\n]*\n      \}\)\)\);\n/, '★ outOfPoolSlots: pool.leftOut is the last argument');
   assert.equal(count(TICK, 'outOfPoolSlots:'), 1, 'handed on once');
   assert.equal(count(CODE, 'outOfPoolSlots'), 1, 'and read nowhere else in the integrator');
   assert.equal(count(CODE, 'buildNightForceChargeOnFailure({'), 1, 'the one push of an ON failure');

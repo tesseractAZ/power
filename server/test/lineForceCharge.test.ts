@@ -1166,7 +1166,7 @@ test('★★ T9 the declined start (L3; review): every all-night blocker is one;
     assert.equal(cls(w(fo({ poolSocPct: 85 }))), null, 'at the panel ceiling is no blocker');
   }
   const refused = { ...night(), forceChargeCeilingAttemptedAtMs: WIN_START, forceChargeCeilingSyncRetries: 1 };
-  assert.equal(cls((decideForceCharge(refused, WIN_START + H, fo({ ceilingReadbackPct: 100 })) as { why?: string }).why ?? ''), 'ceilingRefused');
+  assert.equal(cls((decideForceCharge(refused, WIN_START + 10 * M, fo({ ceilingReadbackPct: 100 })) as { why?: string }).why ?? ''), 'ceilingRefused');
   // The push: per class, once it has held FORCE_CHARGE_LINE_DECLINED_PERSIST_MS unbroken.
   const STALE = nfc.FORCE_CHARGE_BLOCKER_WHY.noReadback;
   const VITALS = nfc.FORCE_CHARGE_BLOCKER_WHY.vitals;
@@ -1191,6 +1191,27 @@ test('★★ T9 the declined start (L3; review): every all-night blocker is one;
   st = nfc.EMPTY_LINE_DECLINED_PUSH; pushes.length = 0;
   for (let i = 0; i < 60; i++) tick(T0 + i * M, i % 5 === 4 ? null : STALE);
   assert.deepEqual(pushes, []);
+  // v1.228.0 — a panel that refuses the limit for an hour, with the order sent on every quarter of it: one unbroken reason all the same, pushed ten minutes
+  // after the second refusal. The minutes in which a further order is on its way are not a "wait" that starts the clock anew.
+  {
+    let s = night();
+    let mem = nfc.EMPTY_LINE_DECLINED_PUSH;
+    const sent: number[] = [], said: Array<[number, string]> = [];
+    for (let m = 0; m <= 60; m++) {
+      const t = WIN_START + m * M;
+      const a = decideForceCharge(s, t, fo({ ceilingReadbackPct: 100 }));
+      if (a.kind === 'syncCeiling') { // stamped as index.ts does, which returns there: the push is not judged on that tick
+        s = { ...s, forceChargeCeilingSyncRetries: s.forceChargeCeilingAttemptedAtMs != null ? s.forceChargeCeilingSyncRetries + 1 : 0, forceChargeCeilingAttemptedAtMs: t, forceChargeCeilingPriorPct: s.forceChargeCeilingPriorPct ?? a.prior };
+        sent.push(m);
+        continue;
+      }
+      const r = nfc.lineDeclinedPushStep(mem, (a as { why?: string }).why, t);
+      mem = r.state;
+      if (r.push) said.push([m, r.push]);
+    }
+    assert.deepEqual(sent, [0, 6, 21, 36, 51]);
+    assert.deepEqual(said, [[22, 'ceilingRefused']]);
+  }
   // index.ts steps it on every declined tick (lineDeclinedPushTick: a live night whose record carries a line ask,
   // keyed by the night and seeded from the record after a restart — lineForceChargeAtRisk.test.ts W5).
   assert.ok(INDEX.includes("    const dp = lineDeclinedPushTick(lineDeclinedPush, state, why, nowMs, "));

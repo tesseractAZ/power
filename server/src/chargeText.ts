@@ -22,11 +22,12 @@
  * Spanish second pass) stays within MAX_SPOKEN_ADVISORY_CHARS in every shape (middaySpokenNotice
  * drops the least-needed words first, never the level, the cancel time or the cushion clause).
  *
- * Until the mid-day switch (R6) none of the mid-day texts is sent or spoken: the shadow (middayShadow.ts)
- * logs what the evening and the refresh would say, and the live paths that would send the rest are
- * routed here only for a super off-peak leg, which nothing arms.
+ * v1.228.0 — with ARB_COST_WINDOW=super_off_peak the evening job arms a mid-day leg on some evenings (middayEvening.ts), and its
+ * texts then come from here. With the option unset none of them is sent or spoken: the shadow (middayShadow.ts) logs what the
+ * evening and the refresh would say, and the live paths are routed here only for a super off-peak leg, which nothing then arms.
  */
 import type { NotifyMessage } from './notify.js';
+import type { ChargeWindowKind } from './chargeWindows.js';
 import type { ForceChargeNightOutcome } from './nightForceCharge.js';
 // v1.205.0 (review) — what a 'lateStart' leg's line is too close to allow for (the switch-on at the open, or the window's charge).
 import { lateStartAllowanceWords, lineOverReserveText } from './nightForceCharge.js';
@@ -175,6 +176,11 @@ export function windowText(startMs: number, endMs: number, nowMs: number): strin
   return `${dayText(dayWord(startMs, nowMs))} ${spanText(startMs, endMs)}`;
 }
 
+/** v1.228.0 — "Tuesday 10am–3pm": a daytime window by its weekday, whatever the day the words are read on. PURE. */
+export function weekdayWindowText(startMs: number, endMs: number): string {
+  return `${phxParts(startMs).weekday} ${spanText(startMs, endMs)}`;
+}
+
 /* ── a window that opens a day or more out (v1.206.0) ─────────────────────── */
 
 /**
@@ -317,8 +323,8 @@ export interface MiddayAnnounceInput {
   backup: MiddayBackupText | null;
   /** The on-peak period after the cost window (its start and end), null when the tariff has none. */
   onPeak: { startMs: number; endMs: number | null } | null;
-  /** When the cost leg is refreshed (its window open − 30 min). */
-  refreshAtMs: number;
+  /** When the cost leg is refreshed (its window open − 30 min); v1.228.0 — null on a leg that gets no refresh: none is then promised. */
+  refreshAtMs: number | null;
   /** When each leg's write fires — the cancel deadline (the window open − APPLY_LEAD_MS). */
   costApplyAtMs: number;
   backupApplyAtMs: number | null;
@@ -326,6 +332,17 @@ export interface MiddayAnnounceInput {
   costRestoreAtMs: number;
   /** A write mode refused the cycle: why (armCycle's words). The push then names no write. */
   refused: string | null;
+  /** ★★★ v1.228.0 — THE CHARGE RUNS: the evening job armed this cost leg, alone. The push then names the weekday (it is still read on
+   *  the day itself, when "tomorrow" is another day), the limit written to the panel's Charge Now, and what the add-on does tonight.
+   *  Absent on the shadow's preview, whose words are as they were. */
+  live?: {
+    /** The limit Charge Now is given for this charge (nightForceCharge.desiredForceChargeCeilingPct); null: none is named. */
+    chargeNowLimitPct: number | null;
+    /** The reserve the panel reads now, which stands until the window opens; null: unknown. */
+    reserveNowPct: number | null;
+    /** The lowest level of the night's own walk without the grid, up to the next night (the backup leg's, sized alone); null: none is named. */
+    outageLowPct?: number | null;
+  };
 }
 
 const isHeld = (kwh: number | null): boolean => kwh != null && Number.isFinite(kwh) && kwh < NO_CHARGE_EXPECTED_KWH;
@@ -369,10 +386,11 @@ export function buildMiddayPlanMessage(i: MiddayAnnounceInput): NotifyMessage {
   const now = i.nowMs;
   const span = spanText(c.windowStartMs, c.windowEndMs);
   const day = dayWord(c.windowStartMs, now);
-  const when = `${dayText(day)} ${span}`;
-  const lead = typeof day === 'string'
+  const weekday = phxParts(c.windowStartMs).weekday;
+  const when = `${i.live != null ? weekday : dayText(day)} ${span}`;
+  const lead = i.live == null && typeof day === 'string'
     ? `${dayTextCap(day)} (${phxParts(c.windowStartMs).weekdayShort}) ${span}, APS super off-peak`
-    : `${dayTextCap(day)} ${span}, APS super off-peak`;
+    : i.live != null ? `${weekday} ${span}, super off-peak` : `${dayTextCap(day)} ${span}, APS super off-peak`;
   const supervised = i.mode !== 'advisory' && i.refused == null;
   // v1.200.0 — keyed on the cause: the caps note where a leg's SIZING fell short, the envelope note where a
   // leg's line is above the 50% the panel accepts as a reserve and no force-charge carries it. (A5) A cost leg with a
@@ -445,9 +463,14 @@ export function buildMiddayPlanMessage(i: MiddayAnnounceInput): NotifyMessage {
     };
   }
   const reserve = c.reservePct != null ? `${Math.round(c.reservePct)}%` : '—';
-  const refresh = ` The plan is refreshed with the morning solar forecast at ${phxClock(i.refreshAtMs)}; it can only lower or cancel this charge.`;
+  const refresh = i.refreshAtMs != null
+    ? ` The plan is refreshed with the morning solar forecast at ${phxClock(i.refreshAtMs)}; it can only lower or cancel this charge.` : '';
+  // v1.228.0 — a charge that runs: what the add-on does until then, said beside it.
+  const tonight = i.live == null ? ''
+    : ` On ${phxParts(now).weekday} night the add-on charges nothing and leaves the backup reserve ${i.live.reserveNowPct != null ? `at ${Math.round(i.live.reserveNowPct)}%` : 'as it is'}.`
+      + (i.live.outageLowPct != null ? ` Even if the grid were lost overnight, the battery is projected to stay at or above ~${Math.floor(i.live.outageLowPct)}% until ${weekday} night; an unplanned car charge would lower that.` : '');
   const restore = `${phxClock(i.costRestoreAtMs)}${i.onPeak != null && i.onPeak.endMs != null ? `, before the ${onPeakSpanText(i.onPeak.startMs, i.onPeak.endMs)} on-peak` : ''}`;
-  const cancel = ` Cancel from the charge card before ${phxClock(i.costApplyAtMs)} ${dayText(dayWord(i.costApplyAtMs, now))}.`;
+  const cancel = ` Cancel from the ${i.live != null ? 'night-charge card on the panel' : 'charge card'} before ${phxClock(i.costApplyAtMs)} ${i.live != null ? `on ${phxParts(i.costApplyAtMs).weekday}` : dayText(dayWord(i.costApplyAtMs, now))}.`;
   if (isHeld(c.expectedKwh)) {
     // v1.200.0 (A5 final 2) — a leg the line force-charge is armed on (lineAskPct) is armed here too (armFromPlan's
     // lineRides, whatever the expected draw), and the actuator switches Charge Now on if the sun falls short: named, armed and
@@ -471,7 +494,9 @@ export function buildMiddayPlanMessage(i: MiddayAnnounceInput): NotifyMessage {
   const level = c.levelPct != null ? pctText(c.levelPct) : '—';
   const figure = c.expectedKwh != null && Number.isFinite(c.expectedKwh) ? kwhPhrase(c.expectedKwh) : null;
   const fc = c.forceCharge
-    ? ` and Charge Now switches on just in time; both are restored at ${restore}.`
+    ? i.live?.chargeNowLimitPct != null
+      ? `, and Charge Now, with its limit at ${Math.round(i.live.chargeNowLimitPct)}%, switches on just in time; all of it is set back at ${restore}.`
+      : ` and Charge Now switches on just in time; both are restored at ${restore}.`
     : `; it is restored at ${restore}.`;
   const tail = supervised
     ? ` SUPERVISED: at ${phxClock(i.costApplyAtMs)} the backup reserve is held at ${reserve}${fc}${cancel}`
@@ -482,8 +507,74 @@ export function buildMiddayPlanMessage(i: MiddayAnnounceInput): NotifyMessage {
     body: `${lead}: ${supervised ? 'charging' : 'recommended: charge'} the backup pool ${to} ${level}`
       + (c.toward ? ', as far as the window can deliver' : '')
       + (figure ? `, ${figure} of grid energy expected.` : '.')
-      + `${refresh}${tail}${backupLine}${shortNote}${sizingBasisLine(c, i.backup)}`,
+      + `${tonight}${refresh}${tail}${backupLine}${shortNote}${sizingBasisLine(c, i.backup)}`,
   };
+}
+
+/** ★★★ v1.228.0 — the evening's push with the sentence that says why no daytime charge was planned (middayEvening.ts); with none, the
+ *  very message it was given. PURE. */
+export function fallbackNoted(msg: NotifyMessage, line: string | null | undefined): NotifyMessage {
+  return line == null || line === '' ? msg : { ...msg, body: `${msg.body} ${line}` };
+}
+
+/** v1.228.0 — the name of a daytime charge on the status route ("Tuesday 10am–3pm"), as its push has it: the card's banner says it. Absent for an
+ *  overnight one. PURE. */
+export function daytimeLegStatus(leg: { windowKind?: ChargeWindowKind | null; windowStartMs: number | null; windowEndMs: number | null }): { daytimeWhen?: string } {
+  return leg.windowKind === 'super_off_peak' && leg.windowStartMs != null && leg.windowEndMs != null ? { daytimeWhen: weekdayWindowText(leg.windowStartMs, leg.windowEndMs) } : {};
+}
+
+/**
+ * v1.228.0 — A NIGHT'S TEXT, SAID OF A DAYTIME CHARGE. The pushes for what goes wrong with a charge are written for a night: "Tonight's planned
+ * charge", "The night-charge for 2026-12-28", which is the evening it was planned on. Of a daytime charge the same text names it by its window
+ * ("The Tuesday 10am–3pm charge") and speaks of today. An overnight charge's message is handed back untouched. PURE.
+ */
+export function noticeOfLeg(
+  leg: { windowKind?: ChargeWindowKind | null; day: string | null; windowStartMs: number | null; windowEndMs: number | null },
+  msg: NotifyMessage,
+): NotifyMessage {
+  if (leg.windowKind !== 'super_off_peak' || leg.windowStartMs == null || leg.windowEndMs == null) return msg;
+  const when = weekdayWindowText(leg.windowStartMs, leg.windowEndMs);
+  const words: ReadonlyArray<readonly [string, string]> = [
+    [`The night-charge for ${leg.day}`, `The ${when} charge`],
+    [`The morning restore for ${leg.day}`, `The restore after the ${when} charge`],
+    ['The post-window restore of backupReserveSoc to', `After the ${when} charge, the restore of the backup reserve to`],
+    ['and buys grid power rather than discharging the pack.', 'and can buy grid power instead of discharging the pack.'], // a pool the day has filled carries the house down to it
+    [`the ${leg.day} night charge`, `the ${when} charge`],
+    [`for ${leg.day}`, `for the ${when} charge`],
+    ['so the night charge leaves', 'so the add-on leaves'],
+    ["Tonight's", "Today's"], ["tonight's", "today's"], [' tonight', ' today'],
+  ];
+  const said = (t: string): string => words.reduce((s, [night, day]) => s.split(night).join(day), t);
+  return { ...msg, title: said(msg.title), body: said(msg.body) };
+}
+
+/**
+ * v1.228.0 — THE SPOKEN CRITICAL FOR A DAYTIME CHARGE WHOSE RESTORE THE CLOUD REFUSES ('refused') OR THE PANEL DOES NOT TAKE ('notTaken'), English and the
+ * Spanish second pass; null for an overnight charge, whose own words stand. A night's say "The house will buy grid power instead of using the battery".
+ * At three in the afternoon the pool may be well over the raised reserve, and the battery carries the house until it is down to that; or on its way up
+ * from it, and the grid does: the panel gives the house back only some twenty points above. So no level is named: "at 50 percent or below" was said
+ * of a pool of 65 % with the house on the grid. PURE.
+ */
+export function daytimeRestoreSpoken(
+  leg: { windowKind?: ChargeWindowKind | null; windowStartMs: number | null; windowEndMs: number | null },
+  o: { kind: 'refused' | 'notTaken'; targetPct: number | null; restorePct: number },
+): { en: string; es: string } | null {
+  if (leg.windowKind !== 'super_off_peak' || leg.windowStartMs == null || leg.windowEndMs == null) return null;
+  const span = `${phxSpokenClock(leg.windowStartMs)} to ${phxSpokenClock(leg.windowEndMs)}`;
+  const spanEs = spanSpokenEs(leg.windowStartMs, leg.windowEndMs);
+  const t = o.targetPct ?? RESERVE_WRITE_MAX_PCT;
+  const cost = { en: 'Meanwhile the house can buy grid power instead of using the battery.', es: 'Mientras siga así, la casa puede comprar energía de la red en lugar de usar la batería.' };
+  return o.kind === 'refused'
+    ? {
+      en: `Critical. The backup reserve could not be restored after the ${span} charge. It is stuck at ${t} percent instead of ${o.restorePct} percent. Retries continue. ${cost.en} Check the Power panel.`,
+      es: `Alarma crítica. Alarma crítica. No se pudo restablecer la reserva de respaldo después de la carga ${spanEs}. Está fija en ${t} por ciento en lugar de ${o.restorePct} por ciento. `
+        + `Los reintentos continúan. ${cost.es} Revise el panel Power.`,
+    }
+    : {
+      en: `Critical. The backup reserve was restored after the ${span} charge but the panel did not accept it. It is stuck at ${t} percent instead of ${o.restorePct} percent. ${cost.en} Check the Power panel.`,
+      es: `Alarma crítica. Alarma crítica. La reserva de respaldo se restableció después de la carga ${spanEs} pero el panel no lo aceptó. Está fija en ${t} por ciento en lugar de ${o.restorePct} por ciento. `
+        + `${cost.es} Revise el panel Power.`,
+    };
 }
 
 /* ── the spoken notice ────────────────────────────────────────────────────── */
@@ -573,12 +664,14 @@ export function middaySpokenNotice(i: MiddayAnnounceInput): { en: string; es: st
     es: ` Cancele en el panel Power antes de ${esHourArticle(i.costApplyAtMs)} ${cancelAt} ${deDayEs(cancelDay)}.`,
   };
 
+  // v1.228.0 — a charge that runs takes the place of tonight's: who hears only this knows that too.
+  const noneTonight = i.live != null ? { en: ' Nothing is charged tonight.', es: ' Esta noche no se carga nada.' } : { en: '', es: '' };
   const candidates: Array<{ en: string; es: string }> = [];
   if (b == null) {
     // The cost leg alone.
     for (const wc of [true, false]) {
       const s = costSentence(wc);
-      candidates.push({ en: `Charge notice. ${s.en}${shortEn}${cancelCost.en}`, es: `Aviso de carga. ${s.es}${shortEs}${cancelCost.es}` });
+      candidates.push({ en: `Charge notice. ${s.en}${noneTonight.en}${shortEn}${cancelCost.en}`, es: `Aviso de carga. ${s.es}${noneTonight.es}${shortEs}${cancelCost.es}` });
     }
   } else if (!costArms) {
     // The backup alone (the daytime leg holds).
@@ -772,11 +865,85 @@ export interface MiddaySummaryText {
   /** When Charge Now was switched off, and why (nightForceCharge's off reason). */
   forceChargeOffAtMs: number | null;
   forceChargeOffReason: string | null;
+  /** v1.228.0 — it was switched on, and the panel has not read it off. Nothing may be said then as if it were off. 'ordered': its OFF went once and waits
+   *  for its reading, as after every stop; 'unconfirmed': none was accepted, or it had to be sent again. */
+  forceChargeStillOn?: 'ordered' | 'unconfirmed';
   onPeak: { startMs: number; endMs: number | null } | null;
-  ended: 'window' | 'cancelled' | 'gridLoss';
+  /** v1.228.0 — 'setBack': the reserve was set back outside the add-on (nightChargeActuator.reserveReading). */
+  ended: 'window' | 'cancelled' | 'gridLoss' | 'setBack';
   /** v1.189.0 (review) — the restore read back (default: "restored"), or was sent and acknowledged
    *  with no readback yet (nightChargeActuator.restoreSummaryDue). */
   restore?: RestoreSummaryKind;
+  /** v1.228.0 — the pool at the close beside the level announced. Absent: nothing is said of it. */
+  close?: MiddayClose | null;
+}
+
+/** v1.228.0 — how a daytime charge closed: the pool as the panel reads it when the summary goes (null: no fresh reading), whether that is too late to be
+ *  the close's, the level announced and whether it was announced as one the window ends short of, and the judgement a night gets (notify.lowFinish). */
+export interface MiddayClose { poolPct: number | null; readLate: boolean; announcedPct: number | null; windowBound: boolean; low: boolean }
+
+const pct1 = (v: number): number => Math.round(v * 10) / 10;
+
+/** v1.228.0 — of a charge that ended early while the panel still reads Charge Now on: its OFF was refused, or is not carried out yet. "Charge Now was
+ *  switched off at 2:06 PM, and nothing more is charged" went out at that minute, and it charged for a quarter of an hour more. An order that went a minute
+ *  ago is the ordinary course (a lost grid, a cancel), and is told as that. */
+function stillOnText(o: Pick<MiddaySummaryText, 'forceChargeStillOn' | 'forceChargeOffAtMs'>): string | null {
+  if (o.forceChargeStillOn == null) return null;
+  return o.forceChargeStillOn === 'ordered' && o.forceChargeOffAtMs != null
+    ? `Charge Now was ordered off at ${phxClock(o.forceChargeOffAtMs)}; once the panel reads it off, nothing more is charged before the next evening plan.`
+    : 'Charge Now is not confirmed off yet: it is ordered off again until the panel reads it off, and after that nothing more is charged before the next evening plan.';
+}
+
+/** v1.228.0 — the same after a charge that ran to its close: what stands in the summary's sentence for "switched off at 3:00 PM"; null once it reads off. */
+function stillOnAtClose(o: Pick<MiddaySummaryText, 'forceChargeStillOn' | 'forceChargeOffAtMs'>): string | null {
+  if (o.forceChargeStillOn == null) return null;
+  return o.forceChargeStillOn === 'ordered' && o.forceChargeOffAtMs != null ? `was ordered off at ${phxClock(o.forceChargeOffAtMs)}`
+    : 'is not confirmed off yet (it is ordered off again until the panel reads it off)';
+}
+
+/** The level Charge Now was to stop at was reached: read by its software stop, or at the close. Then all that can be missing is a readback of its slots. */
+function reachedItsLevel(o: Pick<MiddaySummaryText, 'forceCharge' | 'forceChargeOffAtMs' | 'forceChargeOffReason' | 'close'>): boolean {
+  const fc = o.forceCharge;
+  if (fc == null || fc.kind === 'none' || fc.stopPct == null) return false;
+  return (o.forceChargeOffAtMs != null && o.forceChargeOffReason === 'target')
+    || (o.close?.poolPct != null && !o.close.readLate && o.close.poolPct >= fc.stopPct);
+}
+
+/** v1.228.0 — the close in the summary's words, after what Charge Now did. PURE. */
+function middayCloseWords(c: MiddayClose | null | undefined): string {
+  if (c == null) return '';
+  const a = c.announcedPct != null && Number.isFinite(c.announcedPct) ? pct1(c.announcedPct) : null;
+  const named = a == null ? '' : c.windowBound ? `; the notice said the window would close before ~${a}%` : `, against the ~${a}% announced`;
+  if (c.poolPct == null || !Number.isFinite(c.poolPct)) return `; the pool was not read at the close (no fresh panel reading)${named}`;
+  return c.readLate ? `; the pool reads ${pct1(c.poolPct)}% now, past the window's close${named}` : `; the pool read ${pct1(c.poolPct)}% at the close${named}`;
+}
+
+/**
+ * v1.228.0 — WHAT WENT WRONG WITH A DAYTIME CHARGE: the summary's title and lead, and the web card's words; null when nothing did, or when a person ended
+ * it (a cancel, the reserve set back). A night's judgement (notify.nightChargeMorningAccount): a charge that closed far under the level announced, or
+ * whose Charge Now never ran, read "completed" on the phone and on the card. PURE.
+ */
+function middayCloseFlag(o: MiddaySummaryText): { flag: string; lead: string } | null {
+  if (o.ended === 'gridLoss') return { flag: 'stopped (grid lost)', lead: 'stopped' };
+  const c = o.close;
+  if (o.ended !== 'window' || c == null) return null;
+  const fc: ForceChargeNightOutcome = o.forceCharge ?? { kind: 'none', expectedLeg: false };
+  const there = reachedItsLevel(o);
+  // A level above the reserve was announced: Charge Now was to reach it.
+  const wanted = c.announcedPct != null && c.announcedPct > (o.targetPct ?? RESERVE_WRITE_MAX_PCT);
+  if (fc.kind === 'neverStarted' && wanted && !there) return { flag: 'Charge Now did not run', lead: 'closed without Charge Now' };
+  if (fc.kind === 'failed' && fc.partialSlots != null && fc.partialSlots.length > 0) {
+    return { flag: `Charge Now not applied on slot(s) ${fc.partialSlots.join(', ')}`, lead: 'closed with Charge Now not applied on every slot' };
+  }
+  if (fc.kind === 'failed' && !there) return { flag: 'Charge Now did not take effect', lead: 'closed without Charge Now' };
+  if (fc.kind === 'failed' || (fc.kind === 'unconfirmed' && !there)) return { flag: 'Charge Now not confirmed', lead: 'closed with Charge Now not confirmed' };
+  if (c.low) return { flag: `fell short (${pct1(c.poolPct!)}% at the close, ~${pct1(c.announcedPct!)}% announced)`, lead: 'fell short of the level announced' };
+  return null;
+}
+
+/** v1.228.0 — the summary, and what went wrong in a few words for the web card (null: nothing), as the overnight account has them. PURE. */
+export function middayChargeAccount(o: MiddaySummaryText): { message: NotifyMessage; closeFlag: string | null } {
+  return { message: buildMiddayChargeSummary(o), closeFlag: middayCloseFlag(o)?.flag ?? null };
 }
 
 /**
@@ -794,6 +961,18 @@ export function buildMiddayChargeSummary(o: MiddaySummaryText): NotifyMessage {
   const acked = o.restore === 'acknowledged';
   const ackedText = '(the EcoFlow cloud acknowledged it), and the panel has not read it back yet';
   const titleRestore = acked ? `reserve restore to ${o.restorePct}% sent` : `reserve restored to ${o.restorePct}%`;
+  const stillOn = stillOnText(o);
+  if (o.ended === 'setBack') {
+    const off = stillOn != null ? `. ${stillOn}`
+      : `${o.forceChargeOffAtMs != null ? `, Charge Now was switched off at ${phxClock(o.forceChargeOffAtMs)}` : ''}, and nothing more is charged before the next evening plan.`;
+    return {
+      ...base,
+      title: `${label}: ended — the reserve was set back to ${o.restorePct}%`,
+      body: `${label} ended: the backup reserve was set back to ${o.restorePct}% outside the add-on (the EcoFlow app, or the panel itself) while the charge held it at ${raised}`
+        + off
+        + (acked ? ` The restore to ${o.restorePct}% was sent as well ${ackedText}.` : ''),
+    };
+  }
   if (o.ended !== 'window') {
     const cancelled = o.ended === 'cancelled';
     return {
@@ -801,11 +980,13 @@ export function buildMiddayChargeSummary(o: MiddaySummaryText): NotifyMessage {
       title: `${label}: ${cancelled ? 'cancelled' : 'stopped (grid lost)'} — ${titleRestore}`,
       body: `${label} ${cancelled ? 'was cancelled after the write' : 'stopped: the grid was lost during the window'}: `
         + (acked
-          ? `the reserve was held at ${raised}; the restore to ${o.restorePct}% was sent ${ackedText}. Nothing more is charged today.`
-          : `the reserve, held at ${raised}, is restored to ${o.restorePct}% and nothing more is charged today.`),
+          ? `the reserve was held at ${raised}; the restore to ${o.restorePct}% was sent ${ackedText}. ${stillOn ?? 'Nothing more is charged before the next evening plan.'}`
+          : stillOn != null ? `the reserve, held at ${raised}, is restored to ${o.restorePct}%. ${stillOn}`
+            : `the reserve, held at ${raised}, is restored to ${o.restorePct}% and nothing more is charged before the next evening plan.`),
     };
   }
-  const before = o.onPeak != null && o.onPeak.endMs != null ? `, before the ${onPeakSpanText(o.onPeak.startMs, o.onPeak.endMs)} on-peak` : '';
+  // v1.228.0 — only of a restore that came before it: one the panel refused until the evening did not.
+  const before = o.onPeak != null && o.onPeak.endMs != null && o.restoredAtMs < o.onPeak.startMs ? `, before the ${onPeakSpanText(o.onPeak.startMs, o.onPeak.endMs)} on-peak` : '';
   const restored = acked
     ? `the restore to ${o.restorePct}% was sent at ${phxClock(o.restoredAtMs)}${before} ${ackedText}.`
     : `the reserve was restored to ${o.restorePct}% at ${phxClock(o.restoredAtMs)}${before}.`;
@@ -814,30 +995,35 @@ export function buildMiddayChargeSummary(o: MiddaySummaryText): NotifyMessage {
   const figureFits = fc.kind === 'none' ? fc.expectedLeg === false : fc.kind === 'ran' && fc.expectedLeg === true;
   const figure = o.expectedKwh != null && Number.isFinite(o.expectedKwh) && !held && figureFits ? ` (${kwhPhrase(o.expectedKwh)} expected)` : '';
   const reserve = held ? `the reserve was held at ${raised} as a floor (no charge was expected)` : `reserve held at ${raised}`;
+  const close = middayCloseWords(o.close);
+  const flagged = middayCloseFlag(o);
   let what: string;
   if (fc.kind === 'none') {
-    what = `${reserve}${figure}; ${restored}`;
+    what = `${reserve}${figure}${close}; ${restored}`;
   } else {
     const stop = fc.stopPct != null && Number.isFinite(fc.stopPct) ? `~${Math.round(fc.stopPct * 10) / 10}%` : null;
+    const open = stillOnAtClose(o);
     if (fc.kind === 'ran') {
-      const off = o.forceChargeOffAtMs != null
+      const off = open != null ? `, and Charge Now ${o.forceChargeOffReason === 'target' && stop ? `reached ${stop}` : `ran${stop ? ` toward ${stop}` : ''}`} and ${open}`
+        : o.forceChargeOffAtMs != null
         ? o.forceChargeOffReason === 'target' && stop
           ? `, and Charge Now switched off at ${stop} at ${phxClock(o.forceChargeOffAtMs)}`
           : `, and Charge Now ran${stop ? ` toward ${stop}` : ''} and switched off at ${phxClock(o.forceChargeOffAtMs)}`
         : `, and Charge Now ran${stop ? ` toward ${stop}` : ''}`;
-      what = `${reserve}${off}${figure}; ${restored}`;
+      what = `${reserve}${off}${figure}${close}; ${restored}`;
     } else {
       const failed = fc.kind === 'failed' && fc.partialSlots != null
         ? `was switched ON but did not take effect on slot(s) ${fc.partialSlots.join(', ')}`
-        : 'was switched ON but did not take effect';
+        : o.close != null && reachedItsLevel(o) ? 'was switched ON and its readback check failed' // the pool got there: "did not take effect" would deny it
+          : 'was switched ON but did not take effect';
       what = `${reserve}; Charge Now${stop ? ` toward ${stop}` : ''} ${fc.kind === 'neverStarted' ? 'never started'
-        : fc.kind === 'failed' ? failed : 'was switched ON but the panel never confirmed it'}; ${restored}`;
+        : fc.kind === 'failed' ? failed : 'was switched ON but the panel never confirmed it'}${open != null ? `, and ${open}` : ''}${close}; ${restored}`;
     }
   }
   return {
     ...base,
-    title: `${label}: ${titleRestore}`,
-    body: `${label} completed: ${what} Delivery vs plan scores in the ledger after the cycle ends.`,
+    title: `${label}: ${flagged != null ? `${flagged.flag} — ` : ''}${titleRestore}`,
+    body: `${label} ${flagged?.lead ?? 'completed'}: ${what} Delivery vs plan scores in the ledger after the cycle ends.`,
   };
 }
 
@@ -902,15 +1088,15 @@ export function middayRevertDeadlineSpoken(o: MiddayRevertDeadlineText): { en: s
         candidates.push(i === 0
           ? {
             en: `Critical. On-peak pricing has started and the backup reserve still reads ${o.targetPct} percent instead of ${toEn} after the ${span} charge. `
-              + `The house is buying grid power at the peak rate to hold it.${act.en}`,
+              + `Meanwhile the house can buy grid power at the peak rate.${act.en}`,
             es: `Alarma crítica. Alarma crítica. La tarifa punta ya comenzó y la reserva de respaldo sigue en el ${o.targetPct} por ciento ${insteadEs} después de la carga ${spanEs}. `
-              + `La casa está comprando energía de la red a la tarifa punta para mantenerla.${act.es}`,
+              + `Mientras siga así, la casa puede comprar energía de la red a la tarifa punta.${act.es}`,
           }
           : {
-            en: `Critical. On-peak pricing has started and the reserve still reads ${o.targetPct} percent instead of ${toEn} after the ${span} charge, `
-              + `so the house buys at the peak rate.${act.en}`,
+            en: `Critical. On-peak pricing has started and the reserve still reads ${o.targetPct} percent instead of ${toEn} after the ${span} charge; `
+              + `the house can buy at the peak rate.${act.en}`,
             es: `Alarma crítica. Alarma crítica. La tarifa punta ya comenzó y la reserva sigue en el ${o.targetPct} por ciento ${insteadEs} tras la carga ${spanEs}; `
-              + `la casa compra a tarifa punta.${act.es}`,
+              + `la casa puede comprar a tarifa punta.${act.es}`,
           });
       }
       continue;
@@ -923,8 +1109,9 @@ export function middayRevertDeadlineSpoken(o: MiddayRevertDeadlineText): { en: s
         es: `Alarma crítica. Alarma crítica. No se pudo confirmar que la carga ${spanEs} se detuvo: el panel no informa su reserva${peakEs}.${act.es}`,
       }
       : {
-        en: `Critical. The ${span} charge did not stop: the backup reserve still reads ${o.targetPct} percent instead of ${toEn}${peakEn}.${act.en}`,
-        es: `Alarma crítica. Alarma crítica. La carga ${spanEs} no se detuvo: la reserva de respaldo sigue en el ${o.targetPct} por ciento ${insteadEs}${peakEs}.${act.es}`,
+        // v1.228.0 — it said "The charge did not stop" of one whose Charge Now had gone off an hour before: what stands is the reserve.
+        en: `Critical. The backup reserve still reads ${o.targetPct} percent instead of ${toEn} after the ${span} charge${peakEn}.${act.en}`,
+        es: `Alarma crítica. Alarma crítica. La reserva de respaldo sigue en el ${o.targetPct} por ciento ${insteadEs} después de la carga ${spanEs}${peakEs}.${act.es}`,
       });
   }
   // The last shape, within the bound by construction: what to do, and why, in the fewest words.
@@ -949,7 +1136,7 @@ export function buildMiddayRevertDeadline(o: MiddayRevertDeadlineText): NotifyMe
     dedupId: 'night_charge_revert_deadline',
     title: o.unknown ? `Charge (${label}): reserve restore not confirmed` : `Charge (${label}): reserve still raised`,
     body: `The restore of the backup reserve to ${to} after the ${label} charge ${state}${peak} `
-      + 'While the reserve stays raised the panel holds it as its floor and buys grid power to refill to it. '
+      + 'While the reserve stays raised the panel holds it as its floor, and the house can buy grid power instead of using the battery. '
       + `Set the backup reserve to ${to}${o.forceChargeOffOpen ? ' and switch Charge Now off' : ''} in the EcoFlow app. ${revertRetryText(o.retrying, o.resendOnReport ?? null)}`,
   };
 }

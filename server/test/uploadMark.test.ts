@@ -562,6 +562,61 @@ test('★★★ v1.226.0: an answer without an upload mark has the time of the n
   assert.deepEqual(await says({ pool: 45, ...OK }), [0, true], 'the panel itself says so again');
 });
 
+test('★★★ v1.228.0: an answer that leaves the grid word out leaves the last one standing, as old as it is: a "no grid" of 26 minutes is not one of now because the answers go on', async (t) => {
+  const { p, says } = wordOf(t);
+  const goneNow = (): boolean => p.r.verdict(p.sn).goneNow;
+  const LEFT_OUT = { 'pd303_mc.masterIncreInfo.gridSta': null };
+  assert.deepEqual([await says({ pool: 48, gridSta: 0, gridWatt: 0, as: 'gone' }), goneNow()], [[0, false], true]);
+  for (let m = 1; m <= 30; m++) {
+    const read = await says({ same: 'gone', with: { ...LEFT_OUT, 'loadInfo.hall1Watt': [900 + m, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4] } });
+    assert.equal((p.panel().projection as { gridConnected?: boolean | null }).gridConnected ?? null, null, 'premise: the answer on show has no word');
+    assert.equal(p.isNow(), true, 'premise: it is a new one');
+    assert.deepEqual([read, goneNow()], [[m, false], m <= 25], `★ minute ${m}`);
+  }
+  assert.deepEqual([await says({ pool: 47, gridSta: 1, gridWatt: 0 }), goneNow()], [[0, true], false], 'the panel says it again: the word and its age are of now');
+});
+
+test('★★★ v1.228.0: and over a restart: "no grid" and the time it was sent are both on file, also where the answers had left the word out by then', async (t) => {
+  for (const without of [{ 'pd303_mc.masterIncreInfo.gridSta': null }, { 'pd303_mc.masterIncreInfo.gridSta': null, ...NO_MARK }]) {
+    const { p, says } = wordOf(t);
+    const goneNow = (): boolean => p.r.verdict(p.sn).goneNow;
+    const leftOut = (m: number): PanelAnswer => ({ same: 'gone', with: { ...without, 'loadInfo.hall1Watt': [900 + m, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4] } });
+    assert.deepEqual([await says({ pool: 48, gridSta: 0, gridWatt: 0, as: 'gone' }), goneNow()], [[0, false], true]);
+    for (let m = 1; m <= 3; m++) await says(leftOut(m));
+    p.restart(); // the first poll after a start comes a second after it
+    for (let m = 3; m <= 30; m++) assert.deepEqual([await says(leftOut(m + 1)), goneNow()], [[m, false], m < 25], `★ minute ${m}, and that second`);
+    assert.deepEqual([await says({ pool: 47, gridSta: 1, gridWatt: 0 }), goneNow()], [[0, true], false]);
+    // A word that is none any more: Grid OK, left out, and a restart. Nothing says "no grid", and nothing is given a time for it.
+    for (let m = 1; m <= 3; m++) await says(leftOut(m + 40));
+    p.restart();
+    await says(leftOut(50));
+    assert.equal(goneNow(), false);
+    // Said again and again for half an hour, and left out from the restart on. The message is missing: as old as the last one. It comes without its word:
+    // that one is the newest now, and "no grid" is as old as the outage.
+    const missing = 'pd303_mc.uploadMark.index' in without;
+    for (let m = 0; m < 30; m++) await says({ pool: 46, gridSta: 0, gridWatt: 0, as: 'gone' });
+    p.restart();
+    for (let m = 0; m <= 26; m++) assert.deepEqual([await says(leftOut(m + 60)), goneNow()], [[missing ? m : m + 29, false], missing && m < 25], `★ minute ${m} after the last message`);
+    // "No grid" without a mark, after a Grid OK that had one, and a restart: it is as old as it is on file, and has nothing of the Grid OK's.
+    await says({ pool: 45, gridSta: 1, gridWatt: 0 });
+    for (let m = 0; m < 3; m++) await says(leftOut(m + 90));
+    await says({ same: 'gone', with: { ...NO_MARK, 'loadInfo.hall1Watt': [990, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4] } });
+    p.restart();
+    for (let m = 0; m < 3; m++) assert.deepEqual([await says(leftOut(m + 95)), goneNow()], [[m, false], true], 'a word has its own time or none');
+  }
+});
+
+test('★★★ v1.228.0: a new message comes without the grid word, and the word under the same mark minutes later: it is as old as the message, whatever moves beside it', async (t) => {
+  for (const states of [1, 2, 3]) {
+    const { p, says } = wordOf(t);
+    await p.poll({ pool: 48, gridSta: 1, gridWatt: 0, as: 'a' });
+    const mark = { 'pd303_mc.uploadMark.index': 7_000_000, 'pd303_mc.uploadMark.time': Math.floor(Date.now() / 1000) + 60 };
+    const under = (n: number, word: object = {}): PanelAnswer => ({ same: 'a', with: { ...mark, ...word, 'loadInfo.hall1Watt': [900 + n, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4] } });
+    for (let m = 0; m < 8; m++) await says(under(m % states, { 'pd303_mc.masterIncreInfo.gridSta': null }));
+    assert.deepEqual(await says(under(50)), [8, false], `★ ${states} in turn: Grid OK, in a message of eight minutes ago`);
+  }
+});
+
 test('★★★ v1.226.0: after a restart an older answer is on show: its Grid OK has the time of the newest answer on file where that one said the same, and none where it said "not detected"', async (t) => {
   for (const newest of [1, 0] as const) {
     const { p, says } = wordOf(t);

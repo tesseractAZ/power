@@ -78,6 +78,8 @@ import {
   lineReOnCheckedStamp,
   // v1.200.0 (review 6) — the force-charge tick's cadence, which the line-at-risk push's hand-back hold counts.
   FORCE_CHARGE_TICK_MS,
+  // v1.228.0 — the panel's own limit, ordered again for hours: what the settings watch counts of it, and when that is said in the log.
+  withoutLimitRepeats, FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS,
   // v1.209.0 — only the Cores in the panel's backup pool are counted for the charge rate and sent ON.
   forceChargePoolSlots,
   // v1.209.0 — the ledger's record of whether the ON took: the one derivation every stamp of it uses.
@@ -145,7 +147,7 @@ import {
   alarmSolarPending,
 } from './analytics.js';
 import type {
-  ProbabilisticForecast, MultiDayForecast, DayForecast, EvWindowPrediction, ForecastHour,
+  ProbabilisticForecast, MultiDayForecast, DayForecast, EvWindowPrediction, ForecastHour, LiveEvSession,
 } from './analytics.js';
 /** v1.204.0 — the 'planningProbabilisticForecast' report (reports.ts): the band on the panel-measured planning layer as of E, which
  *  echoes E with its verdict, basis and keys (slot keys: internal, never printed). */
@@ -250,6 +252,8 @@ import type { UcVerdict } from './panelPvBasis.js';
 import {
   getLatestNightChargePlan,
   setLatestNightChargePlan,
+  // v1.228.0 — tonight stood down for tomorrow's daytime charge: the night entities say that no charge runs.
+  getNightStandDown, setNightStandDownSource, overnightStandDownFields,
   nightChargeStateFields,
   // R4 — the overnight window's role in the cycle (the ecoflow_night_charge_role entity).
   nightChargeRoleFields,
@@ -305,18 +309,18 @@ import {
   resolveNightChargeMode,
   APPLY_MAX_RETRIES,
   coerceArmRefusalRecord,
-  servedArmRefusal,
+  servedArmRefusal, servedStandDown,
   eveningNotArmedReason,
   type ArmRefusalRecord,
   decideActuation,
   emptyActuationState,
   isReserveArbitrageRaised,
-  setReserveArbitrageRaised, getReserveArbitrageRaised,
+  setReserveArbitrageRaised, getReserveArbitrageRaised, setDaytimeRaiseSource,
   clampReserveTarget,
   RESERVE_WRITE_MIN_PCT,
   RESERVE_WRITE_MAX_PCT,
   ownerReserveFloorPct,
-  isRevertSettling,
+  isRevertSettling, REVERT_READBACK_GRACE_MS,
   nightChargeSpokenNotice,
   setOwnerReserveFloorPct,
   asReadByPanel,
@@ -327,25 +331,31 @@ import {
   type NightActuationState,
   // The on-peak guard, the foreign rule, revertDeadline and heldByChargeWrite.
   decideRevertDeadline, revertDeadlineSpoken, restoreTargetPct, revertDeadlineMs, reserveRestoreNote,
-  chargeWriteHold, setChargeWriteHold, FOREIGN_RESERVE_SETTLE_MS, reserveUndoDue, undoGivenUp, recordInForce, nightUndone, goesOnAfterSwitch, armOpenItem, revertDueMs, readBeforeWrite,
+  chargeWriteHold, setChargeWriteHold, FOREIGN_RESERVE_SETTLE_MS, reserveUndoDue, undoGivenUp, undoStillOurs, REVERT_PERSIST_EVERY_MS, RESERVE_UNDO_FEATURE_OFF_MS, restoreGoesOn, recordInForce, nightUndone, goesOnAfterSwitch, armOpenItem, revertDueMs, readBeforeWrite,
   attemptProvedUnlanded, applyProvedUnlanded, revertRetryPending, revertRetryText, REVERT_DEADLINE_HOLD_MAX_MS,
   revertResendOnReport, type RevertResendOnReport, isReserveSetting, restoreSummaryDue, type RestoreSummaryKind, restoreSentWords,
   type RevertDeadlineDecision,
   writeWindowEndMs,
 } from './nightChargeActuator.js';
-import { nextOnPeakStartMs, onPeakEndMs, nextChargeableOpenMs, legObjective, legForceChargeEligible, planDateOwningCycle, cheapNightOf, type ChargeLegRole } from './chargeWindows.js';
+import { nextOnPeakStartMs, onPeakEndMs, nextChargeableOpenMs, legObjective, legForceChargeEligible, planDateOwningCycle, cheapNightOf, middayConfigGate, type ChargeLegRole } from './chargeWindows.js';
 // R4 — the winter mid-day cycle computed in SHADOW: sized, probed and recorded, never armed,
 // written or announced (middayShadow.ts).
 // R5 (v1.189.0) — the day-aware words of a charge cycle (chargeText.ts) and their route by the leg's
 // window (chargeAnnounce.ts): the overnight words are unchanged; the mid-day ones are reached only
-// by a super off-peak leg, which nothing arms before the mid-day switch.
+// by a super off-peak leg, armed only with ARB_COST_WINDOW on super_off_peak (v1.228.0, middayEvening.ts).
 import { isMiddayLeg, middaySummaryFromLeg, middayRevertDeadlineFromLeg } from './chargeAnnounce.js';
+// ★★★ v1.228.0 — the evening on which tomorrow's daytime charge takes the place of tonight's (ARB_COST_WINDOW super_off_peak).
 import {
-  buildMiddayChargeSummary, buildMiddayRevertDeadline, middayRevertDeadlineSpoken, buildMiddayRefreshMessage, onPeakDayWords,
-  farWindowWords,
+  middayEveningGate, middayEveningDecision, middayPlanPush, restOfCarSession, standDownNeedOver, standDownNeedDue, standDownPv, middayLatchRecord, middayRowColumns, middayDroppedMessage, standDownReason, standDownCancelledReason,
+  MIDDAY_PROOF_DAYS, MIDDAY_ROW_CLEARED,
+  type MiddayArm, type MiddayEveningDecision, type MiddayEveningGateInput,
+} from './middayEvening.js';
+import {
+  middayChargeAccount, buildMiddayRevertDeadline, middayRevertDeadlineSpoken, buildMiddayRefreshMessage, onPeakDayWords,
+  farWindowWords, fallbackNoted, noticeOfLeg, daytimeLegStatus, daytimeRestoreSpoken, weekdayWindowText,
 } from './chargeText.js';
-// R5 — the live morning refresh of an armed mid-day cost leg (morningRefresh.ts): inert until the
-// switch (liveRefreshDue finds no leg while nothing arms a super off-peak leg).
+// R5 — the live morning refresh of an armed mid-day cost leg (morningRefresh.ts): off (LIVE_MORNING_REFRESH), also with the
+// mid-day switch on; and liveRefreshDue finds no leg on any other day.
 import {
   liveRefreshDue, refreshPastDeadline, refreshWeatherFresh, refreshAborted, liveRefreshOutcome, standingLiveRefresh, applyLiveRefresh,
   liveRefreshLedgerColumns, REFRESH_MAX_WEATHER_AGE_MS,
@@ -356,7 +366,7 @@ import {
   middayShadowLedgerColumns, middayShadowRefreshLedgerColumns, middayShadowLogLines, middayShadowRefreshLogLine,
   // ★★★ v1.210.1 — the band the shadow's cost leg was sized on, read back from its row (the capture grades its window on it).
   shadowCostPanelPvAsOfDay,
-  coerceMiddayShadowRecord, getMiddayShadow, setMiddayShadow, middayChargeStateFields, shadowServed, windowP50Kwh, MIDDAY_SHADOW_LOG_TAG,
+  coerceMiddayShadowRecord, getMiddayShadow, setMiddayShadow, setMiddayLegSource, middayChargeStateFields, shadowServed, windowP50Kwh, MIDDAY_SHADOW_LOG_TAG,
   heldImportEstimate, heldSpan, type HeldImport,
   middayShadowPreview, middayShadowPreviewLogLines, middayShadowRefreshPreviewLogLine, weatherAgeSeconds,
   costLegSizing, REFRESH_DEADLINE_MS,
@@ -366,16 +376,16 @@ import { pvSurplusFromBand, surplusSpanEndMs, chargeCeilingPctsOf } from './char
 import {
   buildNightChargeMessage, sendNotification, sendDrawerCard, sendPushThenCard, loadNotifyConfig,
   // v1.187.22 — the after-the-fact night-charge pushes, built where their text is tested.
-  buildNightChargeMorningSummary, nightChargeMorningAccount, buildNightChargeApplyFailure, buildNightForceChargeOnFailure, buildLineForceChargeDeclinedStart,
+  buildNightChargeMorningSummary, nightChargeMorningAccount, lowFinish, buildNightChargeApplyFailure, buildNightForceChargeOnFailure, buildLineForceChargeDeclinedStart,
   buildLineForceChargeAtRisk, buildLineForceChargeGridOff, buildLineNightNotArmed,
-  buildNightChargeRevertDeadline, buildNightChargeForeignReserve, buildNightChargeUndoEnded, buildNightChargeMissedApply, missedApplyCardId, buildLineNightCloseAccount,
+  buildNightChargeRevertDeadline, buildNightChargeForeignReserve, buildNightChargeUndoEnded, buildNightChargeMissedApply, missedApplyCardId, buildStandDownNeed, STAND_DOWN_NEED_CARD, buildLineNightCloseAccount,
 } from './notify.js';
 // v1.189.0 — the charge cycle: the legs one evening arms (chargeCycle.ts).
 import {
   coerceCycle, serializeCycle, emptyCycle, asChargeLeg, legRoleOf, armCycle, promoteCycle, cancelLeg, parseCancelLeg, legFinished,
   cycleLegsStatus, lineStartClosedStatus, lineWriteUnreadStatus, noEveningArmLeft, servedLineClosure, lineNotArmedPushDue, priorArmSuperseded, cycleDriftLeg, missedApplyDue, missedApplyReason, nothingWasToRaise, type MissedApplyContext, restoreWaitsStatus, writeNeverHeldStatus, legLedgerFields, supersededLegs, trailingResolved, ceilingUndoDue,
   departedAfterStep, forceChargeDriftLeg, type DepartedLeg,
-  nextForceChargeOpenMs, withLiveTrailing, MISSED_APPLY_FALLBACK_REASON,
+  nextForceChargeOpenMs, withLiveTrailing, ceilingRestorePending, MISSED_APPLY_FALLBACK_REASON,
   type ChargeCycleState, type ChargeLegState,
 } from './chargeCycle.js';
 import { parsePersistedIslandedLoad, eveningBasisDefers, cushionOnlyFills, planBandLogText } from './nightChargeAdvisor.js';
@@ -2095,9 +2105,11 @@ app.get('/api/ha-state', async (req, reply) => {
     // <12 h old); nightChargeGateFields returns write_ready strictly false on a
     // null readiness. READ-ONLY — no field here is consumed by the alarm spine.
     ...nightChargeStateFields(getLatestNightChargePlan()),
-    // v1.189.0 (R4) — the overnight window's role, and the winter mid-day charge (shadow until the
-    // switch: midday_charge_recommended strictly false). In parity with mqttDiscovery.buildState.
+    // v1.189.0 (R4) — the overnight window's role, and the winter mid-day charge (v1.228.0: midday_charge_recommended only for a
+    // charge the evening armed; a shadow's is false). In parity with mqttDiscovery.buildState.
     ...nightChargeRoleFields(getLatestNightChargePlan()),
+    // v1.228.0 — tonight stood down for tomorrow's daytime charge: no charge, and no figures for one.
+    ...overnightStandDownFields(getNightStandDown(), getLatestNightChargePlan(), Date.now()),
     ...middayChargeStateFields(getMiddayShadow()),
     host_soc_temp_c: liveHostTemp()?.tempC ?? null,
     host_evloop_lag_ms: liveVitals()?.evLoopLagMs ?? null,
@@ -3500,6 +3512,9 @@ const NIGHT_CHARGE_MODE = resolveNightChargeMode(process.env.NIGHT_CHARGE_MODE);
 // v1.191.0 (S3b) — through their config.ts rows (the same rules: 'cost' in any case, a bare Number()).
 const FORCE_CHARGE_OBJECTIVE = option<'cost' | 'resilience'>('ARB_OBJECTIVE');
 const FORCE_CHARGE_COST_MAX_SOC_PCT = option<number>('ARB_COST_MAX_SOC_PCT');
+// ★★★ v1.228.0 — THE SWITCH: the evening may arm tomorrow's 10:00–15:00 charge in place of tonight's (middayEvening.ts). Unset,
+// 'overnight' or anything else: every evening arms as before, and nothing below that reads this runs.
+const COST_WINDOW_MIDDAY = option<'overnight' | 'super_off_peak'>('ARB_COST_WINDOW') === 'super_off_peak';
 // R2 — per leg: a backup leg never force-charges (chargeWindows.ts legForceChargeEligible). Every
 // caller today arms the overnight cost leg, the default.
 const forceChargeOn = (role: ChargeLegRole = 'cost'): boolean => legForceChargeEligible(role, forceChargeEnabled({
@@ -3581,6 +3596,13 @@ function readNightChargeLatchFile(): NightChargeLatch {
 // js/missing-rate-limiting); the file is the cross-restart source of truth,
 // updated in lock-step on every write.
 let nightChargeLatchMem: NightChargeLatch = readNightChargeLatchFile();
+setNightStandDownSource(() => nightChargeLatchMem.armRefused); // v1.228.0 — for the night entities, whose builders cannot read this latch
+setMiddayLegSource((day) => { // v1.228.0 — and for the daytime ones, whether that charge is still to run or running
+  const s = nightRecord() as ChargeLegState;
+  // A raise the panel never took, its re-issues spent: the push has said that this charge does not happen. Read back late, it does after all.
+  return s.day === day && isMiddayLeg(s) && !legFinished(s, Date.now()) && !(s.applyEscalated && s.applyVerifiedAtMs == null);
+});
+setDaytimeRaiseSource(() => isMiddayLeg(nightRecord() as ChargeLegState)); // v1.228.0 — for the grid's verdict (gridState.floorLevelPct)
 function readNightChargeLatch(): NightChargeLatch {
   return nightChargeLatchMem;
 }
@@ -4060,6 +4082,13 @@ function logPvBasisOnChange(sel: PvSelection, reason: PvBasisReason | null, asOf
   } else {
     app.log.info(`night-charge: solar basis as of ${asOfDay} — the panel's own readings are not used${reason?.armedDay != null ? ' in the plan shown' : ''}: ${reason != null ? pvBasisReasonText(reason) : 'refused'}${slots}${figs}`);
   }
+}
+
+/** v1.228.0 — the car in the plans of a night left without a charge, which are asked whether that night still carries an outage: of one that is charging, what it is
+ *  still expected to take. On any other night a whole session of the large kind is laid from the hour on, as before, whatever the car has had already. */
+function carOfTonight(ev: NightEvCommit, live: LiveEvSession | null | undefined): NightEvCommit {
+  const tonight = readNightChargeLatch().armRefused, nowMs = Date.now();
+  return tonight?.standDown === true && nowMs < tonight.windowEndMs ? restOfCarSession(ev, live, nowMs, tonight.windowEndMs) : ev;
 }
 
 /**
@@ -4564,6 +4593,7 @@ async function recomputeNightChargePlan(
       chargeStartMs: candidates.length ? Math.max(candidates[0].ts, nowHour) : null,
       sessionCount: evReport.sessionsObserved ?? 0,
     };
+    if (!shadowLeg) ev = carOfTonight(ev, evReport.liveSession); // v1.228.0
   }
 
   const forecastPresent = bandHours.length > 0;
@@ -4687,6 +4717,7 @@ async function recomputeNightChargePlan(
   const pvServed = shadowLeg ? null : getLatestNightChargePlan();
   if (pvServed != null && pvServed !== plan) pvDecorate(pvServed);
   if (!shadowLeg) pushLineNotArmedIfDue(getLatestNightChargePlan(), lineClosed, nowMs);
+  if (!shadowLeg) pushStandDownNeedIfDue(getLatestNightChargePlan(), nowMs); // v1.228.0
 
   // Ledger diagnostics computed over the authoritative 24 h band (where the
   // P10/P50/P90 percentiles are actually defined).
@@ -4822,7 +4853,7 @@ function armedExpectedBuyKwh(day: string | null): number | null {
 /** Map a fresh plan + extras → the frozen NightLedgerRow PLAN columns and upsert.
  *  For an incomplete-basis plan the trajectory fields are OMITTED (→ NULL) so the
  *  scorer can detect "no basis" via a null min_proj_soc_pct and mark scored=0. */
-function recordNightPlanRow(planDate: string, plan: NightChargePlan, extras: NightPlanExtras): void {
+function recordNightPlanRow(planDate: string, plan: NightChargePlan, extras: NightPlanExtras, daytime: Partial<NightLedgerRow> | null = null): void {
   const row: Partial<NightLedgerRow> & { plan_date: string } = {
     plan_date: planDate,
     issued_at_ms: plan.generatedAt,
@@ -4924,6 +4955,11 @@ function recordNightPlanRow(planDate: string, plan: NightChargePlan, extras: Nig
     // the overnight leg until the mid-day switch.
     window_kind: 'overnight',
   };
+  // ★★★ v1.228.0 — tomorrow's daytime charge, over the row the same evening wrote for tonight's plan: its own columns
+  // (middayEvening.middayRowColumns), and NULL first in the five below, so none of tonight's figures stays beside its own.
+  if (daytime != null) {
+    Object.assign(row, { min_proj_soc_pct: null, min_proj_soc_ts_ms: null, soc_at_window_start_pct: null, window_start_ms: null, window_end_ms: null }, daytime);
+  }
   // Only a plan with a real trajectory records min_proj_soc — a null-basis /
   // insufficient plan leaves it NULL so the scorer recognises "no basis".
   if (plan.minProjSocPct != null) {
@@ -5465,7 +5501,7 @@ function scoreNightRow(
   // v1.196.0 — on the claim the plan made (nightChargeGate.realizedCushionBreach): the pool at the
   // close against the row's line where the cushion is an outage starting at the close; the lowest
   // pool over the scored span against reserve_floor_pct + cushion_pct (the legacy band, the mid-day
-  // two-leg row) elsewhere, as before.
+  // two-leg row) elsewhere, as before. v1.228.0 — a night left without a charge: against the line it was passed on.
   const realizedCols = { ...y, actual_min_soc_pct: actualMinSocPct, window_close_soc_pct: windowCloseSocPct };
   const cushionBreached = realizedCushionBreach(realizedCols);
   scoreNotes += realizedCushionNote({
@@ -5563,6 +5599,16 @@ let nightEveningJobInFlight = false; // v1.39.0: re-entrancy guard — a run slo
 let eveningNotice: EveningNotice | null = null;
 // ★★★ v1.213.1 — tonight's arm from its first announcement to the evening's latch: what a cancel pressed then is for (eveningNotice.ts).
 let armAnnouncing: ArmAnnouncing<ChargeCycleState> | null = null;
+// ★★★ v1.228.0 — this evening's answer of the daytime rule (middayEvening.ts): the charge being announced (a cancel pressed then
+// records it, closeCancelledEvening), the sentence of an evening that keeps tonight's (the shadow's record carries it to the card), and
+// why an attempt failed (the evening then stays with tonight's). In memory: a restart asks again.
+let middayEveningMem: { day: string; arm: MiddayArm | null; line: string | null; why: string | null; failed: string | null } | null = null;
+/** v1.228.0 — takes the card of a night without a charge that had run short (buildStandDownNeed) off Home Assistant. */
+function dropStandDownNeedCard(): void {
+  void sendDrawerCard(loadNotifyConfig(), { severity: 'resolved', dedupId: STAND_DOWN_NEED_CARD, title: '', body: '' }).catch((e: any) => {
+    app.log.debug(`night-charge: the card about an outage backup that had run short could not be taken down (${e?.message ?? e})`);
+  });
+}
 async function runNightChargeEveningJob(): Promise<void> {
   if (nightEveningJobInFlight) return;
   nightEveningJobInFlight = true;
@@ -5571,6 +5617,11 @@ async function runNightChargeEveningJob(): Promise<void> {
   const latched = (): boolean => readNightChargeLatch().lastNotifyDay === siteYmd(Date.now());
   try {
     const open = before.missedApplyPushedAtMs != null && !latched();
+    const latch = readNightChargeLatch();
+    if (latch.armRefused?.needSaid != null && Date.now() >= latch.armRefused.windowEndMs) { // v1.228.0 — that night is over, and what its card says can still be done in it
+      writeNightChargeLatch({ ...latch, armRefused: { ...latch.armRefused, needSaid: undefined } });
+      dropStandDownNeedCard();
+    }
     await runNightChargeEveningJobInner();
     if (open && latched()) dropMissedApplyCard(before);
   } finally {
@@ -5644,6 +5695,32 @@ function pushLineNotArmedIfDue(plan: NightChargePlan | null, closure: LineClosur
   app.log.warn(`night-charge: no write is armed for the ${new Date(due.windowStartMs).toISOString()} window and no evening job is left to arm one: no force-charge runs for the ${round1(due.linePct)}% outage line.`);
   void sendNotification(loadNotifyConfig(), buildLineNightNotArmed({ ...due, closeText: fmtSiteClock(closeMs) })).catch((e: any) => {
     app.log.debug(`night-charge: line not-armed notify failed (${e?.message ?? e})`);
+  });
+}
+
+/** ★★★ v1.228.0 — the night the evening left without a charge now needs one for an outage (middayEvening.standDownNeedDue): said once, on the record of that
+ *  window before it goes, not awaited. Home Assistant or the phone not reached in that minute: the plan worked out next (half an hour later) says it. Not beside
+ *  the warning above, which is about the same window. */
+function pushStandDownNeedIfDue(plan: NightChargePlan | null, nowMs: number): void {
+  const latch = readNightChargeLatch();
+  if (standDownNeedOver(latch.armRefused, plan, NIGHT_CHARGE_MODE, nowMs)) {
+    writeNightChargeLatch({ ...latch, armRefused: { ...latch.armRefused!, needSaid: undefined } });
+    dropStandDownNeedCard();
+    app.log.info(`night-charge: tonight's window was left without a charge, and by the plan worked out now the battery carries an outage again (lowest ${plan!.baselineMinSocPct}%, line ${plan!.cushionLineSocPct}%): the warning is taken down.`);
+    return;
+  }
+  const due = standDownNeedDue(latch.armRefused, plan, NIGHT_CHARGE_MODE, nowMs);
+  if (due == null || latch.lineNotArmedWindowStartMs === due.windowStartMs) return;
+  writeNightChargeLatch({ ...latch, armRefused: { ...latch.armRefused!, needSaid: true } });
+  app.log.warn(`night-charge: tonight's window was left without a charge (${due.reason}), and ${due.lowPct != null
+    ? `without the grid the pool would now come down to ${due.lowPct}% by ${due.untilDay} night, under the ${due.linePct}% outage line` : 'an outage would now need more than the pool holds'}: nothing is armed for it.`);
+  const closeMs = writeWindowEndMs({ windowEndMs: due.windowEndMs, nextOnPeakStartMs: nextOnPeakStartMs(tariffModelFromEnv(), due.windowStartMs) })!;
+  void sendNotification(loadNotifyConfig(), buildStandDownNeed({
+    ...due, atText: fmtSiteClock(nowMs), poolPct: freshPoolSocPct(nowMs), closeText: fmtSiteClock(closeMs),
+  })).catch((e: any) => {
+    const now = readNightChargeLatch();
+    if (now.armRefused?.needSaid === true && now.armRefused.windowStartMs === due.windowStartMs) writeNightChargeLatch({ ...now, armRefused: { ...now.armRefused, needSaid: false } });
+    app.log.warn(`night-charge: the notification of a short outage backup did not go out (${e?.message ?? e}); it is tried again with the plan worked out next.`);
   });
 }
 
@@ -5723,7 +5800,8 @@ async function closeCancelledEvening(today: string): Promise<void> {
   writeNightChargeLatch({ lastNotifyDay: today });
   app.log.info(`night-charge: tonight's charge (${today}) was cancelled while it was being announced; nothing is armed, and it is not announced again.`);
   const { windowStartMs, windowEndMs } = nightActuationMem;
-  const farWhen = windowStartMs != null && windowEndMs != null ? farWindowWords({ startMs: windowStartMs, endMs: windowEndMs }, Date.now())?.when ?? null : null;
+  const daytime = recordMiddayCancelled(today); // v1.228.0 — "Tuesday 10am–3pm", with its record and tonight's stand-down
+  const farWhen = daytime ?? (windowStartMs != null && windowEndMs != null ? farWindowWords({ startMs: windowStartMs, endMs: windowEndMs }, Date.now())?.when ?? null : null);
   try {
     await sendDrawerCard(loadNotifyConfig(), eveningCancelledMessage({ farWhen }));
   } catch (e: any) {
@@ -5756,6 +5834,200 @@ async function cardForDeferredEvening(today: string, cutoffMin: number): Promise
   }
 }
 
+/* ═══════════════════════════════════════════════════════════════════════════
+ * ★★★ v1.228.0 — THE DAYTIME EVENING (middayEvening.ts): with ARB_COST_WINDOW super_off_peak the job below arms tomorrow's 10:00–15:00
+ * charge in place of tonight's, when every condition of the rule holds. What it sizes, asks and records is here; the arm, the push, the
+ * speech and the latch are the job's own, the one path every charge takes. Nothing here writes the panel.
+ * ═════════════════════════════════════════════════════════════════════════ */
+interface SizedPlan { plan: NightChargePlan; extras: NightPlanExtras; nextRechargeMs: number | null }
+interface MiddaySized { asked: MiddayEveningGateInput; rec: MiddayShadowRecord | null; backup: SizedPlan | null; cost: SizedPlan | null }
+
+const eveningTariff = () => tariffModelFromEnv();
+
+/** Both legs of the evening, by the shadow's own sizer: tonight's outage backup alone, then tomorrow's charge. Nothing is sized on an
+ *  evening the options or the calendar already answer. A failure is this evening's reason to keep tonight's charge, never a lost evening. */
+async function sizeMiddayEvening(day: string, nowMs: number, lastResort: boolean): Promise<MiddaySized | 'panelStale'> {
+  const model = eveningTariff();
+  const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT);
+  const asked: MiddayEveningGateInput = {
+    nowMs, model, cfg, mode: NIGHT_CHARGE_MODE, cheapPeriodPinned: option<string | null>('NIGHT_CHARGE_CHEAP_PERIOD') != null,
+    failed: middayEveningMem?.day === day ? middayEveningMem.failed : null,
+  };
+  if (middayEveningGate(asked) != null) return { asked, rec: null, backup: null, cost: null };
+  const kept: Partial<Record<ChargeLegRole, SizedPlan>> = {};
+  try {
+    const rec = await runMiddayShadowEvening({
+      nowMs, day, model, cfg, mode: NIGHT_CHARGE_MODE, chgMaxSocPcts: homeChgMaxSocPcts(),
+      // The first plan of each role: the backup sized alone, not the comparison the shadow sizes after it.
+      sizeLeg: (sz) => sizeShadowLeg(sz, false, (r) => { kept[sz.spec.role] ??= { ...r, nextRechargeMs: sz.nextRechargeMs }; }),
+      armProbe: shadowArmProbe(day, nowMs),
+    });
+    if (rec === 'panelStale') {
+      // The evening's last resort plans tonight on the last reading there is; no night is left without a charge on one.
+      if (lastResort) return { asked: { ...asked, panelUnread: true }, rec: null, backup: null, cost: null };
+      if (nightPlanStaleDeferLoggedDay !== day) {
+        nightPlanStaleDeferLoggedDay = day;
+        app.log.info(`night-charge: evening plan DEFERRED for ${day} — the panel reading went stale while the daytime charge was sized; retrying every minute.`);
+      }
+      return rec;
+    }
+    return { asked, rec, backup: kept.backup ?? null, cost: kept.cost ?? null };
+  } catch (e: any) {
+    const failed = `the sizing failed: ${e?.message ?? e}`;
+    middayEveningMem = { day, arm: null, line: null, why: null, failed };
+    app.log.warn(`night-charge: the daytime charge could not be sized (${e?.message ?? e}); this evening plans tonight's charge.`);
+    return { asked: { ...asked, failed }, rec: null, backup: null, cost: null };
+  }
+}
+
+/** The rule's answer on what was sized. Synchronous: what armCycle says of the candidate here is what it says to the job a few lines on.
+ *  A failure here keeps tonight's charge too. */
+function middayEveningChoice(sized: MiddaySized, fresh: { plan: NightChargePlan; extras: NightPlanExtras } | null, day: string): MiddayEveningDecision {
+  const overnight = fresh?.plan ?? null;
+  const plan = sized.cost?.plan ?? null;
+  const before = middayEveningMem?.day === day ? middayEveningMem : null;
+  let d: MiddayEveningDecision;
+  let failed = sized.asked.failed;
+  try {
+    const probe = plan == null ? null : shadowArmProbe(day, sized.asked.nowMs)([{ role: 'cost', kind: 'super_off_peak', plan }]);
+    d = middayEveningDecision({
+      ...sized.asked, day, overnight, rec: sized.rec, backupPlan: sized.backup?.plan ?? null, costPlan: plan, cycle: nightCycleView(),
+      liveReservePct: overnight?.reserveFloorPct ?? null, ledger: recorder.readNightLedger(MIDDAY_PROOF_DAYS + 1), tonightBasis: pvLatchOf(fresh, day)?.basis ?? null,
+      armRefusal: probe == null || probe.armed.includes('cost') ? null : probe.refused[0]?.reason ?? 'it was not armed',
+    });
+  } catch (e: any) {
+    failed = `the decision failed: ${e?.message ?? e}`;
+    const g = middayEveningGate({ ...sized.asked, failed });
+    d = { arm: null, line: g?.line ?? null, why: g?.why ?? failed };
+    app.log.warn(`night-charge: the daytime charge could not be decided on (${e?.message ?? e}); this evening plans tonight's charge.`);
+  }
+  middayEveningMem = { day, arm: d.arm, line: d.line, why: d.why, failed };
+  if (d.arm == null && before?.why !== d.why) app.log.info(`night-charge: no daytime charge in place of tonight's (${day}): ${d.why ?? 'no reason'}.`);
+  return d;
+}
+
+/** A fault after the rule had passed: this evening does not try a daytime charge again, and the throw sends the job to its next minute. */
+function failMiddayEvening(day: string, why: string): never {
+  middayEveningMem = { day, arm: null, line: null, why: null, failed: why };
+  throw new Error(`the daytime charge was not armed (${why}); the next minute plans tonight's`);
+}
+
+/** The daytime charge is on record: the record the card and the entities read, then the evening's ledger row, from its own plan. The
+ *  charge stands without either, so nothing here may throw. */
+function recordMiddayArmed(arm: MiddayArm, sized: MiddaySized | null, fresh: { extras: NightPlanExtras } | null, day: string): void {
+  persistMiddayShadow(arm.rec);
+  try {
+    const cost = sized?.cost ?? null;
+    if (cost != null) recordNightPlanRow(day, arm.plan, middayRowExtras(cost.extras, fresh?.extras ?? null), middayRowColumns(arm.rec, cost.nextRechargeMs));
+  } catch (e: any) {
+    app.log.warn(`night-charge: the ledger row of ${day} keeps tonight's plan; the daytime plan could not be recorded (${e?.message ?? e})`);
+  }
+  stampShadowLedger(day, middayShadowLedgerColumns(arm.rec));
+  refreshNightRecentOutcomes();
+  app.log.info(`night-charge: ${arm.when} is charged in place of tonight (${day}): to ${arm.rec.cost?.levelPct ?? '—'}%, about ${arm.rec.cost?.expectedBuyKwh ?? '—'} kWh; tonight's outage backup holds at ${arm.rec.backup?.cushionTroughSocPct ?? '—'}% over its ${arm.rec.backup?.cushionLineSocPct ?? '—'}% line with nothing bought.`);
+}
+
+/** The solar basis on the daytime plan's row: the evening's own selection (its slots and ratios), under the band this leg was sized on. */
+function middayRowExtras(leg: NightPlanExtras, evening: NightPlanExtras | null): NightPlanExtras {
+  const sel = evening?.pvSelection;
+  if (sel == null) return leg;
+  const onPanel = leg.shadowPanelPvAsOfDay != null;
+  return {
+    ...leg,
+    pvSelection: onPanel
+      ? { ...sel, pvBasis: sel.pvBasis === 'mixed' ? 'mixed' : 'panel', pvBasisRefusedBy: null }
+      : { ...sel, pvBasis: sel.pvBasis === 'cores' ? 'cores' : null },
+  };
+}
+
+/** The evening's own daytime charge is on record, so it was announced, and a restart came before the latch: latched now, and said no
+ *  second time. Without this the job would plan the evening again, and arm tonight's charge over it. */
+function resumeMiddayEvening(today: string): boolean {
+  const s = nightActuationMem;
+  if (s.day !== today || s.cancelled || !isMiddayLeg(s) || s.windowStartMs == null || s.windowEndMs == null) return false;
+  const held = getMiddayShadow();
+  const rec = held?.live === true && held.day === today ? held : null;
+  const tonight = rec?.stoodDown ?? null;
+  // Between the record and the latch the job waits for one thing only: the card of an evening whose push failed (armed on the speakers alone).
+  // That push is still owed, and the card may still say that nothing is armed; both are sent by the next minutes (retryOwedEveningPush).
+  const owed = rec == null ? null : middayPlanPush(rec, eveningTariff(), freshReserveReadingPct(Date.now()));
+  if (owed != null) eveningNotice = { ...eveningNoticeFor(eveningNotice, today), pushOwed: owed, cardOwed: owed };
+  const when = weekdayWindowText(s.windowStartMs, s.windowEndMs);
+  writeNightChargeLatch({
+    lastNotifyDay: today, armRefused: tonight != null ? middayLatchRecord({ tonight, standDownReason: standDownReason(when) }, null) : null,
+    pv: tonight != null ? standDownPv(today, tonight) : null,
+  });
+  app.log.info(`night-charge: the ${when} charge announced on ${today} is on record; the evening is latched after a restart, and not announced again.`);
+  return true;
+}
+
+/** The daytime charge in place of tonight's was called off: tonight's window, which stays without a charge, says so. A warning given with the old reason
+ *  ("…is planned in its place") goes, and the plan worked out next gives it with this one, if the night is still short. */
+function standDownCalledOff(day: string, latch: NightChargeLatch, when: string, tonight: NonNullable<MiddayShadowRecord['stoodDown']>): void {
+  const { windowStartMs, windowEndMs } = tonight;
+  const said = latch.armRefused?.needSaid != null;
+  writeNightChargeLatch({
+    ...latch, pv: latch.pv ?? standDownPv(day, tonight),
+    armRefused: { ...latch.armRefused, reason: standDownCancelledReason(when), windowStartMs, windowEndMs, standDown: true, ...(said ? { needSaid: false } : {}) },
+  });
+  if (said) dropStandDownNeedCard();
+}
+
+/** The daytime charge on record was cancelled: its record recommends nothing from now on, and tonight's window, which stays without a
+ *  charge, says so. Its window in words; null when the cancelled charge was an overnight one. */
+function recordMiddayCancelled(day: string): string | null {
+  const s = nightActuationMem;
+  if (s.day !== day || !isMiddayLeg(s) || s.windowStartMs == null || s.windowEndMs == null) return null;
+  const when = weekdayWindowText(s.windowStartMs, s.windowEndMs);
+  const held = getMiddayShadow();
+  // While it was being announced its record was not written yet: the one it was announced from is.
+  const rec = held?.live === true && held.day === day ? held : middayEveningMem?.day === day ? middayEveningMem.arm?.rec ?? null : null;
+  if (rec != null) {
+    persistMiddayShadow({ ...rec, cancelled: true });
+    const latch = readNightChargeLatch();
+    if (rec.stoodDown != null && latch.lastNotifyDay === day) standDownCalledOff(day, latch, when, rec.stoodDown);
+  }
+  return when;
+}
+
+/** The options ask the evening to look at the next day's daytime window. */
+const daytimeWindowWanted = (): boolean => COST_WINDOW_MIDDAY && NIGHT_CHARGE_MODE !== 'advisory' && middayConfigGate(shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT)) == null;
+
+/** At the start: a daytime charge announced and not yet written, and the options no longer ask for one (a changed option restarts the
+ *  add-on). It does not run. Before the evening's cutoff the evening is planned again, as the options now say. One already written ends at
+ *  its close, as announced. One whose raise was refused, or whose answer was lost, is not raised again: its record stays as a cancelled one, and a raise
+ *  that did arrive is found on the readings and taken back (decideActuation adopts it). It was ordered again for up to half an hour after the option had gone. */
+function dropUnwantedMiddayCharge(nowMs: number): void {
+  const s = nightActuationMem;
+  if (daytimeWindowWanted() || !isMiddayLeg(s) || s.day == null || s.cancelled || s.appliedAtMs != null) return;
+  if (s.windowStartMs == null || s.windowEndMs == null || nowMs >= s.windowEndMs) return;
+  const day = s.day;
+  const when = weekdayWindowText(s.windowStartMs, s.windowEndMs);
+  // The evening job looks for the first time a minute after the start: begun in the last minute before the cutoff, it finds the evening over.
+  const again = day === siteYmd(nowMs) && siteMinuteOfDay(nowMs) + 2 <= nightScheduleNow().eveningCutoffMin;
+  app.log.warn(`night-charge: the ${when} charge announced on ${day} does not run: the options no longer ask for a daytime charge.${again ? ' The evening is planned again.' : ''}`);
+  // The panel's own Charge Now limit may still be owed on this record, from the charge before it (chargeCycle.carryCeilingPrior): it is then kept as a
+  // cancelled one, which puts that limit back at once. Emptied, it took the original along, and the charge's 88% stayed for good. An evening that
+  // is planned again gets it dated a day earlier and without a target: a cancelled record of its own day would close that evening.
+  persistNightActuation(s.applyAttemptedAtMs != null ? { ...s, cancelled: true } : !ceilingRestorePending(s) ? emptyActuationState()
+    : again ? { ...s, cancelled: true, day: addDaysYmd(day, -1), targetPct: null } : { ...s, cancelled: true });
+  clearMiddayShadow();
+  const latch = readNightChargeLatch();
+  if (again && latch.armRefused?.needSaid != null) dropStandDownNeedCard(); // it says that nothing charges tonight
+  if (again) writeNightChargeLatch({ lastNotifyDay: null });
+  else if (latch.armRefused?.standDown === true) standDownCalledOff(day, latch, when, latch.armRefused);
+  try {
+    const cols: Partial<NightLedgerRow> = again ? MIDDAY_ROW_CLEARED
+      : legLedgerFields(legRoleOf(s), { arm_disposition: 'cancelled: the options no longer ask for a daytime charge' }) as Partial<NightLedgerRow>;
+    recorder.recordNightOutcome(day, cols);
+  } catch (e: any) {
+    app.log.warn(`night-charge: ledger stamp failed for ${day} (${e?.message ?? e})`);
+  }
+  void sendNotification(loadNotifyConfig(), middayDroppedMessage({ when, again, orderedPriorPct: s.applyAttemptedAtMs != null ? s.attemptBaselinePct : null })).catch((e: any) => {
+    app.log.warn(`night-charge: the push that the ${when} charge does not run failed (${e?.message ?? e})`);
+  });
+}
+
 async function runNightChargeEveningJobInner(): Promise<void> {
   const nowMs = Date.now();
   const today = siteYmd(nowMs);
@@ -5771,6 +6043,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
     await closeCancelledEvening(today);
     return;
   }
+  if (resumeMiddayEvening(today)) return; // v1.228.0 — announced and on record, and a restart came before the latch
 
   const nowMin = siteMinuteOfDay(nowMs);
   // v1.191.0 (S6) — the schedule of the tariff in effect: on the APS preset fire = the configured
@@ -5826,11 +6099,16 @@ async function runNightChargeEveningJobInner(): Promise<void> {
 
   try {
     // v1.227.0 — an add-on that has just started, with a write of last night still open: made now, the plan could arm nothing, and says so for good.
-    const lastNight = armOpenItem(nightActuationMem, freshReserveReadingPct(nowMs));
-    if (lastNight != null && nowMs - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS && nowMin < deferUntilMin) {
+    const reads = freshReserveReadingPct(nowMs);
+    const lastNight = armOpenItem(nightActuationMem, reads);
+    // v1.228.0 — or with its restore accepted in the last five minutes. The owner's floor is served as restored for that long, so the arm saw a reserve of
+    // 16 and replaced the record; and where the panel then never took that restore, 50 stood as the owner's own from there on.
+    const settling = isRevertSettling(nightActuationMem, reads, nowMs);
+    if (lastNight != null && (settling || nowMs - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS) && nowMin < deferUntilMin) {
       if (nightPlanOpenNightDeferLoggedDay !== today) {
         nightPlanOpenNightDeferLoggedDay = today;
-        app.log.info(`night-charge: evening plan DEFERRED for ${today} — ${lastNight}, and the add-on has just started; retrying every minute until that is closed, for ${OPEN_NIGHT_WAIT_MS / 60_000} minutes from the start at most.`);
+        app.log.info(`night-charge: evening plan DEFERRED for ${today} — ${lastNight}, ${settling ? `and that restore was accepted less than ${REVERT_READBACK_GRACE_MS / 60_000} minutes ago; retrying every minute until it has read back or that time is over`
+          : `and the add-on has just started; retrying every minute until that is closed, for ${OPEN_NIGHT_WAIT_MS / 60_000} minutes from the start at most`}.`);
       }
       await cardForDeferredEvening(today, cutoffMin);
       return;
@@ -5891,8 +6169,19 @@ async function runNightChargeEveningJobInner(): Promise<void> {
       setLatestReadiness(readiness);
     } catch (e: any) { app.log.debug(`night-charge: readiness recompute skipped (${e?.message ?? e})`); }
 
+    // ★★★ v1.228.0 — ARB_COST_WINDOW super_off_peak: tomorrow's daytime charge in place of tonight's when every condition holds
+    // (middayEvening.ts), and then `plan` is that charge's from here on. On any other evening `md` holds the sentence that says why, and
+    // the evening goes on as without the option.
+    const mdSized = COST_WINDOW_MIDDAY ? await sizeMiddayEvening(today, nowMs, nowMin >= deferUntilMin) : null;
+    if (mdSized === 'panelStale') {
+      await cardForDeferredEvening(today, cutoffMin);
+      return;
+    }
+    const md = mdSized != null ? middayEveningChoice(mdSized, fresh, today) : null;
+    const mdArm = md?.arm ?? null;
+
     // (e) send ONE notification, honoring NIGHT_CHARGE_NOTIFY_ON_HOLD.
-    const plan = fresh?.plan ?? null;
+    const plan = mdArm?.plan ?? fresh?.plan ?? null;
     const shape: 'charge' | 'hold' | 'insufficient_basis' =
       plan == null || !plan.basisComplete ? 'insufficient_basis' : (plan.chargeTonight ? 'charge' : 'hold');
     const notifyOnHold = process.env.NIGHT_CHARGE_NOTIFY_ON_HOLD !== 'false';
@@ -5949,12 +6238,15 @@ async function runNightChargeEveningJobInner(): Promise<void> {
       // overnight cost leg, every cycle until the mid-day switch — it arms what armFromPlan arms
       // against the active leg, and refuses with armRefusalReason's words, unchanged.
       const arm = armCycle(nightCycleView(), today, [{
-        role: 'cost', kind: 'overnight', plan, forceChargeEnabled: forceChargeOn(), lineForceChargeEnabled: lineForceChargeOn(), nextOnPeakStartMs: armOnPeakStartMs,
+        role: 'cost', kind: mdArm?.kind ?? 'overnight', plan, forceChargeEnabled: forceChargeOn(), lineForceChargeEnabled: lineForceChargeOn(), nextOnPeakStartMs: armOnPeakStartMs,
         announcedLevelPct: chargeLevelPct(plan), announcedExpectedKwh: statedBuyKwh(plan), announcedWindowBound: chargeEndsShortOfLevel(plan),
       }], nowMs, plan.reserveFloorPct);
       armedCycle = arm.cycle;
       armedCandidate = arm.cycle?.active ?? null;
       if (!armedCandidate) armRefused = arm.refused[0]?.reason ?? null;
+      // v1.228.0 — armCycle took this very candidate a moment ago (middayEveningChoice, with no wait in between): a refusal is a fault.
+      // Nothing has been said yet, so the next minute plans tonight's charge.
+      if (mdArm != null && armedCandidate == null) failMiddayEvening(today, armRefused ?? 'not armed');
       if (armedCandidate) {
         // v1.189.0 — a prior cycle's pending leg that never wrote (chargeCycle.supersededLegs; the active
         // leg is stamped apart). Stamped once the cycle that replaces it is persisted (below): an
@@ -5990,7 +6282,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
       }
     }
     const cfg = loadNotifyConfig();
-    const msg = buildNightChargeMessage(plan, shape, supervisedCtx, armRefused, NIGHT_CHARGE_MODE);
+    const msg = mdArm?.push ?? fallbackNoted(buildNightChargeMessage(plan, shape, supervisedCtx, armRefused, NIGHT_CHARGE_MODE), md?.line);
     // ★★★ v1.213.1 — a cancel pressed from here until this arm is on record is this arm's (armBeingAnnounced). One that came during the
     // recompute above, of an arm an earlier minute announced, has already put it there cancelled.
     if (eveningArmCancelled(nightActuationMem, today)) {
@@ -6022,9 +6314,11 @@ async function runNightChargeEveningJobInner(): Promise<void> {
     const haNotifyDelivered = pushError == null && cfg.channel !== 'none';
     // v1.213.0 — the speakers are the only channel left to arm a write: the push failed, or none is configured.
     const speakersAlone = armedCandidate != null && (pushError != null || cfg.channel === 'none');
+    // v1.228.0 — a daytime charge by its weekday, on record as tonight's window: the one the web card shows, which then has none.
     const undelivered: UndeliveredWrite | null = armedCandidate == null ? null : {
       windowStartMs: armedCandidate.windowStartMs!, windowEndMs: armedCandidate.windowEndMs!,
       farWhen: plan != null ? farWindowWords(plan.window, plan.generatedAt)?.when ?? null : null,
+      ...(mdArm != null ? { ...mdArm.tonight, farWhen: mdArm.when } : {}),
     };
     const speakNow = supervisedCtx != null && plan != null
       && spokenNoticeDue({ speakersAlone, spokenAtMs: notice.spokenAtMs, spokenUnconfirmed: notice.spokenUnconfirmed, nowMs: Date.now() });
@@ -6071,7 +6365,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
       // phone) must not be quieter about residual risk than the text channel.
       // v1.122.0 — the SPOKEN variant is deliberately shorter than the push, and
       // its length is bounded by a test. See nightChargeSpokenNotice.
-      const spokenPair = nightChargeSpokenNotice({
+      const spokenPair = mdArm?.spoken ?? nightChargeSpokenNotice({
         levelPct: chargeLevelPct(plan) ?? supervisedCtx.targetPct,
         // v1.187.22 — what a night expected to charge nothing holds: the armed reserve.
         reservePct: supervisedCtx.targetPct,
@@ -6133,7 +6427,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
         // v1.213.0 — said and stamped only once this arm is announced, as the record in place is replaced: stamped ahead of the
         // announcement, it called a prior arm superseded on an evening that armed nothing and left that arm to write.
         if (nightActuationMem.day != null && priorArmSuperseded(nightActuationMem, today)) {
-          app.log.info(`night-charge: prior ARM for ${nightActuationMem.day} (target ${nightActuationMem.targetPct}%, worst-case sizing ~${nightActuationMem.buyKwh ?? '—'} kWh) superseded by tonight's plan — one write fires at the shared window.`);
+          app.log.info(`night-charge: prior ARM for ${nightActuationMem.day} (target ${nightActuationMem.targetPct}%, worst-case sizing ~${nightActuationMem.buyKwh ?? '—'} kWh) superseded by tonight's plan — ${mdArm == null ? 'one write fires at the shared window' : mdArm.standDownReason}.`);
           // v1.132.0 — and STAMP it. A log line is not the ledger: the superseded
           // night keeps actuated=null forever, indistinguishable from four other
           // dispositions (held below minimum buy, no window, advisory mode, apply
@@ -6142,7 +6436,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
           try {
             // To the leg's own column (chargeCycle.legLedgerFields), as every other leg stamp is.
             recorder.recordNightOutcome(nightActuationMem.day, legLedgerFields(legRoleOf(nightActuationMem), {
-              arm_disposition: `superseded by the ${today} plan — Sat/Sun share one Monday window, so only the later arm writes`,
+              arm_disposition: `superseded by the ${today} plan — ${mdArm == null ? 'Sat/Sun share one Monday window, so only the later arm writes' : mdArm.standDownReason}`,
             }) as Partial<NightLedgerRow>);
           } catch (e: any) {
             app.log.warn(`night-charge: supersede stamp failed for ${nightActuationMem.day} (${e?.message ?? e})`);
@@ -6156,6 +6450,7 @@ async function runNightChargeEveningJobInner(): Promise<void> {
           app.log.info(`night-charge: prior ${leg.leg} leg for ${leg.day} (target ${leg.targetPct}%) superseded by tonight's plan${sharedWindow ? ' — the same window' : ''}.`);
           stampLegOutcome(leg, { arm_disposition: `superseded by the ${today} plan` });
         }
+        if (mdArm != null) recordMiddayArmed(mdArm, mdSized, fresh, today); // v1.228.0 — the card's record and the evening's row
         app.log.info(
           // v1.200.1 — a night that stands: no write is due while the reserve reads the target, and its Cancel stands to the close.
           `night-charge: supervised write ARMED for ${today} — ${plan?.lineReserveStands === true ? `the reserve reads ${plan.reserveFloorPct}%, so no write is due while it does (a reading under ${armedCandidate.targetPct}% at ${new Date(armedCandidate.windowStartMs! - APPLY_LEAD_MS).toISOString()} lets the armed write go)` : `reserve → ${armedCandidate.targetPct}% at ${new Date(armedCandidate.windowStartMs! - APPLY_LEAD_MS).toISOString()}`} (${buyFiguresLogText(plan?.expectedBuyKwh, plan?.buyKwhDebiased ?? plan?.buyKwh)}); announced via ${[haNotifyDelivered ? 'HA notify' : null, audibleDelivered ? 'audible' : null].filter(Boolean).join(' + ')}; ${plan?.lineReserveStands === true ? 'cancellable to the close' : 'cancellable until the write moment'}. ${forceChargeArmNote(armedCandidate, plan)}`,
@@ -6196,6 +6491,8 @@ async function runNightChargeEveningJobInner(): Promise<void> {
       lastNotifyDay: today,
       armRefused: notArmed && plan?.window
         ? { reason: notArmed, windowStartMs: plan.window.startMs, windowEndMs: plan.window.endMs } : null,
+      // v1.228.0 — the daytime charge: tonight's window stands down for it (or, announced by no channel, has none either).
+      ...(mdArm != null ? { armRefused: middayLatchRecord(mdArm, notArmed) } : {}),
       // ★★★ v1.204.0 (M1, L2) — the basis this evening chose for its window, with E: every live overnight recompute but the next
       // evening job's own call (F1) selects it until the window's close (a shadow leg never reads it).
       pv: pvLatchOf(fresh, today),
@@ -6242,6 +6539,16 @@ function persistMiddayShadow(r: MiddayShadowRecord): void {
   }
 }
 
+/** v1.228.0 — no record: the next evening's, or this one's when it is planned again, is the next. */
+function clearMiddayShadow(): void {
+  setMiddayShadow(null);
+  try {
+    atomicWriteFileSync(NIGHT_CHARGE_MIDDAY_SHADOW_PATH, 'null');
+  } catch (e: any) {
+    app.log.debug(`${MIDDAY_SHADOW_LOG_TAG} clear failed (${e?.message ?? e})`);
+  }
+}
+
 /** The house Cores' configured charge ceilings (chgMaxSoc): the mid-day leg's taper line, and the ledger's pv_saturated.
  *  ★★★ v1.210.2 — a Core's own setting only while its projection is a fresh reading (dpuContentFresh: its readings changed within the
  *  last 5 minutes) and it carries one, DEFAULT_CHARGE_CEILING_PCT for a dark one or one that reports none (chargeTaper.chargeCeilingPctsOf:
@@ -6257,9 +6564,14 @@ function homeChgMaxSocPcts(): Array<number | null> {
 
 /** One shadow leg, sized: the plan only (recomputeNightChargePlan sets no holder and writes no
  *  snapshot for a shadow leg) and its window's planned PV and load. */
-async function sizeShadowLeg(sizing: ShadowLegSizing, allowStalePanel: boolean): Promise<ShadowSized | null | 'panelStale'> {
+async function sizeShadowLeg(
+  sizing: ShadowLegSizing, allowStalePanel: boolean,
+  /** v1.228.0 — the plan and its figures as sized, for the evening that may arm it (sizeMiddayEvening). */
+  keep?: (r: { plan: NightChargePlan; extras: NightPlanExtras }) => void,
+): Promise<ShadowSized | null | 'panelStale'> {
   const r = await recomputeNightChargePlan({ allowStalePanel, shadowLeg: sizing, shadowPvBasis: true });
   if (r === 'panelStale' || r == null) return r;
+  keep?.(r);
   return {
     plan: r.plan, windowPvP50Kwh: r.extras.windowPvP50Kwh ?? null, windowLoadP50Kwh: r.extras.windowLoadP50Kwh ?? null,
     weatherFetchedAtMs: r.extras.weatherFetchedAtMs ?? null,
@@ -6313,6 +6625,7 @@ async function runMiddayShadowTick(): Promise<void> {
 
 async function runMiddayShadowTickInner(nowMs: number): Promise<void> {
   const today = siteYmd(nowMs);
+  if (nightActuationMem.day === today && isMiddayLeg(nightActuationMem)) return; // v1.228.0 — the evening armed the charge itself
   const model = tariffModelFromEnv();
   const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT);
   const cur = getMiddayShadow();
@@ -6335,6 +6648,8 @@ async function runMiddayShadowTickInner(nowMs: number): Promise<void> {
       }
       return;
     }
+    // v1.228.0 — with the option on: why this evening kept tonight's charge, for the card.
+    if (middayEveningMem?.day === today && middayEveningMem.line != null) rec.fallback = middayEveningMem.line;
     persistMiddayShadow(rec);
     for (const line of middayShadowLogLines(rec)) app.log.info(line);
     // R5 — what the evening would have pushed and spoken for the mid-day cycle (chargeText.ts):
@@ -6838,6 +7153,7 @@ function driftActuatorContext(nowMs: number): ActuatorContext {
   // inside that window the panel's own ceiling stop turns slots OFF before ours.
   return {
     targetPct: reserveLeg.targetPct, priorReservePct: reserveLeg.priorReservePct, nightActive, ownerFloorPct, forceChargeActive,
+    forceChargeLimitOnly: forceChargeActive && !forceChargeDriftActive(withoutLimitRepeats(act), nowMs), // v1.228.0
     forceChargeCommands: forceChargeCommandsOf(act),
     // v1.197.0 — a shelved Core's own settings are part of its maintenance (shelvedSurfaceLabels).
     shelvedLabels: [...shelvedSurfaceLabels(nowMs).keys()],
@@ -7196,6 +7512,10 @@ function forceChargeArmNote(armed: NightActuationState, plan: NightChargePlan | 
   return eligible + (lineNotHeldOf(plan) === 'lateStart' ? lateStartArmTail(plan?.expectedCloseAfterStopPct, plan?.cushionLateStartAtOpen) : '');
 }
 
+/** v1.228.0 — the order of the panel's limit (its time) that the panel has since read: a limit that moves after that was set by somebody, and is not ordered down
+ *  again and again as a refused one is (nightForceCharge.ts, ceilingTaken). In memory: after a restart it is written over once more at most. */
+let ceilingTakenOrderMs: number | null = null;
+
 /**
  * v1.165.0 — the night force-charge step (see nightForceCharge.ts for the rails).
  * `forceDisabled` is the master-switch safety tick: it can only ever switch OFF, or (v1.227.0) put the panel's own ceiling back.
@@ -7315,6 +7635,9 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     // v1.191.0 (S6, W5) — the run backstop of the tariff in effect: 7 h on the APS preset.
     maxRunMs: forceChargeMaxRunNow(),
   };
+  // v1.228.0 — the panel reads the limit last ordered: taken.
+  if (fcOpts.ceilingReadbackPct != null && fcOpts.ceilingReadbackPct === state.forceChargeCeilingSyncedPct) ceilingTakenOrderMs = state.forceChargeCeilingAttemptedAtMs;
+  fcOpts.ceilingTaken = ceilingTakenOrderMs != null && ceilingTakenOrderMs === state.forceChargeCeilingAttemptedAtMs;
   // v1.200.0 (review 2) — a line night's observations, on the record before the decision reads it: the pool trail
   // (persisted only when it moves, once per ten minutes) and the panel's own stop (nightForceCharge.lineNightObservations).
   const obs = lineNightObservations(nightActuationMem, nowMs, fcOpts);
@@ -7449,6 +7772,8 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     const how = rc.outcome === 'success' ? 'ACK' : `${rc.code}: ${rc.message}`;
     if (action.lastAttempt) {
       app.log.warn(`night-charge: restoring the panel's force-charge ceiling to ${action.pct}% — LAST attempt (${how}). If it does not read back, a manual Charge Now will stop short; set the Charge Now limit back to ${action.pct}% in the EcoFlow app.`);
+    } else if (nightActuationMem.forceChargeCeilingRestoreAttempts === FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS) { // v1.228.0 — said once, where the last attempt used to be
+      app.log.warn(`night-charge: the panel's force-charge ceiling did not go back to ${action.pct}% on the first order; sent again (${how}), and every quarter of an hour for up to a day after the window's close while the panel shows the night's. Until it reads ${action.pct}%, a manual Charge Now will stop short; it can be set in the EcoFlow app as well.`);
     } else {
       app.log.info(`night-charge: restoring the panel's force-charge ceiling to ${action.pct}% (${how}).`);
     }
@@ -7710,7 +8035,7 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
     if (outListed.length > 0) app.log.warn(`night-charge: of those, slot(s) ${outListed.join(',')} are listed because the pool alarm names their Core out of the panel's backup pool (a Core out of the pool takes no charge, whatever its Charge Now and its percent read): no slot in the pool took the ON.`);
     try {
       // v1.187.22 — toward where it stops (~80%), as every other surface names it, not the ceiling.
-      await sendNotification(loadNotifyConfig(), buildNightForceChargeOnFailure({
+      await sendNotification(loadNotifyConfig(), noticeOfLeg(state, buildNightForceChargeOnFailure({
         day: state.day, slots: action.slots, ourSlots: state.forceChargeSlots, retries: reissues,
         noRetry: action.noRetry === true,
         // v1.200.0 — a LINE night has no stop to name ("toward"); it names the line instead. (review 2) Keyed on the
@@ -7718,7 +8043,7 @@ async function runForceChargeTick(opts: { forceDisabled?: boolean } = {}): Promi
         ...forceChargeOnFailureNight(state),
         cores: slotCores,
         outOfPoolSlots: pool.leftOut, // v1.209.0 — the slots listed because the pool alarm names their Core out of the pool
-      }));
+      })));
     } catch (e: any) {
       app.log.warn(`night-charge: force-charge ON-failure notify failed (${e?.message ?? e})`);
     }
@@ -7862,7 +8187,7 @@ async function escalateForceChargeStuck(
   }
   if (repage) return; // the push already went with the first page
   try {
-    await sendNotification(loadNotifyConfig(), {
+    await sendNotification(loadNotifyConfig(), noticeOfLeg(state, {
       severity: 'critical',
       dedupId: 'night_charge_force_charge_stuck',
       title: unconfirmed ? 'Night-charge: force-charge not confirmed OFF' : 'Night-charge: force-charge stuck ON',
@@ -7875,7 +8200,7 @@ async function escalateForceChargeStuck(
             : `the panel has not switched off: slot(s) ${action.slots.join(', ')} still read ON after ${state.forceChargeOffRetries} accepted OFF commands. `)
         + 'While it stays on the panel buys grid power instead of using the battery — including at the on-peak rate. '
         + 'Check Charge Now in the EcoFlow app and turn it off. The add-on keeps sending OFF every 15 minutes until it reads off (with no readback, for up to 12 hours).',
-    });
+    }));
   } catch (e: any) {
     app.log.warn(`night-charge: force-charge escalation notify failed (${e?.message ?? e})`);
   }
@@ -7924,8 +8249,8 @@ function pageRevertDeadline(
     + `. Paging: critical, spoken and pushed. ${revertRetryText(retrying, resendOnReport)}`,
   );
   // R5 — a winter mid-day leg is paged in the mid-day words (chargeText.ts: the window, the on-peak
-  // start, and Charge Now when its OFF has not read back); nothing arms one before the mid-day
-  // switch. The overnight leg's page is unchanged.
+  // start, and Charge Now when its OFF has not read back); armed only with ARB_COST_WINDOW on
+  // super_off_peak (v1.228.0). The overnight leg's page is unchanged.
   // (The record is the active leg, spread from nightActuationMem: it carries its window kind.)
   const midday = isMiddayLeg(state as Partial<ChargeLegState>)
     ? middayRevertDeadlineFromLeg(state, { stage: d.stage, unknown: d.unknown, targetPct, restorePct, nowMs, retrying, resendOnReport }) : null;
@@ -7971,15 +8296,21 @@ function sendRestoreSummary(state: ChargeLegState, restore: RestoreSummaryKind, 
   // v1.200.0 (review 2) — the outage line the record carries (line mode or cost-dominant), for the overnight account.
   const lineNight = forceChargeLineNightPct(state);
   // R5 — a winter mid-day leg gets the mid-day summary (chargeText.ts, the window named from its
-  // record); nothing arms one before the mid-day switch. The overnight leg's summary is the other branch.
+  // record); armed only with ARB_COST_WINDOW on super_off_peak (v1.228.0). The overnight leg's summary is the other branch.
   if (isMiddayLeg(state)) {
     const onPeakAt = state.nextOnPeakStartMs ?? null;
-    void sendNotification(loadNotifyConfig(), buildMiddayChargeSummary(middaySummaryFromLeg(state, {
+    // v1.228.0 — the pool at the close beside the level announced, judged as a night's is (lowFinish).
+    const close = { announcedLevelPct: state.announcedLevelPct, announcedWindowBound: state.announcedWindowBound, poolPct: freshPoolSocPct(nowMs), readLate: lineCloseReadingLate(state, nowMs) };
+    const account = middayChargeAccount(middaySummaryFromLeg(state, {
       restorePct, restoredAtMs: state.revertedAtMs, expectedKwh: armedExpectedBuyKwh(state.day),
       forceCharge: forceChargeNightOutcome(state, forceChargeGatesOn(state.leg)),
       onPeak: onPeakAt != null ? { startMs: onPeakAt, endMs: onPeakEndMs(tariffModelFromEnv(), onPeakAt) } : null,
       ended: endedBy, restore,
-    }))).catch((e: any) => {
+      ...(state.setBackAtMs != null ? { ended: 'setBack' as const } : {}), // v1.228.0 — its reserve was set back outside the add-on
+      close: { poolPct: close.poolPct, readLate: close.readLate, announcedPct: close.announcedLevelPct, windowBound: close.announcedWindowBound === true, low: lowFinish(close) != null },
+    }));
+    if (account.closeFlag != null) persistNightActuation({ ...state, restoreSummaryAtMs: nowMs, closeFlag: account.closeFlag }); // the web card's words
+    void sendNotification(loadNotifyConfig(), account.message).catch((e: any) => {
       app.log.warn(`night-charge: the mid-day summary for ${state.day} could not be sent (${e?.message ?? e})`);
     });
   } else {
@@ -8072,6 +8403,7 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
   // restore's deadline stage waits (bounded) instead of paging an unknown reading
   // (decideRevertDeadline's readSinceBoot).
   if (isReserveSetting(currentReservePct)) nightReserveReadSinceBoot = true;
+  if (!opts.undoOnly) { endUndoIfGivenUp(true); state = nightActuationMem; } // v1.228.0
 
   // An attempted write the cloud never confirmed, still reading its attempt-time baseline once its
   // apply ladder is over, never landed (attemptProvedUnlanded): stamped, so no later missing
@@ -8120,8 +8452,8 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
       if (state.day == null) return;
     }
   } else if (revertPage.kind === 'page') {
-    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, undone),
-      revertResendOnReport(state, currentReservePct, shp2 != null, undone));
+    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, nowMs, undone),
+      revertResendOnReport(state, currentReservePct, shp2 != null, nowMs, undone));
     state = nightActuationMem; // the stamp is on the record every write below spreads
     if (state.day == null) return;
   } else if (revertPage.kind === 'pass') {
@@ -8165,6 +8497,7 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
     // v1.179.0 — tri-state: null when presence is false only because nothing can be heard
     // (decideActuation never aborts on null). v1.225.0 — or only an old word of the panel is (GridBackstop.staleWord).
     gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord ? null : false,
+    gridGoneNow: gridNow.goneNow, // v1.228.0
   });
   // v1.225.0 — the grid is back before the abort's write got out: the night goes on, as before, and a later silence does not take the abort up again.
   // v1.227.0 — nor does a reserve that a person sets to the old value hours later count as that write (restoreTaken): its time goes with it.
@@ -8250,6 +8583,7 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
     // The foreign rule (nightChargeActuator.foreignStep): the first of the two readings.
     persistNightActuation({ ...state, foreignReservePct: action.pct, foreignSeenAtMs: nowMs });
     if (state.reserveStandingAtMs != null) app.log.info(`night-charge: reserve reading moved — the panel reads ${action.pct}%, not the ${state.targetPct}% ${state.day} stood on; the ride ends for the night if it still reads ${action.pct}% in ${Math.round(FOREIGN_RESERVE_SETTLE_MS / 60_000)} min.`);
+    else if (action.pct === state.priorReservePct) app.log.info(`night-charge: the reserve reads ${action.pct}% again during the ${state.day} daytime charge, the value the charge restores; taken as set back outside the add-on if it still reads it ${Math.round(FOREIGN_RESERVE_SETTLE_MS / 60_000)} min from now.`);
     else app.log.info(`night-charge: foreign reserve reading — the panel reads ${action.pct}%, neither the ${state.targetPct}% set for ${state.day} nor the ${state.priorReservePct ?? '?'}% it restores; taken as set outside the add-on if it still reads ${action.pct}% in ${Math.round(FOREIGN_RESERVE_SETTLE_MS / 60_000)} min.`);
     return;
   }
@@ -8268,12 +8602,21 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
     dropStuckReserveCards(state);
     if (state.reserveStandingAtMs != null) app.log.warn(`night-charge: reserve reading SETTLED — the panel has read ${action.pct}% since ${state.foreignSeenAtMs != null ? new Date(state.foreignSeenAtMs).toISOString() : '?'}, not the ${state.targetPct}% ${state.day} stood on: the ride ends for the night, and nothing is written to the reserve (no restore is due).`);
     else app.log.warn(`night-charge: foreign reserve SETTLED — the panel has read ${action.pct}% since ${state.foreignSeenAtMs != null ? new Date(state.foreignSeenAtMs).toISOString() : '?'}: neither the ${state.targetPct}% set for ${state.day} nor the ${state.priorReservePct ?? '?'}% it restores. Taken as set outside the add-on; nothing more is written to the reserve for this night${state.revertedAtMs != null ? ' (the restore was sent and did not read back)' : ' (no restore is sent)'}.`);
-    void sendNotification(loadNotifyConfig(), buildNightChargeForeignReserve({
+    void sendNotification(loadNotifyConfig(), noticeOfLeg(state, buildNightChargeForeignReserve({
       day: state.day, pct: action.pct, targetPct: state.targetPct, restorePct: state.priorReservePct,
       line: foreignLineWords(state, nowMs), standing: state.reserveStandingAtMs != null,
-    })).catch((e: any) => {
+    }))).catch((e: any) => {
       app.log.debug(`night-charge: foreign-reserve notify failed (${e?.message ?? e})`);
     });
+    return;
+  }
+
+  if (action.kind === 'setBack') {
+    // ★★★ v1.228.0 — a daytime charge whose reserve somebody set back (reserveReading): over, as a cancelled one is. The Charge Now of ours goes
+    // off on this tick, the restore is written on the next (it holds that value already) and read back, and the summary says what ended it.
+    persistNightActuation({ ...state, cancelled: true, setBackAtMs: nowMs, foreignReservePct: null, foreignSeenAtMs: null, lastError: null });
+    app.log.warn(`night-charge: the reserve was SET BACK to ${action.pct}% outside the add-on during the ${state.day} daytime charge (read since ${state.foreignSeenAtMs != null ? new Date(state.foreignSeenAtMs).toISOString() : '?'}); the charge ends here.`);
+    if (state.day != null) recordMiddayCancelled(state.day);
     return;
   }
 
@@ -8356,13 +8699,13 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
     if (lineLogPct(state) != null) app.log.error(`night-charge: write has NOT taken effect — the cloud ACK'd backupReserveSoc ${state.targetPct}% but the device still reads ${currentReservePct ?? 'unknown'}% after ${state.applyRetries} retries. Tonight's charge (${buyFiguresLogText(expectedKwh, state.buyKwh)}) has not taken effect${lineStartClosed == null ? `: until the panel reads ${state.targetPct}% (a late apply, or the reserve set in the EcoFlow app, is still verified) the force-charge for the ${lineLogPct(state)}% outage line waits on it` : `, and ${lineStartClosedWords(`the ${lineLogPct(state)}% outage line`, lineStartClosed)}`}; ledger corrected to actuated:0.`);
     else app.log.error(`night-charge: write NEVER TOOK EFFECT — the cloud ACK'd backupReserveSoc ${state.targetPct}% but the device still reads ${currentReservePct ?? 'unknown'}% after ${state.applyRetries} retries. Tonight's charge (${buyFiguresLogText(expectedKwh, state.buyKwh)}) is forfeited; ledger corrected to actuated:0.`);
     try {
-      await sendNotification(loadNotifyConfig(), buildNightChargeApplyFailure({
+      await sendNotification(loadNotifyConfig(), noticeOfLeg(state, buildNightChargeApplyFailure({
         day: state.day, currentReservePct, targetPct: state.targetPct, applyRetries: state.applyRetries, expectedKwh,
         linePct: forceChargeLineNightPct(state),
         // v1.200.0 (Fix9) — whether a start can still come, and until when (decideForceCharge's last: the close less 20 min).
         startClosed: lineStartClosed,
         startByText: state.windowEndMs != null ? fmtSiteClock(writeWindowEndMs(state)! - FORCE_CHARGE_MIN_RUN_MS) : null,
-      }));
+      })));
     } catch (e: any) {
       app.log.warn(`night-charge: apply-failure notify failed (${e?.message ?? e})`);
     }
@@ -8386,7 +8729,7 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
     const blockedRevertRetry = multiPanelWriteBlock();
     if (blockedRevertRetry) { app.log.warn(`night-charge: REVERT RETRY refused — ${blockedRevertRetry}`); return; }
     persistNightActuation({ ...state, revertRetries: action.anew ? 0 : state.revertRetries + 1, revertLastAttemptMs: nowMs });
-    app.log.warn(`night-charge: revert readback FAILED — device still reads the raised ${state.targetPct}% ${Math.round((nowMs - (state.revertLastAttemptMs ?? state.revertedAtMs ?? nowMs)) / 60_000)}m after the ACK'd restore; re-issuing ${action.restorePct}% (${action.anew ? 'again, at the close of the window' : `retry ${state.revertRetries + 1}/${REVERT_MAX_RETRIES}`}).`);
+    app.log.warn(`night-charge: revert readback FAILED — device still reads the raised ${state.targetPct}% ${Math.round((nowMs - (state.revertLastAttemptMs ?? state.revertedAtMs ?? nowMs)) / 60_000)}m after the ACK'd restore; re-issuing ${action.restorePct}% (${action.anew ? 'again, at the close of the window' : state.revertRetries >= REVERT_MAX_RETRIES ? 'again, every quarter of an hour' : `retry ${state.revertRetries + 1}/${REVERT_MAX_RETRIES}`}).`);
     const rv = await setBackupReserveSoc({
       sn: shp2.sn, targetPct: action.restorePct, source: { ua: 'night-charge-supervised-revert-retry' },
     });
@@ -8398,13 +8741,15 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
 
   if (action.kind === 'revertFailed') {
     // v1.131.0 — the restore was accepted by the cloud, re-issued, and the
-    // panel still holds the raised floor. This does NOT self-heal and it costs
-    // money every on-peak hour it persists, so it escalates the same way a
-    // cloud-rejected revert does at REVERT_ESCALATE_AFTER.
-    persistNightActuation({ ...state, revertReadbackEscalated: true });
+    // panel still holds the raised floor. It costs money every on-peak hour
+    // it persists, so it escalates the same way a cloud-rejected revert does
+    // at REVERT_ESCALATE_AFTER. v1.228.0 — and goes on being sent (restoreGoesOn).
+    persistNightActuation({ ...state, revertReadbackEscalated: true, undoEndedAtMs: null }); // v1.228.0 — an end said before (the panel was not read) is said by this alarm, or after it
     app.log.error(`night-charge: revert NEVER TOOK EFFECT — the cloud ACK'd backupReserveSoc ${action.restorePct}% but the panel still reads the raised ${state.targetPct}% after ${state.revertRetries} re-issues. The panel will hold ${state.targetPct}% as its floor and buy grid instead of discharging until the reserve is corrected.`);
     try {
-      await broadcast.announce(
+      const day = daytimeRestoreSpoken(state, { kind: 'notTaken', targetPct: state.targetPct, restorePct: action.restorePct }); // v1.228.0
+      if (day != null) await broadcast.announce('critical', day.en, day.es);
+      else await broadcast.announce(
         'critical',
         `Critical. The night charge system restored the backup reserve but the panel did not accept it. The reserve is stuck at ${state.targetPct} percent instead of ${action.restorePct} percent. The house will buy grid power instead of using the battery. Check the Power panel.`,
         // Spanish second pass — without it this CRITICAL plays English twice
@@ -8417,7 +8762,7 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
       app.log.warn(`night-charge: revert-readback escalation announce failed (${e?.message ?? e})`);
     }
     try {
-      await sendNotification(loadNotifyConfig(), {
+      await sendNotification(loadNotifyConfig(), noticeOfLeg(state, {
         severity: 'critical',
         dedupId: 'night_charge_revert_readback_failure',
         title: 'Night-charge: reserve stuck raised',
@@ -8426,8 +8771,13 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
           + `still reads ${state.targetPct}% instead of ${action.restorePct}%, after ${state.revertRetries} re-issues. `
           + `While the reserve stays raised the panel treats ${state.targetPct}% as its floor and buys grid power `
           + 'rather than discharging the pack. Set the backup reserve back manually in the EcoFlow app, '
-          + 'or check the SHP2 cloud link.',
-      });
+          + `or check the SHP2 cloud link.${restoreGoesOn(state, nowMs) ? ' The add-on goes on sending the restore every quarter of an hour, for up to a day after the end of the window.'
+            : ` The restore is not sent again, and the add-on starts no charge while the panel shows ${state.targetPct}%.`}`,
+      }));
+      if (!restoreGoesOn(state, nowMs) && nightActuationMem.day === state.day) { // v1.228.0 — with that the end is said as well (endUndoIfGivenUp)
+        dropStuckReserveCards(state, state.undoEndedAtMs != null); // said before, with the panel not read: that card goes, this one says it all
+        persistNightActuation({ ...nightActuationMem, undoEndedAtMs: nightActuationMem.undoEndedAtMs ?? nowMs });
+      }
     } catch (e: any) {
       app.log.warn(`night-charge: revert-readback escalation notify failed (${e?.message ?? e})`);
     }
@@ -8478,7 +8828,9 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
         `night-charge: reserve revert FAILED ${attempts}× — escalating; reserve is stuck at ${state.targetPct}% (floor alarms remain independently active). Retries continue.`,
       );
       try {
-        await broadcast.announce(
+        const day = daytimeRestoreSpoken(state, { kind: 'refused', targetPct: state.targetPct, restorePct: action.restorePct }); // v1.228.0
+        if (day != null) await broadcast.announce('critical', day.en, day.es);
+        else await broadcast.announce(
           'critical',
           `Critical. The night charge system could not restore the backup reserve after charging. The reserve is stuck at ${state.targetPct} percent. Retries continue. Check the Power panel.`,
           // v1.67.0 — Spanish second pass. Without it this CRITICAL plays English
@@ -8488,14 +8840,14 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
         );
       } catch { /* annunciation best-effort; retries continue regardless */ }
       try {
-        await sendNotification(loadNotifyConfig(), {
+        await sendNotification(loadNotifyConfig(), noticeOfLeg(state, {
           severity: 'critical',
           dedupId: 'night_charge_revert_failure',
           title: 'Night-charge: reserve revert FAILING',
           body:
             `The post-window restore of backupReserveSoc to ${action.restorePct}% has failed ${attempts} time(s) `
             + `(${r.code}: ${r.message}). The write retries every few minutes. The floor/runway/SoC alarm spine is unaffected.`,
-        });
+        }));
       } catch (e: any) {
         // v1.131.0 — this was a bare `catch {}`. It is the ONLY critical-severity
         // push outside the alert engine, and it fires when a supervised write has
@@ -8643,10 +8995,12 @@ async function runTrailingLegTick(undoOnly = false): Promise<void> {
 }
 
 /** v1.227.0 — takes down the critical cards about a restore that does not take, once the reserve is back after all, has settled as someone else's or the undo
- *  has ended: "the write retries every few minutes" stood beside the card that says nothing more is written. */
-function dropStuckReserveCards(s: NightActuationState): void {
+ *  has ended: "the write retries every few minutes" stood beside the card that says nothing more is written. `ended`: that card goes too. It can stand without
+ *  its mark (Home Assistant had it and the phone did not: endUndoIfGivenUp), so once that day is over it is taken down whatever the record says. */
+function dropStuckReserveCards(s: NightActuationState, ended = !undoStillOurs(s, Date.now())): void {
   for (const [shown, dedupId] of [[s.revertEscalated, 'night_charge_revert_failure'], [s.revertReadbackEscalated, 'night_charge_revert_readback_failure'],
-    [s.revertDeadlinePagedAtMs != null || s.revertDeadlineOnPeakPagedAtMs != null, 'night_charge_revert_deadline']] as Array<[boolean, string]>) {
+    [s.revertDeadlinePagedAtMs != null || s.revertDeadlineOnPeakPagedAtMs != null, 'night_charge_revert_deadline'],
+    [ended, 'night_charge_undo_ended']] as Array<[boolean, string]>) {
     if (shown) void sendDrawerCard(loadNotifyConfig(), { severity: 'resolved', dedupId, title: '', body: '' }).catch((e: any) => {
       app.log.debug(`night-charge: a card about the restore could not be taken down (${e?.message ?? e})`);
     });
@@ -8690,6 +9044,7 @@ async function runMissedApplyStep(): Promise<void> {
     const socCoherent = fullWh != null && fullWh > 0 && socNowPct != null && remainWh != null
       && Math.abs((remainWh / fullWh) * 100 - socNowPct) <= 8;
     currentReservePct = typeof sp?.backupReserveSoc === 'number' ? sp.backupReserveSoc : null;
+    const missedGrid = liveGridBackstop(store.get().devices);
     const seen: MissedApplyContext = {
       blockedBy: pending ? (nightCycleTrailing != null && !trailingResolved(nightCycleTrailing) ? nightCycleTrailing : nightActuationMem) : null,
       mode: NIGHT_CHARGE_MODE,
@@ -8698,6 +9053,8 @@ async function runMissedApplyStep(): Promise<void> {
       socCoherent,
       currentReservePct,
       panelBlock: multiPanelWriteBlock(),
+      gridPresent: missedGrid.present ? true : missedGrid.presenceUnknown || missedGrid.staleWord ? null : false, // v1.228.0 — as the actuation tick reads it
+      gridGoneNow: missedGrid.goneNow,
       startedAtMs: PROCESS_BOOT_MS, startedAtText: fmtSiteClock(PROCESS_BOOT_MS), // v1.227.0
     };
     reason = missedApplyReason(leg, seen);
@@ -8783,7 +9140,10 @@ function runLineCloseAccountStep(): void {
  */
 let morningRefreshInFlight = false;
 let morningRefreshDeferLoggedFor: string | null = null;
+/** v1.228.0 — the first release that arms a daytime charge runs it as announced: no refresh is promised (chargeText.ts) and none is made. */
+const LIVE_MORNING_REFRESH: boolean = false;
 async function runMorningRefreshTick(): Promise<void> {
+  if (!LIVE_MORNING_REFRESH) return;
   if (morningRefreshInFlight) return;
   morningRefreshInFlight = true;
   try {
@@ -8958,6 +9318,8 @@ if (nightChargeEnabled) {
     refreshNightRecentOutcomes();
   }, 60 * 1000);
   nightWarm.unref();
+  // v1.228.0 — before the first tick: a daytime charge the options no longer ask for is not written.
+  dropUnwantedMiddayCharge(Date.now());
   // Evening job — minute-granular gate + day-keyed restart-persistent latch.
   const nightEveningTick = setInterval(() => { void runNightChargeEveningJob(); }, 60 * 1000);
   nightEveningTick.unref();
@@ -8968,15 +9330,45 @@ if (nightChargeEnabled) {
   // R4 — the winter mid-day cycle in shadow: computed and recorded, never written (middayShadow.ts).
   const nightMiddayShadowTick = setInterval(() => { void runMiddayShadowTick(); }, 60 * 1000);
   nightMiddayShadowTick.unref();
-  // R5 — the live morning refresh of an armed mid-day cost leg: inert until the mid-day switch
-  // (morningRefresh.liveRefreshDue finds no leg while nothing arms one).
+  // R5 — the live morning refresh of an armed mid-day cost leg: returns at once (LIVE_MORNING_REFRESH is off).
   const nightMorningRefreshTick = setInterval(() => { void runMorningRefreshTick(); }, 60 * 1000);
   nightMorningRefreshTick.unref();
 }
 
-/** That a reserve write of ours is no longer taken back (reserveUndoDue: a day past its window's close) is logged once a start. */
 /** The card of a charge that did not start is taken down once a start with night charging switched off (dropMissedApplyCard). */
 let undoneMissedCardDropped = false;
+
+/**
+ * v1.227.0 — THE END OF AN UNDO THAT NEVER GOT THROUGH (nightChargeActuator.undoGivenUp), said once: in the log and by one warning, in place of the cards
+ * that say it is being sent again. v1.228.0 — with night charging on as well, once the day is over for which a restore the panel does not carry out is sent
+ * on; a panel that shows another value then is left to the tick, which takes it as restored, or as set by someone. One that reached nobody is said again every
+ * quarter of an hour, for a day.
+ */
+let undoEndUnheard: { day: string; sinceMs: number; lastAtMs: number } | null = null; // it reached nobody (Home Assistant or the phone away): since when, and the last try
+function endUndoIfGivenUp(featureOn: boolean): void {
+  const s = nightActuationMem;
+  if (s.undoEndedAtMs != null || !undoGivenUp(s, Date.now(), featureOn)) return;
+  if (undoEndUnheard?.day === s.day && Date.now() - undoEndUnheard.lastAtMs < REVERT_PERSIST_EVERY_MS) return;
+  const reads = freshReserveReadingPct(Date.now());
+  if (reads == null && Date.now() - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS) return; // just started: what it reads by now decides what is said
+  if (featureOn && reads != null && reads !== s.targetPct) return;
+  // That it does not take has never been said: the tick says it now (revertFailed), and with it that no order follows. Both went out in one minute, where the
+  // add-on, the cloud or the panel had been away for that day.
+  if (featureOn && reads != null && !s.revertReadbackEscalated) return;
+  persistNightActuation({ ...s, undoEndedAtMs: Date.now() });
+  app.log.warn(`night-charge: the ${s.day} reserve write (${s.targetPct}%) was not read back as restored to ${s.priorReservePct ?? '?'}% within a day of its window's close: ${featureOn ? '' : 'with night charging switched off '}nothing more is written to the reserve, which reads ${reads ?? 'unknown'}%.`);
+  dropStuckReserveCards(s, false);
+  if (reads != null && reads !== s.targetPct) return; // set since, by whomever
+  void sendNotification(loadNotifyConfig(), noticeOfLeg(s, buildNightChargeUndoEnded({ day: s.day, targetPct: s.targetPct!, restorePct: s.priorReservePct, featureOn }))).catch((e: any) => {
+    // v1.228.0 — with Home Assistant away the cards that promise another try stood on as well, for good: all of it goes again, for one more day.
+    const now = nightActuationMem;
+    const failedAt = Date.now();
+    undoEndUnheard = { day: s.day!, sinceMs: undoEndUnheard?.day === s.day ? undoEndUnheard.sinceMs : failedAt, lastAtMs: failedAt };
+    const again = now.day === s.day && now.undoEndedAtMs != null && failedAt - undoEndUnheard.sinceMs < RESERVE_UNDO_FEATURE_OFF_MS;
+    if (again) persistNightActuation({ ...now, undoEndedAtMs: null });
+    app.log.warn(`night-charge: the notification that the restore was given up could not be sent (${e?.message ?? e})${again ? '; it goes again in a quarter of an hour' : ''}`);
+  });
+}
 
 /**
  * ★★★ v1.227.0 — a reserve write of ours, taken back with night charging switched off (nightChargeActuator.reserveUndoDue). The night is over
@@ -8988,17 +9380,7 @@ let undoneMissedCardDropped = false;
 async function runReserveUndoStep(): Promise<void> {
   const s = nightActuationMem;
   if (!reserveUndoDue(s, Date.now())) {
-    if (s.undoEndedAtMs == null && undoGivenUp(s, Date.now(), false)) {
-      const reads = freshReserveReadingPct(Date.now());
-      if (reads == null && Date.now() - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS) return; // just started: what it reads by now decides what is said
-      persistNightActuation({ ...s, undoEndedAtMs: Date.now() });
-      app.log.warn(`night-charge: the ${s.day} reserve write (${s.targetPct}%) was not read back as restored to ${s.priorReservePct ?? '?'}% within a day of its window's close: with night charging switched off nothing more is written to the reserve, which reads ${reads ?? 'unknown'}%.`);
-      dropStuckReserveCards(s);
-      if (reads != null && reads !== s.targetPct) return; // set since, by whomever
-      void sendNotification(loadNotifyConfig(), buildNightChargeUndoEnded({ day: s.day, targetPct: s.targetPct!, restorePct: s.priorReservePct })).catch((e: any) => {
-        app.log.warn(`night-charge: the notification that the restore was given up could not be sent (${e?.message ?? e})`);
-      });
-    }
+    endUndoIfGivenUp(false);
     return;
   }
   const closeMs = revertDueMs(s);
@@ -9020,6 +9402,11 @@ async function runNightUndoTick(): Promise<void> {
   nightActuationInFlight = true;
   try {
     if (!undoneMissedCardDropped) dropMissedApplyCard(nightActuationMem);
+    const latch = readNightChargeLatch();
+    if (!undoneMissedCardDropped && latch.armRefused?.needSaid != null) { // v1.228.0 — no plan comes that takes it down; on again tonight, the next one says it anew
+      writeNightChargeLatch({ ...latch, armRefused: { ...latch.armRefused, needSaid: false } });
+      dropStandDownNeedCard();
+    }
     undoneMissedCardDropped = true;
     // Kept for a start with night charging on again: what was raised is taken back all the same (nightUndone; nightForceCharge.ts, step 3), a night that
     // raised nothing goes on (goesOnAfterSwitch), and one that it is too late for says why (missedApplyReason).
@@ -9083,6 +9470,7 @@ app.get('/api/night-charge/status', async () => {
   const sp: any = shp2 && shp2.projection?.kind === 'shp2' ? shp2.projection : null;
   const latch = readNightChargeLatch();
   const nightSchedNotify = nightScheduleNow().notify;
+  const standDown = nightChargeEnabled ? servedStandDown(latch.armRefused, plan, NIGHT_CHARGE_MODE, Date.now()) : null;
   return {
     enabled: nightChargeEnabled,
     mode: NIGHT_CHARGE_MODE,
@@ -9100,6 +9488,10 @@ app.get('/api/night-charge/status', async () => {
     // v1.187.22 — why a write mode refused to arm this plan's window, until it closes; the card
     // leads with it instead of the plan's expected charge (servedArmRefusal). null = not refused.
     armRefusal: servedArmRefusal(latch.armRefused, plan, NIGHT_CHARGE_MODE, Date.now()),
+    // ★★★ v1.228.0 — why that window has no charge when the evening planned tomorrow's daytime one in its place (absent otherwise).
+    ...(standDown != null ? { armStandDown: standDown } : {}),
+    // v1.228.0 — with the option on, the card's write-mode note says what the evening chooses between (absent otherwise).
+    ...(daytimeWindowWanted() ? { daytimeWindow: true } : {}),
     readiness: getLatestReadiness(),
     // v1.50.0 — tonight's supervised-write record (armed/applied/cancelled/
     // reverted), served from the in-memory mirror.
@@ -9121,6 +9513,8 @@ app.get('/api/night-charge/status', async () => {
       ...writeNeverHeldStatus(nightActuationMem, Date.now(), freshReserveReadingPct(Date.now()), nightChargeEnabled),
       // v1.227.0 — a cancelled charge whose restore does not go within a minute, or never went: the banner's words.
       ...restoreWaitsStatus(nightActuationMem, Date.now(), { featureOn: nightChargeEnabled, reservePct: freshReserveReadingPct(Date.now()), pauseMs: NIGHT_RESERVE_COOLDOWN_MS }),
+      // v1.228.0 — a daytime charge by its name, as the push has it (absent on an overnight one).
+      ...daytimeLegStatus(nightActuationMem),
     },
     // v1.189.0 — the charge cycle's legs, in order: a trailing leg, the active one (the record
     // above), the pending ones (chargeCycle.cycleLegsStatus). One entry with one leg.
@@ -9174,6 +9568,16 @@ app.post('/api/night-charge/cancel', { preHandler: requireWriteAuth }, async (re
   const cancelledCloseMs = writeWindowEndMs(s);
   if ((s.reserveStandingAtMs != null || s.gridLostAtMs != null) && s.forceChargeOnAtMs == null && (cancelledCloseMs == null || Date.now() < cancelledCloseMs)) {
     stampLegOutcome(s, { arm_disposition: 'cancelled by a person; the reserve stood at the target and no force-charge had started' });
+  }
+  // ★★★ v1.228.0 — a daytime charge: its record, tonight's stand-down and, while nothing is written yet, the Home Assistant card that says
+  // it is coming. One cancelled while it is announced is the evening job's to close (closeCancelledEvening).
+  if (announcing == null && s.day != null) {
+    const when = recordMiddayCancelled(s.day);
+    if (when != null && s.appliedAtMs == null && s.applyAttemptedAtMs == null) {
+      void sendDrawerCard(loadNotifyConfig(), eveningCancelledMessage({ farWhen: when })).catch((e: any) => {
+        app.log.warn(`night-charge: the cancelled card could not be posted (${e?.message ?? e})`);
+      });
+    }
   }
   const which = s.leg === 'cost' && s.windowKind === 'overnight' ? '' : ` ${s.leg === 'backup' ? 'outage-backup' : 'daytime'} leg${r.where === 'pending' ? ' (pending)' : ''}`;
   app.log.info(
@@ -9769,6 +10173,10 @@ app.post<{ Querystring: { pct?: string } }>(
       return { ok: false, error: r.message ?? r.code ?? 'write failed', rateLimited: r.rateLimited === true };
     }
     ownerFloorWrite = { pct: targetPct, atMs: Date.now() };
+    // ★★★ v1.228.0 — a restore of ours that the panel has not carried out goes to this value from now on. It is sent again every quarter of an hour for up to a
+    // day: 50% set here at 7:06 was ordered back to 16% at 7:10.
+    const owed = nightActuationMem;
+    if (owed.appliedAtMs != null && owed.revertedAtMs != null && owed.revertVerifiedAtMs == null && owed.foreignSettledAtMs == null) persistNightActuation({ ...owed, priorReservePct: targetPct });
     setOwnerReserveFloorPct(ownerReserveFloorPct(nightRecord(), targetPct, Date.now()));
     analytics.pushOwnerFloor(ownerReserveFloorPct(nightRecord(), targetPct, Date.now()));
     app.log.warn(

@@ -25,6 +25,7 @@ import {
   MIDDAY_SHADOW_LOG_TAG, MIDDAY_SHADOW_FRESH_MS, REFRESH_LEAD_MS, REFRESH_DEADLINE_MS,
   heldImportEstimate, heldSpan, OPTION_B_DISPOSITION,
   type MiddayShadowRecord, type ShadowLegSizing, type ShadowSized, type ShadowArmCandidate, type ShadowArmVerdict, type ShadowRefresh,
+  setMiddayLegSource,
 } from '../src/middayShadow.js';
 
 /**
@@ -692,9 +693,22 @@ test('★★★ the mid-day entities: never recommended; the refreshed figures o
     assert.equal(g.midday_charge_recommended, false);
     assert.equal(g.midday_charge_target_soc_percent, null);
     assert.equal(g.midday_charge_window_start_at, null);
-    assert.equal(g.midday_charge_basis, 'shadow', 'every mid-day figure is a shadow computation in this release');
+    assert.equal(g.midday_charge_basis, 'shadow', 'with no current record: a shadow computation');
     assert.equal(shadowServed(rec, t), false);
   }
+  // ★ v1.228.0 — a live record recommends while its charge is still to run or running, by the actuator's own record: after a grid loss, a start that
+  // never went or a reserve someone else set, it stayed on until three.
+  const live = { ...r, live: true as const };
+  const g = (stands: boolean) => middayChargeStateFields(live, NOW + H, stands);
+  assert.deepEqual([g(true).midday_charge_recommended, g(true).midday_charge_target_soc_percent, g(true).midday_charge_expected_buy_kwh], [true, 89.5, 34]);
+  assert.deepEqual([g(false).midday_charge_recommended, g(false).midday_charge_target_soc_percent, g(false).midday_charge_expected_buy_kwh, g(false).midday_charge_basis], [false, null, null, 'live']);
+  // The builders ask the record index.ts names, for the evening the charge was planned on.
+  const asked: string[] = [];
+  setMiddayLegSource((day) => { asked.push(day); return false; });
+  assert.equal(middayChargeStateFields(live, NOW + H).midday_charge_recommended, false);
+  setMiddayLegSource(() => true);
+  assert.equal(middayChargeStateFields(live, NOW + H).midday_charge_recommended, true);
+  assert.deepEqual(asked, [live.day]);
   // Even a "would arm" mid-day leg in a write mode is not a recommendation.
   assert.equal(middayChargeStateFields(record({ mode: 'auto' }), NOW + H).midday_charge_recommended, false);
 });
@@ -782,7 +796,7 @@ test('★★★ middayShadow.ts has no device, push, speech or persistence path'
   // v1.194.0 — and the charge leg (physics/chargeLeg.ts: one pure function, imports nothing).
   assert.deepEqual(imports.sort(), [
     './chargeAnnounce.js', './chargeTaper.js', './chargeText.js', './chargeWindows.js', './nightChargeActuator.js',
-    './nightChargeAdvisor.js', './notify.js', './physics/chargeLeg.js', './recorder.js', './tariff.js',
+    './nightChargeAdvisor.js', './notify.js', './panelPvSelection.js', './physics/chargeLeg.js', './recorder.js', './tariff.js',
   ].sort());
   assert.match(SHADOW, /^import \{ chargeLegStep \} from '\.\/physics\/chargeLeg\.js';$/m);
   assert.doesNotMatch(src('../src/physics/chargeLeg.ts'), /^import /m, 'the charge leg imports nothing');
@@ -791,6 +805,7 @@ test('★★★ middayShadow.ts has no device, push, speech or persistence path'
   assert.match(SHADOW, /^import \{ APPLY_LEAD_MS, clampReserveTarget, MAX_SPOKEN_ADVISORY_CHARS, revertDueMs, type NightChargeMode \} from '\.\/nightChargeActuator\.js';$/m);
   assert.match(SHADOW, /^import type \{ NightLedgerRow \} from '\.\/recorder\.js';$/m);
   assert.match(SHADOW, /^import type \{ NotifyMessage \} from '\.\/notify\.js';$/m);
+  assert.match(SHADOW, /^import type \{ PvBasisLatch \} from '\.\/panelPvSelection\.js';$/m); // v1.228.0
   assert.match(SHADOW, /^import \{ eveningAnnouncement \} from '\.\/chargeAnnounce\.js';$/m);
   // The word builders send and speak nothing: they import notify.ts's builders, never its senders.
   for (const f of ['../src/chargeText.ts', '../src/chargeAnnounce.ts']) {
@@ -856,24 +871,25 @@ test('★★★ index.ts: a shadow leg is returned only — no plan holder, no s
   assert.match(fn, /if \(costLoadBuilt && !shadowLeg\) \{/);
   // The live snapshot is keyed by the plan date that owns the cycle (an overnight plan: this evening).
   assert.match(fn, /day: planDateOwningCycle\(\{\n\s+nowMs, firstLegStartMs: plan\.window\.startMs, timezone: siteTimeZone\(\),\n\s+notifyMinuteOfDay: nightSched\.notify\.fireMin,\n\s+\}\),/);
-  // The evening job and its arm are the overnight leg's alone.
+  // The evening job runs no shadow, and arms the overnight leg unless the daytime evening handed it its charge (v1.228.0).
   const job = INDEX.slice(INDEX.indexOf('async function runNightChargeEveningJobInner('), INDEX.indexOf('R4 (v1.189.0) — THE WINTER MID-DAY CYCLE IN SHADOW'));
   assert.equal(job.split('runMiddayShadow').length - 1, 0, 'the evening job does not run the shadow');
-  assert.match(job, /const arm = armCycle\(nightCycleView\(\), today, \[\{\n\s+role: 'cost', kind: 'overnight', plan,/);
+  assert.match(job, /const arm = armCycle\(nightCycleView\(\), today, \[\{\n\s+role: 'cost', kind: mdArm\?\.kind \?\? 'overnight', plan,/);
   assert.equal(job.split('shadowLeg').length - 1, 0);
 });
 
-test('★★★ the entities: the night ones keep the live plan; the mid-day ones the shadow, never recommended', () => {
+test('★★★ the entities: the night ones keep the live plan; the mid-day ones the record, recommended only for a leg the evening armed', () => {
   const md = src('../src/mqttDiscovery.ts');
   for (const s of [md, INDEX]) {
     assert.ok(s.includes('...nightChargeStateFields(getLatestNightChargePlan()),'));
     assert.ok(s.includes('...nightChargeRoleFields(getLatestNightChargePlan()),'));
     assert.ok(s.includes('...middayChargeStateFields(getMiddayShadow()),'));
   }
-  // The recommended field is the constant false in both return shapes.
+  // The recommended field is the constant false with no current record, and else a live leg's alone (v1.228.0; middayEvening.test.ts M1).
   const fn = SHADOW.slice(SHADOW.indexOf('export function middayChargeStateFields('), SHADOW.indexOf('export function middayShadowLedgerColumns('));
-  assert.equal(fn.split('midday_charge_recommended: false,').length - 1, 2);
-  assert.equal(fn.split('midday_charge_recommended:').length - 1, 3, 'declared once, false twice');
+  assert.equal(fn.split('midday_charge_recommended: false,').length - 1, 1);
+  assert.equal(fn.split('midday_charge_recommended: live && charges && !cancelled,').length - 1, 1);
+  assert.equal(fn.split('midday_charge_recommended:').length - 1, 3, 'declared once, set twice');
   // The status serves the record only while it is current.
   assert.match(INDEX, /middayShadow: shadowServed\(getMiddayShadow\(\), Date\.now\(\)\) \? getMiddayShadow\(\) : null,/);
 });

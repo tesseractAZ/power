@@ -32,7 +32,7 @@ import { advisoryStateFields, getLatestAdvisory } from './loadShedAdvisor.js';
 // charge_tonight strictly false on a null/stale plan); gate fields carry the
 // write-readiness enum + fail-closed write_ready. Both wired into buildState so
 // the HA night-charge entities have data (read-only; the add-on never charges).
-import { nightChargeStateFields, nightChargeRoleFields, getLatestNightChargePlan } from './nightChargeAdvisor.js';
+import { nightChargeStateFields, nightChargeRoleFields, getLatestNightChargePlan, getNightStandDown, overnightStandDownFields } from './nightChargeAdvisor.js';
 import { middayChargeStateFields, getMiddayShadow } from './middayShadow.js';
 import { nightChargeGateFields, getLatestReadiness } from './nightChargeGate.js';
 // v0.15.19 — lighting energy posture (runway-driven; see lightingPosture.ts).
@@ -1759,9 +1759,11 @@ export async function startMqttDiscovery(
       host_data_disk_free_mb: liveVitals()?.dataDiskFreeMb ?? null,
       host_load_1m: liveVitals()?.load1 ?? null,
       ...nightChargeStateFields(getLatestNightChargePlan()),
-      // v1.189.0 (R4) — the overnight window's role, and the winter mid-day charge (shadow until the
-      // switch; midday_charge_recommended strictly false). In parity with /api/ha-state.
+      // v1.189.0 (R4) — the overnight window's role, and the winter mid-day charge (v1.228.0: midday_charge_recommended only for a
+      // charge the evening armed; a shadow's is false). In parity with /api/ha-state.
       ...nightChargeRoleFields(getLatestNightChargePlan()),
+      // v1.228.0 — tonight stood down for tomorrow's daytime charge: no charge, and no figures for one.
+      ...overnightStandDownFields(getNightStandDown(), getLatestNightChargePlan(), Date.now()),
       ...middayChargeStateFields(getMiddayShadow()),
       ...nightChargeGateFields(getLatestReadiness()),
       // v0.89.0 — SHP2 operating-mode / reserve strategy diagnostics. Reserve floor

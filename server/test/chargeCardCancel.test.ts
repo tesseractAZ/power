@@ -197,7 +197,8 @@ test('★★ the cancel\'s answer in the card\'s words: 2xx cancelled, 409 nothi
   // with them and returns the leg it cancelled.
   const cyc = readFileSync(new URL('../src/chargeCycle.ts', import.meta.url), 'utf8');
   assert.match(cyc, /error: req === 'backup' \? 'no outage backup is armed' : 'no supervised write is armed'/);
-  assert.match(cyc, /if \(s\.revertedAtMs != null\) return \{ ok: false, error: 'tonight’s write already completed and reverted' \};/);
+  // v1.228.0 — of a daytime charge "this charge’s write" (middayLeg.test.ts, L6); of an overnight one the words above.
+  assert.match(cyc, /if \(s\.revertedAtMs != null\) return \{ ok: false, error: `\$\{whose\} write already completed and reverted` \};/);
   assert.match(route, /if \(!r\.ok\) \{\n\s+reply\.code\(409\);\n\s+return \{ ok: false, error: r\.error \};/);
   assert.match(route, /return \{ ok: true, actuation: s, leg: s\.leg, legs: cycleLegsStatus\(nightCycleView\(\), Date\.now\(\)\) \};/);
 });
@@ -270,8 +271,8 @@ function cardShapes(): { body: string; shapes: string[] } {
 
 test('★★★ every shape of the card renders a Cancel: the banner where the status is known, a status-blind Cancel where it is not', () => {
   const { body, shapes } = cardShapes();
-  // Unavailable/loading, no fresh plan, hold, charge — and any shape added later.
-  assert.equal(shapes.length, 4, 'four shapes');
+  // Unavailable/loading, no fresh plan, tonight left without a charge for the next day's (v1.228.0), hold, charge — and any shape added later.
+  assert.equal(shapes.length, 5, 'five shapes');
   assert.doesNotMatch(body, /\breturn\s+</, 'every shape is a `return (` block the check can see');
   assert.doesNotMatch(body, /\breturn null\b/, 'no shape renders nothing');
   for (const s of shapes) {
@@ -287,10 +288,10 @@ test('★★★ every shape of the card renders a Cancel: the banner where the s
   // The no-plan and hold shapes say a standing write stands.
   assert.match(card, /\n\s+const stands = writeStands\(actuation, status\.mode, Date\.now\(\)\);\n/);
   assert.match(shapes[1], /\{noPlanText\(plan != null && !plan\.basisComplete, stands, actuation\?\.reserveStandingAtMs != null, mayLand\)\}<\/div>\n\s+\{banner\('mt-3'\)\}/);
-  // v1.227.0 — and whether a write the cloud has not confirmed may still land (writeMayLand).
-  assert.match(card, /const hold = holdSummary\(plan, \{ writeStands: stands, reserveStood: actuation\?\.reserveStandingAtMs != null, mayLand \}\);/);
-  assert.match(shapes[2], /\{hold\.detail\}<\/div>\n\s+\{banner\('mt-3'\)\}\n\s+<AdvisoryNote mode=\{status\.mode\} readiness=\{readiness\} maxPct=\{status\.reserveWriteMaxPct \?\? null\} \/>/);
-  assert.match(shapes[3], /\n\s+\{banner\('mb-3'\)\}\n/);
+  // v1.227.0 — and whether a write the cloud has not confirmed may still land (writeMayLand); v1.228.0 — or is a daytime charge's.
+  assert.match(card, /const hold = holdSummary\(plan, \{ writeStands: stands, reserveStood: actuation\?\.reserveStandingAtMs != null, mayLand, daytime: actuation\?\.daytimeWhen != null \}\);/);
+  assert.match(shapes[3], /\{hold\.detail\}<\/div>\n\s+\{banner\('mt-3'\)\}\n\s+<AdvisoryNote mode=\{status\.mode\} readiness=\{readiness\} maxPct=\{status\.reserveWriteMaxPct \?\? null\} daytimeWindow=\{status\.daytimeWindow\} \/>/);
+  assert.match(shapes[4], /\n\s+\{banner\('mb-3'\)\}\n/);
 });
 
 test('★★★ the banner shows its Cancel whenever its state offers one, gated on nothing else, and holds a confirmed cancel per write', () => {

@@ -7,11 +7,13 @@ import {
   writtenReservePct, middayShadowView, cushionOnlyBasisValue, panelBasisStat, type MiddayShadowStatus, type MiddayShadowPreviewStatus, type CushionOnlyText,
   // v1.216.7 (F9, F10) — the readiness gate's own reasons, the mode the actuator runs, and every write a charge night may make.
   READINESS_LABEL, readinessReasonText, writeModeNote,
+  standDownLead,
 } from './nightChargeText';
 import { apiUrl } from '../api';
 import { fmtHHMMIn } from '../siteTime';
 // v1.206.0 — a window (or an armed write) a day or more out is shown with its weekday, never a bare clock.
 import { beyondTonight, fmtWeekdayHHMMIn } from '../siteTime';
+import { ymdIn } from '../siteTime';
 
 /**
  * Tonight's night-charge advisory — should the home buy grid energy in the
@@ -167,6 +169,12 @@ interface NightActuation {
   closeFlag?: string | null;
   /** v1.200.0 (Fix10 review 1) — a line night's write the panel has not read back (lineWriteUnreadStatus). */
   lineWriteUnread?: boolean;
+  /** v1.228.0 — a daytime charge by its name (daytimeLegStatus), what its evening announced, and a reserve set back outside the add-on. */
+  daytimeWhen?: string;
+  announcedLevelPct?: number | null;
+  announcedExpectedKwh?: number | null;
+  announcedWindowBound?: boolean | null;
+  setBackAtMs?: number | null;
 }
 
 interface NightChargeStatus {
@@ -182,6 +190,10 @@ interface NightChargeStatus {
   /** v1.187.22 — why a supervised/auto mode refused to arm this plan's window (servedArmRefusal);
    *  null/absent = not refused (or an older server). */
   armRefusal?: string | null;
+  /** v1.228.0 — why this plan's window has no charge on purpose: the next day's daytime one is planned in its place (servedStandDown). */
+  armStandDown?: string | null;
+  /** v1.228.0 — the options ask the evening to look at the next day's daytime window. */
+  daytimeWindow?: boolean;
   readiness: NightChargeReadiness | null;
   actuation?: NightActuation | null;
   /** v1.189.0 (R4) — the winter mid-day cycle computed in shadow; null/absent with none current. */
@@ -285,6 +297,7 @@ export const NightChargeCard = memo(function NightChargeCard() {
   );
   const stands = writeStands(actuation, status.mode, Date.now());
   const mayLand = writeMayLand(actuation, status.mode, Date.now()); // v1.227.0
+  const today = ymdIn(Date.now(), status.siteTimeZone);
 
   const plan = status.plan;
   // Fail-safe: null / incomplete / stale plan → the grey "unavailable" shape,
@@ -301,7 +314,7 @@ export const NightChargeCard = memo(function NightChargeCard() {
         <div className="card-title">Night-charge plan</div>
         <div className={stands ? 'text-warn' : 'text-muted'}>{noPlanText(plan != null && !plan.basisComplete, stands, actuation?.reserveStandingAtMs != null, mayLand)}</div>
         {banner('mt-3')}
-        <MiddayShadowSection shadow={status.middayShadow} preview={status.middayShadowPreview} hhmm={hhmm} />
+        <MiddayShadowSection shadow={status.middayShadow} preview={status.middayShadowPreview} hhmm={hhmm} today={today} />
       </div>
     );
   }
@@ -317,12 +330,33 @@ export const NightChargeCard = memo(function NightChargeCard() {
   // v1.216.7 (F9) — the pill's reason, in the server's own words (null when READY or none is served).
   const readinessReason = readinessReasonText(readiness);
 
+  // ★★★ v1.228.0 — the next day's daytime charge is planned in place of tonight's: said first and calmly, with no figure of a charge nothing will
+  // make. The daytime charge itself is in the banner, with its Cancel.
+  if (status.armStandDown) {
+    const lead = standDownLead(status.armStandDown, plan);
+    return (
+      <div className="card text-sm">
+        <div className="card-title flex items-center justify-between">
+          <span>Night-charge plan</span>
+          {readinessNote}
+        </div>
+        {readinessReason && <div className="text-xs text-muted mb-2 leading-relaxed">{readinessReason}</div>}
+        <div className={`${lead.risk ? 'text-warn' : 'text-ok'} font-medium`}>{lead.headline}</div>
+        <div className="text-muted mt-1 leading-relaxed">{lead.detail}</div>
+        {lead.risk && <div className="text-warn mt-1 leading-relaxed">{lead.risk}</div>}
+        {banner('mt-3')}
+        <AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} daytimeWindow={status.daytimeWindow} />
+        <MiddayShadowSection shadow={status.middayShadow} preview={status.middayShadowPreview} hhmm={hhmm} today={today} />
+      </div>
+    );
+  }
+
   // HOLD — the plan charges nothing tonight (v1.189.0: a write the evening job armed from the
   // announced plan still stands — writeStands — and is said so). v1.187.22 — which hold, on the figure it was decided on
   // (holdSummary, the evening push's hold shape): the islanded trough labelled as such, and a
   // window that cannot cover the cushion said so rather than "No overnight charge needed."
   if (!plan.chargeTonight) {
-    const hold = holdSummary(plan, { writeStands: stands, reserveStood: actuation?.reserveStandingAtMs != null, mayLand });
+    const hold = holdSummary(plan, { writeStands: stands, reserveStood: actuation?.reserveStandingAtMs != null, mayLand, daytime: actuation?.daytimeWhen != null });
     return (
       <div className="card text-sm">
         <div className="card-title flex items-center justify-between">
@@ -333,8 +367,8 @@ export const NightChargeCard = memo(function NightChargeCard() {
         <div className={`${hold.tone === 'warn' ? 'text-warn' : hold.tone === 'ok' ? 'text-ok' : 'text-muted'} font-medium`}>{hold.headline}</div>
         <div className="text-muted mt-1 leading-relaxed">{hold.detail}</div>
         {banner('mt-3')}
-        <AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} />
-        <MiddayShadowSection shadow={status.middayShadow} preview={status.middayShadowPreview} hhmm={hhmm} />
+        <AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} daytimeWindow={status.daytimeWindow} />
+        <MiddayShadowSection shadow={status.middayShadow} preview={status.middayShadowPreview} hhmm={hhmm} today={today} />
       </div>
     );
   }
@@ -491,8 +525,8 @@ export const NightChargeCard = memo(function NightChargeCard() {
             : <Stat label="Confidence" value={plan.confidenceTier} sub={ws && we ? `${ws}–${we}` : undefined} />}
       </div>
 
-      <AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} />
-      <MiddayShadowSection shadow={status.middayShadow} preview={status.middayShadowPreview} hhmm={hhmm} />
+      <AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} daytimeWindow={status.daytimeWindow} />
+      <MiddayShadowSection shadow={status.middayShadow} preview={status.middayShadowPreview} hhmm={hhmm} today={today} />
     </div>
   );
 });
@@ -596,12 +630,14 @@ async function postCancel(leg: 'cost' | 'backup' | null = null): Promise<{ ok: b
  * v1.189.0 (R4) — the winter mid-day cycle computed in shadow (middayShadowView): read-only. It has
  * no Cancel and no other control — nothing of it is armed — and renders nothing with no mid-day leg.
  */
-function MiddayShadowSection({ shadow, preview, hhmm }: {
+function MiddayShadowSection({ shadow, preview, hhmm, today }: {
   shadow: MiddayShadowStatus | null | undefined;
   preview?: MiddayShadowPreviewStatus | null;
   hhmm: ClockFmt;
+  /** v1.228.0 — the site's date now (ymdIn). */
+  today?: string | null;
 }) {
-  const view = middayShadowView(shadow, hhmm, preview);
+  const view = middayShadowView(shadow, hhmm, preview, today);
   if (view == null) return null;
   return (
     <div className="mt-3 border-t border-line pt-2 text-xs">
@@ -609,15 +645,17 @@ function MiddayShadowSection({ shadow, preview, hhmm }: {
       {view.lines.map((line) => (
         <div key={line} className="text-muted mt-0.5 leading-relaxed">{line}</div>
       ))}
-      <div className="text-[11px] text-muted mt-1 leading-relaxed">{view.note}</div>
+      {view.note && <div className="text-[11px] text-muted mt-1 leading-relaxed">{view.note}</div>}
     </div>
   );
 }
 
 /** v1.216.7 (F9, F10) — the write mode's note: in supervised and auto mode every panel write a charge night may make, and
  *  the mode the actuator runs (writeModeNote); in advisory mode, that nothing is written. */
-function AdvisoryNote({ mode, readiness, maxPct }: { mode: NightChargeStatus['mode']; readiness: NightChargeReadiness | null; maxPct: number | null }) {
-  const note = writeModeNote(mode, readiness, maxPct);
+function AdvisoryNote({ mode, readiness, maxPct, daytimeWindow }: {
+  mode: NightChargeStatus['mode']; readiness: NightChargeReadiness | null; maxPct: number | null; daytimeWindow?: boolean;
+}) {
+  const note = writeModeNote(mode, readiness, maxPct, daytimeWindow === true);
   if (note != null) {
     return (
       <div className="text-[11px] text-muted mt-3 leading-relaxed">

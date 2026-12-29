@@ -341,6 +341,18 @@ test('a verified night skips the readback machinery entirely', () => {
 
 /* ═══ v1.79.0 — grid-loss abort ═════════════════════════════════════════════ */
 
+test('★★★ v1.228.0 no reserve is raised into a grid that reads lost now; on a word that only stands still in the panel\'s answers it goes as before', () => {
+  const open = WINDOW.startMs + 60_000;
+  const raise = (o: Partial<ActuationTickOpts>) => decideActuation(armed(), open, opts(o)).kind;
+  assert.equal(raise({}), 'apply', 'the grid is there');
+  assert.equal(raise({ gridPresent: null }), 'apply', 'nothing is known of it');
+  assert.equal(raise({ gridPresent: false }), 'none');
+  assert.equal(raise({ gridPresent: false, gridGoneNow: true }), 'none');
+  assert.equal(raise({ gridPresent: false, gridGoneNow: false }), 'apply', '★ an outage that was over before the open cost the whole night');
+  // What ends a charge that runs asks for no age, as before.
+  assert.equal(decideActuation(ackedState(), T0 + 60_000, opts({ gridPresent: false, gridGoneNow: false })).kind, 'revert');
+});
+
 test('grid lost mid-window: revert NOW, flagged as the abort path', () => {
   const a = decideActuation(ackedState(), T0 + 60_000, opts({ gridPresent: false }));
   assert.deepEqual(a, { kind: 'revert', restorePct: 10, gridLossAbort: true });

@@ -309,6 +309,20 @@ export function cushionClaimAtClose(
   return Math.abs(line - (floor + band)) > LEGACY_LINE_MATCH_PCT;
 }
 
+/** v1.228.0 — how the row of an evening that planned the next day's daytime charge in place of tonight's says so (backup_arm_disposition,
+ *  middayEvening.middayRowColumns). */
+export const BACKUP_NOT_NEEDED_DISPOSITION = 'not needed';
+
+/** ★★ v1.228.0 — the line such an evening passed the night on: the outage backup's own, with nothing bought. Its claim is that the pool stays over
+ *  that line until the daytime charge; the flat band is another figure (31% beside a line of 26.6%), and a night within the claim was a strike.
+ *  null on every other row. PURE. */
+export function nightWithoutChargeLinePct(
+  r: Partial<Pick<NightLedgerRow, 'window_kind' | 'backup_arm_disposition' | 'backup_cushion_line_soc_pct'>>,
+): number | null {
+  if (r.window_kind !== 'super_off_peak' || !String(r.backup_arm_disposition ?? '').startsWith(BACKUP_NOT_NEEDED_DISPOSITION)) return null;
+  return asNum(r.backup_cushion_line_soc_pct);
+}
+
 /**
  * v1.196.0 — the realized cushion verdict from a row's own columns: 1 breached, 0 held, null
  * unknown. The scorer writes it as `cushion_breached`; the gate derives it again from the
@@ -316,14 +330,17 @@ export function cushionClaimAtClose(
  *  - claim at the close (cushionClaimAtClose): the close reading under the line (less
  *    REALIZED_CLOSE_TOLERANCE_PCT); with no close reading, 0 when the lowest pool after the
  *    close holds the line, else null;
+ *  - v1.228.0 — a night left without a charge (nightWithoutChargeLinePct): the lowest pool over the scored spans under that line;
  *  - otherwise (legacy band, mid-day two-leg row, a row without its line): the lowest pool over
  *    the scored span under reserve_floor_pct + cushion_pct, as before.
  */
 export function realizedCushionBreach(
   r: Pick<NightLedgerRow, 'reserve_floor_pct' | 'cushion_pct' | 'cushion_line_soc_pct' | 'actual_min_soc_pct'>
-    & Partial<Pick<NightLedgerRow, 'window_kind' | 'window_close_soc_pct'>>,
+    & Partial<Pick<NightLedgerRow, 'window_kind' | 'window_close_soc_pct' | 'backup_arm_disposition' | 'backup_cushion_line_soc_pct'>>,
 ): 0 | 1 | null {
   const low = asNum(r.actual_min_soc_pct);
+  const night = nightWithoutChargeLinePct(r);
+  if (night != null) return low == null ? null : holdsLineAtClose(low, night) ? 0 : 1;
   if (!cushionClaimAtClose(r)) {
     const floor = asNum(r.reserve_floor_pct);
     const band = asNum(r.cushion_pct);
