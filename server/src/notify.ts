@@ -1323,13 +1323,30 @@ export function buildNightChargeRevertDeadline(o: {
   };
 }
 
+/** v1.227.0 — with night charging switched off, the restore was not read back within the day it is sent for (nightChargeActuator.undoGivenUp): the last
+ *  word on it, in place of the cards that say it is being sent again. PURE. */
+export function buildNightChargeUndoEnded(o: { day: string | null; targetPct: number; restorePct: number | null }): NotifyMessage {
+  const to = o.restorePct != null ? `${o.restorePct}%` : 'its usual level';
+  return {
+    severity: 'warning', dedupId: 'night_charge_undo_ended', title: 'Night-charge: reserve not restored',
+    body: `The backup reserve was raised to ${o.targetPct}% for the ${o.day ?? '—'} night charge and has not been read back at ${to} since. Its window ended more than a day ago: `
+      + `as long as night charging stays switched off, nothing more is written to the reserve. If the EcoFlow app still shows ${o.targetPct}%, set it to ${to} there. `
+      + `While the reserve stays raised the panel holds it as its floor and buys grid power to refill to it.`,
+  };
+}
+
+/** v1.227.0 — the missed apply's card in Home Assistant, by its leg: one card, put up here and taken down by index.ts's dropMissedApplyCard. */
+export const missedApplyCardId = (role: 'backup' | 'cost'): string => `night_charge_missed_apply_${role}`;
+
 /**
  * v1.189.0 — the missed apply (chargeCycle.missedApplyDue): a leg of a charge cycle passed its apply
  * window (30 min after its window opens) with no write — the reason, and the reserve in force. An
- * info push, once per leg. Only a leg the overnight-only cycle never had sends it (a mid-day leg, or
- * the outage backup before one); the overnight leg keeps its own warning for a write that never took
- * effect (buildNightChargeApplyFailure). PURE.
+ * info push, once per leg; since v1.227.0 on every leg, the ordinary overnight charge too. A write the
+ * cloud took and the panel never did has its own warning (buildNightChargeApplyFailure). PURE.
  *   "Today's 10am–3pm charge did not start — <reason>. Nothing was written; the reserve stays at 16%."
+ * v1.227.0 — an attempt the cloud never confirmed has not started where the panel reads another value, did not once the window is over, and where
+ * the panel is not read nothing is known of it: each is said as it is (`tried`). A reserve that already stood at the write's target is no charge that
+ * failed: nothing was to be raised (`nothingToRaise`).
  *
  * v1.200.0 (Fix9 review 1) — and a leg whose record carries a line ask (`linePct`), any window: a warning, since the force-charge for
  * the line rides this write. With no write issued, no reading starts it (none is adopted with no attempt on record): it says so, and
@@ -1351,6 +1368,8 @@ export function buildNightChargeMissedApply(o: {
   targetPct?: number | null;
   /** A write was attempted and never confirmed (the record's applyAttemptedAtMs). */
   attempted?: boolean;
+  /** v1.227.0 — the reserve already stood where the write would have put it (chargeCycle.nothingWasToRaise). */
+  nothingToRaise?: boolean;
   /** Why no force-charge can start any more (nightForceCharge.forceChargeStartClosed), or null while one can. */
   startClosed?: ForceChargeStartClosed | null;
   /** The last start (the close less FORCE_CHARGE_MIN_RUN_MS), and the add-on's close, as clock text. */
@@ -1359,36 +1378,60 @@ export function buildNightChargeMissedApply(o: {
 }): NotifyMessage {
   const start = phxParts(o.windowStartMs);
   const sameDay = start.ymd === phxParts(o.nowMs).ymd;
+  // (Fix9 review 2) A restart past the close sends this late, and "tonight" would read as the coming night, whose plan is unrelated: a
+  // night past its close, or past its calendar day, goes by its weekday. The weekend's Monday 00:00 window keeps sameDay all that morning.
+  // v1.227.0 — on every leg, and by the end of the window itself: the ordinary charge sends this too, with no line to say that its start is over.
+  const pastClose = o.nowMs >= o.windowEndMs || o.startClosed === 'over' || o.startClosed === 'overGuard';
+  const today = sameDay && !pastClose;
   // A window opening in the evening or before dawn (the overnight backup's 12am) is tonight's.
-  const when = sameDay ? (start.hour >= 18 || start.hour < 6 ? 'Tonight\'s' : 'Today\'s') : `${start.weekday}'s`;
+  const when = today ? (start.hour >= 18 || start.hour < 6 ? 'Tonight\'s' : 'Today\'s') : `${start.weekday}'s`;
+  const whenInside = today ? when.toLowerCase() : when;
   const what = o.role === 'backup' ? 'outage backup' : 'charge';
   const span = `${phxShortClock(o.windowStartMs)}–${phxShortClock(o.windowEndMs)}`;
   const reserve = o.reservePct != null ? `the reserve stays at ${o.reservePct}%` : 'the reserve was not changed';
-  const titled = (w: string, today: boolean): string => `Charge plan: ${today ? w.toLowerCase() : w} ${what} did not start`;
-  const told = (w: string): string => `${w} ${span} ${what} did not start — ${o.reason}. Nothing was written; ${reserve}.`;
+  const target = o.targetPct ?? RESERVE_WRITE_MAX_PCT;
+  const titled = (verb: string): string => `Charge plan: ${whenInside} ${what} ${verb}`;
+  const told = `${when} ${span} ${what} did not start — ${o.reason}. Nothing was written; ${reserve}.`;
   const plain: NotifyMessage = {
     severity: 'info',
-    dedupId: `night_charge_missed_apply_${o.role}`,
-    title: titled(when, sameDay),
-    body: told(when),
+    dedupId: missedApplyCardId(o.role),
+    title: titled('did not start'),
+    body: told,
   };
-  if (o.linePct == null || !Number.isFinite(o.linePct)) return plain;
-  // (Fix9 review 2) A restart past the close sends this late, and "tonight" would read as the coming night, whose plan is unrelated: a
-  // night past its close, or past its calendar day, goes by its weekday. The weekend's Monday 00:00 window keeps sameDay all that morning.
-  const pastClose = o.startClosed === 'over' || o.startClosed === 'overGuard';
-  const today = sameDay && !pastClose;
-  const lineWhen = today ? when : `${start.weekday}'s`;
-  const named = `${today ? lineWhen.toLowerCase() : lineWhen} ${lineBesidePct(o.linePct, RESERVE_WRITE_MAX_PCT)}% outage line`;
+  // v1.227.0 — an attempt the cloud never confirmed. With no reading it may have landed: whether the charge started is not known, and not said.
+  const verb = o.reservePct == null ? 'is not confirmed' : pastClose ? 'did not start' : 'has not started';
+  const tried = `${when} ${span} ${what} ${verb}: ${o.reason}, and `
+    + (o.reservePct == null ? 'the panel is not reporting its reserve, so whether it started is not known.' : `the panel reads ${o.reservePct}%.`);
+  if (o.linePct == null || !Number.isFinite(o.linePct)) {
+    if (o.nothingToRaise === true && o.reservePct != null) {
+      return {
+        ...plain,
+        title: titled('had nothing to raise'),
+        body: `The backup reserve reads ${o.reservePct}%, at or above the ${target}% ${whenInside} ${span} ${what} sets, so there was nothing to raise: `
+          + 'nothing was written, and neither a force-charge nor a restore of the reserve follows.',
+      };
+    }
+    if (o.attempted !== true) return plain;
+    // What follows if it landed (decideActuation adopts a reading of it). Once the window is over with the old value read, nothing does (attemptUnlandedAtMs).
+    const landed = o.reservePct == null ? `If the panel reads ${target}% once it reports` : `If the panel comes to read ${target}% after all`;
+    const then = pastClose ? "the write counts as the add-on's own and is taken back at once"
+      // To the close and no further: the card stands in Home Assistant until the next evening's plan.
+      : `the charge goes ahead until ${o.closeText ?? 'the end of its window'}, and then the reserve is taken back`;
+    return {
+      ...plain,
+      title: titled(verb),
+      body: `${tried}${o.reservePct != null && pastClose ? '' : ` ${landed}, ${then}.`} If this repeats, check the SHP2 cloud link.`,
+    };
+  }
+  const named = `${whenInside} ${lineBesidePct(o.linePct, RESERVE_WRITE_MAX_PCT)}% outage line`;
   const closed = o.startClosed != null ? lineStartClosedWords(named, o.startClosed) : null;
   const closedSentence = closed != null ? `${closed.charAt(0).toUpperCase()}${closed.slice(1)}.` : '';
-  const target = o.targetPct ?? RESERVE_WRITE_MAX_PCT;
   if (o.attempted === true) {
-    const reads = o.reservePct != null ? `the panel reads ${o.reservePct}%` : 'the panel is not reporting its reserve';
     return {
       ...plain,
       severity: 'warning',
       title: 'Night-charge: the reserve write has not been confirmed',
-      body: `${lineWhen} ${span} ${what} has not started: ${o.reason}, and ${reads}. `
+      body: `${tried} `
         + (closed != null ? `${closedSentence} `
           // (Fix9 review 2) An attempt never confirmed may have landed: with no reading nothing is said of the reserve the panel holds. With
           // one, not "its normal reserve" either: a write the panel granted in part reads neither that nor the target.
@@ -1401,7 +1444,7 @@ export function buildNightChargeMissedApply(o: {
   }
   // The close passed (a restart past it): nothing is left to hold, by hand or otherwise.
   const hand = o.startClosed !== 'over' && o.startClosed !== 'overGuard' && o.closeText != null ? ` ${lineChargeNowByHandWords(o.closeText)}` : '';
-  return { ...plain, severity: 'warning', title: titled(lineWhen, today), body: `${told(lineWhen)} ${closedSentence}${hand}` };
+  return { ...plain, severity: 'warning', body: `${told} ${closedSentence}${hand}` };
 }
 
 /**

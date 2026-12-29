@@ -299,7 +299,7 @@ test('★★★ index.ts: a grid-loss abort is on the record before its write go
   const idx = src('index.ts');
   const step = idx.slice(idx.indexOf('async function runNightActuationTickInner('), idx.indexOf('\nif (nightChargeEnabled) {'));
   const decides = step.indexOf('const action = decideActuation(state, nowMs, {'), begins = step.indexOf('  if (action.gridLossAbort) {\n'), writes = step.indexOf('const r = await setBackupReserveSoc({\n    sn: shp2.sn, targetPct: action.restorePct');
-  const back = step.indexOf("  if (gridNow.present && state.revertGridLossAbort && state.revertedAtMs == null) {\n    persistNightActuation({ ...nightActuationMem, revertGridLossAbort: false });\n    state = nightActuationMem;\n  }\n  if (action.kind === 'none' || !shp2) return;\n");
+  const back = step.indexOf("  if (gridNow.present && state.revertGridLossAbort && state.revertedAtMs == null) {\n    persistNightActuation({ ...nightActuationMem, revertGridLossAbort: false, revertTriedAtMs: null });\n    state = nightActuationMem;\n  }\n  if (action.kind === 'none' || !shp2) return;\n");
   assert.ok(decides > 0 && decides < back && back < begins && begins < writes, `${[decides, back, begins, writes]}`);
   assert.ok(step.slice(begins, writes).includes('    if (!state.revertGridLossAbort) persistNightActuation({ ...nightActuationMem, revertGridLossAbort: true });\n'));
 });

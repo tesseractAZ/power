@@ -55,6 +55,7 @@ const FULL: ClearedAlert = {
     muteReason: 'balancing', mutedBy: 'balancing' as never,
   },
   closedAs: { title: 'Cell imbalance', detail: 'Pack 2 cell spread 12 mV.', severity: 'info' },
+  peakAs: { title: 'Cell imbalance', detail: 'Pack 2 cell spread 88 mV.', atMs: NOW - 3 * DAY - 1_800_000, sourceSn: 'TEST-CORE-01' } as ClearedAlert['peakAs'],
   raisedAt: NOW - 3 * DAY - 3_600_000,
   clearedAt: NOW - 3 * DAY,
   durationMs: 3_600_000,
@@ -157,7 +158,7 @@ test('a row is the fields the table renders and nothing else of the alert', () =
   const r = projectClearedRow(FULL);
   assert.deepEqual(Object.keys(r).sort(), [
     'category', 'clearedAt', 'closedAs', 'coreNum', 'detail', 'device', 'durationMs', 'id', 'packNum',
-    'priority', 'pushed', 'raisedAt', 'severity', 'source', 'title',
+    'peakAs', 'priority', 'pushed', 'raisedAt', 'severity', 'source', 'title',
   ]);
   assert.equal(r.id, FULL.alert.id);
   assert.equal(r.title, 'Cell imbalance');
@@ -173,6 +174,7 @@ test('a row is the fields the table renders and nothing else of the alert', () =
   assert.equal(r.clearedAt, FULL.clearedAt);
   assert.equal(r.durationMs, FULL.durationMs);
   assert.deepEqual(r.closedAs, { title: 'Cell imbalance', severity: 'info' }, 'closedAs without its detail');
+  assert.deepEqual(r.peakAs, { title: 'Cell imbalance', detail: 'Pack 2 cell spread 88 mV.', atMs: FULL.peakAs!.atMs }, 'v1.227.0: the worst reading, with the words the page prints');
   assert.equal(r.pushed, true);
   const json = JSON.stringify(r);
   for (const leaked of ['facts', 'sourceSn', 'sourcePackSn', 'TEST-PACK-02', 'muteReason', 'mutedBy', 'annunciate', 'audible', 'fault', 'rosterMuted', '"alert"', '12 mV']) {

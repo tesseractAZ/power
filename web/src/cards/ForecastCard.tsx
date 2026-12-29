@@ -134,7 +134,8 @@ export const ForecastCard = memo(function ForecastCard() {
               accent={view!.minSoc == null ? undefined : view!.minSoc < fc!.reserveSoc ? 'text-bad' : 'text-ok'}
               sub={projectedLowSub(lowAt, lowTiming, fc!.hours.length) ?? ''}
             />
-            <Tile label="Reserve floor" value={fmtPct(fc!.reserveSoc, 0)} sub="SHP2 backup reserve" />
+            {/* v1.227.0 — the owner's floor (server ownerFloorOr): under a reserve the night charge raised, the panel reads another. */}
+            <Tile label="Reserve floor" value={fmtPct(fc!.reserveSoc, 0)} sub="kept for an outage" />
             <Tile
               label="Outlook"
               // v1.183.0 — no projection is not "Comfortable" (cardText.outlookOf).

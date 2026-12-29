@@ -466,7 +466,7 @@ negative-cache TTL.
 | `typicalPvCurveWhPerHour[]` | 24-slot diurnal baseline (sums to typicalPvWhPerDay) |
 | `pvCeilingW` | max `observedMaxPvW·1.05` over modelled hours (P90 clamp) |
 | `minProjectedSoc` / `minProjectedSocTs` | horizon low SoC; the timestamp is its row's stamp (the hour's start), the state applying at the end of that row's step |
-| `reserveSoc` | `backupReserveSoc ?? 15` |
+| `reserveSoc` | `ownerFloorOr(backupReserveSoc, 15)`: the owner's floor, never the night charge's raise (v1.227.0) |
 | `solarModel` / `restoredSolarModel` | alarm vs display fleet fits |
 | `deviceModels[]` | per-DPU whole-inverter + HV + LV models |
 | `soiling` | `fleetSoilingFromDevices(...)` (per-Core median drop; null <6 clean days) |

@@ -328,6 +328,33 @@ test('★★★ ON waits until the panel READS the night\'s ceiling — never on
     { kind: 'on', slots: [1, 2, 3] }, 'reads 90 → ON');
 });
 
+test('★★★ v1.227.0 with night charging switched off: the ceiling is put back only while it reads what the night set, and for as long as that takes', () => {
+  const done = offNight({ forceChargeOffVerifiedAtMs: WIN_END + 60_000, forceChargeCeilingPriorPct: 100, forceChargeCeilingSyncedPct: 88 });
+  const t = WIN_END + 2 * 60_000;
+  const undo = (s: typeof done, at: number, reads: number | null) => decideForceCharge(s, at, opts({ enabled: false, undoOnly: true, ceilingReadbackPct: reads }));
+  assert.deepEqual(undo(done, t, 88), { kind: 'restoreCeiling', pct: 100, lastAttempt: false }, 'the night\'s own');
+  assert.equal(undo(done, t, 90).kind, 'restoreCeiling', 'and the cost ceiling\'s, where the order that lowered it further was refused');
+  assert.equal(undo(done, t, 100).kind, 'ceilingRestored');
+  for (const theirs of [95, 85, 80]) {
+    assert.equal(undo(done, t, theirs).kind, 'none', `★ ${theirs}: set by someone since`);
+    assert.equal(decideForceCharge(done, t, opts({ ceilingReadbackPct: theirs })).kind, 'restoreCeiling', 'the control: with the feature on as before');
+  }
+  // The two tries of a night that another one follows are not the end of it here: none does. Every quarter of an hour, and never called the last.
+  const spent = { ...done, forceChargeCeilingRestoreAttempts: FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS, forceChargeCeilingRestoreLastAttemptMs: t };
+  assert.equal(undo(spent, t + FORCE_CHARGE_CEILING_VERIFY_AFTER_MS, 88).kind, 'none');
+  assert.equal(undo(spent, t + FORCE_CHARGE_OFF_PERSIST_EVERY_MS - 1, 88).kind, 'none');
+  assert.deepEqual(undo(spent, t + FORCE_CHARGE_OFF_PERSIST_EVERY_MS, 88), { kind: 'restoreCeiling', pct: 100, lastAttempt: false });
+  assert.equal(decideForceCharge(spent, t + FORCE_CHARGE_OFF_PERSIST_EVERY_MS, opts({ ceilingReadbackPct: 88 })).kind, 'none', 'the control: with the feature on two tries');
+  assert.deepEqual(undo({ ...spent, forceChargeCeilingRestoreAttempts: 1 }, t + FORCE_CHARGE_CEILING_VERIFY_AFTER_MS, 88), { kind: 'restoreCeiling', pct: 100, lastAttempt: false });
+  // Switched off during the night and on again: the same, for the day the undo has; then as with the feature on.
+  const again = (s: typeof done, at: number, reads: number) => decideForceCharge({ ...s, switchedOffAtMs: MID }, at, opts({ ceilingReadbackPct: reads }));
+  assert.deepEqual(again(spent, t + FORCE_CHARGE_OFF_PERSIST_EVERY_MS, 88), { kind: 'restoreCeiling', pct: 100, lastAttempt: false });
+  assert.equal(again(done, t, 95).kind, 'none');
+  // Not where that night has raised nothing: a limit left from the one before it goes back as it always did.
+  assert.equal(decideForceCharge({ ...done, appliedAtMs: null, revertedAtMs: null, revertVerifiedAtMs: null, cancelled: true, switchedOffAtMs: MID }, t, opts({ ceilingReadbackPct: 87 })).kind, decideForceCharge({ ...done, appliedAtMs: null, revertedAtMs: null, revertVerifiedAtMs: null, cancelled: true }, t, opts({ ceilingReadbackPct: 87 })).kind);
+  assert.deepEqual([again(spent, WIN_END + 24 * 3_600_000, 88).kind, again(spent, WIN_END + 24 * 3_600_000 + 1, 88).kind], ['restoreCeiling', 'none']);
+});
+
 test('★★★ the panel\'s own ceiling is RESTORED once tonight is done with it', () => {
   // Review finding: without this, an operator's storm-prep Charge Now silently stops at
   // tonight's 90 instead of the panel's 100 — forever, and nothing says so.
@@ -755,9 +782,12 @@ test('★★★ the OFF side OUTLIVES the master switch (NIGHT_CHARGE_ADVISOR_EN
   assert.ok(safety > gatedTick, 'registered after (outside) the gated block');
   const body = INDEX.slice(safety, INDEX.indexOf('forceChargeSafetyTick.unref();', safety));
   assert.ok(body.includes('if (nightChargeEnabled) return;'), 'defers to the normal tick when it exists');
-  assert.ok(body.includes('if (!forceChargeInFlight(nightActuationMem) || nightActuationInFlight) return;'),
-    'inert unless a force-charge of ours is in flight, and never concurrent with the normal tick');
-  assert.ok(body.includes('runForceChargeTick({ forceDisabled: true })'), 'and it can only ever switch OFF');
+  assert.ok(body.includes('void runNightUndoTick();'));
+  // v1.227.0 — what it runs: the force-charge OFF, then the reserve (reserveUndoFeatureOff.test.ts).
+  const undo = INDEX.slice(INDEX.indexOf('async function runNightUndoTick('), safety);
+  assert.ok(undo.includes('if (nightActuationInFlight) return;'), 'never concurrent with another tick');
+  assert.ok(undo.includes('if (forceChargeInFlight(nightActuationMem)) {'), 'inert unless a force-charge of ours is in flight');
+  assert.ok(undo.includes('runForceChargeTick({ forceDisabled: true })'), 'and it can only ever switch OFF');
 });
 
 test('★★★ grid-connected is gridSta === 1 ONLY — islanded (2) switches force-charge off', () => {

@@ -1082,7 +1082,7 @@ test('★★★ the hold push and the card say which hold it is, on the trough i
   // The card renders the summary (a source pin: the card is not reachable from a unit test).
   const card = readFileSync(new URL('../../web/src/cards/NightChargeCard.tsx', import.meta.url), 'utf8');
   // v1.189.0 — with whether a write armed from the announced plan stands (chargeCardCancel.test.ts).
-  assert.match(card, /const hold = holdSummary\(plan, \{ writeStands: stands, reserveStood: actuation\?\.reserveStandingAtMs != null \}\);/);
+  assert.match(card, /const hold = holdSummary\(plan, \{ writeStands: stands, reserveStood: actuation\?\.reserveStandingAtMs != null, mayLand \}\);/);
   assert.match(card, />\{hold\.headline\}<\/div>\n\s+<div className="text-muted mt-1 leading-relaxed">\{hold\.detail\}<\/div>/);
   assert.doesNotMatch(card, /Projected overnight trough/);
 });
@@ -1478,7 +1478,7 @@ test('★★ a refused arm: the card leads with "not armed tonight — <reason>"
   // from a unit test).
   const card = readFileSync(new URL('../../web/src/cards/NightChargeCard.tsx', import.meta.url), 'utf8');
   assert.match(card, /const noChargeNight = noChargeExpected\(plan\);\n(\s+\/\/.*\n)*\s+const refused = status\.mode !== 'advisory' && status\.armRefusal\n\s+\? refusedArmLead\(status\.armRefusal, \{ mode: status\.mode, held: noChargeNight, reservePct: writtenReservePct\(plan, status\.reserveWriteMaxPct \?\? null\) \}\)\n\s+: null;/);
-  assert.match(card, /\{refused \? \(\n\s+<div className="mb-3 text-sm">\n\s+<div className="text-warn font-medium">\{refused\.headline\}<\/div>\n\s+<div className="text-muted mt-1 leading-relaxed">\{refused\.detail\}<\/div>\n\s+<\/div>\n\s+\) : closedLead \? \([\s\S]{0,300}?\) : \(\n\s+<div className="flex items-baseline gap-4 mb-3 flex-wrap">\n\s+<div className="text-4xl font-bold tabular-nums text-ink">\n\s+\{fig\.main\}/);
+  assert.match(card, /\{refused \? \(\n\s+<div className="mb-3 text-sm">\n\s+<div className="text-warn font-medium">\{refused\.headline\}<\/div>\n\s+<div className="text-muted mt-1 leading-relaxed">\{refused\.detail\}<\/div>\n\s+<\/div>\n\s+\) : closedLead \? \([\s\S]{0,300}?\) : unheldLead \? \([\s\S]{0,300}?\) : \(\n\s+<div className="flex items-baseline gap-4 mb-3 flex-wrap">\n\s+<div className="text-4xl font-bold tabular-nums text-ink">\n\s+\{fig\.main\}/);
   // index.ts records the refusal with the evening latch, reads it back coerced, and serves it.
   const idx = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
   // v1.187.22 (recheck 3) — a refusal, or a write no channel delivered (eveningNotArmedReason).

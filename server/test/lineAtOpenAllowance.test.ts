@@ -765,8 +765,10 @@ test('★★★ AO-16 a refused arm sets no reserve: the card\'s "Worst-case arr
   for (; depth > 0 && to < CARD.length; to++) depth += CARD[to] === '{' ? 1 : CARD[to] === '}' ? -1 : 0;
   const expr = CARD.slice(from, to - 1);
   assert.match(expr, /reserveWriteLabel\(/, expr);
-  const subOf = new Function('closedLead', 'refused', 'reserveWriteLabel', 'plan', 'status', 'BINDING_CAP_LABEL', `return (${expr});`) as (
-    closedLead: unknown, refused: unknown, rwl: unknown, plan: unknown, status: unknown, labels: unknown) => string | undefined;
+  const sub = new Function('closedLead', 'refused', 'reserveWriteLabel', 'plan', 'status', 'BINDING_CAP_LABEL', 'unheldLead', `return (${expr});`) as (
+    closedLead: unknown, refused: unknown, rwl: unknown, plan: unknown, status: unknown, labels: unknown, unheldLead: unknown) => string | undefined;
+  // v1.227.0 — a third lead, of a charge whose reserve write never held, names none either (below); null everywhere else.
+  const subOf = (closedLead: unknown, refused: unknown, rwl: unknown, plan: unknown, status: unknown, labels: unknown) => sub(closedLead, refused, rwl, plan, status, labels, null);
   const t = cardText as unknown as {
     refusedArmLead: (r: string, o: unknown) => { headline: string; detail: string }; startClosedLead: (p: unknown) => unknown;
     reserveWriteLabel: unknown; noChargeExpected: (p: unknown) => boolean; writtenReservePct: (p: unknown, m: number | null) => number | null;
@@ -788,5 +790,6 @@ test('★★★ AO-16 a refused arm sets no reserve: the card\'s "Worst-case arr
     assert.doesNotMatch(shown({ ...p, expectedBuyKwh: 0 } as P, true), /reserve/);
     assert.match(shown({ ...p, lineReserveStands: true } as P, false), /reserve reads /);
     assert.doesNotMatch(shown({ ...p, lineReserveStands: true } as P, true), /reserve/);
+    assert.doesNotMatch(String(sub(null, null, t.reserveWriteLabel, p, status, {}, { headline: 'The charge did not start.' })), /reserve/, 'v1.227.0 — nor beside "The charge did not start"');
   }
 });

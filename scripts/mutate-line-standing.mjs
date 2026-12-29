@@ -831,15 +831,15 @@ const MUTANTS = [
   {
     id: 'LS8-aa. ★★ the banner\'s cancel says no write tonight',
     file: CARD, tests: [T_S],
-    find: "      : a.reserveStandingAtMs != null ? CANCELLED_STOOD_TEXT : 'Cancelled — no write tonight.';\n",
-    to: "      : 'Cancelled — no write tonight.'; /* MUTANT */\n",
+    find: "      : a.reserveStandingAtMs != null ? CANCELLED_STOOD_TEXT : writeUnconfirmed(a) ? CANCELLED_UNCONFIRMED_TEXT : 'Cancelled — no write tonight.';\n",
+    to: "      : writeUnconfirmed(a) ? CANCELLED_UNCONFIRMED_TEXT : 'Cancelled — no write tonight.'; /* MUTANT */\n",
     why: 'S7: shown while the OFF of a running ride goes out.',
   },
   {
     id: 'LS8-ab. ★★ the cancel\'s answer says no write tonight',
     file: CARD, tests: [T_S],
-    find: "text: applied ? 'Cancelled — the applied write reverts within a minute.' : stood ? CANCELLED_STOOD_TEXT : 'Cancelled — no write tonight.' };\n",
-    to: "text: applied ? 'Cancelled — the applied write reverts within a minute.' : 'Cancelled — no write tonight.' }; /* MUTANT */\n",
+    find: "text: applied ? 'Cancelled — the applied write reverts within a minute.' : stood ? CANCELLED_STOOD_TEXT : tried ? CANCELLED_UNCONFIRMED_TEXT : 'Cancelled — no write tonight.' };\n",
+    to: "text: applied ? 'Cancelled — the applied write reverts within a minute.' : tried ? CANCELLED_UNCONFIRMED_TEXT : 'Cancelled — no write tonight.' }; /* MUTANT */\n",
     why: 'S7.',
   },
   {

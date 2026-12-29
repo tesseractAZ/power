@@ -706,7 +706,7 @@ test('★★★ S8 a lowered night can be struck at a line its reserve never ask
 
 /* ══ S9 — the wiring ═══════════════════════════════════════════════════════════════════════════════════════════════════════════ */
 
-const reserveTick = (): string => INDEX.slice(INDEX.indexOf('async function runNightActuationTickInner()'), INDEX.indexOf('// action.kind === \'revert\''));
+const reserveTick = (): string => INDEX.slice(INDEX.indexOf('async function runNightActuationTickInner('), INDEX.indexOf('// action.kind === \'revert\''));
 
 test('★★★ S9 the reserve step: the stamp under the write block, the disposition, no write; the grid-loss stamp once, its push when no OFF will send one', () => {
   const t = reserveTick();

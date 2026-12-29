@@ -349,7 +349,7 @@ unknown'}` when `mpcPoolBasis` (`dispatch/mpc.ts`) returns null: `backupFullCapW
 finite or ≤ 0, or `backupBatPercent` missing, not finite or outside 0–100 (0 % is valid). Before
 v1.187.18 the route substituted a 60 kWh pool at 50 % and served that plan with a 200. Inputs
 assembled in `index.ts`: `currentSocPct` and `capacityKwh` from `mpcPoolBasis` (no substitute
-values), `reserveFloorPct = backupReserveSoc??20`, per-hour
+values), `reserveFloorPct = ownerFloorOr(backupReserveSoc, 20)` (v1.227.0), per-hour
 `pvP50`/`pvP10` (from forecast + probabilistic bands), `loadForecast`,
 `tariffByHour` (`hourlyRateCents` for each hour of the local day in site time, falling back to the two-tier pair `TARIFF_ON_PEAK_CENTS_PER_KWH` / `TARIFF_OFF_PEAK_CENTS_PER_KWH`, default the flat rate, when the rate table is unconfirmed; v1.136.0; since v1.191.0 the pair is `mpcFallbackPair`, which with `TARIFF_PLAN` set is the cost figures' own pair, `resolveTariffCents`, so an unconfirmed `two_tier` plan's hours are priced at its two rates, not at the flat default), and **`gridAvailable = process.env.GRID_AVAILABLE
 === 'true'`** (default **false** — v0.15.2 off-grid honesty: a hardcoded `true`

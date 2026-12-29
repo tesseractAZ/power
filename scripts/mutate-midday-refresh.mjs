@@ -583,8 +583,8 @@ const MUTANTS = [
   {
     id: 'A-vi. ★★ the missed-apply push calls a midnight window "Today\'s"',
     file: NTF,
-    find: "  const when = sameDay ? (start.hour >= 18 || start.hour < 6 ? 'Tonight\\'s' : 'Today\\'s') : `${start.weekday}'s`;",
-    to: "  const when = sameDay ? (start.hour >= 18 ? 'Tonight\\'s' : 'Today\\'s') : `${start.weekday}'s`; /* MUTANT */",
+    find: "  const when = today ? (start.hour >= 18 || start.hour < 6 ? 'Tonight\\'s' : 'Today\\'s') : `${start.weekday}'s`;",
+    to: "  const when = today ? (start.hour >= 18 ? 'Tonight\\'s' : 'Today\\'s') : `${start.weekday}'s`; /* MUTANT */",
     why: 'The words moved onto the formatter\'s clocks drift from the release before: Sunday\'s missed backup reads "Today\'s 12am–5am".',
   },
 

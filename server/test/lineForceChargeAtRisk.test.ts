@@ -991,7 +991,7 @@ test('★★★ W1 (review 6) the hand-back hold counts the ticks: the retry is 
   // The cadence the hold counts is the one index.ts runs the tick on: the actuation tick, and the safety tick.
   assert.equal(nfc.FORCE_CHARGE_TICK_MS, 60_000);
   assert.ok(INDEX.includes('setInterval(() => { void runNightActuationTick(); }, FORCE_CHARGE_TICK_MS);'), 'the actuation tick runs on the cadence the hold counts');
-  assert.match(INDEX, /runForceChargeTick\(\{ forceDisabled: true \}\)[\s\S]{0,300}\n\}, FORCE_CHARGE_TICK_MS\);\nforceChargeSafetyTick\.unref\(\);/, 'and the safety tick');
+  assert.match(INDEX, /void runNightUndoTick\(\);\n\}, FORCE_CHARGE_TICK_MS\);\nforceChargeSafetyTick\.unref\(\);/, 'and the safety tick');
 });
 
 test('★★★ W1 (review 7, review 8) the ticks run late and read late: a \'reOnRefused\' push followed by the retry is allowed, in words that say it may come — never neither', () => {

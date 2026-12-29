@@ -57,9 +57,21 @@ export function actuationBannerVisible(a: BannerActuation | null, nowMs: number)
 export interface BannerTextActuation extends BannerActuation {
   targetPct: number | null;
   priorReservePct: number | null;
+  /** v1.227.0 — the reserve write was tried; and the panel then proved that it never landed (attemptUnlandedAtMs). */
+  applyAttemptedAtMs?: number | null;
+  attemptUnlandedAtMs?: number | null;
+  /** v1.227.0 — a restore was sent, and the cloud has not confirmed one yet. */
+  revertTriedAtMs?: number | null;
+  /** v1.227.0 — the server's chargeCycle.restoreWaitsStatus: a cancelled charge whose restore does not go within a minute, in words. Absent otherwise. */
+  restoreWaits?: string;
+  /** v1.227.0 — of the same: with night charging switched off the restore was given up, in words. Absent otherwise. */
+  undoEnded?: string;
   /** v1.200.0 (Fix10) — the server's chargeCycle.lineStartClosedStatus: a line night whose start is closed, its words, and whether
    *  anything is left to cancel. Absent on any other night. */
   lineStartClosed?: { text: string; cancel: boolean };
+  /** v1.227.0 — the server's chargeCycle.writeNeverHeldStatus: a charge whose write never went or was never confirmed, once its apply window is
+   *  over, whether anything is left to cancel, and the same in short (neverHeldLead). Absent otherwise. */
+  writeNeverHeld?: { text: string; cancel: boolean; lead: string };
   /** v1.213.0 — what went wrong with the night, in the morning summary's words (the server's closeFlag); null/absent = nothing. */
   closeFlag?: string | null;
   /** v1.200.0 (Fix10 review 1) — the server's chargeCycle.lineWriteUnreadStatus: a line night's write the panel has not read back.
@@ -102,6 +114,7 @@ function tonightBannerState(a: BannerTextActuation, deadline: string | null, res
       : `The reserve was set to ${a.foreignReservePct ?? '—'}% outside the add-on — tonight's write no longer holds it.`;
     return { text, settled: true, cancel: null };
   }
+  if (a.undoEnded) return { text: a.undoEnded, settled: false, cancel: null }; // v1.227.0 — ahead of every word that says it is still to come
   if (revertUnconfirmed(a)) {
     return { text: `Restore not confirmed — the panel has not reported the reserve back at ${prior}%.`, settled: false, cancel: null };
   }
@@ -112,9 +125,14 @@ function tonightBannerState(a: BannerTextActuation, deadline: string | null, res
     return { text: `Night charge: ${a.closeFlag} — ${restore}.`, settled: false, cancel: null };
   }
   if (a.revertedAtMs != null) return { text: `Completed — reserve restored to ${prior}%.`, settled: true, cancel: null };
+  // v1.227.0 — a restore was sent and the cloud has not confirmed it (a cancel's, the close's, an outage's): it is neither "within a minute" nor "after
+  // the window closes", which stood here for as long as the cloud took no order.
+  if (a.appliedAtMs != null && a.revertTriedAtMs != null) {
+    return { text: `${a.cancelled ? 'Cancelled — the' : 'The'} EcoFlow cloud has not confirmed the restore of the reserve to ${prior}%.`, settled: false, cancel: a.cancelled ? null : 'Cancel & revert' };
+  }
   if (a.cancelled) {
-    const text = a.appliedAtMs != null ? 'Cancelled — the applied write reverts within a minute.'
-      : a.reserveStandingAtMs != null ? CANCELLED_STOOD_TEXT : 'Cancelled — no write tonight.';
+    const text = a.appliedAtMs != null ? a.restoreWaits ?? 'Cancelled — the applied write reverts within a minute.'
+      : a.reserveStandingAtMs != null ? CANCELLED_STOOD_TEXT : writeUnconfirmed(a) ? CANCELLED_UNCONFIRMED_TEXT : 'Cancelled — no write tonight.';
     return { text, settled: true, cancel: null };
   }
   const target = a.targetPct ?? '—';
@@ -125,6 +143,8 @@ function tonightBannerState(a: BannerTextActuation, deadline: string | null, res
   }
   // v1.200.0 (Fix10) — a line night whose start is closed: the server's words, never "write armed" past a window no write came of.
   if (a.lineStartClosed != null) return { text: a.lineStartClosed.text, settled: false, cancel: a.lineStartClosed.cancel ? 'Cancel tonight' : null };
+  // v1.227.0 — any other charge past its apply window with no write that held.
+  if (a.writeNeverHeld != null) return { text: a.writeNeverHeld.text, settled: false, cancel: a.writeNeverHeld.cancel ? 'Cancel tonight' : null };
   // v1.200.1 — the reserve stood at the target: no write went and nothing is restored, and the ride can be cancelled to the close.
   if (a.reserveStandingAtMs != null) return { text: `The reserve stands at ${target}%: no write and nothing to restore.`, settled: false, cancel: 'Cancel tonight' };
   // v1.200.0 (Fix9 review 2) — the panel already reads the write (decideActuation: nothing to raise): armed, and none is due while it does.
@@ -162,10 +182,25 @@ export function withConfirmedCancel<T extends { day: string | null; windowStartM
  * — which can hold once the raised reserve has charged the pool, lose its basis, or stop and leave
  * the plan stale — does not disarm it. True exactly while the banner is shown with its Cancel: a
  * write mode, armed or applied, neither cancelled nor reverted. The card then says the write
- * stands where it would say "nothing will be charged".
+ * stands where it would say "nothing will be charged". v1.227.0 — nor one that never went or was never confirmed: "the armed write stands" stood
+ * over a banner that said the charge had not started.
  */
 export function writeStands(a: BannerTextActuation | null, mode: string, nowMs: number): boolean {
-  return mode !== 'advisory' && a != null && actuationBannerVisible(a, nowMs) && actuationBannerState(a, null).cancel != null;
+  return mode !== 'advisory' && a != null && a.writeNeverHeld == null && actuationBannerVisible(a, nowMs) && actuationBannerState(a, null).cancel != null;
+}
+
+/** v1.227.0 — a write that was tried and never confirmed may still read back (its banner says so, with a Cancel): the card does not say that nothing
+ *  will be charged, as a recompute that holds would. */
+export function writeMayLand(a: BannerTextActuation | null, mode: string, nowMs: number): boolean {
+  return mode !== 'advisory' && a != null && a.writeNeverHeld?.cancel === true && actuationBannerVisible(a, nowMs);
+}
+
+/** v1.227.0 — the card's lead on a night whose write never held (writeNeverHeld), in the refused lead's shape: the plan's expected charge stood there as
+ *  the night's figure, over a banner that said the charge had not started. Only beside the plan of that window (by its close: a recompute inside it
+ *  may open it later), for the next one is another night's. null otherwise. */
+export function neverHeldLead(a: BannerTextActuation | null, mode: string, nowMs: number, planEndMs: number | null | undefined): { headline: string; detail: string } | null {
+  if (mode === 'advisory' || a?.writeNeverHeld == null || a.windowEndMs == null || a.windowEndMs !== planEndMs || !actuationBannerVisible(a, nowMs)) return null;
+  return { headline: `${a.writeNeverHeld.lead}.`, detail: 'The figures below are what the plan called for, not a charge known to be under way.' };
 }
 
 /**
@@ -173,9 +208,11 @@ export function writeStands(a: BannerTextActuation | null, mode: string, nowMs: 
  * plan is missing or older than the 12 h staleness horizon. With a write standing it says so
  * rather than "nothing will be charged" (the banner beneath carries its Cancel).
  */
-export function noPlanText(basisIncomplete: boolean, stands: boolean, reserveStood = false): string {
+export function noPlanText(basisIncomplete: boolean, stands: boolean, reserveStood = false, mayLand = false): string {
+  const noFresh = basisIncomplete ? 'No fresh plan — forecast/telemetry basis incomplete.' : 'No fresh night-charge plan — advisor idle or plan stale.';
+  if (mayLand && !stands) return noFresh; // v1.227.0
   if (stands) {
-    return `${basisIncomplete ? 'No fresh plan — forecast/telemetry basis incomplete.' : 'No fresh night-charge plan — advisor idle or plan stale.'} `
+    return `${noFresh} `
       + (reserveStood ? 'The night armed on the standing reserve can be cancelled below.' : 'The write armed with the announced plan stands; cancel it below.');
   }
   return basisIncomplete
@@ -194,6 +231,10 @@ export function cancelRequestInit(leg: 'cost' | 'backup' | null): { method: 'POS
 /** v1.200.1 — a cancel on a night whose reserve stood: no write to undo, and true whether or not a force-charge of the night is on. */
 export const CANCELLED_STOOD_TEXT = "Cancelled — no reserve write to undo; any force-charge of tonight's switches off within a minute.";
 
+/** v1.227.0 — a cancel of a night whose reserve write was tried and never confirmed: it may read back yet, and is then taken back. */
+export const CANCELLED_UNCONFIRMED_TEXT = 'Cancelled — the EcoFlow cloud did not confirm the reserve write; if the panel reads it after all, it is taken back within a minute.';
+const writeUnconfirmed = (a: Record<string, unknown> | BannerTextActuation): boolean => typeof a.applyAttemptedAtMs === 'number' && a.attemptUnlandedAtMs == null;
+
 /**
  * v1.189.0 — what a POST to /api/night-charge/cancel did, in the card's words. 2xx: cancelled
  * (an applied write reverts within a minute); 409: nothing was left to cancel, with the server's
@@ -205,7 +246,8 @@ export function cancelOutcome(httpStatus: number, body: unknown): { ok: boolean;
   if (httpStatus >= 200 && httpStatus < 300) {
     const applied = typeof rec(b?.actuation)?.appliedAtMs === 'number';
     const stood = typeof rec(b?.actuation)?.reserveStandingAtMs === 'number';
-    return { ok: true, done: true, text: applied ? 'Cancelled — the applied write reverts within a minute.' : stood ? CANCELLED_STOOD_TEXT : 'Cancelled — no write tonight.' };
+    const tried = writeUnconfirmed(rec(b?.actuation) ?? {});
+    return { ok: true, done: true, text: applied ? 'Cancelled — the applied write reverts within a minute.' : stood ? CANCELLED_STOOD_TEXT : tried ? CANCELLED_UNCONFIRMED_TEXT : 'Cancelled — no write tonight.' };
   }
   if (httpStatus === 409) {
     const why = typeof b?.error === 'string' && b.error.length > 0 && b.error.length <= 200 ? b.error : 'nothing is armed';
@@ -634,13 +676,14 @@ export interface HoldSummaryPlan {
  * recompute would do instead of "nothing will be charged", and the tone is 'warn'.
  * v1.198.0 — a sized hold on the provisional solar band (pvBandWiden) closes its detail with
  * provisionalBandText, as the hold push does; before the write-stands note when one stands.
+ * v1.227.0 — `mayLand` (writeMayLand): what the recompute would do, and no more: the banner says what is known of the write.
  */
 export function holdSummary(
   plan: HoldSummaryPlan,
-  o: { writeStands?: boolean; reserveStood?: boolean } = {},
+  o: { writeStands?: boolean; reserveStood?: boolean; mayLand?: boolean } = {},
 ): { headline: string; detail: string; tone: 'ok' | 'warn' | 'muted' } {
   const stands = o.writeStands === true;
-  const hold = holdVerdict(plan, stands ? 'the latest recompute would charge nothing' : 'nothing will be charged');
+  const hold = holdVerdict(plan, stands || o.mayLand === true ? 'the latest recompute would charge nothing' : 'nothing will be charged');
   if (stands && o.reserveStood === true) return { headline: RESERVE_STOOD_HEADLINE, detail: `${hold.detail} ${RESERVE_STOOD_NOTE}`, tone: 'warn' };
   return stands ? { headline: WRITE_STANDS_HEADLINE, detail: `${hold.detail} ${WRITE_STANDS_NOTE}`, tone: 'warn' } : hold;
 }

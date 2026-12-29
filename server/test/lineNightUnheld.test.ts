@@ -617,22 +617,22 @@ test('★★★ U2 a cloud refusing every apply: the attempts are on record, the
   assert.equal(landed.missedAt, null, 'adopted before the grace ended');
 });
 
-test('★★★ U2 missedApplyDue: a line ask widens the overnight leg; a night with no ask, a verified night, a cancelled night and a night already pushed are as before', () => {
+test('★★★ U2 missedApplyDue: with a line ask and (v1.227.0) without one; never a verified night, a cancelled night or a night already pushed', () => {
   const late = OPEN + APPLY_LATE_MS + 1;
   assert.equal(missedApplyDue(leg(armed()), late), true, 'a line ask');
   assert.equal(missedApplyDue(leg(armed()), OPEN + APPLY_LATE_MS), false, 'the apply window still open');
-  assert.equal(missedApplyDue(leg(armed({ forceChargeLineAskPct: null, forceChargeLinePct: null })), late), false, 'no ask: v1.199.1, only a write that never took effect pushes');
-  assert.equal(missedApplyDue(leg(armed({ forceChargeLineAskPct: 50, forceChargeLinePct: 50 })), late), false, 'an ask at the reserve is no line');
+  assert.equal(missedApplyDue(leg(armed({ forceChargeLineAskPct: null, forceChargeLinePct: null })), late), true, 'no ask: v1.227.0');
+  assert.equal(missedApplyDue(leg(armed({ forceChargeLineAskPct: 50, forceChargeLinePct: 50 })), late), true, 'an ask at the reserve is no line: said as an ordinary night is');
   assert.equal(missedApplyDue(leg(applied()), late), false, 'applied');
   assert.equal(missedApplyDue(leg(armed({ cancelled: true })), late), false, 'cancelled');
   assert.equal(missedApplyDue(leg(armed({ announcedAtMs: null })), late), false, 'never announced');
   assert.equal(missedApplyDue(leg(armed(), { missedApplyPushedAtMs: late - M }), late), false, 'once');
-  // An attempted write: only on a line ask, and only after the last attempt's readback grace.
+  // An attempted write: only after the last attempt's readback grace.
   const attempted = armed({ applyAttemptedAtMs: OPEN + 30 * M, attemptBaselinePct: 30 });
   assert.equal(missedApplyDue(leg(attempted), OPEN + 30 * M + APPLY_VERIFY_AFTER_MS - 1), false, 'its grace');
   assert.equal(missedApplyDue(leg(attempted), OPEN + 30 * M + APPLY_VERIFY_AFTER_MS), true);
-  assert.equal(missedApplyDue(leg({ ...attempted, forceChargeLineAskPct: null, forceChargeLinePct: null }), CLOSE), false, 'no ask: an attempt is not "missed"');
-  assert.equal(missedApplyDue(leg({ ...attempted, forceChargeLineAskPct: null, forceChargeLinePct: null }, { leg: 'backup' }), CLOSE), false, 'a backup leg never carries a line: an attempt there is as before');
+  assert.equal(missedApplyDue(leg({ ...attempted, forceChargeLineAskPct: null, forceChargeLinePct: null }), CLOSE), true, 'no ask: v1.227.0');
+  assert.equal(missedApplyDue(leg({ ...attempted, forceChargeLineAskPct: null, forceChargeLinePct: null }, { leg: 'backup' }), CLOSE), true, 'a backup leg: v1.227.0');
 });
 
 test('★★ U2 the cycle holds the promotion for a line night\'s push as for a mid-day leg\'s', () => {
@@ -650,8 +650,9 @@ test('★★★ U2 missedApplyReason names an attempt the cloud never confirmed,
   // v1.200.1 — on a line ask a reading of the target is no "nothing was due": the ride needed it in the window, with every check clear.
   assert.equal(missedApplyReason(leg(armed()), { ...ctx, currentReservePct: 50 }), "the panel's reserve reading did not reach the add-on with every check clear while the 30-minute apply window was open");
   assert.equal(missedApplyReason(leg(armed({ forceChargeLineAskPct: null, forceChargeLinePct: null })), { ...ctx, currentReservePct: 50 }), 'the backup reserve already read 50%, at or above the 50% this charge sets', 'no ask: as ever');
-  // An attempt never changes a mid-day or backup leg's reason (it never reaches the push there).
-  assert.equal(missedApplyReason(leg(armed({ applyAttemptedAtMs: OPEN, forceChargeLineAskPct: null, forceChargeLinePct: null })), ctx), 'no write was issued in the 30 minutes after the window opened');
+  // v1.227.0 — on every leg an attempt on record is the cloud's answer.
+  assert.equal(missedApplyReason(leg(armed({ applyAttemptedAtMs: OPEN, forceChargeLineAskPct: null, forceChargeLinePct: null })), ctx), 'the EcoFlow cloud did not confirm the reserve write');
+  assert.equal(missedApplyReason(leg(armed({ forceChargeLineAskPct: null, forceChargeLinePct: null })), ctx), 'no write was issued in the 30 minutes after the window opened');
 });
 
 const SPAN = /^Tonight's 11pm–5am /;
@@ -671,8 +672,36 @@ test('★★★ U2 the missed push on a line night: no write went, so no force-c
   assert.ok(late.body.includes('20 min or less of the window is left. Charge Now switched on by hand'), late.body);
   // No line: v1.199.1, word for word and severity (overnightTextGolden holds the words).
   const plain = buildNightChargeMissedApply({ ...base, reason });
-  assert.deepEqual(buildNightChargeMissedApply({ ...base, reason, linePct: null, targetPct: 50, attempted: true, startClosed: 'noWrite', startByText: '4:40 AM', closeText: '5:00 AM' } as never), plain);
+  assert.deepEqual(buildNightChargeMissedApply({ ...base, reason, linePct: null, targetPct: 50, attempted: false, startClosed: 'noWrite', startByText: '4:40 AM', closeText: '5:00 AM' } as never), plain);
   assert.equal(plain.severity, 'info');
+  // v1.227.0 — no line, and an attempt the cloud never confirmed: it may have landed, so never "Nothing was written", and what follows if it did.
+  const tried = buildNightChargeMissedApply({ ...base, reservePct: 16, reason: 'the EcoFlow cloud did not confirm the reserve write', targetPct: 50, attempted: true, closeText: '5:00 AM' });
+  assert.deepEqual(tried, {
+    severity: 'info', dedupId: 'night_charge_missed_apply_cost', title: "Charge plan: tonight's charge has not started",
+    body: "Tonight's 11pm–5am charge has not started: the EcoFlow cloud did not confirm the reserve write, and the panel reads 16%. If the panel comes to read 50% after all, the charge goes ahead until 5:00 AM, and then the reserve is taken back. If this repeats, check the SHP2 cloud link.",
+  });
+  // With no reading it may have landed, and the charge may be running: whether it started is not known, and not said.
+  const dark = buildNightChargeMissedApply({ ...base, reservePct: null, reason: 'the EcoFlow cloud did not confirm the reserve write', targetPct: 50, attempted: true, closeText: null });
+  assert.equal(dark.title, "Charge plan: tonight's charge is not confirmed");
+  assert.equal(dark.body, "Tonight's 11pm–5am charge is not confirmed: the EcoFlow cloud did not confirm the reserve write, and the panel is not reporting its reserve, so whether it started is not known. "
+    + 'If the panel reads 50% once it reports, the charge goes ahead until the end of its window, and then the reserve is taken back. If this repeats, check the SHP2 cloud link.');
+  // Sent after the close (the add-on was down, or night charging was off, over it): the night's own day, and nothing of a time that is past.
+  const unsaid = { ...base, reason: 'the EcoFlow cloud did not confirm the reserve write', targetPct: 50, attempted: true, closeText: '5:00 AM', nowMs: CLOSE + 3 * H };
+  assert.deepEqual([buildNightChargeMissedApply({ ...unsaid, reservePct: 16 }).title, buildNightChargeMissedApply({ ...unsaid, reservePct: 16 }).body], ["Charge plan: Monday's charge did not start",
+    "Monday's 11pm–5am charge did not start: the EcoFlow cloud did not confirm the reserve write, and the panel reads 16%. If this repeats, check the SHP2 cloud link."]);
+  assert.deepEqual([buildNightChargeMissedApply({ ...unsaid, reservePct: null }).title, buildNightChargeMissedApply({ ...unsaid, reservePct: null }).body], ["Charge plan: Monday's charge is not confirmed",
+    "Monday's 11pm–5am charge is not confirmed: the EcoFlow cloud did not confirm the reserve write, and the panel is not reporting its reserve, so whether it started is not known. "
+    + "If the panel reads 50% once it reports, the write counts as the add-on's own and is taken back at once. If this repeats, check the SHP2 cloud link."]);
+  // ★ A reserve that already stood at the write's target is no charge that failed: nothing was to be raised.
+  assert.deepEqual(buildNightChargeMissedApply({ ...base, reason, targetPct: 50, nothingToRaise: true }), {
+    severity: 'info', dedupId: 'night_charge_missed_apply_cost', title: "Charge plan: tonight's charge had nothing to raise",
+    body: "The backup reserve reads 50%, at or above the 50% tonight's 11pm–5am charge sets, so there was nothing to raise: nothing was written, and neither a force-charge nor a restore of the reserve follows.",
+  });
+  // It is: a reading of the target adopts the attempt, and its restore falls due at the close.
+  const adopted = armed({ applyAttemptedAtMs: OPEN + 30 * M, attemptBaselinePct: 16, forceChargeLineAskPct: null, forceChargeLinePct: null });
+  const at50 = { mode: 'supervised' as const, writeReady: true, currentReservePct: 50, socCoherent: true, vitalsRed: false, gridPresent: true };
+  assert.equal(decideActuation(adopted, OPEN + 2 * H, at50).kind, 'adopt');
+  assert.equal(decideActuation({ ...adopted, appliedAtMs: OPEN + 30 * M, applyVerifiedAtMs: OPEN + 2 * H, priorReservePct: 16 }, CLOSE, at50).kind, 'revert');
 });
 
 test('★★★ U2 the push for an attempt never confirmed: it has not started, the force-charge waits on a reading of the target while a start can come, and a reading set by hand is what lets it (an attempt is adopted on it; a night with no attempt is not)', () => {
@@ -684,7 +713,7 @@ test('★★★ U2 the push for an attempt never confirmed: it has not started, 
   assert.doesNotMatch(m.body, /Nothing was written/);
   const dark = buildNightChargeMissedApply({ ...base, reservePct: null, linePct: 55.55, targetPct: 50, attempted: true, startClosed: null, startByText: '4:40 AM', closeText: '5:00 AM' } as never);
   // No reading: the write may have landed with its confirmation lost (a write the cloud link dropped is the likeliest shape), so nothing is said of the reserve the panel holds.
-  assert.ok(dark.body.includes("and the panel is not reporting its reserve. The force-charge for tonight's 55.6% outage line waits on a reading of 50%. To let it start, set the backup reserve to 50% in the EcoFlow app now"), dark.body);
+  assert.ok(dark.body.includes("and the panel is not reporting its reserve, so whether it started is not known. The force-charge for tonight's 55.6% outage line waits on a reading of 50%. To let it start, set the backup reserve to 50% in the EcoFlow app now"), dark.body);
   assert.doesNotMatch(dark.body, /normal reserve|stays under|keeps/);
   const closed = buildNightChargeMissedApply({ ...base, linePct: 55.55, targetPct: 50, attempted: true, startClosed: 'late', startByText: '4:40 AM', closeText: '5:00 AM' } as never);
   assert.ok(closed.body.endsWith("No force-charge for tonight's 55.6% outage line starts: 20 min or less of the window is left. If this repeats, check the SHP2 cloud link."), closed.body);
@@ -718,7 +747,7 @@ test('★★★ U2 a missed push sent late names the night it was, never "tonigh
   assert.ok(late.body.startsWith("Monday's 12am–5am charge did not start"), late.body);
   assert.doesNotMatch(late.body, /[Tt]onight/, late.body);
   const lateT = buildNightChargeMissedApply({ ...base, windowStartMs: MON, windowEndMs: end, nowMs: end + 3 * H, attempted: true, startClosed: 'over', reason: 'the EcoFlow cloud did not confirm the reserve write' } as never);
-  assert.ok(lateT.body.startsWith("Monday's 12am–5am charge has not started"), lateT.body);
+  assert.ok(lateT.body.startsWith("Monday's 12am–5am charge did not start: "), `over, with the old value read: ${lateT.body}`);
   assert.doesNotMatch(lateT.body, /[Tt]onight/, lateT.body);
   // The on-peak guard past the add-on's close: as the close.
   const guard = buildNightChargeMissedApply({ ...base, windowStartMs: MON, windowEndMs: end, nowMs: MON + 2 * H, attempted: false, startClosed: 'overGuard' } as never);
@@ -728,9 +757,12 @@ test('★★★ U2 a missed push sent late names the night it was, never "tonigh
   const inside = buildNightChargeMissedApply({ ...base, windowStartMs: MON, windowEndMs: end, nowMs: MON + H, attempted: false, startClosed: 'noWrite' } as never);
   assert.ok(inside.body.startsWith("Tonight's 12am–5am charge did not start"), inside.body);
   assert.ok(inside.body.includes("No force-charge for tonight's 55.6% outage line starts"), inside.body);
-  // No line: v1.199.1's words, whatever the hour (overnightTextGolden holds them).
+  // v1.227.0 — with no line too: the ordinary charge sends this since then, and by the end of its window alone (nothing says that a start is over).
   const plainLate = buildNightChargeMissedApply({ ...base, linePct: null, windowStartMs: MON, windowEndMs: end, nowMs: end + 3 * H } as never);
-  assert.ok(plainLate.body.startsWith("Tonight's 12am–5am charge did not start"), plainLate.body);
+  assert.deepEqual([plainLate.title, plainLate.body.startsWith("Monday's 12am–5am charge did not start")], ["Charge plan: Monday's charge did not start", true], plainLate.body);
+  assert.doesNotMatch(plainLate.body, /[Tt]onight/, plainLate.body);
+  const plainInside = buildNightChargeMissedApply({ ...base, linePct: null, windowStartMs: MON, windowEndMs: end, nowMs: end - 1 } as never);
+  assert.ok(plainInside.body.startsWith("Tonight's 12am–5am charge did not start"), plainInside.body);
 });
 
 test('★★★ U2 the wiring: the step keys the push on the record\'s line, reads the start, and logs the line night\'s words; the cost-leg line stands', () => {
@@ -740,6 +772,7 @@ test('★★★ U2 the wiring: the step keys the push on the record\'s line, rea
   assert.ok(step.includes('const missedStartClosed = forceChargeStartClosed(leg, nowMs, forceChargeGatesOn(legRoleOf(leg)));'), step);
   assert.ok(step.includes('linePct: missedLinePct, targetPct: leg.targetPct, attempted: leg.applyAttemptedAtMs != null,'), step);
   assert.ok(step.includes('startClosed: missedStartClosed,'), step);
+  assert.ok(step.includes('      panelRead: sp != null,\n'), 'v1.227.0: a panel that gave no answer is named as such');
   assert.ok(step.includes('startByText: leg.windowEndMs != null ? fmtSiteClock(writeWindowEndMs(leg)! - FORCE_CHARGE_MIN_RUN_MS) : null,'), step);
   assert.ok(step.includes('closeText: leg.windowEndMs != null ? fmtSiteClock(writeWindowEndMs(leg)!) : null,'), step);
   assert.ok(step.includes('if (missedLinePct != null) app.log.warn(`night-charge: the ${leg.day} reserve write for the ${lineLogPct(leg)}% outage line ${leg.applyAttemptedAtMs != null ? \'has not been confirmed\' : \'was not issued\'} — ${reason}; the reserve reads ${currentReservePct ?? \'unknown\'}%, and ${missedStartClosed == null ? \'the force-charge for the line waits on a reading of the target\' : lineStartClosedWords(\'the line\', missedStartClosed)}.`);'), step);
@@ -1044,8 +1077,9 @@ test('★★★ U6 the card leads with a closed start no write stands behind, an
   assert.equal(lead(planAt(45, { noLineAt: open })), null, 'armedNoLine: its write goes');
   const CARD = readFileSync(resolve(HERE, '../../web/src/cards/NightChargeCard.tsx'), 'utf8');
   assert.ok(CARD.includes('const closedLead = startClosedLead(plan);'), CARD);
-  assert.ok(/\{refused \? \([\s\S]{0,300}?\) : closedLead \? \(\n\s+<div className="mb-3 text-sm">\n\s+<div className="text-warn font-medium">\{closedLead\.headline\}<\/div>\n\s+<div className="text-muted mt-1 leading-relaxed">\{closedLead\.detail\}<\/div>\n\s+<\/div>\n\s+\) : \(/.test(CARD), 'the same shape as the refused lead, ahead of the figure');
-  assert.ok(CARD.includes('closedLead != null || refused != null ? null : reserveWriteLabel(plan.setpointSocPct, plan.targetSocPct, status.reserveWriteMaxPct ?? null, plan.lineReserveStands === true),'), 'the stat names no reserve set');
+  assert.ok(/\{refused \? \([\s\S]{0,300}?\) : closedLead \? \(\n\s+<div className="mb-3 text-sm">\n\s+<div className="text-warn font-medium">\{closedLead\.headline\}<\/div>\n\s+<div className="text-muted mt-1 leading-relaxed">\{closedLead\.detail\}<\/div>\n\s+<\/div>\n\s+\) : unheldLead \? \(\n\s+<div className="mb-3 text-sm">\n\s+<div className="text-warn font-medium">\{unheldLead\.headline\}<\/div>\n\s+<div className="text-muted mt-1 leading-relaxed">\{unheldLead\.detail\}<\/div>\n\s+<\/div>\n\s+\) : \(/.test(CARD), 'the same shape as the refused lead, ahead of the figure');
+  assert.ok(CARD.includes('  const unheldLead = neverHeldLead(actuation, status.mode, Date.now(), plan.window?.endMs);\n'), 'v1.227.0: on the record shown, beside its own plan');
+  assert.ok(CARD.includes('closedLead != null || refused != null || unheldLead != null ? null : reserveWriteLabel(plan.setpointSocPct, plan.targetSocPct, status.reserveWriteMaxPct ?? null, plan.lineReserveStands === true),'), 'the stat names no reserve set');
   assert.ok(CARD.includes('cushionStartClosedNoWrite?: boolean;'), 'the field reaches the card');
 });
 

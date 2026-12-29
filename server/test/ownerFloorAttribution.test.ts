@@ -256,8 +256,8 @@ test('★★ SOURCE PIN: every ownerReserveFloorPct call in index.ts passes the 
       else if (idx[j] === ')' && --depth === 0) { calls.push(idx.slice(open + 1, j)); break; }
     }
   }
-  assert.equal(calls.length, 7, `the boot seed (2), the snapshot push, persistNightActuation, the planner, the owner route (2): ${calls.join(' | ')}`);
+  assert.equal(calls.length, 8, `the boot seed (2), every snapshot (2: both threads, v1.227.0), persistNightActuation, the planner, the owner route (2): ${calls.join(' | ')}`);
   for (const args of calls) assert.match(args, /, (Date\.now\(\)|nowMs)$/, args);
   // The per-snapshot push is the one that ends the hold on the readback.
-  assert.ok(idx.includes('analytics.pushOwnerFloor(ownerReserveFloorPct(nightActuationMem, live, Date.now()));'));
+  assert.ok(idx.includes('analytics.pushOwnerFloor(ownerReserveFloorPct(nightRecord(), live, Date.now()));'));
 });

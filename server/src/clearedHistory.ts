@@ -41,6 +41,8 @@ export interface ClearedHistoryRow {
   durationMs: number;
   /** The title and severity the alert closed with, when the ledger recorded them. */
   closedAs?: { title: string; severity: Alert['severity'] };
+  /** v1.227.0 — the reading that brought it to `severity`, when it was not the first: `title` and `detail` belong to `raisedAt`. */
+  peakAs?: { title: string; detail: string; atMs: number };
   pushed?: boolean;
 }
 
@@ -111,6 +113,7 @@ export function projectClearedRow(e: ClearedAlert): ClearedHistoryRow {
   if (a.coreNum != null) row.coreNum = a.coreNum;
   if (a.packNum != null) row.packNum = a.packNum;
   if (e.closedAs != null) row.closedAs = { title: e.closedAs.title, severity: e.closedAs.severity };
+  if (e.peakAs != null) row.peakAs = { title: e.peakAs.title, detail: e.peakAs.detail, atMs: e.peakAs.atMs };
   if (e.pushed != null) row.pushed = e.pushed;
   return row;
 }
