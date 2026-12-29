@@ -21,7 +21,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, unlinkSync } from 'node:fs';
-import { startRig, closeRig, at, setClock, PANEL, CORE, CORE2, CORE3, listed, coreQuota, monitorMod, SnapshotStore, MIN, type Rig } from './helpers/monitorStoreRig.js';
+import { startRig, closeRig, at, holdClock, PANEL, CORE, CORE2, CORE3, listed, coreQuota, monitorMod, SnapshotStore, MIN, type Rig } from './helpers/monitorStoreRig.js';
 
 const snapshotMod = await import('../src/snapshot.js');
 /** The bound under test. Read through the module so that this file still loads (and its tests fail one by one) on a tree without it. */
@@ -82,13 +82,13 @@ const ENDED = 'Ended: Energy source error no longer read — Smart Home Panel 2'
 function house(coresOnline = true) {
   stop(); wipe();
   const feed = (ms: number, q: Record<string, unknown>) => {
-    setClock(ms);
+    holdClock(ms);
     rig!.store.setDeviceList(listed(CORES.map((sn) => [sn, coresOnline ? 1 : 0] as [string, number])));
     rig!.store.setDeviceQuota(PANEL, q, 'rest');
   };
   const h = {
     start: async (ms: number, q: Record<string, unknown>) => {
-      stop(); setClock(ms);
+      stop(); holdClock(ms);
       rig = startRig({ analytics: async (n: string) => (n === 'alarmForecast' ? null : []) });
       feed(ms, q); rig.store.markFirstPollSettled();
       await rig.passes(3);
