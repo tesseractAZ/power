@@ -107,6 +107,20 @@ test('OWN-WRITE: the actuator moving the reserve to its target/restore is never 
   assert.equal(classifyChange({ key: 'Core 1 · chgC20SetWatts', from: 1800, to: 3900 }, ctx), 'external');
 });
 
+test('★★★ v1.228.0 while only the panel\'s own limit is ordered again and again, a value ordered is the add-on\'s and everything else somebody\'s', () => {
+  const c = (key: string, from: string | number, to: string | number) => ({ key: `Smart Home Panel 2 · ${key}`, from, to });
+  const ctx = { targetPct: 50, priorReservePct: 16, nightActive: true, forceChargeActive: true, forceChargeCommands: { onSlots: [1], offIssued: true, ceilingPcts: [88, 100] } };
+  const only = { ...ctx, forceChargeLimitOnly: true };
+  const rows: Array<[ReturnType<typeof c>, string, string]> = [
+    [c('foceChargeHight', 100, 88), 'own-write', 'own-write'], [c('foceChargeHight', 88, 100), 'own-write', 'own-write'],
+    [c('foceChargeHight', 88, 60), 'panel-side', 'external'],
+    [c('ch2ForceCharge', 'FORCE_CHARGE_OFF', 'FORCE_CHARGE_ON'), 'panel-side', 'external'],
+    [c('ch1ForceCharge', 'FORCE_CHARGE_ON', 'FORCE_CHARGE_OFF'), 'own-write', 'external'],
+  ];
+  for (const [change, before, now] of rows) assert.deepEqual([classifyChange(change, ctx), classifyChange(change, only)], [before, now], `${change.key} ${change.to}`);
+  assert.equal(classifyChange(rows[0][0], { ...only, forceChargeActive: false }), 'external', 'and past the last order all of it is');
+});
+
 test('★★ v1.197.0 MAINTENANCE: a shelved Core\'s own setting is listed in its window\'s end push, never the reserve floor', () => {
   const ctx = { targetPct: null, priorReservePct: null, nightActive: false, shelvedLabels: ['Core 3'] };
   assert.equal(classifyChange({ key: 'Core 3 · chgMaxSoc', from: 50, to: 100 }, ctx), 'maintenance', 'the shelved Core, by its label');

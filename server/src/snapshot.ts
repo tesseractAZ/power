@@ -187,7 +187,7 @@ export interface DeviceSnapshot {
   /** v1.226.0 — SHP2 only: when the panel sent the message that carries its grid word, told by the upload mark in it (shp2Shadow.ts gridWordAfter):
    *  the word's own age. An answer is put together from several messages, and one whose pool and watts move is a fresh one with a grid word of hours
    *  ago in it, should that message stand still. Unset where no answer with a mark bears the word on show out: then nothing tells how old it is.
-   *  Read by gridState.ts okUndisputed alone. */
+   *  v1.228.0 — of the last word (lastGridReading) where the answer on show leaves it out. Read by gridState.ts okUndisputed and goneNow. */
   gridWordAtMs?: number;
   /** v1.225.0 — the percent of the pool in that older body. It is not shown, and read for one thing alone: what the SoC ladder's pass over the criticals still owed goes by (ladderFeed.ts olderPct). */
   olderBodyPct?: number;
@@ -905,7 +905,7 @@ export class SnapshotStore extends EventEmitter {
         // declared-grid veto survives a restart while the panel is dark (no quota is fetched for
         // a device listed offline, so nothing else would ever restore it).
         ...(existing == null && this.persistedGridReadings.has(d.sn)
-          ? { lastGridReading: this.persistedGridReadings.get(d.sn) }
+          ? { lastGridReading: this.persistedGridReadings.get(d.sn), gridWordAtMs: this.persistedGridReadings.get(d.sn)!.atMs } // v1.228.0 — and when it was first said
           : {}),
       };
       if (existing == null && this.persistedGridReadings.has(d.sn)) {
@@ -2145,7 +2145,9 @@ export class SnapshotStore extends EventEmitter {
         if (word) this.gridWords.set(sn, word);
       }
       const dated = this.gridWords.get(sn);
-      cur.gridWordAtMs = dated?.connected != null && dated.connected === cur.projection.gridConnected ? dated.atMs : undefined;
+      // v1.228.0 — left out of this answer, the last word stands (lastGridReading), and is as old as it is; after a start, as the newest message on file.
+      if (cur.projection.gridConnected != null) cur.gridWordAtMs = dated?.connected === cur.projection.gridConnected ? dated.atMs : undefined;
+      else if (dated?.connected != null && dated.connected === cur.lastGridReading?.connected) cur.gridWordAtMs = dated.atMs;
       // v1.221.0 — the pool percent's own clock (DeviceSnapshot.poolRead): the percent shown is this body's own, not
       // the one the store holds over it, and the poll is new content (or cannot be judged, which is believed), or the one on
       // which a hold runs out and the store first shows a body's own percent.

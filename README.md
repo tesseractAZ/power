@@ -41,7 +41,7 @@ cancellable value per charge night, clamped to 10–50%, verified by readback (r
 if it does not read back) and restored before on-peak; a just-in-time force charge can carry the pack
 further, under the `cost` objective (`ARB_COST_MAX_SOC_PCT` above 50) or, whatever the objective, on
 a night whose outage line is above 49%; `auto` behaves exactly as `supervised`. Under the `cost` objective a winter mid-day
-super-off-peak charge is sized and scored in shadow only. Whatever the objective, a greedy and a
+super-off-peak charge can take the night's place (`ARB_COST_WINDOW`; unset, it is sized and scored in shadow only). Whatever the objective, a greedy and a
 dynamic-programming dispatch planner publish recommendations on the HTTP API that are never
 applied.
 
@@ -69,8 +69,8 @@ power and an energy sensor for every Smart Home Panel 2 circuit; the energy coun
 Energy Dashboard), and opt-in **Home Assistant notifications** with companion-app push.
 
 Every change ships through the test suite, and a guard that a plausible refactor could silently
-disarm is held by a committed mutation harness: **182 harnesses** holding
-**9991 anchor-asserted mutants**. The harness, mutant, test and reference counts, the engine
+disarm is held by a committed mutation harness: **184 harnesses** holding
+**10234 anchor-asserted mutants**. The harness, mutant, test and reference counts, the engine
 floor and group counts, and every engine-index row's code anchor are checked against the tree in
 CI ([Quality & accuracy](#quality--accuracy)).
 
@@ -92,7 +92,7 @@ reports the site clock, coordinates, currency and PV array in force.
 > and what to do, what Power writes to your devices, options by goal, and troubleshooting.
 > Every option is in [`docs/guide/options.md`](docs/guide/options.md) and every Home
 > Assistant entity in [`docs/guide/entities.md`](docs/guide/entities.md). The
-> [engineering reference](docs/reference/README.md) (~15,100 lines in 23 reference files)
+> [engineering reference](docs/reference/README.md) (~15,500 lines in 24 reference files)
 > documents **every** feature and engine — what each does, the exact algorithm and math it
 > computes, how data traces through the pipeline, its endpoints/sensors, config knobs, and
 > edge-case guards. This README is the tour; the reference is the manual.
@@ -297,7 +297,7 @@ objectives, the ledger, and the planners that only advise.
   safety margin can never shrink when the objective changes. Cost mode **fills
   further, it does not price** — its sizing reads no rate; see
   [`docs/NIGHT_CHARGE_ARBITRAGE_DESIGN.md`](docs/NIGHT_CHARGE_ARBITRAGE_DESIGN.md).
-- A **winter mid-day charge, in shadow**: with the `cost` objective
+- A **winter mid-day charge**: with the `cost` objective
   (`ARB_COST_MAX_SOC_PCT` above 50) and a tariff with a `super_off_peak` period
   (the APS R-EV preset's 10:00–15:00 in winter), on the evening before each winter
   weekday the planner also sizes the charge it would make in the next day's
@@ -305,7 +305,10 @@ objectives, the ledger, and the planners that only advise.
   outage backup, and re-checks it on the morning forecast. It is published
   (Midday-Charge entities, a read-only section of the night-charge card, the log)
   and stored on the night's ledger row to be scored against the day; nothing is
-  armed, written, pushed or spoken for it.
+  armed, written, pushed or spoken for it unless `ARB_COST_WINDOW` is
+  `super_off_peak`. Then an evening on which the pool needs no outage backup
+  arms that charge in place of the night's, announced the evening before and
+  cancellable.
 - A **Charge Now responder** notices the app's force-charge buying grid power
   on-peak and advises (default) or, when set to `supervised`, switches it off.
 - Two advisory round-trip-aware dispatch planners (greedy + a model-predictive
@@ -453,7 +456,7 @@ want to do, and the add-on's Configuration tab shows each one's help text.
 ## Development
 
 ```bash
-cd server && npm install && npm test     # 10,054 tests
+cd server && npm install && npm test     # 10,217 tests
 cd server && ./node_modules/.bin/tsc --noEmit -p tsconfig.json      # src
 cd server && ./node_modules/.bin/tsc --noEmit -p tsconfig.test.json # src + tests
 cd web    && npm install && npm run build

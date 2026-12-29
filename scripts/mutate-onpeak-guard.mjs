@@ -213,8 +213,8 @@ const MUTANTS = [
   {
     id: 'R-vii. ★★★ the tick never pages',
     file: IDX,
-    find: "  } else if (revertPage.kind === 'page') {\n    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, undone),",
-    to: "  } else if (revertPage.kind === 'page' && (false as boolean)) { /* MUTANT */\n    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, undone),",
+    find: "  } else if (revertPage.kind === 'page') {\n    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, nowMs, undone),",
+    to: "  } else if (revertPage.kind === 'page' && (false as boolean)) { /* MUTANT */\n    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, nowMs, undone),",
     why: 'The pure decision is never acted on in production.',
   },
 
@@ -272,8 +272,8 @@ const MUTANTS = [
   {
     id: 'F-viii. ★★ foreign is read before the write reads back',
     file: ACT,
-    find: '    const foreign = state.applyVerifiedAtMs != null ? foreignStep(state, opts.currentReservePct, nowMs) : null;',
-    to: '    const foreign = foreignStep(state, opts.currentReservePct, nowMs); /* MUTANT */',
+    find: '    const foreign = state.applyVerifiedAtMs != null ? reserveReading(state, opts.currentReservePct, opts.reserveReadAtMs, nowMs) : null;',
+    to: '    const foreign = reserveReading(state, opts.currentReservePct, opts.reserveReadAtMs, nowMs); /* MUTANT */',
     why: 'A device that settled short (its own ceiling) is taken as someone else\'s.',
   },
   {
@@ -432,14 +432,14 @@ const MUTANTS = [
   {
     id: 'T-i. ★★★ the page always says the restore keeps being retried',
     file: IDX,
-    find: '    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, undone),',
+    find: '    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, nowMs, undone),',
     to: '    pageRevertDeadline(state, revertPage, nowMs, true, /* MUTANT */',
     why: 'The owner waits for a re-send that is never coming while the panel buys on-peak.',
   },
   {
     id: 'T-ii. ★★★ spent re-issues still count as a retry',
     file: ACT,
-    find: '    return readsOwnRaise(s, liveReservePct) && s.targetPct !== s.priorReservePct && restoreOrdersLeft(s);',
+    find: '    return readsOwnRaise(s, liveReservePct) && s.targetPct !== s.priorReservePct && restoreGoesOn(s, nowMs);',
     to: '    return readsOwnRaise(s, liveReservePct); /* MUTANT */',
     why: 'The 05:30 page after revertFailed claims a retry.',
   },
@@ -812,8 +812,8 @@ const MUTANTS = [
   {
     id: 'B-ix. ★★★ the page says the restore is not re-sent while it will be',
     file: ACT,
-    find: '    return readsOwnRaise(s, liveReservePct) && s.targetPct !== s.priorReservePct && restoreOrdersLeft(s);',
-    to: '    return liveReservePct === s.targetPct && s.targetPct !== s.priorReservePct && restoreOrdersLeft(s); /* MUTANT */',
+    find: '    return readsOwnRaise(s, liveReservePct) && s.targetPct !== s.priorReservePct && restoreGoesOn(s, nowMs);',
+    to: '    return liveReservePct === s.targetPct && s.targetPct !== s.priorReservePct && restoreGoesOn(s, nowMs); /* MUTANT */',
     why: 'The 05:30 push says the add-on is not re-sending the restore on the tick before it adopts and re-sends it.',
   },
   {
@@ -886,21 +886,21 @@ const MUTANTS = [
   {
     id: 'X-i. ★★★ the tick never says what a dark restore waits on',
     file: IDX,
-    find: '      revertResendOnReport(state, currentReservePct, shp2 != null, undone));',
+    find: '      revertResendOnReport(state, currentReservePct, shp2 != null, nowMs, undone));',
     to: '      null); /* MUTANT */',
     why: 'The 05:30 push says "not re-sending" for a dark readback, and the add-on then re-sends the restore.',
   },
   {
     id: 'X-ii. ★★★ an accepted restore\'s re-send on a reading is not said',
     file: ACT,
-    find: "      && restoreOrdersLeft(s) ? 'raise' : null;",
-    to: "      && restoreOrdersLeft(s) && (false as boolean) ? 'raise' : null; /* MUTANT */",
+    find: "      && restoreGoesOn(s, nowMs) ? 'raise' : null;",
+    to: "      && restoreGoesOn(s, nowMs) && (false as boolean) ? 'raise' : null; /* MUTANT */",
     why: 'The page says nothing more is tried while one or two re-issues wait on the next readback.',
   },
   {
     id: 'X-iii. ★★ spent re-issues still wait on a reading',
     file: ACT,
-    find: "      && restoreOrdersLeft(s) ? 'raise' : null;",
+    find: "      && restoreGoesOn(s, nowMs) ? 'raise' : null;",
     to: "      ? 'raise' : null; /* MUTANT */",
     why: 'After revertFailed the page promises a re-send that never comes.',
   },
@@ -914,8 +914,8 @@ const MUTANTS = [
   {
     id: 'X-v. ★★★ a known reading waits on a report',
     file: ACT,
-    find: '  if (isReserveSetting(liveReservePct) || revertRetryPending(s, liveReservePct, panelListed, undoOnly)) return null;',
-    to: '  if (revertRetryPending(s, liveReservePct, panelListed, undoOnly)) return null; /* MUTANT */',
+    find: '  if (isReserveSetting(liveReservePct) || revertRetryPending(s, liveReservePct, panelListed, nowMs, undoOnly)) return null;',
+    to: '  if (revertRetryPending(s, liveReservePct, panelListed, nowMs, undoOnly)) return null; /* MUTANT */',
     why: 'A panel that reads the restore is said to be awaited.',
   },
   {

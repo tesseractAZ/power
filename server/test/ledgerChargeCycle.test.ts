@@ -100,7 +100,7 @@ test('★★★ SOURCE PIN: the supersede and stale-cancel stamps of the active 
   const stale = idx.slice(idx.indexOf('function cancelStalePriorArm('), idx.indexOf('async function runNightChargeEveningJobInner('));
   assert.ok(stale.includes('recorder.recordNightOutcome(stale, legLedgerFields(legRoleOf(s), {\n      arm_disposition: `cancelled by the ${today} plan — ${reason}`,\n    }) as Partial<NightLedgerRow>);'));
   assert.ok(stale.includes('app.log.warn(`night-charge: cancel stamp failed for ${stale} (${e?.message ?? e})`);'), 'its own message');
-  assert.ok(idx.includes('recorder.recordNightOutcome(nightActuationMem.day, legLedgerFields(legRoleOf(nightActuationMem), {\n              arm_disposition: `superseded by the ${today} plan — Sat/Sun share one Monday window, so only the later arm writes`,\n            }) as Partial<NightLedgerRow>);'));
+  assert.ok(idx.includes('recorder.recordNightOutcome(nightActuationMem.day, legLedgerFields(legRoleOf(nightActuationMem), {\n              arm_disposition: `superseded by the ${today} plan — ${mdArm == null ? \'Sat/Sun share one Monday window, so only the later arm writes\' : mdArm.standDownReason}`,\n            }) as Partial<NightLedgerRow>);'));
   assert.ok(idx.includes('app.log.warn(`night-charge: supersede stamp failed for ${nightActuationMem.day} (${e?.message ?? e})`);'));
   // No other arm_disposition is written to the recorder directly.
   assert.equal((idx.match(/recorder\.recordNightOutcome\([^)]*\{\s*arm_disposition/g) ?? []).length, 0);

@@ -197,7 +197,7 @@ battery SoC%. This is the object every downstream forecast/alarm consumer reads.
   weather cache is re-fetched when older (`getWeather`'s `maxAgeMs`), and a cached or in-flight
   forecast built on other weather is rebuilt; a failed fetch leaves the stale weather, and the
   forecast says so. Only the live morning refresh of an armed mid-day charge asks, and it is inert
-  while the mid-day charge is a preview (chapter 15 part 2, "The morning refresh"); every other
+  while the mid-day charge is a preview (chapter 15 part 6, "The morning refresh"); every other
   caller is served as before.
 
 #### Inputs

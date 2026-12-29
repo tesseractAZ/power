@@ -112,7 +112,7 @@ const MUTANTS = [
   {
     id: 'K-vii. ★★ the hold shape ignores the standing write',
     file: CARD,
-    find: "    const hold = holdSummary(plan, { writeStands: stands, reserveStood: actuation?.reserveStandingAtMs != null, mayLand });",
+    find: "    const hold = holdSummary(plan, { writeStands: stands, reserveStood: actuation?.reserveStandingAtMs != null, mayLand, daytime: actuation?.daytimeWhen != null });",
     to: '    const hold = holdSummary(plan); /* MUTANT */',
     why: '"No overnight charge needed … nothing will be charged" above "Reserve raised to 50% (was 16%)".',
   },
@@ -413,7 +413,7 @@ const MUTANTS = [
   {
     id: 'C-ii. ★★ a leg already restored can be cancelled again',
     file: CYC,
-    find: "  if (s.revertedAtMs != null) return { ok: false, error: 'tonight’s write already completed and reverted' };",
+    find: '  if (s.revertedAtMs != null) return { ok: false, error: `${whose} write already completed and reverted` };',
     to: '  /* MUTANT */',
     why: 'A completed night reads "Cancelled — the applied write reverts", and nothing is.',
   },
@@ -456,8 +456,8 @@ const MUTANTS = [
   {
     id: 'D-iii. ★★ the restore tail counts from the first restore',
     file: CYC,
-    find: '    const last = Math.max(leg.revertedAtMs, leg.revertLastAttemptMs ?? leg.revertedAtMs);',
-    to: '    const last = leg.revertedAtMs; /* MUTANT */',
+    find: '  return leg.revertedAtMs != null && nowMs - lastRestoreMs(leg.revertedAtMs, leg.revertLastAttemptMs) < DRIFT_TAIL_MS;',
+    to: '  return leg.revertedAtMs != null && nowMs - leg.revertedAtMs < DRIFT_TAIL_MS; /* MUTANT */',
     why: 'Our own re-issued 15:06 restore is pushed as an external change.',
   },
   {

@@ -255,6 +255,9 @@ if bashio::config.has_value 'TARIFF_EXPORT_CENTS_PER_KWH'; then export TARIFF_EX
 if bashio::config.has_value 'TARIFF_ON_PEAK_HOURS'; then export TARIFF_ON_PEAK_HOURS="$(bashio::config 'TARIFF_ON_PEAK_HOURS')"; fi
 if bashio::config.has_value 'TARIFF_ON_PEAK_DAYS'; then export TARIFF_ON_PEAK_DAYS="$(bashio::config 'TARIFF_ON_PEAK_DAYS')"; fi
 
+# --- lane night charge --- (v1.228.0) schema-only optional key: unset, the cost charge runs overnight.
+if bashio::config.has_value 'ARB_COST_WINDOW'; then export ARB_COST_WINDOW="$(bashio::config 'ARB_COST_WINDOW')"; fi
+
 # --- lane pv --- (v1.191.0) schema-only optional keys: exported only when set, so an unset key
 # leaves the variable absent and the server keeps the reference array and FORECAST_LAT/LON.
 if bashio::config.has_value 'PV_ARRAY_KWP'; then export PV_ARRAY_KWP="$(bashio::config 'PV_ARRAY_KWP')"; fi

@@ -65,7 +65,7 @@ import { coreNumber, isDpuProduct, isShp2Product } from './topology.js';
 import { MAINS_V, SOH_WARN_PCT, SOH_CRIT_PCT } from './hwSpec.js';
 import { liveHostPower } from './hostPower.js';
 import { mpptProducing } from './mppt.js';
-import { getReserveArbitrageRaised, getChargeWriteHold, ownRaiseFloorPct } from './nightChargeActuator.js';
+import { getDaytimeRaise, getReserveArbitrageRaised, getChargeWriteHold, ownRaiseFloorPct } from './nightChargeActuator.js';
 import { confirmDefectivePack, markPackPresent, getConfirmedRecord, retireAbsentPacks } from './defectivePackLatch.js';
 import { liveHostTemp, lastHostTempSample, hostTempLevel, HOST_TEMP_WARN_C, HOST_TEMP_CRIT_C, type HostTempLevel } from './hostThermal.js';
 import { getAlertOnset } from './alertOnset.js';
@@ -3153,7 +3153,10 @@ export function computeAlerts(
         // v0.23.0 — when the grid is backstopping the home, the pool sitting at
         // its reserve floor just transfers to mains; downgrade critical → info
         // (still visible) so it doesn't push/chime as an emergency.
-        const onGrid = grid?.backstopping === true;
+        // v1.228.0 — under the reserve a daytime charge holds raised the grid counts as carrying the house for a point and a half on the panel's word alone
+        // (gridState.ts floorLevelPct). With no import measured that is no pool filling: it is told below as the reading it is (raisedUnmeasured).
+        const byWordAlone = grid?.backstopping === true && !grid.importLive && getDaytimeRaise() && raisedFrom != null && sp.backupBatPercent > raisedFrom;
+        const onGrid = grid?.backstopping === true && !byWordAlone;
         // v1.226.0 — A READING WITHOUT A MEASURED IMPORT UNDER OUR OWN RAISE IS NOT AN OUTAGE. At the floor, with no Core reporting, the grid counts
         // as carrying the house only on a measured import (gridState.ts). At the floor the owner keeps that loud answer is the right one. Under a
         // reserve this add-on raised over a pool that stands above that floor, it makes a critical of the reading taken while the panel hands the
@@ -3162,7 +3165,7 @@ export function computeAlerts(
         // ladder has one (lowBandOf); the critical at it. Every other state keeps the critical: a panel that is not being read, a grid that anything reports absent, a drain the Cores
         // measure, a reserve that is not our raise. (The one critical on record under a raise, 2026-11-16 at 04:22 with the pool at 49 %, is of the
         // first kind: the cloud repeated one answer for ten minutes.)
-        const raisedUnmeasured = !onGrid && houseGridOk && raisedFrom != null && sp.backupBatPercent > raisedFrom;
+        const raisedUnmeasured = byWordAlone || (!onGrid && houseGridOk && raisedFrom != null && sp.backupBatPercent > raisedFrom);
         const nearOwnerFloor = raisedFrom != null && sp.backupBatPercent < raisedFrom + RESERVE_NEAR_BAND_PCT;
         const lowBand = lowBandOf(sp.backupBatPercent);
         out.push({
@@ -3208,7 +3211,7 @@ export function computeAlerts(
               ? `Backup pool ${sp.backupBatPercent}% is at or under the ${reserve}% reserve floor — ${gridBackupClause(grid)}, no action needed (${grid?.reason ?? 'grid present'}).`
               : raisedUnmeasured
                 // v1.226.0 — what is read now, and nothing of what the plan or the panel does next.
-                ? `Backup pool ${sp.backupBatPercent}% is at or under the ${reserve}% reserve, which the night-charge plan raised from ${raisedFrom}%${nearOwnerFloor ? `, and within ${RESERVE_NEAR_BAND_PCT} points of that ${raisedFrom}%` : lowBand != null ? `, and ${sp.backupBatPercent > lowBand.pct ? 'near' : 'at or below'} the ${lowBand.pct}% ${lowBand.priority}-priority threshold` : ''}. The panel reports the grid connected; the grid is not measured carrying the house now.`
+                ? `Backup pool ${sp.backupBatPercent}% is at or under the ${reserve}% reserve, which the night-charge plan raised from ${raisedFrom}%${nearOwnerFloor ? `, and within ${RESERVE_NEAR_BAND_PCT} points of that ${raisedFrom}%` : lowBand != null ? `, and ${sp.backupBatPercent > lowBand.pct ? 'near' : 'at or below'} the ${lowBand.pct}% ${lowBand.priority}-priority threshold` : ''}. The panel ${houseGridOk ? 'reports' : 'last reported'} the grid connected; the grid is not measured carrying the house now.`
                 : `Backup pool ${sp.backupBatPercent}% is at or under the ${reserve}% reserve floor.`,
         });
       } else if (sp.backupBatPercent < reserve + 10) {

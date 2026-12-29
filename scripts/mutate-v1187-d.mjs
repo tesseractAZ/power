@@ -310,8 +310,9 @@ const MUTANTS = [
     id: 'xxxv. ★★ the morning summary is awaited again',
     file: IX,
     // v1.187.22 — re-pointed: the summary is built by buildNightChargeMorningSummary (notify.ts). v1.213.0 — by nightChargeMorningAccount.
-    find: '    void sendNotification(loadNotifyConfig(), account.message).catch(',
-    to: '    await sendNotification(loadNotifyConfig(), account.message).catch( /* MUTANT */',
+    // v1.228.0 — the daytime account is sent by the same line: told apart by what the failure says.
+    find: '    void sendNotification(loadNotifyConfig(), account.message).catch((e: any) => {\n      app.log.warn(`night-charge: the morning summary for',
+    to: '    await sendNotification(loadNotifyConfig(), account.message).catch((e: any) => { /* MUTANT */\n      app.log.warn(`night-charge: the morning summary for',
     why: 'A slow notify target holds the tick behind an info push.',
   },
   // ── review: the delivered-energy span ends at the restore ──

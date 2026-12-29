@@ -58,7 +58,7 @@ test('★★★ F9 the blocked pill carries the server\'s own reason, word for w
 
 test('★★★ F9 the card renders the reason under the pill in the hold and the charge shapes', () => {
   assert.match(card, /\n\s+const readinessReason = readinessReasonText\(readiness\);\n/);
-  assert.equal(card.split('{readinessReason && <div className="text-xs text-muted').length - 1, 2, 'the hold shape and the charge shape');
+  assert.equal(card.split('{readinessReason && <div className="text-xs text-muted').length - 1, 3, 'the hold shape, the charge shape and (v1.228.0) that of a night left without a charge');
   assert.doesNotMatch(card, /\nconst READINESS_LABEL/, 'one label table, in nightChargeText.ts');
 });
 
@@ -108,9 +108,9 @@ test('★★★ F10 the note\'s anchors in the server: the reserve maximum, the 
 });
 
 test('★★ F10 the card renders the note from writeModeNote in both shapes, and keeps the advisory note', () => {
-  assert.equal(card.split('<AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} />').length - 1, 2);
+  assert.equal(card.split('<AdvisoryNote mode={status.mode} readiness={readiness} maxPct={status.reserveWriteMaxPct ?? null} daytimeWindow={status.daytimeWindow} />').length - 1, 3);
   const fn = card.slice(card.indexOf('function AdvisoryNote('), card.indexOf('function fmtSoc('));
-  assert.match(fn, /const note = writeModeNote\(mode, readiness, maxPct\);/);
+  assert.match(fn, /const note = writeModeNote\(mode, readiness, maxPct, daytimeWindow === true\);/);
   assert.match(fn, /Advisory only — this add-on never charges the battery itself\./);
   assert.doesNotMatch(card, /performs at most\s+one bounded reserve write/, 'the reserve-only sentence is gone');
 });

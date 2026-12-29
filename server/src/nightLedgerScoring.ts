@@ -1550,6 +1550,8 @@ export interface RealizedCostOutcome {
  */
 export function realizedCostOutcome(i: {
   span: TimeSpan;
+  /** The window's close: how long after it the span ends is said in the note (v1.228.0 — a daytime charge's ends at the next night window). */
+  closeMs?: number;
   supersededBy: string | null;
   pts: ReadonlyArray<Sample>;
   rateAt: (tsMs: number) => RateLike;
@@ -1564,7 +1566,8 @@ export function realizedCostOutcome(i: {
   const p = pricedImport(i.pts, i.rateAt);
   if (p.cents != null) {
     // v1.191.0 (CA14) — in hundredths of TARIFF_CURRENCY (¢ when unset: the persisted note is unchanged).
-    return { cents: p.cents, note: `Cost: ${fmtMinor(p.cents)} of metered import, window open to close + 16 h (energy only; rows do not tile, so not a bill)` };
+    const after = i.closeMs == null ? 16 : Math.round((i.span.endMs - i.closeMs) / 360_000) / 10;
+    return { cents: p.cents, note: `Cost: ${fmtMinor(p.cents)} of metered import, window open to close + ${after} h (energy only; rows do not tile, so not a bill)` };
   }
   if (p.unpriced == null) return { cents: null, note: 'Cost: unmeasured (no grid_home_w samples)' };
   if (p.unpriced.ratesConfirmed === false) {
@@ -1883,6 +1886,7 @@ export function assembleNightLedgerColumns(i: NightLedgerColumnsInput): NightLed
   };
   const cost = realizedCostOutcome({
     span: costSpan,
+    closeMs: i.windowEndMs,
     supersededBy: i.supersededBy,
     pts: ofRecord ? i.query('grid_home_w', costSpan.startMs, costSpan.endMs) : [],
     rateAt: i.rateAt,

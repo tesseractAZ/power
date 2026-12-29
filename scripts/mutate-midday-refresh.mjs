@@ -727,8 +727,8 @@ const MUTANTS = [
   {
     id: 'N-x. ★★ the entity reads \'pending\' for a refused cycle until 09:30',
     file: MS,
-    find: "(charges ? (shadowCycleRefusal(rec!) != null ? 'not-armed' : 'pending') : null)",
-    to: "(charges ? 'pending' /* MUTANT */ : null)",
+    find: "(charges && !live ? (shadowCycleRefusal(rec!) != null ? 'not-armed' : 'pending') : null)",
+    to: "(charges && !live ? 'pending' /* MUTANT */ : null)",
     why: 'From 21:30 to 09:30 midday_charge_refresh says a re-check is coming while the card says none will be made.',
   },
   /* ── v1.205.1 (round 3, F3): a not-armed cycle has no refresh and no charge, and its words never read as a plan that stands ── */

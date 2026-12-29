@@ -33,7 +33,7 @@ const { createRecorder } = await import('../src/recorder.js');
 const { SnapshotStore } = await import('../src/snapshot.js');
 const {
   computeNightChargeReadiness, CURRENT_ALGO_VERSION, phoenixYmd,
-  realizedCushionBreach, cushionClaimAtClose, REALIZED_CLOSE_TOLERANCE_PCT,
+  realizedCushionBreach, cushionClaimAtClose, nightWithoutChargeLinePct, REALIZED_CLOSE_TOLERANCE_PCT,
 } = await import('../src/nightChargeGate.js');
 const {
   measuredWindowCloseSocPct, WINDOW_CLOSE_SOC_LEAD_MS, realizedCushionNote, forecastSpanResetColumns,
@@ -42,6 +42,7 @@ const { computeNightChargePlan, buildNightChargeInputs } = await import('../src/
 const { clampReserveTarget } = await import('../src/nightChargeActuator.js');
 const { goldenInputs } = await import('./fixtures/overnightTextCases.js');
 const { legacyIdentityCases } = await import('./fixtures/legacyIdentityFixtures.js');
+import { middayRowColumns } from '../src/middayEvening.js';
 import type { NightLedgerRow } from '../src/recorder.js';
 import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 
@@ -247,6 +248,25 @@ test('★★★ a mid-day two-leg row keeps the legacy verdict over its backup a
   // A NULL window kind is an overnight row (every row before the charge cycle record).
   assert.equal(cushionClaimAtClose({ ...cols, window_kind: null }), true);
   assert.equal(cushionClaimAtClose({ ...cols, window_kind: undefined }), true);
+});
+
+test('★★★ a night left without a charge for the next day\'s daytime one is graded on the line it was passed on, not on the flat band above it', () => {
+  const { cols } = m5Night();
+  // The rule passed the night on the outage backup's own line, 26.59%; reserve 16 + cushion 15 is 31%.
+  const row0 = { ...cols, reserve_floor_pct: 16, cushion_pct: 15, window_kind: 'super_off_peak', backup_arm_disposition: 'not needed: the outage backup for the night held with nothing bought', backup_cushion_line_soc_pct: 26.59, cushion_breached: null };
+  const breach = (low: number | null, o: object = {}) => realizedCushionBreach({ ...row0, actual_min_soc_pct: low, ...o });
+  assert.equal(breach(29), 0, 'over its line: no strike, though under 31%');
+  assert.equal(breach(26.6), 0);
+  assert.equal(breach(24), 1, 'under it: the claim failed');
+  assert.equal(breach(null), null, 'no reading: unknown');
+  // The daytime close says nothing of the night.
+  assert.equal(breach(24, { window_close_soc_pct: 88 }), 1);
+  // A cycle whose backup leg was armed, or a row without that line, keeps the band.
+  assert.equal(breach(29, { backup_arm_disposition: null }), 1);
+  assert.equal(breach(29, { backup_cushion_line_soc_pct: null }), 1);
+  assert.equal(nightWithoutChargeLinePct({ ...row0, window_kind: 'overnight' }), null);
+  // The evening's own columns are the ones it asks for.
+  assert.equal(nightWithoutChargeLinePct(middayRowColumns({ backup: { windowStartMs: 1, windowEndMs: 2, cushionTroughSocPct: 40, cushionLineSocPct: 26.59 } } as never, null)), 26.59);
 });
 
 test('★★ a row without its sizing line (before v1.186.0) keeps the stored flag; a disabled cushion is a claim at the close', () => {

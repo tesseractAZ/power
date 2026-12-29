@@ -294,9 +294,11 @@ test('★★★ index.ts: the live plan\'s selection, latch, admission memory, d
     '    ...(pvSel != null && pvAsOfDay != null ? { pvSelection: pvSelectionExtras(pvSel, pvReason, pvAsOfDay) } : {}),',
     '    bandCoverageRefusedBy: pvSel?.bandCoverageRefusedBy ?? null,',
     '    panelBasisRefusal: pvReason != null && !pvPlanning ? pvBasisReasonText(pvReason) : null,',
+    '    if (!shadowLeg) ev = carOfTonight(ev, evReport.liveSession); // v1.228.0',
     '    cushionOnlyEligible: shadowLeg == null && lineForceChargeOn(legRole) && panel.fresh,',
     '  if (!shadowLeg) setLatestNightChargePlan(',
     '  if (!shadowLeg) pushLineNotArmedIfDue(getLatestNightChargePlan(), lineClosed, nowMs);',
+    '  if (!shadowLeg) pushStandDownNeedIfDue(getLatestNightChargePlan(), nowMs); // v1.228.0',
     '  if (!shadowLeg && plan.window && nowMs < plan.window.startMs) {',
     "      ? analytics.report<PlanningProbabilisticReport | null>('planningProbabilisticForecast', { asOfDay: pvAsOfDay! }).catch(() => null)",
   ]) assert.equal(FN.split(line).length - 1, 1, line);

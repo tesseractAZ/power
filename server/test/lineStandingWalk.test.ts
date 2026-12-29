@@ -194,9 +194,10 @@ if (process.env.STANDING_WALK_WRITE === '1') {
       );
       assert.equal(r.written, clean.written);
     }
-    // The written control: its abort needs a tick after the apply, so a blip of one tick rides on it and two ticks do not.
-    assert.equal(blip(1).writtenOn, clean.writtenOn);
-    assert.equal(blip(2).writtenOn, 0);
+    // v1.228.0 — the written control: no reserve is raised into a lost grid, so with the grid back inside the apply window (30 minutes) every night has its
+    // charge. Up to here the raise went at the open, and a loss of two minutes took it back, with the night's charge: none of these nights had one.
+    assert.ok(clean.writtenOn > 0);
+    assert.deepEqual([1, 2, 6, 15, 30, 31].map((B) => blip(B).writtenOn), [...Array(5).fill(clean.writtenOn), 0]);
   });
 
   test('★★★ W6 a grid the panel still reads lost at the open loses the ride, whenever that reading was taken, and a stood night that loses the grid after its stamp keeps its one stamp', () => {

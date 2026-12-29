@@ -193,12 +193,17 @@ test('★★★ F6 the record keeps the flag, a fresh one has none, and a damage
 
 test('★★★ F6 index.ts stamps the flag with the summary, from the account it sends, and a push that fails is said so', () => {
   const idx = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
-  const fn = idx.slice(idx.indexOf('function sendRestoreSummary('), idx.indexOf('let nightReserveReadSinceBoot'));
+  const both = idx.slice(idx.indexOf('function sendRestoreSummary('), idx.indexOf('let nightReserveReadSinceBoot'));
+  const fn = both.slice(both.indexOf('\n  } else {\n')); // the night's; a daytime charge's stands before it (v1.228.0), and is stamped in the same way
+  const day = both.slice(0, both.indexOf('\n  } else {\n'));
+  const order = ['    const account = middayChargeAccount(', '    if (account.closeFlag != null) persistNightActuation({ ...state, restoreSummaryAtMs: nowMs, closeFlag: account.closeFlag });',
+    '    void sendNotification(loadNotifyConfig(), account.message).catch((e: any) => {\n      app.log.warn('].map((l) => day.indexOf(l));
+  assert.ok(order.every((i, n) => i > 0 && (n === 0 || i > order[n - 1])), order.join(' '));
   const built = fn.indexOf('    const account = nightChargeMorningAccount({\n');
   const stamped = fn.indexOf('    if (account.closeFlag != null) persistNightActuation({ ...state, restoreSummaryAtMs: nowMs, closeFlag: account.closeFlag });\n');
   const sent = fn.indexOf('    void sendNotification(loadNotifyConfig(), account.message).catch((e: any) => {\n      app.log.warn(');
   assert.ok(built > 0 && stamped > built && sent > stamped, `${built} ${stamped} ${sent}`);
-  assert.equal(fn.split('could not be sent').length - 1, 2);
+  assert.equal(both.split('could not be sent').length - 1, 2);
   // The status route serves the record as it is, so the card reads it.
   assert.ok(idx.includes('closeFlag') && readFileSync(new URL('../../web/src/cards/NightChargeCard.tsx', import.meta.url), 'utf8').includes('  closeFlag?: string | null;\n'));
 });

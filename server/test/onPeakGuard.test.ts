@@ -29,7 +29,7 @@ import {
   writeWindowEndMs, revertDueMs, onPeakGuardStartMs, onPeakGuardActive,
   ON_PEAK_RAISE_GUARD_MS, ON_PEAK_PAGE_LEAD_MS, REVERT_DEADLINE_AFTER_WINDOW_MS, FOREIGN_RESERVE_SETTLE_MS,
   APPLY_VERIFY_AFTER_MS, APPLY_LATE_MS, REVERT_READBACK_GRACE_MS, MAX_SPOKEN_ADVISORY_CHARS,
-  REVERT_VERIFY_AFTER_MS, REVERT_MAX_RETRIES, REVERT_PAGE_STAGE_SPAN_MS,
+  REVERT_VERIFY_AFTER_MS, REVERT_MAX_RETRIES, REVERT_PAGE_STAGE_SPAN_MS, REVERT_PERSIST_EVERY_MS, RESERVE_UNDO_FEATURE_OFF_MS,
   attemptProvedUnlanded, attemptNeverLanded, armOpenItem, restoreUnconfirmed, revertRetryPending, revertDeadlineStageDue,
   chargeWriteHeldFromMs, isOwnReserveValue, ceilingMovedPct,
   decideRevertDeadline, revertDeadlineMs, revertDeadlineSpoken, revertOutstanding, restoreTargetPct,
@@ -632,7 +632,7 @@ test('★★★ index.ts: the arm stamps the on-peak start from the plan\'s wind
   // v1.191.0 — the tariff of the plan in effect (tariffModelFromEnv; the APS preset while TARIFF_PLAN is unset).
   assert.ok(idx.includes('const armOnPeakStartMs = plan.window != null ? nextOnPeakStartMs(tariffModelFromEnv(), plan.window.startMs) : null;'));
   // v1.189.0 — armed through armCycle (chargeCycle.ts), the stamp on the leg. v1.200.0 — beside the line gate.
-  assert.ok(idx.includes("role: 'cost', kind: 'overnight', plan, forceChargeEnabled: forceChargeOn(), lineForceChargeEnabled: lineForceChargeOn(), nextOnPeakStartMs: armOnPeakStartMs,"));
+  assert.ok(idx.includes("role: 'cost', kind: mdArm?.kind ?? 'overnight', plan, forceChargeEnabled: forceChargeOn(), lineForceChargeEnabled: lineForceChargeOn(), nextOnPeakStartMs: armOnPeakStartMs,"));
 });
 
 test('★★★ index.ts: revertDeadline is decided ahead of the reserve decision and of the no-panel return, and stamped before it speaks', () => {
@@ -643,7 +643,7 @@ test('★★★ index.ts: revertDeadline is decided ahead of the reserve decisio
   assert.ok(page > 0);
   assert.ok(page < body.indexOf('const action = decideActuation(state, nowMs, {'));
   assert.ok(page < body.indexOf("if (action.kind === 'none' || !shp2) return;"));
-  assert.ok(body.includes("if (revertPage.kind === 'page') {\n    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, undone),\n      revertResendOnReport(state, currentReservePct, shp2 != null, undone));"));
+  assert.ok(body.includes("if (revertPage.kind === 'page') {\n    pageRevertDeadline(state, revertPage, nowMs, revertRetryPending(state, currentReservePct, shp2 != null, nowMs, undone),\n      revertResendOnReport(state, currentReservePct, shp2 != null, nowMs, undone));"));
   // A stage decided with no page is stamped as passed — it is never paged later.
   assert.ok(body.includes("} else if (revertPage.kind === 'pass') {\n    persistNightActuation(revertPage.stage === 'onPeak'\n      ? { ...state, revertDeadlineOnPeakPassedAtMs: nowMs }\n      : { ...state, revertDeadlinePassedAtMs: nowMs });"));
   // A never-landed attempt is proven on a live reading, ahead of the page.
@@ -674,7 +674,7 @@ test('★★ index.ts: the foreign decisions are recorded, and the settle pushes
   assert.ok(idx.includes("persistNightActuation({ ...state, foreignReservePct: action.pct, foreignSeenAtMs: nowMs });"));
   assert.ok(idx.includes("persistNightActuation({ ...state, foreignReservePct: null, foreignSeenAtMs: null });"));
   assert.ok(idx.includes("persistNightActuation({ ...state, foreignSettledAtMs: nowMs, foreignReservePct: action.pct, lastError: null });"));
-  assert.ok(idx.includes('void sendNotification(loadNotifyConfig(), buildNightChargeForeignReserve({'));
+  assert.ok(idx.includes('void sendNotification(loadNotifyConfig(), noticeOfLeg(state, buildNightChargeForeignReserve({'));
   // A settled night has nothing left to cancel, and its owner's later reserve moves are external again.
   // v1.189.0 — the cancel is decided per leg (chargeCycle.cancelLeg), and so is the drift attribution
   // (chargeCycle.legDriftActive; the overnight leg keeps this rule).
@@ -848,27 +848,34 @@ test('★★★ revertDeadline: each stage is decided once, at its moment, and a
   assert.equal(REVERT_PAGE_STAGE_SPAN_MS, 3 * HOUR, 'the R-EV on-peak period');
 });
 
+/** An hour after that night's close, and the last moment of the day in which a restore of it is still sent. */
+const SOON = NIGHT.endMs + HOUR;
+const A_DAY_ON = NIGHT.endMs + RESERVE_UNDO_FEATURE_OFF_MS;
+
 test('★★★ revertRetryPending: the page says the restore is retried only while one will still be sent', () => {
   const ap = applied(arm(NIGHT));
-  assert.equal(revertRetryPending(ap, null, true), true, 'not accepted yet: re-sent every tick, blind');
-  assert.equal(revertRetryPending({ ...ap, priorReservePct: 7 }, 50, true), false, 'no valid value to restore: nothing is sent');
-  assert.equal(revertRetryPending(ap, 50, false), false, 'the panel is not in the device list: nothing is sent');
+  assert.equal(revertRetryPending(ap, null, true, SOON), true, 'not accepted yet: re-sent every tick, blind');
+  assert.equal(revertRetryPending({ ...ap, priorReservePct: 7 }, 50, true, SOON), false, 'no valid value to restore: nothing is sent');
+  assert.equal(revertRetryPending(ap, 50, false, SOON), false, 'the panel is not in the device list: nothing is sent');
   const acked = { ...ap, revertedAtMs: NIGHT.endMs };
-  assert.equal(revertRetryPending(acked, 50, true), true, 'accepted, still raised, re-issues left');
-  assert.equal(revertRetryPending({ ...acked, revertRetries: REVERT_MAX_RETRIES }, 50, true), false, 'the re-issues are spent');
-  assert.equal(revertRetryPending({ ...acked, revertRetries: REVERT_MAX_RETRIES, revertReadbackEscalated: true }, 50, true), false);
-  // v1.227.0 — orders of before the close begin again at it, and an escalation of before it says nothing of those.
+  assert.equal(revertRetryPending(acked, 50, true, SOON), true, 'accepted, still raised, re-issues left');
+  // v1.228.0 — those spent and the failure said, it goes on being sent for a day from the close; after that it is not.
+  for (const spent of [{ ...acked, revertRetries: REVERT_MAX_RETRIES }, { ...acked, revertRetries: REVERT_MAX_RETRIES, revertReadbackEscalated: true }]) {
+    assert.deepEqual([SOON, A_DAY_ON, A_DAY_ON + 1].map((t) => revertRetryPending(spent, 50, true, t)), [true, true, false]);
+  }
+  assert.equal(revertRetryPending(acked, 50, true, A_DAY_ON + 1), true, 'the first re-issues have no end: a restore accepted late has them too');
+  // v1.227.0 — orders of before the close begin again at it, and an escalation of before it says nothing of those: within that day too.
   const early = { ...acked, revertedAtMs: NIGHT.endMs - 4 * HOUR, revertRetries: REVERT_MAX_RETRIES, revertLastAttemptMs: NIGHT.endMs - 1, revertReadbackEscalated: true };
-  assert.deepEqual([early, { ...early, revertLastAttemptMs: NIGHT.endMs, revertRetries: 0 }, { ...early, revertLastAttemptMs: NIGHT.endMs }].map((s) => revertRetryPending(s, 50, true)), [true, true, false]);
-  assert.equal(revertRetryPending(acked, null, true), false, 'no reading: a re-issue needs our target read back');
-  assert.equal(revertRetryPending({ ...acked, revertVerifiedAtMs: NIGHT.endMs + MIN }, 50, true), false);
-  assert.equal(revertRetryPending({ ...acked, foreignSettledAtMs: NIGHT.endMs + MIN }, 50, true), false);
+  assert.deepEqual([SOON, A_DAY_ON + 1].map((t) => revertRetryPending(early, 50, true, t)), [true, false]);
+  assert.equal(revertRetryPending(acked, null, true, SOON), false, 'no reading: a re-issue needs our target read back');
+  assert.equal(revertRetryPending({ ...acked, revertVerifiedAtMs: NIGHT.endMs + MIN }, 50, true, SOON), false);
+  assert.equal(revertRetryPending({ ...acked, foreignSettledAtMs: NIGHT.endMs + MIN }, 50, true, SOON), false);
   const attempted = { ...arm(NIGHT), applyAttemptedAtMs: NIGHT.startMs, attemptBaselinePct: 16 };
-  assert.equal(revertRetryPending(attempted, 50, true), true, 'it reads our target: adopted, then restored');
-  assert.equal(revertRetryPending(attempted, null, true), false);
-  // The stuck restore's own close: by the 05:30 page the re-issues are spent, and the push says so.
+  assert.equal(revertRetryPending(attempted, 50, true, SOON), true, 'it reads our target: adopted, then restored');
+  assert.equal(revertRetryPending(attempted, null, true, SOON), false);
+  // The stuck restore's own close: at the 05:30 page the first re-issues are spent and it is still sent, and the push says so; with none sent it says that.
   const stuck = simulateClose({ tickOffsetMs: 37_000, lagMs: 0, takes: false });
-  assert.equal(revertRetryPending(stuck.s, 50, true), false);
+  assert.equal(revertRetryPending(stuck.s, 50, true, SOON), true);
   const push = buildNightChargeRevertDeadline({ day: '2026-10-13', stage: 'deadline', unknown: false, targetPct: 50, restorePct: 16, onPeakClock: '4:00 PM', retrying: false });
   assert.match(push.body, /The add-on is not re-sending the restore\.$/);
   assert.doesNotMatch(push.body, /keeps retrying/);
@@ -888,30 +895,31 @@ test('★★★ revertResendOnReport: a dark readback\'s page says the restore i
   const ap = applied(arm(NIGHT));
   const acked = { ...ap, revertedAtMs: NIGHT.endMs };
   // An accepted restore, no reading: not being sent, and sent on a reading of the raise.
-  assert.equal(revertRetryPending(acked, null, true), false);
-  assert.equal(revertResendOnReport(acked, null, true), 'raise');
-  assert.equal(revertResendOnReport(acked, null, false), 'raise', 'listed or not: it waits on a reading');
-  assert.equal(revertResendOnReport(acked, 0, true), 'raise', 'a reconnect 0 is no reading');
-  // Its re-issues spent, or escalated: nothing more is sent.
-  assert.equal(revertResendOnReport({ ...acked, revertRetries: REVERT_MAX_RETRIES }, null, true), null);
-  assert.equal(revertResendOnReport({ ...acked, revertRetries: REVERT_MAX_RETRIES, revertReadbackEscalated: true }, null, true), null);
-  assert.equal(revertResendOnReport({ ...acked, revertedAtMs: NIGHT.endMs - HOUR, revertRetries: REVERT_MAX_RETRIES, revertReadbackEscalated: true }, null, true), 'raise', 'v1.227.0: last sent before the close');
+  assert.equal(revertRetryPending(acked, null, true, SOON), false);
+  assert.equal(revertResendOnReport(acked, null, true, SOON), 'raise');
+  assert.equal(revertResendOnReport(acked, null, false, SOON), 'raise', 'listed or not: it waits on a reading');
+  assert.equal(revertResendOnReport(acked, 0, true, SOON), 'raise', 'a reconnect 0 is no reading');
+  // Its first re-issues spent, or escalated: sent on such a reading for a day, and then no more (v1.228.0).
+  for (const spent of [{ ...acked, revertRetries: REVERT_MAX_RETRIES }, { ...acked, revertRetries: REVERT_MAX_RETRIES, revertReadbackEscalated: true }]) {
+    assert.deepEqual([SOON, A_DAY_ON, A_DAY_ON + 1].map((t) => revertResendOnReport(spent, null, true, t)), ['raise', 'raise', null]);
+  }
+  assert.equal(revertResendOnReport({ ...acked, revertedAtMs: NIGHT.endMs - HOUR, revertRetries: REVERT_MAX_RETRIES, revertReadbackEscalated: true }, null, true, SOON), 'raise', 'v1.227.0: last sent before the close');
   // A known reading is the page's own words, and revertRetryPending says what follows.
-  assert.equal(revertResendOnReport(acked, 50, true), null);
-  assert.equal(revertResendOnReport(acked, 16, true), null);
-  assert.equal(revertResendOnReport({ ...acked, revertVerifiedAtMs: NIGHT.endMs + MIN }, null, true), null);
-  assert.equal(revertResendOnReport({ ...acked, foreignSettledAtMs: NIGHT.endMs + MIN }, null, true), null);
+  assert.equal(revertResendOnReport(acked, 50, true, SOON), null);
+  assert.equal(revertResendOnReport(acked, 16, true, SOON), null);
+  assert.equal(revertResendOnReport({ ...acked, revertVerifiedAtMs: NIGHT.endMs + MIN }, null, true, SOON), null);
+  assert.equal(revertResendOnReport({ ...acked, foreignSettledAtMs: NIGHT.endMs + MIN }, null, true, SOON), null);
   // A restore never accepted: sent every tick while the panel is listed (retrying), and on the first
   // tick it is listed again when it is not.
-  assert.equal(revertResendOnReport(ap, null, true), null, 'revertRetryPending: it keeps being sent');
-  assert.equal(revertResendOnReport(ap, null, false), 'listed');
-  assert.equal(revertResendOnReport({ ...ap, priorReservePct: 7 }, null, false), null, 'no valid value to restore');
+  assert.equal(revertResendOnReport(ap, null, true, SOON), null, 'revertRetryPending: it keeps being sent');
+  assert.equal(revertResendOnReport(ap, null, false, SOON), 'listed');
+  assert.equal(revertResendOnReport({ ...ap, priorReservePct: 7 }, null, false, SOON), null, 'no valid value to restore');
   const due = revertDueMs(ap)!;
   assert.deepEqual(decideActuation(ap, due + HOUR, ropts({ currentReservePct: null })), { kind: 'revert', restorePct: 16 }, 'listed again: sent, whatever it reads');
   // An attempt never confirmed: adopted, then restored, on a reading of its target.
   const attempted = { ...arm(NIGHT), applyAttemptedAtMs: NIGHT.startMs, attemptBaselinePct: 16 };
-  assert.equal(revertResendOnReport(attempted, null, true), 'raise');
-  assert.equal(revertResendOnReport({ ...attempted, attemptUnlandedAtMs: NIGHT.startMs + HOUR }, null, true), null);
+  assert.equal(revertResendOnReport(attempted, null, true, SOON), 'raise');
+  assert.equal(revertResendOnReport({ ...attempted, attemptUnlandedAtMs: NIGHT.startMs + HOUR }, null, true, SOON), null);
   // The words.
   const push = (o: { retrying: boolean; resendOnReport?: 'listed' | 'raise' | null }) => buildNightChargeRevertDeadline({
     day: '2026-10-13', stage: 'deadline', unknown: true, targetPct: 50, restorePct: 16, onPeakClock: '4:00 PM', ...o,
@@ -945,7 +953,7 @@ test('★★★ a restore the panel ignored, its readback dark across the 05:30 
     if (d.kind === 'page') {
       said.push(buildNightChargeRevertDeadline({
         day: s.day, stage: d.stage, unknown: d.unknown, targetPct: d.readsPct ?? s.targetPct!, restorePct: 16, onPeakClock: '4:00 PM',
-        retrying: revertRetryPending(s, cur, true), resendOnReport: revertResendOnReport(s, cur, true),
+        retrying: revertRetryPending(s, cur, true, t), resendOnReport: revertResendOnReport(s, cur, true, t),
       }).body);
       s = { ...s, revertDeadlinePagedAtMs: s.revertDeadlinePagedAtMs ?? t };
     }
@@ -1505,7 +1513,7 @@ test('★★★ after the restore of a partly granted night, a reading inside wh
     // …so the re-issue and its failure verdict compare against what the panel holds.
     assert.deepEqual(decideActuation(moved, NIGHT.endMs + 20_000 + REVERT_VERIFY_AFTER_MS, ropts({ currentReservePct: v })), { kind: 'retryRevert', restorePct: 16 });
     assert.deepEqual(decideActuation({ ...moved, revertRetries: REVERT_MAX_RETRIES }, NIGHT.endMs + HOUR, ropts({ currentReservePct: v })), { kind: 'revertFailed', restorePct: 16 });
-    assert.equal(revertRetryPending(r, v, true), true, 'the push says the restore keeps being retried');
+    assert.equal(revertRetryPending(r, v, true, SOON), true, 'the push says the restore keeps being retried');
     // Before the adoption (the first reading on the deadline tick) and after it: both pages, the
     // record kept, the money detectors held.
     for (const s of [r, moved]) {
@@ -1532,7 +1540,7 @@ test('★★★ after the restore of a partly granted night, a reading inside wh
     assert.equal(readsOwnRaise(r, v), false, why);
     assert.deepEqual(decideRevertDeadline(r, deadline, v), { kind: 'pass', stage: 'deadline', pct: v }, why);
     assert.equal(restoreUnconfirmed(r, v), false, why);
-    assert.equal(revertRetryPending(r, v, true), false, why);
+    assert.equal(revertRetryPending(r, v, true, SOON), false, why);
     assert.deepEqual(moneyDetectorReservePct(v, chargeWriteHold(r), NIGHT_PEAK + 30 * MIN), { reservePct: v, heldByChargeWrite: false }, why);
   }
   assert.deepEqual(decideActuation(r, NIGHT.endMs + MIN, ropts({ currentReservePct: 16 })), { kind: 'revertVerified' });
@@ -1569,7 +1577,9 @@ test('★★★ a partly granted night whose panel reads within its request afte
   }
   assert.deepEqual(pages, ['deadline', 'onPeak']);
   assert.equal(s.targetPct, 45, 'adopted');
-  assert.equal(s.revertRetries, REVERT_MAX_RETRIES, 'the restore re-sent');
+  // Two within ten minutes, then one every quarter of an hour (v1.228.0).
+  const after = NIGHT.endMs + MIN + (1 + REVERT_MAX_RETRIES) * REVERT_VERIFY_AFTER_MS;
+  assert.ok(Math.abs(s.revertRetries - REVERT_MAX_RETRIES - (NIGHT_PEAK + HOUR - after) / REVERT_PERSIST_EVERY_MS) <= 1, `the restore re-sent: ${s.revertRetries}`);
   assert.equal(s.revertReadbackEscalated, true, 'and escalated');
   assert.equal(moneyDetectorReservePct(45, chargeWriteHold(s), NIGHT_PEAK + 30 * MIN).heldByChargeWrite, true);
   assert.notEqual(armOpenItem(s, 45), null);

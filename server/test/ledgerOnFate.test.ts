@@ -1378,7 +1378,7 @@ test('★★★ index.ts: the verify and the failure stamp directly after the re
   // after the persist). Nothing is awaited, written or logged before the stamp.
   assert.match(f.slice(persist + persistLine.length, fate), /^\n {4}const all = partialForceChargeOnFailureSlots\(\{ forceChargeSlots: state\.forceChargeSlots, forceChargeOnFailedSlots: action\.slots \}\) == null;\n {4}$/);
   assert.ok(fate < f.indexOf('await '), 'before the awaited push: a restart during it would lose a stamp placed after');
-  assert.ok(fate < f.indexOf('await sendNotification(loadNotifyConfig(), buildNightForceChargeOnFailure({'));
+  assert.ok(fate < f.indexOf('await sendNotification(loadNotifyConfig(), noticeOfLeg(state, buildNightForceChargeOnFailure({'));
   assert.ok(fate < f.indexOf('app.log.warn('), 'and before the warning line');
   assert.ok(fate < f.indexOf('store.get()'), 'and before the Cores are read for the push');
 });

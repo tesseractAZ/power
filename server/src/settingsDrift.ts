@@ -184,6 +184,9 @@ export interface ActuatorContext {
    *  is unverified (plus the caller's grace after it resolves). Its ch{n}ForceCharge
    *  and foceChargeHight movements are not announced. */
   forceChargeActive?: boolean;
+  /** v1.228.0 — and that only because the panel's own limit is ordered again and again (nightForceCharge.withoutLimitRepeats): the limit moving to
+   *  a value ordered is the add-on's, every other change of these keys somebody's. */
+  forceChargeLimitOnly?: boolean;
   /** v1.187.10 — what this add-on actually COMMANDED during that force-charge
    *  (nightForceCharge.forceChargeCommandsOf). Only a movement to a commanded value is
    *  'own-write'; any other inside the window is 'panel-side'. Absent ⇒ nothing is
@@ -248,6 +251,7 @@ export function classifyChange(c: SettingChange, act: ActuatorContext): 'own-wri
   const fc = / · (?:ch([123])ForceCharge|foceChargeHight)$/.exec(c.key);
   if (fc) {
     if (act.forceChargeActive !== true) return 'external';
+    if (act.forceChargeLimitOnly === true && (fc[1] != null || !forceChargeCommanded(c, null, act.forceChargeCommands))) return 'external'; // v1.228.0
     return forceChargeCommanded(c, fc[1] != null ? Number(fc[1]) : null, act.forceChargeCommands) ? 'own-write' : 'panel-side';
   }
   // v1.197.0 — a shelved Core's own setting. The reserve-floor guard comes first: whatever the

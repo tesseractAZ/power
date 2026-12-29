@@ -1,5 +1,5 @@
 name: Power
-version: "1.227.0"
+version: "1.228.0"
 slug: ecoflow_panel
 description: >-
   Independent, open-source time-of-use arbitrage planning, forecasting and
@@ -321,6 +321,9 @@ schema:
   TARIFF_EXPORT_CENTS_PER_KWH: "float?"
   TARIFF_ON_PEAK_HOURS: "str?"
   TARIFF_ON_PEAK_DAYS: "str?"
+  # --- lane night charge --- (ARB_COST_WINDOW)
+  # Unset is `overnight`: the cost charge runs in the overnight window, as before v1.228.0.
+  ARB_COST_WINDOW: "list(overnight|super_off_peak)?"
   # --- lane pv --- (PV_ARRAY_KWP, PV_TILT_DEG, PV_AZIMUTH_DEG, PV_STRINGS)
   PV_ARRAY_KWP: "float(0.1,500)?"
   PV_TILT_DEG: "float(0,90)?"

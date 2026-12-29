@@ -924,7 +924,7 @@ test('★★★ R5 the planned session rebuild is gone: no module, scheduler, wr
   for (const gone of ['plannedSessionRebuild', 'PlannedRebuildScheduler', 'plannedRebuild', 'plannedEveningSpan', 'mqttSessionOpenedAtMs', 'mqttSessionClient', 'deviceWriteActivity', 'blindRemediationPhase', 'tariffWindowNear', 'nightChargeHold', 'panelForceChargeOn', 'plannedHourStart']) {
     assert.ok(!idx.includes(gone), `index.ts still names ${gone}`);
   }
-  assert.equal((idx.match(/tariffModelFromEnv\(\)/g) ?? []).length, 12, 'the eleven call sites and the schedule\'s default');
+  assert.equal((idx.match(/tariffModelFromEnv\(\)/g) ?? []).length, 14, 'the thirteen call sites (v1.228.0: the daytime evening, and the night it leaves without a charge) and the schedule\'s default');
   const fn = idx.slice(idx.indexOf('function rebuildMqttSession(): void {'), idx.indexOf('\n}\n', idx.indexOf('function rebuildMqttSession(): void {')));
   assert.equal(fn, [
     'function rebuildMqttSession(): void {',

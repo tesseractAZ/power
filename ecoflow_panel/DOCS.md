@@ -334,16 +334,18 @@ raised the reserve, so it never graduates in an install that only advises; it in
 only and does not hold back `supervised`. Planning in full:
 [night-charge planning](https://github.com/tesseractAZ/power/blob/main/docs/reference/15-1-night-charge-planning.md).
 
-**Winter mid-day charge (shadow).** With the cost objective (`ARB_OBJECTIVE` `cost`,
-`ARB_COST_MAX_SOC_PCT` above 50) and a tariff with a `super_off_peak` period (10am–3pm in
-winter on APS R-EV), on the evening before each winter weekday Power works out the charge it
-would make instead in that period the next day, behind an overnight outage backup, re-checked
-on the morning forecast. Its solar is chosen as the overnight plan's is (the panel's own
-readings while the Cores are dark, where those pass their checks), and its ledger row says
-which band sized each leg. Nothing is armed, written, pushed or spoken for it; the
-overnight charge runs as above. The Mid-day Charge entities (`ecoflow_midday_charge_recommended` stays
-off), a read-only part of the night-charge card and the log (`night-charge[midday-shadow]:`)
-show it.
+**Winter daytime charge.** Where the lowest rate is in the daytime (`super_off_peak`: 10am–3pm
+on winter weekdays on APS R-EV), `ARB_COST_WINDOW` `super_off_peak` moves the cost charge there
+(`ARB_OBJECTIVE` `cost`, `ARB_COST_MAX_SOC_PCT` above 50, a charge of 9 kWh or more measured in
+the last 21 days). When the battery would carry an outage until 11pm of the next day uncharged,
+the evening notice announces that day's charge in place of tonight's, never both. Otherwise
+tonight's runs as above, and before a day with such a window the notice says why. The writes
+and the card's Cancel are the same. From 10am the reserve stands at up to 50 %, and with the
+battery at or under it the house runs on the grid. To stop the charge, press Cancel, or set the
+reserve back in the EcoFlow app: Power then ends it within about ten minutes. One that fails is
+not made up for before 4–7pm. With the option unset it is only worked out (shadow), for the
+Midday-Charge entities, a read-only part of the card and the log
+(`night-charge[midday-shadow]:`).
 
 **Load shedding.** With `LOAD_SHEDDING_SHED_ENTITIES` listing your sheddable loads, Power
 recommends which to switch off when the runway alarm stands at Medium or above and the runway
@@ -379,7 +381,7 @@ Set them on the **Configuration** tab.
 | Spoken alarms | `BROADCAST_ENABLED`, `BROADCAST_TARGETS`, `BROADCAST_SIP_TARGETS`, `BROADCAST_MIN_SEVERITY`, `BROADCAST_VOLUME`, `BROADCAST_WYOMING_*`, `BROADCAST_BILINGUAL`, `BROADCAST_TTS_PASS_TIMEOUT_MS` |
 | Quiet nights | `NOTIFY_QUIET_HOURS`, `BROADCAST_QUIET_HOURS`, `NOTIFY_DIGEST_HOUR`, `CRITICAL_BREAKS_QUIET_HOURS` |
 | Alarm engines | `BATTERY_SOC_ALARM_ENABLED`, `BATTERY_SOC_LADDER`, `BATTERY_RUNWAY_ALARM_ENABLED`, `BATTERY_RUNWAY_ALARM_REANNOUNCE_MIN`; `RUNWAY_*` with fewer than three Cores |
-| Night charge | `NIGHT_CHARGE_MODE`, `ARB_OBJECTIVE`, `ARB_COST_MAX_SOC_PCT`, `ARB_OUTAGE_CUSHION_HOURS`, `ARB_GRID_INPUT_CAP_KW`, `FORCE_CHARGE_KW_PER_CORE`, `NIGHT_CHARGE_CHEAP_PERIOD`, `NIGHT_CHARGE_NOTIFY_HOUR` |
+| Night charge | `NIGHT_CHARGE_MODE`, `ARB_OBJECTIVE`, `ARB_COST_MAX_SOC_PCT`, `ARB_COST_WINDOW`, `ARB_OUTAGE_CUSHION_HOURS`, `ARB_GRID_INPUT_CAP_KW`, `FORCE_CHARGE_KW_PER_CORE`, `NIGHT_CHARGE_CHEAP_PERIOD`, `NIGHT_CHARGE_NOTIFY_HOUR` |
 | Cost figures | `TARIFF_PLAN` and the other `TARIFF_*` keys (`TARIFF_APS_*` for the preset), then confirm the rates |
 | Devices and loads | `BENCH_SPARE_SNS`, `DEVICE_ALIASES`, `EV_*`, `LOAD_SHEDDING_SHED_ENTITIES`, `OPPORTUNISTIC_LOADS` |
 | Console | `SSH_ENABLED`, `TUI_USERNAME`, `TUI_PASSWORD` |

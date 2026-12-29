@@ -238,7 +238,7 @@ const MUTANTS = [
   {
     id: 'r9. ★★★ a pool\u2019s verdict is the plant\u2019s',
     file: GRID,
-    find: '  return liveGridBackstopOver(panelScopedDevices(devices, panel), panel.sn, coresPct, atMostPct);',
+    find: '  return liveGridBackstopOver(panelScopedDevices(devices, panel), panel.sn, coresPct, atMostPct, findShp2(devices)?.sn);',
     to: '  return liveGridBackstop(devices); /* MUTANT */',
     why: 'Every pool alarm is judged against the other panel\u2019s grid.',
   },

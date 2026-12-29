@@ -9,6 +9,7 @@ import {
   FORCE_CHARGE_PROVEN_KW_PER_SLOT,
   forceChargeStopPct, forceChargeOffDeadlineMs, FORCE_CHARGE_OFF_DEADLINE_AFTER_OFF_MS,
   FORCE_CHARGE_OFF_DEADLINE_AFTER_WINDOW_MS, FORCE_CHARGE_CEILING_MIN_PCT, forceChargeCommandsOf,
+  withoutLimitRepeats, FORCE_CHARGE_CEILING_SYNC_RETRIES,
 } from '../src/nightForceCharge.js';
 import {
   emptyActuationState, coerceActuationState, armFromPlan, RESERVE_WRITE_MAX_PCT,
@@ -324,8 +325,36 @@ test('★★★ ON waits until the panel READS the night\'s ceiling — never on
   const refused = { ...synced, forceChargeCeilingSyncRetries: 1 };
   assert.equal(decideForceCharge(refused, MID + 2 * FORCE_CHARGE_CEILING_VERIFY_AFTER_MS, opts({ ceilingReadbackPct: 100 })).kind,
     'none', 'the panel will not take it: reserve-only tonight, never an overfill');
+  // ★★★ v1.228.0 — but it is asked again every quarter of an hour, while the panel reads its own value: two tries six minutes apart cost the whole charge.
+  const quarter = (o: object, s: object = {}, ms = FORCE_CHARGE_OFF_PERSIST_EVERY_MS) => decideForceCharge({ ...refused, ...s }, MID + ms, opts({ ceilingReadbackPct: 100, ...o }));
+  assert.deepEqual(quarter({}), { kind: 'syncCeiling', pct: 90, prior: 100 });
+  assert.equal(quarter({}, {}, FORCE_CHARGE_OFF_PERSIST_EVERY_MS - 1).kind, 'none', 'not before');
+  assert.deepEqual(quarter({}, { forceChargeCeilingSyncRetries: 9 }), { kind: 'syncCeiling', pct: 90, prior: 100 }, 'for as long as the window has room for a charge');
+  assert.equal(quarter({ ceilingReadbackPct: 80 }).kind, 'none', "someone's own value was written over once, and is not again");
+  assert.deepEqual(quarter({ ceilingReadbackPct: 80 }, { forceChargeCeilingSyncRetries: 0 }), { kind: 'syncCeiling', pct: 90, prior: 100 }, 'that once');
+  assert.equal(quarter({ ceilingTaken: true }).kind, 'none', "and so is the panel's own value, once the panel had taken the order: somebody put it back");
+  assert.deepEqual(quarter({ ceilingTaken: true }, { forceChargeCeilingSyncRetries: 0 }), { kind: 'syncCeiling', pct: 90, prior: 100 }, 'that one too once');
   assert.deepEqual(decideForceCharge(synced, MID + 60_000, opts({ ceilingReadbackPct: 90 })),
     { kind: 'on', slots: [1, 2, 3] }, 'reads 90 → ON');
+});
+
+test('★★★ v1.228.0 the order of the ceiling that no other follows is the one called the last', () => {
+  const day = WIN_END + 24 * 3600_000, quarter = FORCE_CHARGE_OFF_PERSIST_EVERY_MS;
+  const owed = offNight({ forceChargeOffVerifiedAtMs: WIN_END + 60_000, forceChargeCeilingPriorPct: 100, forceChargeCeilingSyncedPct: 88, forceChargeCeilingRestoreAttempts: 40 });
+  const last = (t: number, reads = 88) => decideForceCharge({ ...owed, forceChargeCeilingRestoreLastAttemptMs: t - quarter }, t, opts({ enabled: false, ceilingReadbackPct: reads }));
+  assert.deepEqual(last(day - quarter), { kind: 'restoreCeiling', pct: 100, lastAttempt: false }, 'one more fits');
+  assert.deepEqual(last(day - quarter + 1), { kind: 'restoreCeiling', pct: 100, lastAttempt: true });
+  assert.equal(last(day + 1).kind, 'none');
+  // Over another value than the night's: two orders, as before, and the second is the last.
+  const other = (attempts: number) => decideForceCharge({ ...owed, forceChargeCeilingRestoreAttempts: attempts, forceChargeCeilingRestoreLastAttemptMs: attempts === 0 ? null : day - 3 * quarter }, day - 2 * quarter, opts({ enabled: false, ceilingReadbackPct: 95 }));
+  assert.deepEqual([other(0), other(1), other(2).kind], [{ kind: 'restoreCeiling', pct: 100, lastAttempt: false }, { kind: 'restoreCeiling', pct: 100, lastAttempt: true }, 'none']);
+});
+
+test('★★★ v1.228.0 the orders of the ceiling repeated past the two of a night are not counted as this add-on at work', () => {
+  const two = { ...verifiedNight(), forceChargeCeilingAttemptedAtMs: 1, forceChargeCeilingSyncRetries: FORCE_CHARGE_CEILING_SYNC_RETRIES, forceChargeCeilingRestoreAttempts: FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS, forceChargeCeilingRestoreLastAttemptMs: 2 };
+  assert.deepEqual(withoutLimitRepeats(two), two);
+  assert.deepEqual(withoutLimitRepeats({ ...two, forceChargeCeilingSyncRetries: 2 }), { ...two, forceChargeCeilingSyncRetries: 2, forceChargeCeilingAttemptedAtMs: null });
+  assert.deepEqual(withoutLimitRepeats({ ...two, forceChargeCeilingRestoreAttempts: 3 }), { ...two, forceChargeCeilingRestoreAttempts: 3, forceChargeCeilingRestoreLastAttemptMs: null });
 });
 
 test('★★★ v1.227.0 with night charging switched off: the ceiling is put back only while it reads what the night set, and for as long as that takes', () => {
@@ -344,7 +373,11 @@ test('★★★ v1.227.0 with night charging switched off: the ceiling is put ba
   assert.equal(undo(spent, t + FORCE_CHARGE_CEILING_VERIFY_AFTER_MS, 88).kind, 'none');
   assert.equal(undo(spent, t + FORCE_CHARGE_OFF_PERSIST_EVERY_MS - 1, 88).kind, 'none');
   assert.deepEqual(undo(spent, t + FORCE_CHARGE_OFF_PERSIST_EVERY_MS, 88), { kind: 'restoreCeiling', pct: 100, lastAttempt: false });
-  assert.equal(decideForceCharge(spent, t + FORCE_CHARGE_OFF_PERSIST_EVERY_MS, opts({ ceilingReadbackPct: 88 })).kind, 'none', 'the control: with the feature on two tries');
+  // v1.228.0 — with the feature on as well, over the night's own limit; over one that someone has set since it stays at the two tries.
+  assert.equal(decideForceCharge(spent, t + FORCE_CHARGE_OFF_PERSIST_EVERY_MS - 1, opts({ ceilingReadbackPct: 88 })).kind, 'none');
+  assert.deepEqual(decideForceCharge(spent, t + FORCE_CHARGE_OFF_PERSIST_EVERY_MS, opts({ ceilingReadbackPct: 88 })), { kind: 'restoreCeiling', pct: 100, lastAttempt: false });
+  assert.deepEqual([WIN_END + 24 * 3_600_000, WIN_END + 24 * 3_600_000 + 1].map((at) => decideForceCharge(spent, at, opts({ ceilingReadbackPct: 88 })).kind), ['restoreCeiling', 'none']);
+  assert.equal(decideForceCharge(spent, t + FORCE_CHARGE_OFF_PERSIST_EVERY_MS, opts({ ceilingReadbackPct: 95 })).kind, 'none');
   assert.deepEqual(undo({ ...spent, forceChargeCeilingRestoreAttempts: 1 }, t + FORCE_CHARGE_CEILING_VERIFY_AFTER_MS, 88), { kind: 'restoreCeiling', pct: 100, lastAttempt: false });
   // Switched off during the night and on again: the same, for the day the undo has; then as with the feature on.
   const again = (s: typeof done, at: number, reads: number) => decideForceCharge({ ...s, switchedOffAtMs: MID }, at, opts({ ceilingReadbackPct: reads }));
@@ -367,7 +400,9 @@ test('★★★ the panel\'s own ceiling is RESTORED once tonight is done with i
   const tried = { ...done, forceChargeCeilingRestoreAttempts: 1, forceChargeCeilingRestoreLastAttemptMs: t };
   assert.equal(decideForceCharge(tried, t + 60_000, opts({ ceilingReadbackPct: 90 })).kind, 'none', 'readback grace');
   assert.deepEqual(decideForceCharge(tried, t + FORCE_CHARGE_CEILING_VERIFY_AFTER_MS, opts({ ceilingReadbackPct: 90 })),
-    { kind: 'restoreCeiling', pct: 100, lastAttempt: true }, 'the last attempt says so');
+    { kind: 'restoreCeiling', pct: 100, lastAttempt: false }, 'the night\'s own limit: it goes on (v1.228.0)');
+  assert.deepEqual(decideForceCharge(tried, t + FORCE_CHARGE_CEILING_VERIFY_AFTER_MS, opts({ ceilingReadbackPct: 95 })),
+    { kind: 'restoreCeiling', pct: 100, lastAttempt: true }, 'over another one the second is the last, and says so');
   const gaveUp = { ...tried, forceChargeCeilingRestoreAttempts: FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS };
   assert.equal(decideForceCharge(gaveUp, t + 2 * FORCE_CHARGE_CEILING_VERIFY_AFTER_MS, opts({ ceilingReadbackPct: 90 })).kind, 'none');
   // Synced but never switched ON (e.g. the ON was refused) — restored once the night is over.

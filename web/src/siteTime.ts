@@ -105,6 +105,11 @@ export function fmtWeekdayHHMMIn(ms: number | null | undefined, zone: string | n
   }
 }
 
+/** v1.228.0 — the date of an instant in `zone`, "2026-12-28"; null as fmtHHMMIn (no zone, an invalid instant or zone). */
+export function ymdIn(ms: number | null | undefined, zone: string | null | undefined): string | null {
+  return fmtHHMMIn(ms, zone) == null ? null : zonedParts(ms!, zone!).ymd;
+}
+
 /** v1.191.1 — hour of the day (0–23) of an instant in `zone`; null without a zone, or for an invalid
  *  instant or zone. */
 export function zonedHourIn(ms: number | null | undefined, zone: string | null | undefined): number | null {

@@ -31,7 +31,7 @@ import {
 } from '../src/chargeCycle.js';
 import {
   armFromPlan, armOpenItem, armRefusalReason, coerceActuationState, decideActuation, emptyActuationState,
-  APPLY_LATE_MS, APPLY_VERIFY_AFTER_MS, type ArmablePlan, type NightActuationState, reserveUndoDue, RESERVE_UNDO_FEATURE_OFF_MS,
+  APPLY_LATE_MS, APPLY_VERIFY_AFTER_MS, type ArmablePlan, type NightActuationState, reserveUndoDue, RESERVE_UNDO_FEATURE_OFF_MS, REVERT_MAX_RETRIES,
 } from '../src/nightChargeActuator.js';
 import { actuationBannerState, type BannerTextActuation } from '../../web/src/cards/nightChargeText.js';
 import { FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS } from '../src/nightForceCharge.js';
@@ -603,6 +603,7 @@ test('★★★ ONE LEG: the overnight leg is attributed exactly as v1.188 attri
   ];
   let n = 0;
   let differs = 0;
+  let later = 0;
   for (const s of shapes) {
     for (let t = phx(2026, 10, 13, 21); t <= phx(2026, 10, 14, 12); t += 5 * MIN) {
       const c: ChargeCycleState = { ...emptyCycle(), active: s };
@@ -612,6 +613,10 @@ test('★★★ ONE LEG: the overnight leg is attributed exactly as v1.188 attri
         // of it is theirs too — v1.188 (which had no foreign rule) would still have called it ours.
         if (v1188NightActive(s, t) && !head) differs++;
         assert.equal(head, s.revertedAtMs != null && t - s.revertedAtMs < DRIFT_TAIL_MS, `${new Date(t).toISOString()}: foreign-settled`);
+      } else if (s.revertLastAttemptMs != null) {
+        // ★ v1.228.0, the other: a restore the panel did not carry out is ordered again for up to a day, and counts from its last order.
+        if (head && !v1188NightActive(s, t)) later++;
+        assert.equal(head, t - s.revertLastAttemptMs < DRIFT_TAIL_MS, `${new Date(t).toISOString()}: ordered again`);
       } else {
         assert.equal(head, v1188NightActive(s, t), `${new Date(t).toISOString()}`);
       }
@@ -621,6 +626,7 @@ test('★★★ ONE LEG: the overnight leg is attributed exactly as v1.188 attri
   }
   assert.ok(n > 1500);
   assert.ok(differs > 100, 'the foreign-settled night really is attributed differently from v1.188');
+  assert.equal(later, 2, 'ten minutes, as its last order came ten minutes after the first');
 });
 
 test('★★★ the mid-day leg drops the armed 21:30 → 10:00 span: only its apply window and its write to 15 min after the last restore', () => {
@@ -756,26 +762,44 @@ test('★★★ the status and the banner past the apply window: never "write ar
   }
 });
 
-test('★★★ the undo that never got through: said for a week, only of a reserve that may still be the raise, and never with night charging on', () => {
+test('★★★ the undo that never got through: said for a week, only of a reserve that may still be the raise, and with night charging on only of a restore the cloud had accepted, once none of its orders is left', () => {
   const open = phx(2026, 10, 13, 23), close = phx(2026, 10, 14, 5), over = close + RESERVE_UNDO_FEATURE_OFF_MS;
   const armed = asChargeLeg({ ...emptyActuationState(), day: '2026-10-13', announcedAtMs: 1, targetPct: 50, windowStartMs: open, windowEndMs: close });
   const raised = { ...applied(armed, open), priorReservePct: 16, switchedOffAtMs: open + H };
   const says = (s: NightActuationState, t: number, reads: number | null, featureOn = false) => restoreWaitsStatus(s, t, { featureOn, reservePct: reads, pauseMs: 5 * MIN });
   const ended = { undoEnded: 'Not restored — the panel has not read the reserve back at 16%, and with night charging switched off nothing more is written to it. Set it in the EcoFlow app if it still reads 50%.' };
   // Cancelled by the switch or not (switched off past the close), and acknowledged by the cloud without the panel ever showing it.
-  for (const s of [raised, { ...raised, cancelled: true }, { ...raised, cancelled: true, revertTriedAtMs: open + H }, { ...raised, revertedAtMs: close }]) {
+  for (const s of [raised, { ...raised, cancelled: true }, { ...raised, cancelled: true, revertTriedAtMs: open + H }, { ...raised, revertedAtMs: close, revertRetries: REVERT_MAX_RETRIES }]) {
     assert.deepEqual(says(s, over, 50).undoEnded, undefined, 'the day is not over');
     assert.deepEqual([says(s, over + 1, 50), says(s, over + 1, null), says(s, close + UNDO_ENDED_SAY_FOR_MS, 50)], [ended, ended, ended]);
     assert.deepEqual([says(s, close + UNDO_ENDED_SAY_FOR_MS + 1, 50), says(s, over + 1, 16), says(s, over + 1, 30)], [{ day: null }, { day: null }, { day: null }], 'no banner at all');
-    assert.equal(says(s, over + 1, 50, true).undoEnded, undefined, 'switched on again it is still sent');
+    // Switched on again, a restore the cloud never accepted is still sent; one it accepted is over too, and its record then keeps its own words (v1.228.0).
+    const on = { undoEnded: ended.undoEnded.replace('with night charging switched off', 'a day after its window') };
+    const accepted = (s as NightActuationState).revertedAtMs != null;
+    for (const reads of [50, null]) assert.deepEqual([says(s, over, reads, true).undoEnded, says(s, over + 1, reads, true).undoEnded], [undefined, accepted ? on.undoEnded : undefined], String(reads));
+    if (accepted) assert.deepEqual([says(s, over + 1, 16, true), says(s, over + 1, 30, true), says(s, close + UNDO_ENDED_SAY_FOR_MS + 1, 50, true)], [{}, {}, {}]);
     const b = actuationBannerState({ ...s, cancelDeadlineMs: open, ...says(s, over + 1, 50) } as BannerTextActuation, null);
     assert.deepEqual(b, { text: ended.undoEnded, settled: false, cancel: null });
   }
+  // The add-on was down over that day: the first orders go out after it, on what the panel then reads. Until they are used up, and the last has had its five
+  // minutes to be read back, "nothing more is written" is not true.
+  for (const [revertRetries, minutes, isOver] of [[0, 60, false], [1, 60, false], [2, 4, false], [2, 5, true]] as Array<[number, number, boolean]>) {
+    const s = { ...raised, revertedAtMs: over + H, revertRetries, revertLastAttemptMs: revertRetries > 0 ? over + H + 6 * MIN * revertRetries : null };
+    assert.equal(says(s, over + H + 6 * MIN * revertRetries + minutes * MIN, 50, true).undoEnded != null, isOver, `${revertRetries} sent again, ${minutes} minutes`);
+  }
+  assert.equal(says({ ...raised, revertedAtMs: null, revertTriedAtMs: over + H, revertRetries: REVERT_MAX_RETRIES }, over + 3 * H, 50, true).undoEnded, undefined, 'one the cloud refuses is sent for good, whatever was counted before');
+  // …with night charging off too: ordered for the last time a minute before the day was over.
+  assert.deepEqual([1, 4, 5].map((m) => says({ ...raised, revertedAtMs: close, revertRetries: 90, revertLastAttemptMs: over - MIN }, over - MIN + m * MIN, 50).undoEnded != null), [false, false, true]);
   // Nothing of ours to restore, or restored: nothing said.
   for (const s of [armed, { ...raised, revertedAtMs: close, revertVerifiedAtMs: close + MIN }, { ...raised, foreignSettledAtMs: close }, emptyActuationState()]) assert.deepEqual(says(s, over + 1, 50), {});
   const push = buildNightChargeUndoEnded({ day: null, targetPct: 50, restorePct: null });
   assert.deepEqual([push.severity, push.dedupId], ['warning', 'night_charge_undo_ended']);
   assert.match(push.body, /^The backup reserve was raised to 50% for the — night charge and has not been read back at its usual level since\. .* set it to its usual level there\. While the reserve stays raised /);
+  assert.match(push.body, /as long as night charging stays switched off, nothing more is written to the reserve\. If the EcoFlow app still shows 50%/);
+  const on = buildNightChargeUndoEnded({ day: '2026-10-13', targetPct: 50, restorePct: 16, featureOn: true });
+  assert.deepEqual({ ...on, body: '' }, { ...push, body: '' });
+  assert.match(on.body, / the restore is not sent again, and the add-on starts no charge while the panel shows 50%\. If the EcoFlow app still shows 50%, set it to 16% there\. /);
+  assert.doesNotMatch(on.body, /switched off/);
 });
 
 test('★★ the missed apply names why, in decideActuation\'s order, after the cycle\'s own reason', () => {
@@ -807,6 +831,9 @@ test('★★ the missed apply names why, in decideActuation\'s order, after the 
   assert.equal(missedApplyReason(leg, { ...ctx, currentReservePct: 0 }), 'the backup reserve read 0%, outside the 10–50% the add-on writes');
   assert.equal(missedApplyReason(leg, { ...ctx, currentReservePct: 50 }), 'the backup reserve already read 50%, at or above the 50% this charge sets');
   assert.equal(missedApplyReason(leg, { ...ctx, panelBlock: 'two smart panels stand and none is pinned' }), 'two smart panels stand and none is pinned');
+  // v1.228.0 — the grid, where it was what held the raise back: a reading of now (decideActuation).
+  assert.deepEqual([undefined, true, false].map((gridGoneNow) => missedApplyReason(leg, { ...ctx, gridPresent: false, gridGoneNow })),
+    ['the grid reads as lost', 'the grid reads as lost', 'no write was issued in the 30 minutes after the window opened']);
   assert.equal(missedApplyReason(leg, ctx), 'no write was issued in the 30 minutes after the window opened');
   assert.equal(MISSED_APPLY_FALLBACK_REASON, 'no write was issued in the 30 minutes after the window opened');
 });

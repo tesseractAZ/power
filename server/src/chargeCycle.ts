@@ -478,13 +478,15 @@ export function cancelLeg(c: ChargeCycleState, req: ChargeLegRole | null): Cance
     return { ok: false, error: req === 'backup' ? 'no outage backup is armed' : 'no supervised write is armed' };
   }
   const s = target.leg;
-  if (s.revertedAtMs != null) return { ok: false, error: 'tonight’s write already completed and reverted' };
+  // v1.228.0 — a daytime charge is not tonight's.
+  const whose = s.windowKind === 'super_off_peak' ? 'this charge’s' : 'tonight’s';
+  if (s.revertedAtMs != null) return { ok: false, error: `${whose} write already completed and reverted` };
   // v1.200.1 — a stood night names neither the app nor a write: the add-on's own floor route lands here too, and no write went.
   if (s.foreignSettledAtMs != null && s.reserveStandingAtMs != null) {
     return { ok: false, error: `the reserve was changed to ${s.foreignReservePct ?? '?'}% after it read the night’s target; nothing of tonight’s is left to cancel` };
   }
   if (s.foreignSettledAtMs != null) {
-    return { ok: false, error: `the reserve was set to ${s.foreignReservePct ?? '?'}% outside the add-on; nothing of tonight’s write is left to cancel` };
+    return { ok: false, error: `the reserve was set to ${s.foreignReservePct ?? '?'}% outside the add-on; nothing of ${whose} write is left to cancel` };
   }
   const leg: ChargeLegState = { ...s, cancelled: true };
   const cycle: ChargeCycleState = target.where === 'active'
@@ -649,7 +651,8 @@ export const DRIFT_LEAD_MS = 10 * 60_000;
 /**
  * Whether a reserve change to this leg's target or restore value is the add-on's own write. PURE.
  *  - The OVERNIGHT leg keeps the rule settings-drift has used since v1.83.0: its write applied and
- *    unrestored, armed and uncancelled, or restored within DRIFT_TAIL_MS — with one exception R1
+ *    unrestored, armed and uncancelled, or restored within DRIFT_TAIL_MS (v1.228.0: of the last order of it, which
+ *    now goes on for a day; the restore the panel carried out at 8:05 was reported as somebody's) — with one exception R1
  *    adds, a write whose reserve settled as someone else's (foreignSettledAtMs), whose later changes
  *    are theirs. A one-leg night is otherwise attributed exactly as before.
  *  - A MID-DAY leg is armed at 21:30 for a 10:00 write, and a change to its 50% target overnight is
@@ -662,19 +665,18 @@ export function legDriftActive(leg: ChargeLegState, nowMs: number): boolean {
   if (leg.windowKind === 'overnight') {
     return (leg.appliedAtMs != null && leg.revertedAtMs == null && leg.foreignSettledAtMs == null) ||
       (leg.announcedAtMs != null && leg.appliedAtMs == null && leg.cancelled !== true) ||
-      (leg.revertedAtMs != null && nowMs - leg.revertedAtMs < DRIFT_TAIL_MS);
+      (leg.revertedAtMs != null && nowMs - lastRestoreMs(leg.revertedAtMs, leg.revertLastAttemptMs) < DRIFT_TAIL_MS);
   }
   const open = leg.windowStartMs;
   if (open != null && nowMs >= open - DRIFT_LEAD_MS && nowMs <= open + APPLY_LATE_MS
       && !(leg.cancelled && leg.applyAttemptedAtMs == null)) return true;
   const wrote = leg.appliedAtMs != null || leg.applyAttemptedAtMs != null;
   if (wrote && leg.revertedAtMs == null && leg.foreignSettledAtMs == null) return true;
-  if (leg.revertedAtMs != null) {
-    const last = Math.max(leg.revertedAtMs, leg.revertLastAttemptMs ?? leg.revertedAtMs);
-    return nowMs - last < DRIFT_TAIL_MS;
-  }
-  return false;
+  return leg.revertedAtMs != null && nowMs - lastRestoreMs(leg.revertedAtMs, leg.revertLastAttemptMs) < DRIFT_TAIL_MS;
 }
+
+/** When the restore was last ordered: accepted once, and again for each time the panel did not carry it out. */
+const lastRestoreMs = (revertedAtMs: number, again: number | null): number => Math.max(revertedAtMs, again ?? revertedAtMs);
 
 /**
  * A leg that has LEFT the cycle — the leg a promotion moved on from, or a trailing leg done — and
@@ -796,16 +798,17 @@ export const UNDO_ENDED_SAY_FOR_MS = 7 * 24 * 60 * 60_000;
  * v1.227.0 — what the restore of a cancelled charge still waits for, in the banner's words: "reverts within a minute" stood there for as long as the
  * panel could not be read with night charging switched off (it asks first then: restoreAsksFirst), over a value it does not write over, and in the
  * write path's pause after an order (`pauseMs`). `{}` where it goes within a minute, and on every other record.
- * And, cancelled or not, the end of an undo that never got through (undoGivenUp): `undoEnded` for a week, and no banner at all (`day: null`) after it or
- * once the panel reads another value than the raise. PURE.
+ * And, cancelled or not, the end of an undo that never got through (undoGivenUp): `undoEnded` for a week, and with night charging switched off no banner
+ * at all (`day: null`) after it or once the panel reads another value than the raise. PURE.
  */
 export function restoreWaitsStatus(
   s: NightActuationState, nowMs: number, o: { featureOn: boolean; reservePct: number | null; pauseMs: number },
 ): { restoreWaits?: string; undoEnded?: string; day?: null } {
   if (undoGivenUp(s, nowMs, o.featureOn)) {
     const from = writeWindowEndMs(s) ?? s.appliedAtMs!;
-    if ((o.reservePct != null && o.reservePct !== s.targetPct) || nowMs > from + UNDO_ENDED_SAY_FOR_MS) return { day: null };
-    return { undoEnded: `Not restored — the panel has not read the reserve back at ${s.priorReservePct ?? '—'}%, and with night charging switched off nothing more is written to it. Set it in the EcoFlow app if it still reads ${s.targetPct}%.` };
+    // v1.228.0 — with night charging on the record's own words stand again then: the next evening ends it.
+    if ((o.reservePct != null && o.reservePct !== s.targetPct) || nowMs > from + UNDO_ENDED_SAY_FOR_MS) return o.featureOn ? {} : { day: null };
+    return { undoEnded: `Not restored — the panel has not read the reserve back at ${s.priorReservePct ?? '—'}%, and ${o.featureOn ? 'a day after its window' : 'with night charging switched off'} nothing more is written to it. Set it in the EcoFlow app if it still reads ${s.targetPct}%.` };
   }
   if (!s.cancelled || s.appliedAtMs == null || s.revertedAtMs != null || s.foreignSettledAtMs != null) return {};
   const goes = `Cancelled — the reserve goes back to ${s.priorReservePct ?? '—'}%`;
@@ -839,6 +842,9 @@ export interface MissedApplyContext {
   currentReservePct: number | null;
   /** index.ts multiPanelWriteBlock(): why no panel write is made, or null. */
   panelBlock: string | null;
+  /** v1.228.0 — false: the grid reads as lost, and no reserve is raised into that; unless that is no reading of now (`gridGoneNow` false: ActuationTickOpts). */
+  gridPresent?: boolean | null;
+  gridGoneNow?: boolean;
   liveReservePct?: number | null;
   /** v1.227.0 — when this process began, and that as clock text. */
   startedAtMs?: number | null;
@@ -892,6 +898,7 @@ export function missedApplyReason(leg: ChargeLegState, ctx: MissedApplyContext):
   if (line && ctx.panelBlock) return ctx.panelBlock;
   if (line && cur === leg.targetPct) return MISSED_STAND_REASON;
   if (leg.targetPct != null && leg.targetPct <= cur) return nothingToRaiseReason(cur, leg.targetPct);
+  if (ctx.gridPresent === false && ctx.gridGoneNow !== false) return 'the grid reads as lost';
   if (ctx.panelBlock) return ctx.panelBlock;
   return MISSED_APPLY_FALLBACK_REASON;
 }

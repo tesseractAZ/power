@@ -830,7 +830,7 @@ test('★★ wiring (index.ts is not reachable from a unit test): the spoken lin
   // The after-the-fact pushes: the builders above, with the armed day's expected figure.
   assert.match(idx, /function armedExpectedBuyKwh\(day: string \| null\): number \| null \{\n\s+try \{\n\s+return ledgerExpectedBuyKwh\(recorder\.readNightLedger\(14\), day\);/);
   assert.match(idx, /const expectedKwh = armedExpectedBuyKwh\(state\.day\);\n/);
-  assert.match(idx, /sendNotification\(loadNotifyConfig\(\), buildNightChargeApplyFailure\(\{\n\s+day: state\.day, currentReservePct, targetPct: state\.targetPct, applyRetries: state\.applyRetries, expectedKwh,\n/);
+  assert.match(idx, /sendNotification\(loadNotifyConfig\(\), noticeOfLeg\(state, buildNightChargeApplyFailure\(\{\n\s+day: state\.day, currentReservePct, targetPct: state\.targetPct, applyRetries: state\.applyRetries, expectedKwh,\n/);
   // v1.189.0 (review) — sent from sendRestoreSummary (the restore read back, or its grace ran), the
   // value restored being the record's prior.
   assert.match(idx, /const account = nightChargeMorningAccount\(\{\n\s+day: state\.day, targetPct: state\.targetPct, restorePct,\n\s+expectedKwh: armedExpectedBuyKwh\(state\.day\),\n/);
@@ -1082,7 +1082,7 @@ test('★★★ the hold push and the card say which hold it is, on the trough i
   // The card renders the summary (a source pin: the card is not reachable from a unit test).
   const card = readFileSync(new URL('../../web/src/cards/NightChargeCard.tsx', import.meta.url), 'utf8');
   // v1.189.0 — with whether a write armed from the announced plan stands (chargeCardCancel.test.ts).
-  assert.match(card, /const hold = holdSummary\(plan, \{ writeStands: stands, reserveStood: actuation\?\.reserveStandingAtMs != null, mayLand \}\);/);
+  assert.match(card, /const hold = holdSummary\(plan, \{ writeStands: stands, reserveStood: actuation\?\.reserveStandingAtMs != null, mayLand, daytime: actuation\?\.daytimeWhen != null \}\);/);
   assert.match(card, />\{hold\.headline\}<\/div>\n\s+<div className="text-muted mt-1 leading-relaxed">\{hold\.detail\}<\/div>/);
   assert.doesNotMatch(card, /Projected overnight trough/);
 });
@@ -1196,8 +1196,8 @@ test('★★ wiring (index.ts is not reachable from a unit test): the refused ar
   // v1.189.0 — through armCycle (chargeCycle.ts): with one leg, armFromPlan / armRefusalReason against the
   // active leg (chargeCycle.test.ts holds the two equal).
   // v1.200.0 — and the outage-line force-charge's gate (lineForceCharge.test.ts T12).
-  assert.match(idx, /const arm = armCycle\(nightCycleView\(\), today, \[\{\n\s+role: 'cost', kind: 'overnight', plan, forceChargeEnabled: forceChargeOn\(\), lineForceChargeEnabled: lineForceChargeOn\(\), nextOnPeakStartMs: armOnPeakStartMs,\n[^\n]*\n\s+\}\], nowMs, plan\.reserveFloorPct\);\n\s+armedCycle = arm\.cycle;\n\s+armedCandidate = arm\.cycle\?\.active \?\? null;\n\s+if \(!armedCandidate\) armRefused = arm\.refused\[0\]\?\.reason \?\? null;/);
-  assert.match(idx, /const msg = buildNightChargeMessage\(plan, shape, supervisedCtx, armRefused, NIGHT_CHARGE_MODE\);/);
+  assert.match(idx, /const arm = armCycle\(nightCycleView\(\), today, \[\{\n\s+role: 'cost', kind: mdArm\?\.kind \?\? 'overnight', plan, forceChargeEnabled: forceChargeOn\(\), lineForceChargeEnabled: lineForceChargeOn\(\), nextOnPeakStartMs: armOnPeakStartMs,\n[^\n]*\n\s+\}\], nowMs, plan\.reserveFloorPct\);\n\s+armedCycle = arm\.cycle;\n\s+armedCandidate = arm\.cycle\?\.active \?\? null;\n\s+if \(!armedCandidate\) armRefused = arm\.refused\[0\]\?\.reason \?\? null;/);
+  assert.match(idx, /const msg = mdArm\?\.push \?\? fallbackNoted\(buildNightChargeMessage\(plan, shape, supervisedCtx, armRefused, NIGHT_CHARGE_MODE\), md\?\.line\);/);
   // v1.200.0 (A5, H1) — chargeEndsShortOfLevel: chargeIsWindowBound, except a line walk's level reached at its close.
   assert.match(idx, /\n\s+expectedKwh: statedBuyKwh\(plan\),\n\s+toward: chargeEndsShortOfLevel\(plan\),\n/);
   // v1.189.0 (review) — the summary goes after the ACK: the grid-loss abort is kept on the record with it.
@@ -1482,7 +1482,7 @@ test('★★ a refused arm: the card leads with "not armed tonight — <reason>"
   // index.ts records the refusal with the evening latch, reads it back coerced, and serves it.
   const idx = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
   // v1.187.22 (recheck 3) — a refusal, or a write no channel delivered (eveningNotArmedReason).
-  assert.match(idx, /\n\s+const notArmed = eveningNotArmedReason\(\{\n\s+refused: armRefused, candidate: armedCandidate, delivered: haNotifyDelivered \|\| audibleDelivered, prior: nightActuationMem,\n\s+\}\);\n\s+writeNightChargeLatch\(\{\n\s+lastNotifyDay: today,\n\s+armRefused: notArmed && plan\?\.window\n\s+\? \{ reason: notArmed, windowStartMs: plan\.window\.startMs, windowEndMs: plan\.window\.endMs \} : null,\n(\s+\/\/.*\n)*\s+pv: pvLatchOf\(fresh, today\),\n\s+\}\); \/\/ latch AFTER a successful send/);
+  assert.match(idx, /\n\s+const notArmed = eveningNotArmedReason\(\{\n\s+refused: armRefused, candidate: armedCandidate, delivered: haNotifyDelivered \|\| audibleDelivered, prior: nightActuationMem,\n\s+\}\);\n\s+writeNightChargeLatch\(\{\n\s+lastNotifyDay: today,\n\s+armRefused: notArmed && plan\?\.window\n\s+\? \{ reason: notArmed, windowStartMs: plan\.window\.startMs, windowEndMs: plan\.window\.endMs \} : null,\n(\s+\/\/.*\n)*\s+\.\.\.\(mdArm != null \? \{ armRefused: middayLatchRecord\(mdArm, notArmed\) \} : \{\}\),\n(\s+\/\/.*\n)*\s+pv: pvLatchOf\(fresh, today\),\n\s+\}\); \/\/ latch AFTER a successful send/);
   assert.match(idx, /lastNotifyDay: typeof d === 'string' \? d : null, armRefused: coerceArmRefusalRecord\(raw\?\.armRefused\),\n/);
   assert.match(idx, /nightChargeLatchMem = \{\n\s+lastNotifyDay: l\.lastNotifyDay, armRefused: l\.armRefused \?\? null,\n/);
   const route = idx.slice(idx.indexOf("app.get('/api/night-charge/status'"), idx.indexOf("app.post('/api/night-charge/cancel'"));

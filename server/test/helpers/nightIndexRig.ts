@@ -139,13 +139,17 @@ export function cutIndex(text: string, o: { roots: readonly string[]; loose: rea
   ].join('\n\n');
 }
 
-/** What the start-up block, the two routes, the undo tick (it runs with night charging switched off) and what is published of the record, at the start
+/** What the start-up block, the three routes, the undo tick (it runs with night charging switched off) and what is published of the record, at the start
  *  and with each reading of the panel, are found by. */
 const LOOSE = [
   'if (nightChargeEnabled) {',
   'setMiddayShadow((() => {',
   "app.get('/api/night-charge/status'",
   "app.post('/api/night-charge/cancel'",
+  "app.post<{ Querystring: { pct?: string } }>(\n  '/api/reserve-floor',",
+  'setNightStandDownSource(',
+  'setMiddayLegSource(',
+  'setDaytimeRaiseSource(',
   'const forceChargeSafetyTick = setInterval(',
   'setReserveArbitrageRaised(effectiveArbitragePosture(night',
   'setOwnerReserveFloorPct(ownerReserveFloorPct(night',
@@ -154,12 +158,12 @@ const LOOSE = [
 ];
 /** What the rig hands to the cut module in place of index.ts's own, or of an import. */
 const GIVEN = [
-  'app', 'store', 'recorder', 'monitor', 'broadcast', 'maintenance', 'analytics', 'requireWriteAuth', 'recomputeNightChargePlan',
+  'app', 'store', 'recorder', 'monitor', 'broadcast', 'maintenance', 'analytics', 'requireWriteAuth', 'latchWriteRateLimit', 'recomputeNightChargePlan',
   'setInterval', 'setTimeout', 'sendNotification', 'sendPushThenCard', 'sendDrawerCard',
   'setBackupReserveSoc', 'setChannelForceCharge', 'setForceChargeCeiling', 'appendWriteLog', 'currentAssessment',
 ] as const;
 /** What a test reads of the module, or calls. */
-const REACH = ['nightActuationMem', 'nightChargeLatchMem'] as const;
+const REACH = ['nightActuationMem', 'nightChargeLatchMem', 'middayEveningMem', 'pushStandDownNeedIfDue', 'middayRowExtras', 'driftActuatorContext'] as const;
 
 export const INDEX_TEXT = readFileSync(join(SRC, 'index.ts'), 'utf8');
 
@@ -169,11 +173,12 @@ const { config } = await import('../../src/config.js');
 const { SnapshotStore } = await import('../../src/snapshot.js');
 const { createRecorder } = await import('../../src/recorder.js');
 const {
-  setLatestNightChargePlan, nightChargeStateFields, nightChargeRoleFields, getLatestNightChargePlan,
+  setLatestNightChargePlan, nightChargeStateFields, nightChargeRoleFields, getLatestNightChargePlan, getNightStandDown, overnightStandDownFields,
 } = await import('../../src/nightChargeAdvisor.js');
 const { setMiddayShadow, middayChargeStateFields, getMiddayShadow } = await import('../../src/middayShadow.js');
 const {
   getReserveArbitrageRaised, resetReserveArbitrageRaised, getOwnerReserveFloorPct, resetOwnerReserveFloorPct, getChargeWriteHold, setChargeWriteHold,
+  ownerReserveFloorPct, getDaytimeRaise,
 } = await import('../../src/nightChargeActuator.js');
 const { planOf, depsOf, loadW, pvW, POOL_KWH } = await import('../fixtures/decemberEvening.js');
 const { NIGHT_RESERVE_COOLDOWN_MS, FORCE_CHARGE_COOLDOWN_MS, FORCE_CHARGE_CEILING_COOLDOWN_MS } = await import('../../src/ecoflow/commands.js');
@@ -218,6 +223,8 @@ export interface World {
   chargeNow: boolean[];
   /** The grid is there. */
   grid: boolean;
+  /** The panel's message with its word on the grid: of the minute; standing still, its upload mark too, in answers whose other figures move; or left out. */
+  gridWord: 'moves' | 'stands' | 'leftOut';
   /** What the cloud answers a poll of the panel with: a new body, the one before, nothing, or "offline". */
   answers: 'new' | 'replay' | 'fails' | 'offline';
   /** The battery carries the house (else the grid does). */
@@ -244,13 +251,14 @@ export async function rig(o: RigOptions) {
   setMiddayShadow(null);
 
   const world: World = {
-    pool: o.pool ?? 70, reserve: o.reserve ?? 16, ceiling: 100, chargeNow: [false, false, false], grid: true, answers: 'new', battery: true, gridW: 0, slotW: [0, 0, 0],
+    pool: o.pool ?? 70, reserve: o.reserve ?? 16, ceiling: 100, chargeNow: [false, false, false], grid: true, gridWord: 'moves', answers: 'new', battery: true, gridW: 0, slotW: [0, 0, 0],
   };
   const effects: Effect[] = [];
   const logs: Array<{ at: number; level: string; msg: string }> = [];
-  /** What the phone, the drawer and the speakers answer: a test sets one to a failure. `panel`: what becomes of a write — done and
-   *  answered; refused; done, and the answer lost on its way back; or answered, and never done. */
-  const channels = { push: true, card: true, speakers: true, panel: 'does' as 'does' | 'refuses' | 'answerLost' | 'ignores' };
+  /** What the phone, the drawer and the speakers answer: a test sets one to a failure ('unconfirmed': spoken, and no speaker said so). `panel`: what becomes of a write — done and
+   *  answered; refused; done, and the answer lost on its way back; or answered, and never done. `limit`: the same for the orders of Charge Now's limit alone. */
+  type Obeys = 'does' | 'refuses' | 'answerLost' | 'ignores';
+  const channels = { push: true, card: true, speakers: true as boolean | 'unconfirmed', panel: 'does' as Obeys, limit: null as Obeys | null };
   const pending: Array<{ at: number; run: () => void }> = [];
   /** How long the panel takes to do what a write asks. */
   const obeysAfterMs = 20_000;
@@ -261,11 +269,11 @@ export async function rig(o: RigOptions) {
     if (last != null && clock - last < pauseMs) return { outcome: 'failure' as const, code: 'rate-limited', message: 'cooldown', durationMs: 0, rateLimited: true };
     lastWrite.set(kind, clock);
     effects.push(effect);
-    return wrote(run);
+    return wrote(run, (effect.kind === 'ceiling' ? channels.limit : null) ?? channels.panel);
   };
-  const wrote = (run: () => void) => {
-    if (channels.panel === 'does' || channels.panel === 'answerLost') pending.push({ at: clock + obeysAfterMs, run });
-    return channels.panel === 'does' || channels.panel === 'ignores'
+  const wrote = (run: () => void, panel: Obeys) => {
+    if (panel === 'does' || panel === 'answerLost') pending.push({ at: clock + obeysAfterMs, run });
+    return panel === 'does' || panel === 'ignores'
       ? { outcome: 'success' as const, code: '0', message: 'Success', durationMs: 250 }
       : { outcome: 'failure' as const, code: 'timeout', message: 'the cloud gave no answer', durationMs: 10_000 };
   };
@@ -311,13 +319,19 @@ export async function rig(o: RigOptions) {
   // ── what the panel uploads, and the cloud hands on ──
   let n = 0;
   let lastBody: Record<string, unknown> | null = null;
+  let gridMessage: Record<string, number> = {};
   const body = (): Record<string, unknown> => {
     n += 1;
+    if (world.gridWord !== 'stands') {
+      gridMessage = {
+        'pd303_mc.uploadMark.index': 5_000_000 + 24 * n, 'pd303_mc.uploadMark.time': Math.floor(clock / 1000),
+        ...(world.gridWord === 'moves' ? { 'pd303_mc.masterIncreInfo.gridSta': world.grid ? 1 : 0 } : {}),
+      };
+    }
     const wh = 30_720 * CORES.length;
     const pool = Math.floor(world.pool);
     const b: Record<string, unknown> = {
-      'pd303_mc.uploadMark.index': 5_000_000 + 24 * n, 'pd303_mc.uploadMark.time': Math.floor(clock / 1000),
-      'pd303_mc.masterIncreInfo.gridSta': world.grid ? 1 : 0,
+      ...gridMessage,
       'loadInfo.hall1Watt': [n % 97, 134 + (n % 31), 104, 302, 341, 70, 287, 70, 512, 88, 240, 60],
       'wattInfo.gridWatt': Math.round(world.gridW), 'backupInfo.chWatt': world.slotW.map(Math.round),
       backupReserveSoc: world.reserve, foceChargeHight: world.ceiling,
@@ -361,12 +375,12 @@ export async function rig(o: RigOptions) {
     timers.push(t);
     return { unref() {}, clear() { t.dead = true; } };
   };
-  type Handler = (req: { body?: unknown }, reply: { code: (c: number) => void }) => Promise<unknown>;
+  type Handler = (req: { body?: unknown; query?: Record<string, string> }, reply: { code: (c: number) => void }) => Promise<unknown>;
   let routes = new Map<string, Handler>();
   let mod: { reach: Record<(typeof REACH)[number], any> } | null = null;
   const planCalls: Array<{ at: number; leg: string | null }> = [];
   /** A test puts a fault here: what the planner is asked, before it answers. */
-  const hooks: { plan?: (leg: string | null) => void | 'panelStale' | null } = {};
+  const hooks: { plan?: (leg: string | null) => void | 'panelStale' | null; /** the solar basis the live overnight plan was made on */ basis?: 'planning' | 'published' } = {};
   let boots = 0;
 
   async function boot(e: Record<string, string> = env): Promise<void> {
@@ -381,7 +395,7 @@ export async function rig(o: RigOptions) {
     const speak = async (priority: string, en: string, es: string) => {
       if (!channels.speakers) return { ok: false, error: 'no speaker answered' };
       effects.push({ at: clock, kind: 'spoken', priority, en, es });
-      return { ok: true, confirmed: true, results: [] };
+      return { ok: true, verified: channels.speakers !== 'unconfirmed', results: [] };
     };
     const push = (msg: NotifyMessage): void => {
       if (!channels.push) throw new Error('the phone was not reached');
@@ -397,7 +411,7 @@ export async function rig(o: RigOptions) {
         get: (path: string, h: Handler) => { routes.set(`GET ${path}`, h); },
         post: (path: string, _o: unknown, h: Handler) => { routes.set(`POST ${path}`, h); },
       },
-      store, recorder, monitor: {}, maintenance: {}, requireWriteAuth: null,
+      store, recorder, monitor: {}, maintenance: { active: () => [] }, requireWriteAuth: null, latchWriteRateLimit: null,
       broadcast: { announce: speak, config: () => ({ enabled: true, quietHours: null }) },
       analytics: { report: async () => ({ loadKwh: 2.62 * 0.7 * 7 * 24 }), pushOwnerFloor: () => {} },
       setInterval: (cb: () => void, ms: number) => timer(cb, ms, ms),
@@ -420,13 +434,20 @@ export async function rig(o: RigOptions) {
         if (forced !== undefined) return forced;
         const p: any = store.get().devices[PANEL]?.projection;
         if (p?.backupBatPercent == null) return null;
+        // The owner's floor as recomputeNightChargePlan reads it, from the record and the panel. A fixed one here showed an evening armed over a restore that
+        // never took, which the product refuses.
+        const live: number | null = p.backupReserveSoc ?? null;
+        const mem = mod?.reach.nightActuationMem;
         const at = {
-          nowMs: clock, socPct: p.backupBatPercent, reservePct: o.reserve ?? 16, loadScale: o.loadScale ?? 0.7, costMaxSocPct: Number(process.env.ARB_COST_MAX_SOC_PCT),
+          nowMs: clock, socPct: p.backupBatPercent, reservePct: (mem != null ? ownerReserveFloorPct(mem, live, clock) : live) ?? o.reserve ?? 16, loadScale: o.loadScale ?? 0.7, costMaxSocPct: Number(process.env.ARB_COST_MAX_SOC_PCT),
           ...(q.shadowLeg ? { sizing: q.shadowLeg } : {}),
         };
         const plan = planOf(at);
         const d = depsOf(at);
-        if (leg == null) setLatestNightChargePlan(plan);
+        if (leg == null) {
+          setLatestNightChargePlan(plan);
+          mod?.reach.pushStandDownNeedIfDue?.(getLatestNightChargePlan(), clock); // as recomputeNightChargePlan ends
+        }
         return {
           plan,
           extras: {
@@ -434,12 +455,13 @@ export async function rig(o: RigOptions) {
             loadP10Kwh: 30, loadP50Kwh: 40, loadP90Kwh: 55, evP90SessionKwh: null, evSessionCount: null, bandSigmaCal: 1, calScoredDays: 30,
             forecastBasis: 'forecast', weatherCovered: 1, tariffSnapshot: '{}', panelSampleAgeS: 20, leadStandInRecorded: true,
             ...(q.shadowLeg?.spec?.window ? windowP50Kwh(d.bandHours, q.shadowLeg.spec.window) : {}),
+            ...(leg == null && hooks.basis != null ? { pvSelection: { latch: hooks.basis, asOfDay: new Date(clock - 7 * HOUR).toISOString().slice(0, 10) } } : {}),
           },
         };
       },
     };
     const file = join(dir, `night-index-${boots}.mts`);
-    writeFileSync(file, cutIndex(o.indexText ?? INDEX_TEXT, { roots: [], loose: LOOSE, given: new Set(GIVEN), reach: REACH.filter((x) => (o.indexText ?? INDEX_TEXT).includes(`let ${x}`)) }));
+    writeFileSync(file, cutIndex(o.indexText ?? INDEX_TEXT, { roots: [], loose: LOOSE, given: new Set(GIVEN), reach: REACH.filter((x) => ['let', 'function'].some((k) => (o.indexText ?? INDEX_TEXT).includes(`\n${k} ${x}`))) }));
     mod = await import(file);
     await settle();
   }
@@ -477,6 +499,8 @@ export async function rig(o: RigOptions) {
     get mem() { return mod!.reach; },
     /** What the add-on publishes of the record: the reserve counts as raised by it, the owner's floor, and the hold of a write of its own. */
     published: () => ({ raised: getReserveArbitrageRaised(), floor: getOwnerReserveFloorPct(), hold: getChargeWriteHold() }),
+    /** What the grid's verdict asks (gridState.floorLevelPct): is it a daytime charge that holds the reserve up? */
+    daytimeRaise: () => getDaytimeRaise(),
     get recorder() { return recorder; },
     get store() { return store; },
     status: async (): Promise<any> => JSON.parse(JSON.stringify(await routes.get('GET /api/night-charge/status')!({}, reply()))),
@@ -486,10 +510,17 @@ export async function rig(o: RigOptions) {
       await settle();
       return { status: r.status, body };
     },
+    /** The owner sets the reserve through the add-on. */
+    setReserve: async (pct: number): Promise<{ status: number; body: any }> => {
+      const r = reply();
+      const body = await routes.get('POST /api/reserve-floor')!({ query: { pct: String(pct) } }, r);
+      await settle();
+      return { status: r.status, body };
+    },
     /** What Home Assistant's entities read, put together as mqttDiscovery.ts and /api/ha-state do. */
     entities: () => ({
       ...nightChargeStateFields(getLatestNightChargePlan()), ...nightChargeRoleFields(getLatestNightChargePlan()),
-      ...middayChargeStateFields(getMiddayShadow(), clock),
+      ...overnightStandDownFields(getNightStandDown(), getLatestNightChargePlan(), clock), ...middayChargeStateFields(getMiddayShadow(), clock),
     }),
     row: (day: string): any => recorder.readNightLedger(400).find((r) => r.plan_date === day) ?? null,
     /** The add-on stops and starts again on the same files, `afterMs` later; `e`: with these options. */

@@ -17,6 +17,8 @@ import {
   emptyActuationState,
   REVERT_VERIFY_AFTER_MS,
   REVERT_MAX_RETRIES,
+  REVERT_PERSIST_EVERY_MS,
+  REVERT_PERSIST_READ_MS,
   type NightActuationState,
   type ActuationTickOpts,
 } from '../src/nightChargeActuator.js';
@@ -299,6 +301,23 @@ test('retries are capped, then it escalates exactly once', () => {
     'none',
     'the critical annunciation fires once per night',
   );
+  // v1.228.0 — and the restore goes on being sent, every quarter of an hour, over our own value only, until a day after the window's close.
+  const said = revertedState({ revertRetries: REVERT_MAX_RETRIES, revertReadbackEscalated: true });
+  const from = T0 + REVERT_PERSIST_EVERY_MS;
+  assert.equal(decideActuation(said, from - 1, stuck).kind, 'none');
+  assert.deepEqual(decideActuation(said, from, stuck), { kind: 'retryRevert', restorePct: 16 });
+  assert.equal(decideActuation({ ...said, revertLastAttemptMs: from }, from + REVERT_PERSIST_EVERY_MS - 1, stuck).kind, 'none', 'measured from the last order');
+  assert.deepEqual([null, 30].map((pct) => decideActuation(said, from, opts({ currentReservePct: pct })).kind), ['none', 'foreignSeen']);
+  // On an answer of the last minute and a half; the first two, and the alarm, on any that counts as one (five minutes).
+  const read = (s: NightActuationState, now: number, reserveReadAtMs: number | null) => decideActuation(s, now, opts({ currentReservePct: 50, reserveReadAtMs })).kind;
+  assert.deepEqual([from - REVERT_PERSIST_READ_MS, from - REVERT_PERSIST_READ_MS - 1, null].map((t) => read(said, from, t)), ['retryRevert', 'none', 'none']);
+  // An account whose answers are always older than that: every half hour.
+  const slow = from + REVERT_PERSIST_EVERY_MS;
+  assert.deepEqual([slow - 1, slow].map((now) => [now - 2 * 60_000, null].map((t) => read(said, now, t))), [['none', 'none'], ['retryRevert', 'retryRevert']]);
+  assert.deepEqual([REVERT_MAX_RETRIES - 1, REVERT_MAX_RETRIES].map((n) => read(revertedState({ revertRetries: n }), at, at - 290_000)), ['retryRevert', 'revertFailed']);
+  const last = said.windowEndMs! + 24 * 3_600_000;
+  assert.deepEqual([last, last + 1].map((t) => decideActuation(said, t, stuck).kind), ['retryRevert', 'none']);
+  assert.equal(decideActuation({ ...said, revertReadbackEscalated: false }, last + 1, stuck).kind, 'revertFailed', 'found stuck later than that, it is still said');
 });
 
 test('each retry earns its own verification window', () => {

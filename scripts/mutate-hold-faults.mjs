@@ -63,11 +63,11 @@ const ASKS_FIRST = '  return undoOnly || s.revertTriedAtMs != null || (dueAt != 
 const IN_FORCE = '  return featureOn || reserveUndoDue(s, nowMs) ? s : emptyActuationState();';
 const NOT_LANDED = '  if (state.attemptUnlandedAtMs != null && nowMs != null && closeMs != null && nowMs >= closeMs) return false;';
 const CANCEL_IF = '  if (s.appliedAtMs != null && !s.cancelled && s.revertedAtMs == null && (closeMs == null || Date.now() < closeMs)) {';
-const LIMIT_SPENT = "    if (spent && !(undone && lastOrder != null && nowMs - lastOrder >= FORCE_CHARGE_OFF_PERSIST_EVERY_MS)) return { kind: 'none' };";
+const LIMIT_SPENT = "    if (spent && !(goesOn && lastOrder != null && nowMs - lastOrder >= FORCE_CHARGE_OFF_PERSIST_EVERY_MS)) return { kind: 'none' };";
 const LEAD_IF = "  if (mode === 'advisory' || a?.writeNeverHeld == null || a.windowEndMs == null || a.windowEndMs !== planEndMs || !actuationBannerVisible(a, nowMs)) return null;";
 const UNDONE = '  return s.switchedOffAtMs != null && dueAt != null && nowMs < dueAt;';
 const LIMIT_UNDONE = '    const undone = o.undoOnly === true || (s.switchedOffAtMs != null && s.appliedAtMs != null && undoStillOurs(s, nowMs)); // a night that raised nothing has set no limit';
-const NIGHT_OPEN = '    if (lastNight != null && nowMs - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS && nowMin < deferUntilMin) {';
+const NIGHT_OPEN = '    if (lastNight != null && (settling || nowMs - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS) && nowMin < deferUntilMin) {';
 const CANCEL_CARD = '  dropMissedApplyCard(announcing != null ? replaced : s);';
 const OFF_CARD = '    if (!undoneMissedCardDropped) dropMissedApplyCard(nightActuationMem);';
 const TAKEN_TIME = '  return s.revertTriedAtMs != null && readAtMs != null && readAtMs > s.revertTriedAtMs';
@@ -609,13 +609,13 @@ const MUTANTS = [
     id: 'f8. ★ every tick from then on',
     file: FORCE,
     find: LIMIT_SPENT,
-    to: "    if (spent && !undone) return { kind: 'none' }; /* MUTANT */",
+    to: "    if (spent && !goesOn) return { kind: 'none' }; /* MUTANT */",
     why: 'As often as the write path lets it: twelve orders an hour for a day.',
   },
   {
     id: 'f9. ★ the message of the second try says that it was the last',
     file: FORCE,
-    find: '      lastAttempt: !undone && s.forceChargeCeilingRestoreAttempts + 1 >= FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS,',
+    find: '      lastAttempt: goesOn ? o.undoOnly !== true && !undoStillOurs(s, nowMs + FORCE_CHARGE_OFF_PERSIST_EVERY_MS) : s.forceChargeCeilingRestoreAttempts + 1 >= FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS,',
     to: '      lastAttempt: s.forceChargeCeilingRestoreAttempts + 1 >= FORCE_CHARGE_CEILING_RESTORE_ATTEMPTS, /* MUTANT */',
     why: 'It is not.',
   },
@@ -816,7 +816,7 @@ const MUTANTS = [
     id: 'k8. ★★★ the evening after a stop is planned at once',
     file: IDX,
     find: NIGHT_OPEN,
-    to: '    if (lastNight != null && (false as boolean)) { /* MUTANT */',
+    to: '    if (lastNight != null && settling && nowMin < deferUntilMin) { /* MUTANT */',
     why: 'The restore holds back for five minutes, or has not gone yet: the arm is refused, and for good.',
   },
   {
@@ -830,7 +830,7 @@ const MUTANTS = [
     id: 'k10. ★ past the time from which every evening is decided on what is known',
     file: IDX,
     find: NIGHT_OPEN,
-    to: '    if (lastNight != null && nowMs - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS) { /* MUTANT */',
+    to: '    if (lastNight != null && (settling || nowMs - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS)) { /* MUTANT */',
     why: 'A start at 22:52 would announce it after the window has opened, or not at all.',
   },
   {
@@ -955,8 +955,8 @@ const MUTANTS = [
   {
     id: 'k28. ★★★ the undo that never got through ends without a word',
     file: IDX,
-    find: '    if (s.undoEndedAtMs == null && undoGivenUp(s, Date.now(), false)) {',
-    to: '    if (s.undoEndedAtMs == null && undoGivenUp(s, Date.now(), true)) { /* MUTANT */',
+    find: '    endUndoIfGivenUp(false);',
+    to: '    /* MUTANT */',
     why: 'The reserve stands at 50 for good, and the last that was said is that the add-on keeps retrying.',
   },
   {
@@ -969,22 +969,22 @@ const MUTANTS = [
   {
     id: 'k30. ★★ of a reserve that has been set since',
     file: IDX,
-    find: '      if (reads != null && reads !== s.targetPct) return; // set since, by whomever',
-    to: '      /* MUTANT */',
+    find: '  if (reads != null && reads !== s.targetPct) return; // set since, by whomever',
+    to: '  /* MUTANT */',
     why: '"Not restored" of a reserve that reads 16.',
   },
   {
     id: 'k31. ★ before the panel has been read',
     file: IDX,
-    find: '      if (reads == null && Date.now() - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS) return; // just started: what it reads by now decides what is said',
-    to: '      /* MUTANT */',
+    find: '  if (reads == null && Date.now() - PROCESS_BOOT_MS < OPEN_NIGHT_WAIT_MS) return; // just started: what it reads by now decides what is said',
+    to: '  /* MUTANT */',
     why: 'As above, at every start more than a day after the night.',
   },
   {
     id: 'k32. ★★ the cards that promise another try stay',
     file: IDX,
-    find: '      dropStuckReserveCards(s);',
-    to: '      /* MUTANT */',
+    find: '  dropStuckReserveCards(s, false);',
+    to: '  /* MUTANT */',
     why: 'A critical "the add-on keeps retrying the restore" beside "nothing more is written".',
   },
   {
@@ -997,16 +997,16 @@ const MUTANTS = [
   {
     id: 'k34. ★ beside a reserve that has been set since, or for good',
     file: CYC,
-    find: '    if ((o.reservePct != null && o.reservePct !== s.targetPct) || nowMs > from + UNDO_ENDED_SAY_FOR_MS) return { day: null };',
+    find: '    if ((o.reservePct != null && o.reservePct !== s.targetPct) || nowMs > from + UNDO_ENDED_SAY_FOR_MS) return o.featureOn ? {} : { day: null };',
     to: '    if (nowMs < from) return { day: null }; /* MUTANT */',
     why: 'An owner who keeps 50 of their own accord reads it for as long as night charging is off.',
   },
   {
-    id: 'k35. ★★★ also with night charging on',
+    id: 'k35. ★★★ also with night charging on, of a restore the cloud has never accepted',
     file: ACT,
-    find: '  return !featureOn && s.day != null && s.appliedAtMs != null && revertOutstanding(s) && !undoStillOurs(s, nowMs);',
-    to: '  return s.day != null && s.appliedAtMs != null && revertOutstanding(s) && !undoStillOurs(s, nowMs); /* MUTANT */',
-    why: 'There the restore is still sent.',
+    find: '  if (featureOn ? s.revertedAtMs == null || restoreGoesOn(s, nowMs) : undoStillOurs(s, nowMs)) return false;',
+    to: '  if (featureOn ? s.revertedAtMs != null && restoreGoesOn(s, nowMs) : undoStillOurs(s, nowMs)) return false; /* MUTANT */',
+    why: 'That one is still sent there.',
   },
   {
     id: 'k36. ★ the banner puts the promise first',
@@ -1061,7 +1061,7 @@ const MUTANTS = [
   {
     id: 'l6. ★★★ a restore called for in the night is not sent again at the close',
     file: ACT,
-    find: "      if (restoreOrdersLeft(state) && closeMs != null && nowMs >= closeMs && undoStillOurs(state, nowMs)) return { kind: 'retryRevert', restorePct, anew: true };",
+    find: "      if (goesOn && closeMs != null && attemptedAt < closeMs && nowMs >= closeMs) return { kind: 'retryRevert', restorePct, anew: true };",
     to: '      /* MUTANT */',
     why: 'The raise stands into the hours at 39.5¢ because the charge was called off early.',
   },
@@ -1075,23 +1075,23 @@ const MUTANTS = [
   {
     id: 'l8. ★★ with no end: days after it',
     file: ACT,
-    find: "      if (restoreOrdersLeft(state) && closeMs != null && nowMs >= closeMs && undoStillOurs(state, nowMs)) return { kind: 'retryRevert', restorePct, anew: true };",
-    to: "      if (restoreOrdersLeft(state) && closeMs != null && nowMs >= closeMs) return { kind: 'retryRevert', restorePct, anew: true }; /* MUTANT */",
+    find: "      if (goesOn && closeMs != null && attemptedAt < closeMs && nowMs >= closeMs) return { kind: 'retryRevert', restorePct, anew: true };",
+    to: "      if (closeMs != null && attemptedAt < closeMs && nowMs >= closeMs) return { kind: 'retryRevert', restorePct, anew: true }; /* MUTANT */",
     why: 'The record does not say who has set the 50 since.',
   },
   {
     id: 'l9. ★★ before the close too: an order every five minutes all night',
     file: ACT,
-    find: "      if (restoreOrdersLeft(state) && closeMs != null && nowMs >= closeMs && undoStillOurs(state, nowMs)) return { kind: 'retryRevert', restorePct, anew: true };",
-    to: "      if (restoreOrdersLeft(state) && closeMs != null && undoStillOurs(state, nowMs)) return { kind: 'retryRevert', restorePct, anew: true }; /* MUTANT */",
+    find: "      if (goesOn && closeMs != null && attemptedAt < closeMs && nowMs >= closeMs) return { kind: 'retryRevert', restorePct, anew: true };",
+    to: "      if (goesOn && closeMs != null && attemptedAt < closeMs) return { kind: 'retryRevert', restorePct, anew: true }; /* MUTANT */",
     why: 'And its failure is never said.',
   },
   {
     id: 'l10. ★★ the page of 05:30 says that it is not sent again',
     file: ACT,
-    find: '  return s.revertRetries < REVERT_MAX_RETRIES || (last != null && closeMs != null && last < closeMs);',
-    to: '  return (s.revertRetries < REVERT_MAX_RETRIES && !s.revertReadbackEscalated) || (last != null && closeMs != null && last < closeMs); /* MUTANT */',
-    why: 'Two more orders are to come.',
+    find: '  return s.revertRetries < REVERT_MAX_RETRIES || undoStillOurs(s, nowMs);',
+    to: '  return s.revertRetries < REVERT_MAX_RETRIES; /* MUTANT */',
+    why: 'v1.228.0 — it is, every quarter of an hour for a day; and with this it is not.',
   },
   {
     id: 'l11. ★★ "leaves it at 30%", and the reserve goes to 16',

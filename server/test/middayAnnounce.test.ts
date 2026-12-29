@@ -390,14 +390,15 @@ test('★★★ the critical page: the window, the on-peak start, the reserve to
     assert.equal(push.dedupId, 'night_charge_revert_deadline');
     assert.match(push.title, /^Charge \(Thu 10am–3pm\): reserve (restore not confirmed|still raised)$/);
     assert.equal(push.body.includes('switch Charge Now off'), fc);
+    assert.ok(push.body.includes(' While the reserve stays raised the panel holds it as its floor, and the house can buy grid power instead of using the battery. '), push.body);
   }
   // The on-peak page with a reading runs over the bound in full: it is said compactly (the reserve to
   // set and Charge Now stay; the consequence becomes a clause).
   assert.equal(middayRevertDeadlineSpoken({ ...p, stage: 'onPeak', unknown: false, forceChargeOffOpen: false }).en,
-    'Critical. On-peak pricing has started and the reserve still reads 50 percent instead of 16 percent after the 10 AM to 3 PM charge, so the house buys at the peak rate. '
+    'Critical. On-peak pricing has started and the reserve still reads 50 percent instead of 16 percent after the 10 AM to 3 PM charge; the house can buy at the peak rate. '
     + 'Set the reserve to 16 percent in the EcoFlow app.');
   assert.equal(middayRevertDeadlineSpoken({ ...p, stage: 'onPeak', unknown: false }).en,
-    'Critical. On-peak pricing has started and the reserve still reads 50 percent instead of 16 percent after the 10 AM to 3 PM charge, so the house buys at the peak rate. '
+    'Critical. On-peak pricing has started and the reserve still reads 50 percent instead of 16 percent after the 10 AM to 3 PM charge; the house can buy at the peak rate. '
     + 'Set the reserve to 16 percent and switch Charge Now off in the EcoFlow app.');
 });
 

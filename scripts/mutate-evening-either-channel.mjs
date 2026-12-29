@@ -184,7 +184,9 @@ const MUTANTS = [
   { id: 'C4. ★★★ a restart loses the flag', file: AC,
     find: '    closeFlag: str(o.closeFlag),\n', to: '    closeFlag: null, /* MUTANT */\n', why: 'The card goes back to "Completed".' },
   { id: 'C5. ★★★ the flag is never stamped', file: IX,
-    find: '    if (account.closeFlag != null) persistNightActuation(', to: '    if (false as boolean) persistNightActuation( /* MUTANT */ ', why: 'See C1.' },
+    // v1.228.0 — the daytime account has the same statement, with a comment after it.
+    find: '    if (account.closeFlag != null) persistNightActuation({ ...state, restoreSummaryAtMs: nowMs, closeFlag: account.closeFlag });\n',
+    to: '    if (false as boolean) persistNightActuation({ ...state, restoreSummaryAtMs: nowMs, closeFlag: account.closeFlag }); /* MUTANT */\n', why: 'See C1.' },
   /* ── S: the speakers as the arming channel (review of v1.213.0) ── */
   { id: 'S1. ★★★ the monitor replays a notice the job retries itself', file: IX,
     find: "consentNotice: true, selfRetried: speakersAlone,", to: "consentNotice: true, selfRetried: false, /* MUTANT */",
@@ -429,7 +431,7 @@ const MUTANTS = [
     find: 'announcedWindowBound: chargeEndsShortOfLevel(plan),', to: 'announcedWindowBound: plan.expectedDeliverableBound === true, /* MUTANT */',
     why: 'A line night whose level is the window\'s reach is not "toward" on the speakers.' },
   { id: 'V6. ★★★ the morning summary is not told', file: IX,
-    find: 'announcedWindowBound: state.announcedWindowBound,', to: 'announcedWindowBound: null, /* MUTANT */',
+    find: 'announcedWindowBound: state.announcedWindowBound, // v1.213.2', to: 'announcedWindowBound: null, /* MUTANT */ // v1.213.2',
     why: 'See V4.' },
   { id: 'V7. ★★★ a restart loses it', file: CC,
     find: "announcedWindowBound: typeof o.announcedWindowBound === 'boolean' ? o.announcedWindowBound : null,", to: 'announcedWindowBound: null, /* MUTANT */',

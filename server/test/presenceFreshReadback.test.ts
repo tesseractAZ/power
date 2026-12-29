@@ -291,8 +291,12 @@ test('★★ both night-charge deciders get a tri-state: null (never act) when p
   const idx = src('index.ts');
   const sites = idx.match(/gridPresent: [^\n]+,/g) ?? [];
   const wired = sites.filter((l) => !l.includes('gridPresent: null'));
-  assert.equal(wired.length, 2, `decideActuation + decideForceCharge: ${JSON.stringify(sites)}`);
-  for (const l of wired) assert.equal(l.trim(), 'gridPresent: gridNow.present ? true : gridNow.presenceUnknown || gridNow.staleWord ? null : false,');
+  // v1.228.0 — and the reason a charge that did not start is given, read the same way.
+  assert.equal(wired.length, 3, `decideActuation + decideForceCharge + the missed charge's reason: ${JSON.stringify(sites)}`);
+  assert.deepEqual(wired.map((l) => l.trim()), ['gridNow', 'gridNow', 'missedGrid'].map((g) => `gridPresent: ${g}.present ? true : ${g}.presenceUnknown || ${g}.staleWord ? null : false,`));
+  assert.ok(idx.includes('const missedGrid = liveGridBackstop(store.get().devices);'));
+  // …with the age of the word the raise asked: one older than that held nothing back, and is no reason.
+  assert.ok(idx.includes('      gridGoneNow: missedGrid.goneNow,\n'));
 });
 
 test('★★★ index.ts: a grid-loss abort is on the record before its write goes out, and off it where the grid is back first', () => {
