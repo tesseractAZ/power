@@ -2,15 +2,15 @@
  * Every job runs on a PINNED runner image, never a moving `-latest` label.
  *
  * v1.187.20: every job moved to Ubuntu 26.04 in one commit, after trials of every check (#520) and of the
- * native image builds (#523) on 26.04; CodeQL stays on 24.04 (below).
+ * native image builds (#523) on 26.04. CodeQL followed on 2026-12-28, on the arm64 image (below).
  *
  * `ubuntu-latest` moves to Ubuntu 26.04 in a rollout from 2026-10-19 to 2026-11-19
  * (actions/runner-images#14748). That one move changes python3 (3.12 → 3.14) and Docker (28 → 29)
  * under every job at once, the docs jobs' apt installs (pandoc and LibreOffice come from the newer
- * archive), and possibly coreutils (26.04's coreutils package can pull in the uutils rewrite); and
- * CodeQL's supported platforms name only Ubuntu 22.04 and 24.04. During a rollout, jobs of one run
- * can even land on different images. The image moves deliberately, in one commit, like an action pin;
- * any `ubuntu-YY.MM[-arm]` label passes here, so that move is a label change.
+ * archive), and possibly coreutils (26.04's coreutils package can pull in the uutils rewrite). During
+ * a rollout, jobs of one run can even land on different images. The image moves deliberately, in one
+ * commit, like an action pin; any `ubuntu-YY.MM[-arm]` label passes the pin check, so that move is a
+ * label change here and below.
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -57,17 +57,18 @@ test('★★ every runner is a pinned image (ubuntu-YY.MM[-arm]), never a moving
   });
   assert.deepEqual(bad.map((l) => `${l.file}:${l.line} ${l.key}: ${l.value}`), []);
 });
-// CodeQL's system requirements (codeql.github.com/docs/codeql-overview/system-requirements) list
-// Ubuntu 22.04 and 24.04 on 2026-10-12. codeql.yml is the repository's only CodeQL analysis and a
-// required check, so it stays on a listed image while the other workflows move on; extend this list
-// in the same commit that moves it, once CodeQL lists the newer release.
-const CODEQL_SUPPORTED = new Set(['ubuntu-22.04', 'ubuntu-24.04']);
 
-test('★★ v1.187.20 — CodeQL runs on an image CodeQL supports; the other workflows are on 26.04', () => {
+// codeql.yml is the repository's only CodeQL analysis and a required check, so its image is named here on its own: it changes in a
+// commit that says so, and only after a run on the new one. CodeQL has a native Linux arm64 build since CLI 2.27.0 (codeql-action
+// 4.38.0 downloads it). Its system requirements (codeql.github.com/docs/codeql-overview/system-requirements) list Linux on arm64 but
+// name only Ubuntu 22.04 and 24.04 (2026-12-28).
+const CODEQL_RUNNER = 'ubuntu-26.04-arm';
+
+test('★★ every workflow is on Ubuntu 26.04, CodeQL on its arm64 image', () => {
   const all = labels();
   const codeql = all.filter((l) => l.file === 'codeql.yml' && l.key === 'runs-on');
   assert.ok(codeql.length > 0, 'codeql.yml has a runs-on line');
-  assert.deepEqual(codeql.filter((l) => !CODEQL_SUPPORTED.has(l.value)).map((l) => `${l.line} ${l.value}`), []);
+  assert.deepEqual(codeql.filter((l) => l.value !== CODEQL_RUNNER).map((l) => `${l.line} ${l.value}`), []);
   const rest = all.filter((l) => l.file !== 'codeql.yml' && PINNED.test(l.value));
   assert.ok(rest.length >= 15, `${rest.length} pinned labels outside codeql.yml`);
   assert.deepEqual(rest.filter((l) => !/^ubuntu-26\.04(?:-arm)?$/.test(l.value)).map((l) => `${l.file}:${l.line} ${l.value}`), []);

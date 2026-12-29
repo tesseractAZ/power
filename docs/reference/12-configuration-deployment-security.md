@@ -498,17 +498,18 @@ pinned the last three floating tags: `actions/setup-node` in `ci.yml`'s advisory
 `actions/checkout` in `release.yml` and `tag-release.yml`, the two workflows with write
 permissions.
 
-**Every job runs on a pinned runner image** (`ubuntu-26.04`, and `ubuntu-26.04-arm` for the
-aarch64 image build, since v1.187.20; `codeql.yml` stays on `ubuntu-24.04` because CodeQL's system
-requirements list only Ubuntu 22.04 and 24.04), never `ubuntu-latest`. GitHub moves `ubuntu-latest` to Ubuntu 26.04 in a
+**Every job runs on a pinned runner image** (`ubuntu-26.04`; `ubuntu-26.04-arm` for the
+aarch64 image build and for `codeql.yml`), never `ubuntu-latest`. GitHub moves `ubuntu-latest` to Ubuntu 26.04 in a
 rollout from 2026-10-19 to 2026-11-19 (actions/runner-images#14748); that one move would change
-python3, Docker, the docs jobs' pandoc and LibreOffice, possibly coreutils, and CodeQL's platform
-(its supported list names only Ubuntu 22.04 and 24.04), under every job at once. Moving to a newer
-image is a one-commit label change, made deliberately: v1.187.20 moved every job to 26.04 after a
-trial of all fifteen checks (#520, pandoc 3.7.0.2, LibreOffice 26.2.6) and of the native per-arch
-image builds (#523) on it. `server/test/workflowRunners.test.ts` fails on a `-latest` label, a
-quoted or matrix `-latest` runner, a job without `runs-on`, and a CodeQL runner outside the
-versions CodeQL supports.
+python3, Docker, the docs jobs' pandoc and LibreOffice, possibly coreutils, and CodeQL's platform,
+under every job at once. Moving to a newer image is a one-commit label change, made deliberately:
+v1.187.20 moved every job but CodeQL to 26.04 after a trial of all fifteen checks (#520, pandoc
+3.7.0.2, LibreOffice 26.2.6) and of the native per-arch image builds (#523) on it. `codeql.yml`
+followed on 2026-12-28, from `ubuntu-24.04` to the arm64 image: CodeQL has a native Linux arm64 build
+since CLI 2.27.0 (`codeql-action` 4.38.0 downloads it), and its system requirements list Linux on
+arm64, though they name only Ubuntu 22.04 and 24.04. `server/test/workflowRunners.test.ts` fails on a
+`-latest` label, a quoted or matrix `-latest` runner, a job without `runs-on`, and a CodeQL runner
+other than `ubuntu-26.04-arm`.
 
 ---
 
