@@ -70,7 +70,7 @@ Energy Dashboard), and opt-in **Home Assistant notifications** with companion-ap
 
 Every change ships through the test suite, and a guard that a plausible refactor could silently
 disarm is held by a committed mutation harness: **184 harnesses** holding
-**10245 anchor-asserted mutants**. The harness, mutant, test and reference counts, the engine
+**10259 anchor-asserted mutants**. The harness, mutant, test and reference counts, the engine
 floor and group counts, and every engine-index row's code anchor are checked against the tree in
 CI ([Quality & accuracy](#quality--accuracy)).
 
@@ -288,7 +288,7 @@ objectives, the ledger, and the planners that only advise.
   `reserve + outage cushion`, where the **outage cushion is the energy to carry
   the *islanded* load** — the Smart Home Panel's backup circuits — for a bounded
   outage (`ARB_OUTAGE_CUSHION_HOURS`, default 4; 0 disables it, and the plan says
-  so). A never-pruned ledger freezes each night's plan of record, scores it
+  so; a daytime charge then waits for no outage margin). A never-pruned ledger freezes each night's plan of record, scores it
   against metered solar, load, grid import and the energy delivered into the
   batteries, and prices the night's metered import (energy only, not a bill)
   once the tariff rates are confirmed. `ARB_OBJECTIVE` selects the sizing objective:
@@ -456,7 +456,7 @@ want to do, and the add-on's Configuration tab shows each one's help text.
 ## Development
 
 ```bash
-cd server && npm install && npm test     # 10,223 tests
+cd server && npm install && npm test     # 10,232 tests
 cd server && ./node_modules/.bin/tsc --noEmit -p tsconfig.json      # src
 cd server && ./node_modules/.bin/tsc --noEmit -p tsconfig.test.json # src + tests
 cd web    && npm install && npm run build

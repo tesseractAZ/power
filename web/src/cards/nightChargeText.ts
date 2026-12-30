@@ -877,11 +877,12 @@ export function daytimeBannerState(a: BannerTextActuation, when: string, deadlin
 
 /** What the card reads of the plan of a night left without a charge. */
 export interface StandDownPlan {
-  baselineMinSocPct: number | null; cushionLineSocPct?: number | null; cushionShortfall?: boolean; cushionOnly?: unknown; requiredExtraKwh?: number | null;
+  baselineMinSocPct: number | null; cushionLineSocPct?: number | null; cushionShortfall?: boolean; cushionOnly?: unknown; requiredExtraKwh?: number | null; cushionBasis?: string | null;
 }
 /** The server's rule for its warning (middayEvening.standDownShort, STAND_DOWN_LOW_PTS, STAND_DOWN_NEED_KWH), so that the card and the push speak of the same nights. PURE. */
 export function standDownShort(plan: StandDownPlan): 'low' | 'shortfall' | 'need' | null {
   const [low, line, need] = [plan.baselineMinSocPct, plan.cushionLineSocPct, plan.requiredExtraKwh];
+  if (plan.cushionBasis === 'disabled') return null; // v1.229.0 — nothing above the reserve is kept for an outage
   if (plan.cushionShortfall === true) return 'shortfall';
   if (plan.cushionOnly == null && low != null && line != null && low <= line - 3) return 'low';
   return need != null && need >= 1 ? 'need' : null;
@@ -894,12 +895,13 @@ export function standDownShort(plan: StandDownPlan): 'low' | 'shortfall' | 'need
  */
 export function standDownLead(reason: string, plan: StandDownPlan): { headline: string; detail: string; risk: string | null } {
   const low = plan.baselineMinSocPct;
-  const line = plan.cushionOnly == null && plan.cushionLineSocPct != null ? `, against the ~${fmtPct(plan.cushionLineSocPct)} outage line` : '';
+  const none = plan.cushionBasis === 'disabled';
+  const line = !none && plan.cushionOnly == null && plan.cushionLineSocPct != null ? `, against the ~${fmtPct(plan.cushionLineSocPct)} outage line` : '';
   const short = standDownShort(plan);
   return {
     headline: `No overnight charge tonight — ${reason}.`,
     detail: `The overnight window is left without a charge.${low != null && Number.isFinite(low)
-      ? ` If the grid were lost, the whole-house low is projected at ~${fmtPct(low)} (${plan.cushionOnly != null ? 'no PV' : 'P10 PV'}, P90 load)${line}.` : ''}`,
+      ? ` If the grid were lost, the whole-house low is projected at ~${fmtPct(low)} (${plan.cushionOnly != null ? 'no PV' : 'P10 PV'}, P90 load)${line}.` : ''}${none ? ' Nothing above the backup reserve is held for an outage (Outage Cushion Hours is 0).' : ''}`,
     risk: short === 'shortfall' ? 'The latest recompute cannot meet the outage cushion tonight — residual risk remains.'
       : short === 'low' ? 'The latest recompute puts that low under the outage line, and nothing is armed for tonight — residual risk remains.'
         : short === 'need' ? `The latest recompute would charge for the outage backup tonight (~${Math.round(plan.requiredExtraKwh! * 10) / 10} kWh short), and nothing is armed for it — residual risk remains.` : null,

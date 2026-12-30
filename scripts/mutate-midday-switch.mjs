@@ -11,6 +11,7 @@
  *   Served    S-i..S-ix     (the night's and the day's entities, the status)
  *   Words     W-i..W-vi     (chargeText.ts, chargeCycle.cancelLeg)
  *   Card      C-i..C-xiv    (NightChargeCard.tsx, nightChargeText.ts)
+ *   No margin N-i..N-xiv    (v1.229.0: the outage cushion at 0 hours, everywhere it is read)
  *
  *   node scripts/mutate-midday-switch.mjs [--only <id prefix>]
  */
@@ -25,6 +26,7 @@ const NCA = resolve(REPO, 'server/src/nightChargeAdvisor.ts');
 const MS = resolve(REPO, 'server/src/middayShadow.ts');
 const CT = resolve(REPO, 'server/src/chargeText.ts');
 const CC = resolve(REPO, 'server/src/chargeCycle.ts');
+const CW = resolve(REPO, 'server/src/chargeWindows.ts');
 const WEBTXT = resolve(REPO, 'web/src/cards/nightChargeText.ts');
 const WEBCARD = resolve(REPO, 'web/src/cards/NightChargeCard.tsx');
 /** Every test that guards these mutants but the one that plays whole evenings, nights and days through index.ts: that takes minutes, and is run for the
@@ -39,6 +41,7 @@ const FAST = [
   'test/chargeCycle.test.ts',
   'test/nightChargeWriteNote.test.ts',
 ];
+const NONE = ['test/floorOnlyEvening.test.ts', 'test/middayEvening.test.ts'];
 const DAYS = [...FAST, 'test/middayNightAndDay.test.ts'];
 
 const MUTANTS = [
@@ -137,7 +140,7 @@ const MUTANTS = [
   {
     id: 'R-xiv. ★★ the two legs may name different nights',
     file: ME, tests: FAST,
-    find: '  if (b.windowStartMs !== n.window.startMs || b.windowEndMs !== n.window.endMs) return no(NOT_WORKED_OUT, "the backup leg and tonight\'s plan name different windows");',
+    find: '  if (b != null && (b.windowStartMs !== n.window.startMs || b.windowEndMs !== n.window.endMs)) return no(NOT_WORKED_OUT, "the backup leg and tonight\'s plan name different windows");',
     to: '  /* MUTANT */',
     why: 'The night stood down is not the night the backup was sized for.',
   },
@@ -615,6 +618,105 @@ const MUTANTS = [
     find: '  if (a.appliedAtMs != null && a.revertTriedAtMs != null) return s;',
     to: '  /* MUTANT */',
     why: '"Auto-restores after the window closes", an hour after it closed.',
+  },
+  /* ── the outage cushion at 0 hours (v1.229.0) ── */
+  {
+    id: "N-i. ★★★ a backup leg is planned all the same",
+    file: CW, tests: NONE,
+    find: "  const backup: ChargeLeg | null = cfg.floorOnly !== true && overnight",
+    to: "  const backup: ChargeLeg | null = overnight",
+    why: "The option at 0 changes nothing: tonight is charged at the higher rate.",
+  },
+  {
+    id: "N-ii. ★★★ a margin of half an hour reads as none",
+    file: MS, tests: NONE,
+    find: "...(outageCushionHours === 0 ? { floorOnly: true } : {})",
+    to: "...(outageCushionHours != null && outageCushionHours < 1 ? { floorOnly: true } : {})",
+    why: "Somebody who asked for half an hour of cover gets none.",
+  },
+  {
+    id: "N-iii. ★★★ the rule still asks for a backup leg",
+    file: ME, tests: NONE,
+    find: "(b == null && !floorOnly) || c == null)",
+    to: "b == null || c == null)",
+    why: "Every evening reads \"it could not be worked out\".",
+  },
+  {
+    id: "N-iv. ★★★ a backup leg missing for another reason passes",
+    file: ME, tests: NONE,
+    find: "(b == null && !floorOnly) || c == null)",
+    to: "c == null)",
+    why: "A house that keeps 4 hours goes into the night without them, unasked.",
+  },
+  {
+    id: "N-v. ★★ a backup leg that was sized is not asked",
+    file: ME, tests: NONE,
+    find: "  if (b != null) {\n    if (!b.basisComplete",
+    to: "  if (b != null && !floorOnly) {\n    if (!b.basisComplete",
+    why: "What was worked out, and says no, is passed over.",
+  },
+  {
+    id: "N-vi. ★★★ the notice does not say that nothing is held",
+    file: ME, tests: NONE,
+    find: "nothingForOutage: rec.backup == null }",
+    to: "nothingForOutage: false }",
+    why: "The night has no cover above the reserve, and nobody is told.",
+  },
+  {
+    id: "N-vii. ★★ nor do its words",
+    file: CT, tests: NONE,
+    find: "i.live.nothingForOutage === true ? ' Nothing above that reserve",
+    to: "i.live.nothingForOutage == null ? ' Nothing above that reserve",
+    why: "As above.",
+  },
+  {
+    id: "N-viii. ★★★ the row claims a backup that held",
+    file: ME, tests: NONE,
+    find: "b == null ? NOTHING_KEPT_DISPOSITION : `${BACKUP_NOT",
+    to: "`${BACKUP_NOT",
+    why: "The night is scored on a claim nobody made.",
+  },
+  {
+    id: "N-ix. ★★★ the warning of a short backup goes out",
+    file: ME, tests: NONE,
+    find: "  if (plan.cushionBasis === 'disabled') return null; // v1.229.0 — nothing was to be kept\n",
+    to: "",
+    why: "A push on most nights, about cover that was given up on purpose.",
+  },
+  {
+    id: "N-x. ★★ the card warns alone",
+    file: WEBTXT, tests: NONE,
+    find: "  if (plan.cushionBasis === 'disabled') return null; // v1.229.0 — nothing above the reserve is kept for an outage\n",
+    to: "",
+    why: "The card and the phone speak of different nights.",
+  },
+  {
+    id: "N-xi. ★ a warning given before the option changed stays up",
+    file: ME, tests: NONE,
+    find: "  return plan!.cushionBasis === 'disabled' || (fin(low)",
+    to: "  return (fin(low)",
+    why: "It says until 5 AM that the night is short of a backup nobody asks for.",
+  },
+  {
+    id: "N-xii. ★★ the card calls the reserve an outage line",
+    file: WEBTXT, tests: NONE,
+    find: "  const line = !none && plan.cushionOnly == null",
+    to: "  const line = plan.cushionOnly == null",
+    why: "\"against the ~16% outage line\": there is none.",
+  },
+  {
+    id: "N-xiii. ★★★ the evening is not told of the option",
+    file: IDX, tests: NONE,
+    find: "  const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT, option<number>('ARB_OUTAGE_CUSHION_HOURS'));\n  const asked: MiddayEveningGateInput = {",
+    to: "  const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT);\n  const asked: MiddayEveningGateInput = {",
+    why: "As the first.",
+  },
+  {
+    id: "N-xiv. ★ nor is the cycle in shadow",
+    file: IDX, tests: NONE,
+    find: "  const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT, option<number>('ARB_OUTAGE_CUSHION_HOURS'));\n  const cur = getMiddayShadow();",
+    to: "  const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT);\n  const cur = getMiddayShadow();",
+    why: "The card shows a backup leg the evening would not make.",
   },
 ];
 

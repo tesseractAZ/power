@@ -342,6 +342,8 @@ export interface MiddayAnnounceInput {
     reserveNowPct: number | null;
     /** The lowest level of the night's own walk without the grid, up to the next night (the backup leg's, sized alone); null: none is named. */
     outageLowPct?: number | null;
+    /** v1.229.0 — the outage cushion is 0 hours: nothing above that reserve is kept for an outage, and that is said in place of the level. */
+    nothingForOutage?: boolean;
   };
 }
 
@@ -468,7 +470,8 @@ export function buildMiddayPlanMessage(i: MiddayAnnounceInput): NotifyMessage {
   // v1.228.0 — a charge that runs: what the add-on does until then, said beside it.
   const tonight = i.live == null ? ''
     : ` On ${phxParts(now).weekday} night the add-on charges nothing and leaves the backup reserve ${i.live.reserveNowPct != null ? `at ${Math.round(i.live.reserveNowPct)}%` : 'as it is'}.`
-      + (i.live.outageLowPct != null ? ` Even if the grid were lost overnight, the battery is projected to stay at or above ~${Math.floor(i.live.outageLowPct)}% until ${weekday} night; an unplanned car charge would lower that.` : '');
+      + (i.live.outageLowPct != null ? ` Even if the grid were lost overnight, the battery is projected to stay at or above ~${Math.floor(i.live.outageLowPct)}% until ${weekday} night; an unplanned car charge would lower that.`
+        : i.live.nothingForOutage === true ? ' Nothing above that reserve is held for an outage (Outage Cushion Hours is 0).' : '');
   const restore = `${phxClock(i.costRestoreAtMs)}${i.onPeak != null && i.onPeak.endMs != null ? `, before the ${onPeakSpanText(i.onPeak.startMs, i.onPeak.endMs)} on-peak` : ''}`;
   const cancel = ` Cancel from the ${i.live != null ? 'night-charge card on the panel' : 'charge card'} before ${phxClock(i.costApplyAtMs)} ${i.live != null ? `on ${phxParts(i.costApplyAtMs).weekday}` : dayText(dayWord(i.costApplyAtMs, now))}.`;
   if (isHeld(c.expectedKwh)) {

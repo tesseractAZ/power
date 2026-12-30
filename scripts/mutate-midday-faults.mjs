@@ -1087,8 +1087,8 @@ const MUTANTS = [
   {
     id: 'N-xxiii. ★ and between the line and the three points under it',
     file: ME, tests: [T_EVE],
-    find: '  return fin(low) && fin(line) && low >= line && standDownShort(plan!) == null;',
-    to: '  return fin(low) && fin(line) && standDownShort(plan!) == null; /* MUTANT */',
+    find: "  return plan!.cushionBasis === 'disabled' || (fin(low) && fin(line) && low >= line && standDownShort(plan!) == null);",
+    to: "  return plan!.cushionBasis === 'disabled' || (fin(low) && fin(line) && standDownShort(plan!) == null); /* MUTANT */",
     why: 'Down and up again with every half hour.',
   },
   {

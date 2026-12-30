@@ -353,7 +353,7 @@ The evening job arms a mid-day leg only as "The daytime charge in place of tonig
 
 #### The daytime charge in place of tonight's, in part 6
 
-With `ARB_COST_WINDOW` on `super_off_peak` (v1.228.0; unset as shipped) an evening whose night needs nothing for an outage arms the next day's 10:00–15:00 charge in place of tonight's. Its conditions, what is armed, the night left without a charge, and the cycle in shadow stand in [part 6](15-6-night-charge-daytime-cycle.md).
+With `ARB_COST_WINDOW` on `super_off_peak` (v1.228.0; unset as shipped) an evening whose night needs nothing for an outage (with `ARB_OUTAGE_CUSHION_HOURS` at `0`: every evening, v1.229.0) arms the next day's 10:00–15:00 charge in place of tonight's. Its conditions, what is armed, the night left without a charge, and the cycle in shadow stand in [part 6](15-6-night-charge-daytime-cycle.md).
 
 ---
 
