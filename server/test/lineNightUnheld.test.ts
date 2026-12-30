@@ -1260,26 +1260,26 @@ test('★★★ U6 a write the panel never read back is not told as raised: the 
     assert.ok(acked.includes(`${head}: the reserve write to 50% never read back; the restore to 30% was sent`), acked);
     assert.doesNotMatch(acked, /was raised to/, acked);
   }
-  // A night with no line: v1.199.1's words, whatever it is told.
+  // A write that read back: v1.199.1's words.
   assert.equal(buildNightChargeMorningSummary({ day: 'd', targetPct: 50, restorePct: 30, expectedKwh: 20, writeUnread: false } as never).body, buildNightChargeMorningSummary({ day: 'd', targetPct: 50, restorePct: 30, expectedKwh: 20 }).body);
   const at = INDEX.indexOf('function sendRestoreSummary(');
   const fn = INDEX.slice(at, INDEX.indexOf('\n}\n', at));
-  assert.ok(fn.includes('writeUnread: lineNight != null && state.applyVerifiedAtMs == null,'), fn);
+  assert.ok(fn.includes('writeUnread: state.applyVerifiedAtMs == null,'), fn);
   // The banner: the server's field, on a record with its ask, acknowledged and unread; its Cancel stays. In the apply's grace too: the words hold there.
-  const status = (cycle as unknown as { lineWriteUnreadStatus: (s: NightActuationState) => Record<string, unknown> }).lineWriteUnreadStatus;
+  const status = (cycle as unknown as { writeUnreadStatus: (s: NightActuationState) => Record<string, unknown> }).writeUnreadStatus;
   const phantom = applied({ applyVerifiedAtMs: null, applyEscalated: true });
-  assert.deepEqual(status(phantom), { lineWriteUnread: true });
-  assert.deepEqual(status(applied({ applyVerifiedAtMs: null })), { lineWriteUnread: true });
+  assert.deepEqual(status(phantom), { writeUnread: true });
+  assert.deepEqual(status(applied({ applyVerifiedAtMs: null })), { writeUnread: true });
   assert.deepEqual(status(applied()), {}, 'read back');
   assert.deepEqual(status(armed()), {}, 'no write acknowledged');
-  assert.deepEqual(status(applied({ applyVerifiedAtMs: null, forceChargeLineAskPct: null, forceChargeLinePct: null })), {}, 'a night with no line: byte for byte');
+  assert.deepEqual(status(applied({ applyVerifiedAtMs: null, forceChargeLineAskPct: null, forceChargeLinePct: null })), { writeUnread: true }, 'v1.228.1 — a night with no line too');
   const banner = cardText.actuationBannerState as unknown as (a: unknown, d: string | null, r?: number | null) => { text: string; settled: boolean; cancel: string | null };
   assert.deepEqual(banner({ ...phantom, ...status(phantom), cancelDeadlineMs: OPEN }, '23:00', 30), { text: 'Reserve write to 50% has not read back (was 30%); auto-restores after the window closes.', settled: false, cancel: 'Cancel & revert' });
   assert.equal(banner({ ...applied(), ...status(applied()), cancelDeadlineMs: OPEN }, '23:00', 50).text, 'Reserve raised to 50% (was 30%); auto-restores after the window closes.');
   assert.equal(banner({ ...phantom, ...status(phantom), cancelled: true, cancelDeadlineMs: OPEN }, '23:00', 30).text, 'Cancelled — the applied write reverts within a minute.', 'a state ahead of it keeps its words');
-  assert.ok(INDEX.includes('...lineWriteUnreadStatus(nightActuationMem),'), 'the status route');
+  assert.ok(INDEX.includes('...writeUnreadStatus(nightActuationMem),'), 'the status route');
   const CARD = readFileSync(resolve(HERE, '../../web/src/cards/NightChargeCard.tsx'), 'utf8');
-  assert.ok(CARD.includes('lineWriteUnread?: boolean;'), 'the field reaches the card');
+  assert.ok(CARD.includes('writeUnread?: boolean;'), 'the field reaches the card');
 });
 
 /* ══ U7 — (Fix10 review 2) a run that never took, or that no re-ON can bring back ═════════════════════════════════════════════ */

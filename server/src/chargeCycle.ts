@@ -564,13 +564,11 @@ export function lineStartClosedStatus(
   return { lineStartClosed: { text: `${words.charAt(0).toUpperCase()}${words.slice(1)}.`, cancel: state !== 'missed' && !(state === 'completed' && (s.reserveStandingAtMs != null || s.gridLostAtMs != null)) } };
 }
 
-/** v1.200.0 (Fix10 review 1) — the status route's word for a write the cloud acknowledged and the panel has not read back, on a line
- *  night: the banner says so, never "raised" (the 2026-08-16 phantom write: the push says the reserve never moved). Its words hold in the
- *  apply's normal grace too. `{}` on any other night, so its status is as it was. PURE. */
-export function lineWriteUnreadStatus(
-  s: Pick<ChargeLegState, 'appliedAtMs' | 'applyVerifiedAtMs' | 'forceChargeLineAskPct' | 'forceChargeLinePct'>,
-): { lineWriteUnread?: true } {
-  return s.appliedAtMs != null && s.applyVerifiedAtMs == null && forceChargeLineNightPct(s) != null ? { lineWriteUnread: true } : {};
+/** v1.200.0 (Fix10 review 1) — the status route's word for a write the cloud acknowledged and the panel has not read back: the banner says so,
+ *  never "raised" (the 2026-08-16 phantom write: the push says the reserve never moved). Its words hold in the apply's normal grace too.
+ *  v1.228.1 — on every leg: a night with no outage line and a daytime charge read "Reserve raised" to their end on the cloud's word. PURE. */
+export function writeUnreadStatus(s: Pick<ChargeLegState, 'appliedAtMs' | 'applyVerifiedAtMs'>): { writeUnread?: true } {
+  return s.appliedAtMs != null && s.applyVerifiedAtMs == null ? { writeUnread: true } : {};
 }
 
 /**

@@ -28,7 +28,7 @@ import {
 import { isNoChargeKwh, revertRetryText, RESERVE_WRITE_MAX_PCT, PANEL_RESERVE_HOLD_UNDERSHOOT_PCT, type NightChargeMode, type RevertResendOnReport, type RestoreSummaryKind } from './nightChargeActuator.js';
 // R5 — the day-aware formatter's clocks (chargeText.ts), shared with the mid-day texts.
 // v1.205.1 — and a refused night's note on a floor+cushion line nothing is armed to hold, shared with the mid-day push.
-import { phxParts, phxShortClock, refusedCushionLineNote } from './chargeText.js';
+import { phxParts, phxShortClock, refusedCushionLineNote, WRITE_UNREAD_FLAG } from './chargeText.js';
 // v1.206.0 — a window that opens a day or more out is named from the window, never "tonight" (chargeText.farWindowWords).
 import { farWindowWords, farNoteWords } from './chargeText.js';
 
@@ -981,8 +981,8 @@ export interface NightMorningInput {
   /** v1.200.0 (Fix10 review 1) — this account goes too long after the close for `closePoolPct` to be the close's
    *  (nightForceCharge.lineCloseReadingLate): what it reads now, with no verdict on the line. */
   closeReadLate?: boolean;
-  /** v1.200.0 (Fix10 review 1) — on a line night, the write was acknowledged and the panel never read it back (applyVerifiedAtMs null):
-   *  it says that, never "raised" or "held". Always false or omitted on a night with no line: v1.199.1's words, word for word. */
+  /** v1.200.0 (Fix10 review 1) — the write was acknowledged and the panel never read it back (applyVerifiedAtMs null): it says that, never
+   *  "raised" or "held". v1.228.1 — on any night; one with no outage line is not "completed" then (its closeFlag). */
   writeUnread?: boolean;
   /** v1.200.1 — the reserve stood at the target (reserveStandingAtMs): the close's account of a night with no write and no restore. `restorePct`
    *  is not read; the panel's stop, the re-ONs and the close are told as on a written night. */
@@ -1204,6 +1204,8 @@ export function nightChargeMorningAccount(o: NightMorningInput): { message: Noti
     const wb = windowBoundClose(o.cost);
     if (wb != null) night += `The pool read ${wb.read}% at the close; the evening notice said the window would close before ~${wb.announced}%. `;
   }
+  // v1.228.1 — nor is one whose reserve write never read back, where nothing above has named what that came to. A line night is judged by its line.
+  if (flagged == null && unread != null && nightLine == null && ownLine == null) flagged = WRITE_UNREAD_FLAG;
   if (flagged != null) {
     return { closeFlag: flagged.title, message: {
       ...base,

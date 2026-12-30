@@ -876,6 +876,8 @@ export interface MiddaySummaryText {
   restore?: RestoreSummaryKind;
   /** v1.228.0 — the pool at the close beside the level announced. Absent: nothing is said of it. */
   close?: MiddayClose | null;
+  /** v1.228.1 — the reserve write was acknowledged and the panel never read it back: that is said, never "held". */
+  writeUnread?: boolean;
 }
 
 /** v1.228.0 — how a daytime charge closed: the pool as the panel reads it when the summary goes (null: no fresh reading), whether that is too late to be
@@ -918,6 +920,10 @@ function middayCloseWords(c: MiddayClose | null | undefined): string {
   return c.readLate ? `; the pool reads ${pct1(c.poolPct)}% now, past the window's close${named}` : `; the pool read ${pct1(c.poolPct)}% at the close${named}`;
 }
 
+/** v1.228.1 — a charge whose reserve write the panel never read back, and whose close shows nothing worse: the summary's lead and title, and the web
+ *  card's words, by night (notify.nightChargeMorningAccount) and by day (middayCloseFlag). */
+export const WRITE_UNREAD_FLAG = { lead: 'closed without its reserve write read back', title: 'reserve write never read back' } as const;
+
 /**
  * v1.228.0 — WHAT WENT WRONG WITH A DAYTIME CHARGE: the summary's title and lead, and the web card's words; null when nothing did, or when a person ended
  * it (a cancel, the reserve set back). A night's judgement (notify.nightChargeMorningAccount): a charge that closed far under the level announced, or
@@ -938,7 +944,7 @@ function middayCloseFlag(o: MiddaySummaryText): { flag: string; lead: string } |
   if (fc.kind === 'failed' && !there) return { flag: 'Charge Now did not take effect', lead: 'closed without Charge Now' };
   if (fc.kind === 'failed' || (fc.kind === 'unconfirmed' && !there)) return { flag: 'Charge Now not confirmed', lead: 'closed with Charge Now not confirmed' };
   if (c.low) return { flag: `fell short (${pct1(c.poolPct!)}% at the close, ~${pct1(c.announcedPct!)}% announced)`, lead: 'fell short of the level announced' };
-  return null;
+  return o.writeUnread === true ? { flag: WRITE_UNREAD_FLAG.title, lead: WRITE_UNREAD_FLAG.lead } : null; // v1.228.1
 }
 
 /** v1.228.0 — the summary, and what went wrong in a few words for the web card (null: nothing), as the overnight account has them. PURE. */
@@ -962,6 +968,7 @@ export function buildMiddayChargeSummary(o: MiddaySummaryText): NotifyMessage {
   const ackedText = '(the EcoFlow cloud acknowledged it), and the panel has not read it back yet';
   const titleRestore = acked ? `reserve restore to ${o.restorePct}% sent` : `reserve restored to ${o.restorePct}%`;
   const stillOn = stillOnText(o);
+  const unread = o.writeUnread === true ? `the reserve write to ${raised} never read back` : null; // v1.228.1 — the night's words
   if (o.ended === 'setBack') {
     const off = stillOn != null ? `. ${stillOn}`
       : `${o.forceChargeOffAtMs != null ? `, Charge Now was switched off at ${phxClock(o.forceChargeOffAtMs)}` : ''}, and nothing more is charged before the next evening plan.`;
@@ -980,9 +987,9 @@ export function buildMiddayChargeSummary(o: MiddaySummaryText): NotifyMessage {
       title: `${label}: ${cancelled ? 'cancelled' : 'stopped (grid lost)'} — ${titleRestore}`,
       body: `${label} ${cancelled ? 'was cancelled after the write' : 'stopped: the grid was lost during the window'}: `
         + (acked
-          ? `the reserve was held at ${raised}; the restore to ${o.restorePct}% was sent ${ackedText}. ${stillOn ?? 'Nothing more is charged before the next evening plan.'}`
-          : stillOn != null ? `the reserve, held at ${raised}, is restored to ${o.restorePct}%. ${stillOn}`
-            : `the reserve, held at ${raised}, is restored to ${o.restorePct}% and nothing more is charged before the next evening plan.`),
+          ? `${unread ?? `the reserve was held at ${raised}`}; the restore to ${o.restorePct}% was sent ${ackedText}. ${stillOn ?? 'Nothing more is charged before the next evening plan.'}`
+          : `${unread != null ? `${unread}; the reserve` : `the reserve, held at ${raised},`} is restored to ${o.restorePct}%`
+            + (stillOn != null ? `. ${stillOn}` : ' and nothing more is charged before the next evening plan.')),
     };
   }
   // v1.228.0 — only of a restore that came before it: one the panel refused until the evening did not.
@@ -993,8 +1000,8 @@ export function buildMiddayChargeSummary(o: MiddaySummaryText): NotifyMessage {
   const held = isHeld(o.expectedKwh);
   const fc: ForceChargeNightOutcome = o.forceCharge ?? { kind: 'none', expectedLeg: false };
   const figureFits = fc.kind === 'none' ? fc.expectedLeg === false : fc.kind === 'ran' && fc.expectedLeg === true;
-  const figure = o.expectedKwh != null && Number.isFinite(o.expectedKwh) && !held && figureFits ? ` (${kwhPhrase(o.expectedKwh)} expected)` : '';
-  const reserve = held ? `the reserve was held at ${raised} as a floor (no charge was expected)` : `reserve held at ${raised}`;
+  const figure = unread == null && o.expectedKwh != null && Number.isFinite(o.expectedKwh) && !held && figureFits ? ` (${kwhPhrase(o.expectedKwh)} expected)` : '';
+  const reserve = unread ?? (held ? `the reserve was held at ${raised} as a floor (no charge was expected)` : `reserve held at ${raised}`);
   const close = middayCloseWords(o.close);
   const flagged = middayCloseFlag(o);
   let what: string;

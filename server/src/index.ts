@@ -383,7 +383,7 @@ import {
 // v1.189.0 — the charge cycle: the legs one evening arms (chargeCycle.ts).
 import {
   coerceCycle, serializeCycle, emptyCycle, asChargeLeg, legRoleOf, armCycle, promoteCycle, cancelLeg, parseCancelLeg, legFinished,
-  cycleLegsStatus, lineStartClosedStatus, lineWriteUnreadStatus, noEveningArmLeft, servedLineClosure, lineNotArmedPushDue, priorArmSuperseded, cycleDriftLeg, missedApplyDue, missedApplyReason, nothingWasToRaise, type MissedApplyContext, restoreWaitsStatus, writeNeverHeldStatus, legLedgerFields, supersededLegs, trailingResolved, ceilingUndoDue,
+  cycleLegsStatus, lineStartClosedStatus, writeUnreadStatus, noEveningArmLeft, servedLineClosure, lineNotArmedPushDue, priorArmSuperseded, cycleDriftLeg, missedApplyDue, missedApplyReason, nothingWasToRaise, type MissedApplyContext, restoreWaitsStatus, writeNeverHeldStatus, legLedgerFields, supersededLegs, trailingResolved, ceilingUndoDue,
   departedAfterStep, forceChargeDriftLeg, type DepartedLeg,
   nextForceChargeOpenMs, withLiveTrailing, ceilingRestorePending, MISSED_APPLY_FALLBACK_REASON,
   type ChargeCycleState, type ChargeLegState,
@@ -8328,8 +8328,8 @@ function sendRestoreSummary(state: ChargeLegState, restore: RestoreSummaryKind, 
       closeText: lineNight != null && state.windowEndMs != null && nowMs < writeWindowEndMs(state)! ? fmtSiteClock(writeWindowEndMs(state)!) : null,
       // (Fix10 review 1) Sent hours after the close (a process down across it, a restore refused): that reading is not the close's.
       closeReadLate: lineNight != null && lineCloseReadingLate(state, nowMs),
-      // (Fix10 review 1) A write the panel never read back is not told as raised. A night with no line keeps its words.
-      writeUnread: lineNight != null && state.applyVerifiedAtMs == null,
+      // (Fix10 review 1) A write the panel never read back is not told as raised. v1.228.1 — on any night.
+      writeUnread: state.applyVerifiedAtMs == null,
       // ★★★ v1.209.0 — a night with no line: where the pool closed against the level the evening notice named, what switched the
       // force-charge off, and whether its ON was re-issued (notify.ts costNightAccount). The reading is the panel's own, now, as a
       // line night's is; a night whose record carries a line keeps its own account.
@@ -9508,7 +9508,7 @@ app.get('/api/night-charge/status', async () => {
       // v1.200.0 (Fix10) — a line night whose start is closed: the banner's words (absent on any other night).
       ...lineStartClosedStatus(nightActuationMem, Date.now(), forceChargeGatesOn(legRoleOf(nightActuationMem))),
       // (Fix10 review 1) A line night's write the panel has not read back: the banner's words (absent on any other night).
-      ...lineWriteUnreadStatus(nightActuationMem),
+      ...writeUnreadStatus(nightActuationMem),
       // v1.227.0 — a charge whose write never went or was never confirmed: the banner's words, once its apply window is over.
       ...writeNeverHeldStatus(nightActuationMem, Date.now(), freshReserveReadingPct(Date.now()), nightChargeEnabled),
       // v1.227.0 — a cancelled charge whose restore does not go within a minute, or never went: the banner's words.

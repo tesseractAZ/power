@@ -467,8 +467,8 @@ const MUTANTS = [
   {
     id: 'T-ix. ★★ the summary states the figure beside legs it does not count',
     file: TXT,
-    find: "  const figureFits = fc.kind === 'none' ? fc.expectedLeg === false : fc.kind === 'ran' && fc.expectedLeg === true;\n  const figure = o.expectedKwh",
-    to: "  const figureFits = true; /* MUTANT */\n  const figure = o.expectedKwh",
+    find: "  const figureFits = fc.kind === 'none' ? fc.expectedLeg === false : fc.kind === 'ran' && fc.expectedLeg === true;\n  const figure = unread == null && o.expectedKwh",
+    to: "  const figureFits = true; /* MUTANT */\n  const figure = unread == null && o.expectedKwh",
     why: '"(about 34 kWh expected)" beside a Charge Now that never started.',
   },
   {
