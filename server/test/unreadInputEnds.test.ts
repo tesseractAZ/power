@@ -9,7 +9,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, unlinkSync } from 'node:fs';
-import { startRig, closeRig, at, setClock, PANEL, CORE, panelQuota, coreQuota, listed, peak, monitorMod, type Rig } from './helpers/monitorStoreRig.js';
+import { startRig, closeRig, at, holdClock, PANEL, CORE, panelQuota, coreQuota, listed, peak, monitorMod, type Rig } from './helpers/monitorStoreRig.js';
 
 const T = { timeout: 60_000 };
 let rig: Rig | null = null;
@@ -39,11 +39,11 @@ function dipHouse() {
   const h = { fc: day(80) as ReturnType<typeof day>, pool: [90, 92_160] as [number, number] | null };
   const feed = () => { rig!.store.setDeviceList(listed([])); rig!.store.setDeviceQuota(PANEL, panelQuota({ pool: h.pool, reserve: 20, gridSta: 0, chWatt: [-500, -500, -500] })); };
   const start = (ms: number) => {
-    stop(); setClock(ms);
+    stop(); holdClock(ms);
     rig = startRig({ analytics: async (n: string) => (n === 'alarmForecast' ? h.fc : []) });
     feed(); rig.store.markFirstPollSettled();
   };
-  const go = async (ms: number) => { setClock(ms); feed(); await rig!.passes(6); };
+  const go = async (ms: number) => { holdClock(ms); feed(); await rig!.passes(6); };
   return { h, start, go };
 }
 
@@ -95,10 +95,10 @@ test('★ (b) unread inputs do not end the idle-pool notice; read as gone for 10
   process.env.GRID_AVAILABLE = 'true';
   let n = 0; let online = 1;
   let quota: (() => Record<string, unknown>) | null = () => panelQuota({ pool: [26, 92_160], reserve: 16, gridSta: 1, gridWatt: 1301 + (n++ % 7), chWatt: [0, 0, 0] });
-  stop(); setClock(at(15, 40));
+  stop(); holdClock(at(15, 40));
   rig = startRig({ analytics: async (name: string) => (name === 'alarmForecast' ? null : []) });
   const feed = () => { rig!.store.setDeviceList(listed([], online)); if (quota) rig!.store.setDeviceQuota(PANEL, quota()); };
-  const go = async (ms: number) => { setClock(ms); feed(); await rig!.passes(6); };
+  const go = async (ms: number) => { holdClock(ms); feed(); await rig!.passes(6); };
   feed(); rig.store.markFirstPollSettled();
   for (const [h, m] of [[15, 40], [15, 52], [16, 1], [16, 6], [16, 12], [16, 17]] as const) await go(at(h, m));
   assert.equal(about(IDLE).length, 1, 'the notice, after its 10 minutes');
@@ -135,12 +135,12 @@ test('★★ (b) v1.225.0 — one answer is no ten minutes of buying: what the c
     ['the same answer, again and again', (own) => own.at(-1)!],
   ];
   for (const [what, after] of AFTER) {
-    wipe(); stop(); setClock(at(15, 50));
+    wipe(); stop(); holdClock(at(15, 50));
     rig = startRig({ analytics: async (name: string) => (name === 'alarmForecast' ? null : []) });
     const own: Quota[] = [];
     let ms = at(15, 50);
     const say = async (q: Quota) => {
-      setClock(ms); rig!.store.setDeviceList(listed([])); rig!.store.setDeviceQuota(PANEL, q);
+      holdClock(ms); rig!.store.setDeviceList(listed([])); rig!.store.setDeviceQuota(PANEL, q);
       if (ms === at(15, 50)) rig!.store.markFirstPollSettled();
       await rig!.passes(3); ms += 60_000;
     };
@@ -186,8 +186,8 @@ function coreHouse() {
     rig!.store.setDeviceQuota(PANEL, panelQuota({ pool: [70, 92_160], reserve: 20, gridSta: 1, gridWatt: 100 + (h.n++ % 9), chWatt: [0, 0, 0], cores: [CORE] }));
     rig!.store.setDeviceQuota(CORE, coreQuota({ ...h.hv, hvW: h.hv.hvW + (h.hv.hvW > 100 ? h.n % 5 : 0) }));
   };
-  const start = (ms: number) => { stop(); setClock(ms); rig = startRig({ analytics: async (n: string) => (n === 'alarmForecast' ? null : []) }); feed(); rig.store.markFirstPollSettled(); };
-  const go = async (ms: number) => { setClock(ms); feed(); await rig!.passes(6); };
+  const start = (ms: number) => { stop(); holdClock(ms); rig = startRig({ analytics: async (n: string) => (n === 'alarmForecast' ? null : []) }); feed(); rig.store.markFirstPollSettled(); };
+  const go = async (ms: number) => { holdClock(ms); feed(); await rig!.passes(6); };
   return { h, start, go };
 }
 const MPPT = /HV MPPT error code/;
@@ -245,8 +245,8 @@ function panelHouse() {
     if (h.watts == null) q['loadInfo.hall1Watt'] = [null, 300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     rig!.store.setDeviceQuota(PANEL, q);
   };
-  const start = (ms: number) => { stop(); setClock(ms); rig = startRig({ analytics: async (n: string) => (n === 'alarmForecast' ? null : []) }); feed(); rig.store.markFirstPollSettled(); };
-  const go = async (ms: number) => { setClock(ms); feed(); await rig!.passes(6); };
+  const start = (ms: number) => { stop(); holdClock(ms); rig = startRig({ analytics: async (n: string) => (n === 'alarmForecast' ? null : []) }); feed(); rig.store.markFirstPollSettled(); };
+  const go = async (ms: number) => { holdClock(ms); feed(); await rig!.passes(6); };
   return { h, start, go };
 }
 const CIRCUIT = /Circuit near breaker limit/;
