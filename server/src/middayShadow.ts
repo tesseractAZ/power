@@ -73,9 +73,10 @@ export const REFRESH_DEADLINE_MS = 5 * MINUTE_MS;
 export const REFRESH_PUSH_MOVE_FRAC = 0.25;
 
 /** The configuration the shadow asks the chooser with: the mid-day window, and the objective and
- *  cost ceiling the add-on is configured with — the cycle the mid-day switch would choose. */
-export function shadowCycleConfig(objective: 'cost' | 'resilience', costMaxSocPct: number): ChargeCycleConfig {
-  return { costWindow: 'super_off_peak', objective, costMaxSocPct };
+ *  cost ceiling the add-on is configured with — the cycle the mid-day switch would choose. An outage
+ *  cushion of 0 hours leaves that cycle without a backup leg (v1.229.0). */
+export function shadowCycleConfig(objective: 'cost' | 'resilience', costMaxSocPct: number, outageCushionHours?: number): ChargeCycleConfig {
+  return { costWindow: 'super_off_peak', objective, costMaxSocPct, ...(outageCushionHours === 0 ? { floorOnly: true } : {}) };
 }
 
 /* ── sizing one leg ───────────────────────────────────────────────────────── */

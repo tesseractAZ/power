@@ -92,8 +92,8 @@ const MUTANTS = [
   {
     id: 'W-viii. ★★★ the backup need not end before the cost leg',
     file: CW,
-    find: '  const backup: ChargeLeg | null = overnight && overnight.endMs <= run.startMs',
-    to: '  const backup: ChargeLeg | null = overnight /* MUTANT */',
+    find: '  const backup: ChargeLeg | null = cfg.floorOnly !== true && overnight && overnight.endMs <= run.startMs',
+    to: '  const backup: ChargeLeg | null = cfg.floorOnly !== true && overnight /* MUTANT */',
     why: "A 06:00 recompute arms tonight's 23:00 window as a backup ahead of this morning's leg.",
   },
   {

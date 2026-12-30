@@ -5848,7 +5848,7 @@ const eveningTariff = () => tariffModelFromEnv();
  *  evening the options or the calendar already answer. A failure is this evening's reason to keep tonight's charge, never a lost evening. */
 async function sizeMiddayEvening(day: string, nowMs: number, lastResort: boolean): Promise<MiddaySized | 'panelStale'> {
   const model = eveningTariff();
-  const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT);
+  const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT, option<number>('ARB_OUTAGE_CUSHION_HOURS'));
   const asked: MiddayEveningGateInput = {
     nowMs, model, cfg, mode: NIGHT_CHARGE_MODE, cheapPeriodPinned: option<string | null>('NIGHT_CHARGE_CHEAP_PERIOD') != null,
     failed: middayEveningMem?.day === day ? middayEveningMem.failed : null,
@@ -5924,7 +5924,8 @@ function recordMiddayArmed(arm: MiddayArm, sized: MiddaySized | null, fresh: { e
   }
   stampShadowLedger(day, middayShadowLedgerColumns(arm.rec));
   refreshNightRecentOutcomes();
-  app.log.info(`night-charge: ${arm.when} is charged in place of tonight (${day}): to ${arm.rec.cost?.levelPct ?? '—'}%, about ${arm.rec.cost?.expectedBuyKwh ?? '—'} kWh; tonight's outage backup holds at ${arm.rec.backup?.cushionTroughSocPct ?? '—'}% over its ${arm.rec.backup?.cushionLineSocPct ?? '—'}% line with nothing bought.`);
+  app.log.info(`night-charge: ${arm.when} is charged in place of tonight (${day}): to ${arm.rec.cost?.levelPct ?? '—'}%, about ${arm.rec.cost?.expectedBuyKwh ?? '—'} kWh; ${arm.rec.backup == null ? 'nothing above the reserve is kept for an outage'
+    : `tonight's outage backup holds at ${arm.rec.backup.cushionTroughSocPct ?? '—'}% over its ${arm.rec.backup.cushionLineSocPct ?? '—'}% line with nothing bought`}.`);
 }
 
 /** The solar basis on the daytime plan's row: the evening's own selection (its slots and ratios), under the band this leg was sized on. */
@@ -6627,7 +6628,7 @@ async function runMiddayShadowTickInner(nowMs: number): Promise<void> {
   const today = siteYmd(nowMs);
   if (nightActuationMem.day === today && isMiddayLeg(nightActuationMem)) return; // v1.228.0 — the evening armed the charge itself
   const model = tariffModelFromEnv();
-  const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT);
+  const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT, option<number>('ARB_OUTAGE_CUSHION_HOURS'));
   const cur = getMiddayShadow();
   const nowMin = siteMinuteOfDay(nowMs);
   // v1.191.0 (S6) — the live evening job's schedule (the APS constants on the preset).

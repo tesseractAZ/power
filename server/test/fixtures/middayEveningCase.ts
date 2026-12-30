@@ -26,7 +26,7 @@ export async function sizeEvening(o: CaseOpts & { day?: string; cycle?: ChargeCy
   let backupPlan: NightChargePlan | null = null;
   let costPlan: NightChargePlan | null = null;
   const rec = await runMiddayShadowEvening({
-    nowMs, day, model, cfg: shadowCycleConfig('cost', o.costMaxSocPct ?? 90), mode: 'auto', chgMaxSocPcts: [100, 100, null],
+    nowMs, day, model, cfg: shadowCycleConfig('cost', o.costMaxSocPct ?? 90, o.outageCushionHours), mode: 'auto', chgMaxSocPcts: [100, 100, null],
     sizeLeg: async (sz) => {
       const d = depsOf({ ...o, sizing: sz });
       const plan = computeNightChargePlan(buildNightChargeInputs(d));
@@ -57,7 +57,7 @@ export async function eveningInput(o: CaseOpts & { day?: string; cycle?: ChargeC
   const s = await sizeEvening(o);
   const arm = s.costPlan == null ? null : armCycle(cycle, day, [candidateOf(s.costPlan, model)], nowMs, o.reservePct ?? 16);
   return {
-    nowMs, model, cfg: shadowCycleConfig('cost', o.costMaxSocPct ?? 90), mode: 'auto', cheapPeriodPinned: false, failed: null,
+    nowMs, model, cfg: shadowCycleConfig('cost', o.costMaxSocPct ?? 90, o.outageCushionHours), mode: 'auto', cheapPeriodPinned: false, failed: null,
     day, overnight: planOf(o), ...s, cycle, liveReservePct: o.reservePct ?? 16,
     ledger: [{ plan_date: '2026-12-20', actuated: 1, delivered_kwh: 56.9, delivered_basis: 'source-charge' }],
     armRefusal: arm == null ? 'not sized' : arm.cycle == null ? arm.refused[0]?.reason ?? 'refused' : null,

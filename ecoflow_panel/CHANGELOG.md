@@ -1,3 +1,15 @@
+## 1.229.0
+
+### With no outage margin set, the cost charge always waits for the lowest rate
+
+With `ARB_COST_WINDOW` on `super_off_peak`, an evening moved the charge to the next day only when the battery would have carried an outage until 11 PM of that day with nothing charged. A battery slightly too low for that was charged overnight at the higher rate.
+
+- **`ARB_OUTAGE_CUSHION_HOURS` at 0 now means that here too: nothing above the backup reserve is kept for an outage.** Every evening before a day with a super off-peak window then waits for it, Sunday evenings included. The other conditions stay: confirmed rates, a panel read lately, a charge measured in the last 21 days, and the rest.
+- **What it costs is said.** The evening notice and the card state that nothing above the reserve is held for an outage. If the grid is lost before the daytime charge, the house runs on what the battery holds at that moment.
+- **The warning that a night has run short of outage backup is not sent then**, since none was asked for. The low-battery alarms are unchanged.
+
+With any other number of hours, 4 as shipped, nothing changes.
+
 ## 1.228.1
 
 ### A charge the panel never took is no longer shown as done

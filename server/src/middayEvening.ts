@@ -12,6 +12,10 @@
  * (condition 5): the pool then stays above the outage line with nothing bought at all, so a daytime charge that is cancelled, missed
  * or refused leaves the house no lower than the planner's own line.
  *
+ * ★★★ v1.229.0 — WITH THE OUTAGE CUSHION AT 0 HOURS (`cfg.floorOnly`) nothing above the backup reserve is kept for an outage, at the owner's word. No backup leg is sized
+ * then, condition 5 is not asked, and every evening before a day with that window waits for it. What such a night lacks for an outage is no news either, so the warning
+ * below is not given; the notice and the card say that nothing is held.
+ *
  * THE CONDITIONS, in order; the first that fails is the reason:
  *  1. the calendar and the options ask for it, and the rates are there to compare;
  *  2. no earlier attempt of this evening failed after it had passed;
@@ -182,15 +186,18 @@ export function middayEveningRule(i: MiddayEveningInput): MiddayEvening {
     return no(toRun ? 'an earlier charge has still to run' : 'an earlier charge is not finished yet', `the leg of ${a.day ?? '?'}`);
   }
   const { backup: b, cost: c } = i.rec ?? { backup: null, cost: null };
-  if (i.rec?.why !== 'midday' || b == null || c == null) return no(NOT_WORKED_OUT, i.rec == null ? 'no record' : `the sizer chose ${i.rec.why}`);
-  if (b.windowStartMs !== n.window.startMs || b.windowEndMs !== n.window.endMs) return no(NOT_WORKED_OUT, "the backup leg and tonight's plan name different windows");
-  // 5. Tonight needs nothing.
-  if (!b.basisComplete || i.backupPlan == null) return no('the outage backup for tonight could not be worked out', `backup: ${b.disposition}`);
-  // With nothing bought at all: a need under the smallest buy (ARB_MIN_BUY_KWH) is no charge either, and the lowest point stated beside it is the one WITH that buy.
-  const nothingBought = i.backupPlan.requiredExtraKwh === 0;
-  if (b.chargeTonight || !nothingBought || lineOpen(b) || i.backupPlan.cushionOnly != null || !clearsLine(b)) {
-    const short = i.backupPlan.requiredExtraKwh; // the leg's own words for it are "no buy needed"
-    return no(NEEDS_CHARGE_TONIGHT, !b.chargeTonight && fin(short) && short > 0 ? `the backup is ${short} kWh short, less than the smallest buy` : `backup: ${b.disposition}`);
+  const floorOnly = i.cfg.floorOnly === true;
+  if (i.rec?.why !== 'midday' || (b == null && !floorOnly) || c == null) return no(NOT_WORKED_OUT, i.rec == null ? 'no record' : `the sizer chose ${i.rec.why}`);
+  if (b != null && (b.windowStartMs !== n.window.startMs || b.windowEndMs !== n.window.endMs)) return no(NOT_WORKED_OUT, "the backup leg and tonight's plan name different windows");
+  // 5. Tonight needs nothing. Not asked where nothing is kept for an outage: then there is no backup leg.
+  if (b != null) {
+    if (!b.basisComplete || i.backupPlan == null) return no('the outage backup for tonight could not be worked out', `backup: ${b.disposition}`);
+    // With nothing bought at all: a need under the smallest buy (ARB_MIN_BUY_KWH) is no charge either, and the lowest point stated beside it is the one WITH that buy.
+    const nothingBought = i.backupPlan.requiredExtraKwh === 0;
+    if (b.chargeTonight || !nothingBought || lineOpen(b) || i.backupPlan.cushionOnly != null || !clearsLine(b)) {
+      const short = i.backupPlan.requiredExtraKwh; // the leg's own words for it are "no buy needed"
+      return no(NEEDS_CHARGE_TONIGHT, !b.chargeTonight && fin(short) && short > 0 ? `the backup is ${short} kWh short, less than the smallest buy` : `backup: ${b.disposition}`);
+    }
   }
   // 6. Tomorrow's leg.
   const p = i.costPlan;
@@ -200,7 +207,7 @@ export function middayEveningRule(i: MiddayEveningInput): MiddayEvening {
   if (lineOpen(c) || p.cushionOnly != null) return no('the daytime charge could not hold the outage reserve', `cost: ${c.disposition}`);
   if (!c.wouldArm) return no(shadowCycleRefusal(i.rec) ?? c.disposition);
   // 7. This evening's solar figures.
-  const other = [b, c].map((l) => l.panelPvAsOfDay).find((d) => d != null && d !== i.day);
+  const other = [b, c].map((l) => l?.panelPvAsOfDay).find((d) => d != null && d !== i.day);
   if (other != null) return no('its solar figures are from an earlier day', `as of ${other}`);
   // 8. The notice.
   if (i.spoken == null || i.spoken.en.length + i.spoken.es.length > MAX_SPOKEN_ADVISORY_CHARS) return no('it could not be announced in full');
@@ -220,7 +227,7 @@ export function middayLiveAnnounceInput(rec: MiddayShadowRecord, model: TariffMo
   const stop = rec.cost?.costCeilingSocPct;
   return i == null ? null : {
     ...i, backup: null, backupApplyAtMs: null, refreshAtMs: null,
-    live: { chargeNowLimitPct: stop != null ? desiredForceChargeCeilingPct(stop) : null, reserveNowPct, outageLowPct: rec.backup?.cushionTroughSocPct ?? null },
+    live: { chargeNowLimitPct: stop != null ? desiredForceChargeCeilingPct(stop) : null, reserveNowPct, outageLowPct: rec.backup?.cushionTroughSocPct ?? null, nothingForOutage: rec.backup == null },
   };
 }
 
@@ -289,6 +296,8 @@ export function standDownPv(day: string, t: NonNullable<MiddayShadowRecord['stoo
   return t.basis == null ? null : { basis: t.basis, asOfDay: day, windowStartMs: t.windowStartMs, windowEndMs: t.windowEndMs };
 }
 
+/** v1.229.0 — such a row passed the night on no line at all, so none is scored (nightChargeGate reads the words of the other). */
+export const NOTHING_KEPT_DISPOSITION = 'not asked: nothing above the reserve is kept for an outage (outage cushion 0 hours)';
 /** What the evening's ledger row says beside the daytime plan's own columns: its window kind and the next window after it (the span
  *  the scorer grades to), and tonight's window with the outage walk that needed nothing there (the span the pool is watched over). PURE. */
 export function middayRowColumns(rec: MiddayShadowRecord, nextRechargeMs: number | null): Partial<NightLedgerRow> {
@@ -297,7 +306,7 @@ export function middayRowColumns(rec: MiddayShadowRecord, nextRechargeMs: number
     window_kind: 'super_off_peak', next_recharge_ms: nextRechargeMs,
     backup_window_start_ms: b?.windowStartMs ?? null, backup_window_end_ms: b?.windowEndMs ?? null,
     backup_cushion_trough_soc_pct: b?.cushionTroughSocPct ?? null, backup_cushion_line_soc_pct: b?.cushionLineSocPct ?? null,
-    backup_arm_disposition: `${BACKUP_NOT_NEEDED_DISPOSITION}: the outage backup for the night held with nothing bought`,
+    backup_arm_disposition: b == null ? NOTHING_KEPT_DISPOSITION : `${BACKUP_NOT_NEEDED_DISPOSITION}: the outage backup for the night held with nothing bought`,
   };
 }
 /** Those columns emptied, for an evening planned again as an overnight one. */
@@ -313,9 +322,10 @@ export const MIDDAY_ROW_CLEARED: Partial<NightLedgerRow> = {
  * as every plan does, only for an outage of a few hours at the window's close. The card goes by the same rule (web nightChargeText.standDownShort). PURE.
  */
 export function standDownShort(
-  plan: Pick<NightChargePlan, 'requiredExtraKwh' | 'cushionShortfall' | 'baselineMinSocPct' | 'cushionLineSocPct' | 'cushionOnly'>,
+  plan: Pick<NightChargePlan, 'requiredExtraKwh' | 'cushionShortfall' | 'baselineMinSocPct' | 'cushionLineSocPct' | 'cushionOnly' | 'cushionBasis'>,
 ): { lowPct: number | null; linePct: number | null } | null {
   const { baselineMinSocPct: low, cushionLineSocPct: line } = plan;
+  if (plan.cushionBasis === 'disabled') return null; // v1.229.0 — nothing was to be kept
   if (plan.cushionOnly == null && fin(low) && fin(line) && low <= line - STAND_DOWN_LOW_PTS) return { lowPct: low, linePct: line };
   return plan.cushionShortfall === true || (fin(plan.requiredExtraKwh) && plan.requiredExtraKwh >= STAND_DOWN_NEED_KWH) ? { lowPct: null, linePct: null } : null;
 }
@@ -348,7 +358,7 @@ export function standDownNeedOver(
 ): boolean {
   if (rec?.needSaid == null || servedStandDown(rec, plan, mode, nowMs) == null || !plan!.basisComplete || plan!.cushionOnly != null) return false;
   const { baselineMinSocPct: low, cushionLineSocPct: line } = plan!;
-  return fin(low) && fin(line) && low >= line && standDownShort(plan!) == null;
+  return plan!.cushionBasis === 'disabled' || (fin(low) && fin(line) && low >= line && standDownShort(plan!) == null);
 }
 
 /**

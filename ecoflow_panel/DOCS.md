@@ -337,7 +337,8 @@ only and does not hold back `supervised`. Planning in full:
 **Winter daytime charge.** Where the lowest rate is in the daytime (`super_off_peak`: 10am–3pm
 on winter weekdays on APS R-EV), `ARB_COST_WINDOW` `super_off_peak` moves the cost charge there
 (`ARB_OBJECTIVE` `cost`, `ARB_COST_MAX_SOC_PCT` above 50, a charge of 9 kWh or more measured in
-the last 21 days). When the battery would carry an outage until 11pm of the next day uncharged,
+the last 21 days). When the battery would carry an outage until 11pm of the next day uncharged (not asked with
+`ARB_OUTAGE_CUSHION_HOURS` 0),
 the evening notice announces that day's charge in place of tonight's, never both. Otherwise
 tonight's runs as above, and before a day with such a window the notice says why. The writes
 and the card's Cancel are the same. From 10am the reserve stands at up to 50 %, and with the

@@ -59,7 +59,7 @@ Add-on options (`config.yaml` → env):
 | `TARIFF_APS_RATES_CONFIRMED` | `false` | bool | While false, **every** `$` output is null regardless of entered rates; `TARIFF_RATES_CONFIRMED`, when set, decides instead, for any plan |
 | `TARIFF_PLAN` | unset (`aps_r_ev`) | list(aps_r_ev\|flat\|two_tier\|custom) (optional) | The tariff the window is planned in (part 1, section 3). No window is planned on a plan with no cheap period (`flat`, or `two_tier` with `NIGHT_CHARGE_CHEAP_PERIOD` unset) or an unusable spec |
 | `SITE_TIMEZONE` | unset | str (optional) | The zone of every local time here; unset: the container's `TZ` (Home Assistant's), else `America/Phoenix` |
-| `ARB_OUTAGE_CUSHION_HOURS` | `4` | float 0–72 | Outage length the cushion carries the measured islanded load, and the Cores' standby (v1.201.0), through (v1.125.0); `0` disables the cushion (basis `disabled`, v1.133.0) |
+| `ARB_OUTAGE_CUSHION_HOURS` | `4` | float 0–72 | Outage length the cushion carries the measured islanded load, and the Cores' standby (v1.201.0), through (v1.125.0); `0` disables the cushion (basis `disabled`, v1.133.0) and with it the outage condition of the daytime charge (v1.229.0) |
 | `ARB_ISLANDED_LOAD_SAFETY` | `1.25` | float 1–5 | Multiplier on the 7-day mean islanded (panel) load in the cushion, not on the Cores' standby; raising it buys more |
 | `ARB_OBJECTIVE` | `resilience` | list(resilience\|cost) | Sizing objective (§8b) |
 | `ARB_COST_MAX_SOC_PCT` | `90` | int 50–100 | Cost-mode fill ceiling; above 50 it is reached by force-charge (v1.165.0); `50` disables the **cost** force-charge, not the line force-charge (v1.200.0) |

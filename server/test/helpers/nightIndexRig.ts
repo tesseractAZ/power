@@ -40,7 +40,7 @@ export const OPTIONS: Record<string, string> = {
   TARIFF_APS_SUPEROFFPEAK_WINTER_CENTS: '8.2', TARIFF_APS_OVERNIGHT_CENTS: '12.59', TARIFF_APS_OFFPEAK_SUMMER_CENTS: '17', TARIFF_APS_OFFPEAK_WINTER_CENTS: '17',
   NOTIFY_CHANNEL: 'ha', NOTIFY_HA_PUSH_TARGETS: 'mobile_app_test', SITE_TIMEZONE: 'America/Phoenix',
 };
-const SAVED_KEYS = ['ARB_COST_WINDOW', 'NIGHT_CHARGE_CHEAP_PERIOD', 'GRID_PRESENCE_ENTITY', 'GRID_AVAILABLE', 'SUPERVISOR_TOKEN', 'SPARE_DPU_SNS', 'BENCH_SPARE_SNS'];
+const SAVED_KEYS = ['ARB_COST_WINDOW', 'ARB_OUTAGE_CUSHION_HOURS', 'NIGHT_CHARGE_CHEAP_PERIOD', 'GRID_PRESENCE_ENTITY', 'GRID_AVAILABLE', 'SUPERVISOR_TOKEN', 'SPARE_DPU_SNS', 'BENCH_SPARE_SNS'];
 for (const k of SAVED_KEYS) delete process.env[k];
 Object.assign(process.env, OPTIONS, { DB_PATH: join(ROOT, 'first', 'ecoflow.db') });
 mkdirSync(join(ROOT, 'first'));
@@ -440,6 +440,7 @@ export async function rig(o: RigOptions) {
         const mem = mod?.reach.nightActuationMem;
         const at = {
           nowMs: clock, socPct: p.backupBatPercent, reservePct: (mem != null ? ownerReserveFloorPct(mem, live, clock) : live) ?? o.reserve ?? 16, loadScale: o.loadScale ?? 0.7, costMaxSocPct: Number(process.env.ARB_COST_MAX_SOC_PCT),
+          outageCushionHours: Number(process.env.ARB_OUTAGE_CUSHION_HOURS ?? 4),
           ...(q.shadowLeg ? { sizing: q.shadowLeg } : {}),
         };
         const plan = planOf(at);

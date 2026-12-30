@@ -35,7 +35,7 @@ const houseKw = (h: number): number => (h >= 21 ? 2.8 : h < 5 ? 2.2 : h < 17 ? 2
 export const loadW = (h: number, scale = 0.7): number => scale * (h >= 5 && h <= 18 ? LOAD_W[h - 5] : houseKw(h) * 1000);
 export const pvW = (h: number): number => (h >= 5 && h <= 18 ? P50_W[h - 5] : 0);
 
-export interface CaseOpts { nowMs?: number; socPct?: number; loadScale?: number; reservePct?: number; costMaxSocPct?: number; model?: TariffModel }
+export interface CaseOpts { nowMs?: number; socPct?: number; loadScale?: number; reservePct?: number; costMaxSocPct?: number; model?: TariffModel; outageCushionHours?: number }
 
 function band(nowMs: number, untilMs: number, scale: number): NightForecastHour[] {
   const out: NightForecastHour[] = [];
@@ -62,7 +62,7 @@ export function depsOf(o: CaseOpts & { sizing?: ShadowLegSizing } = {}): NightCh
   });
   return {
     nowMs, fullKwh: POOL_KWH, socNowPct: o.socPct ?? 70, reserveFloorPct: o.reservePct ?? 16, cushionPct: 15, socCoherent: true,
-    islandedLoadKw: 2.62 * scale, outageCushionHours: 4, islandedLoadSafety: 1.25,
+    islandedLoadKw: 2.62 * scale, outageCushionHours: o.outageCushionHours ?? 4, islandedLoadSafety: 1.25,
     objectiveMode: 'cost', costMaxSocPct: o.costMaxSocPct ?? 90,
     legEff: 0.927, dischargeEff: 0.94, chargeCapKw: 17.8, gridInputCapKw: 17,
     periodIdAt: (ts) => rateAt(model, ts).periodId, cheapPeriodId: 'overnight', windowScanHours: 30,

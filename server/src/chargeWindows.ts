@@ -229,6 +229,8 @@ export interface ChargeCycleConfig {
   costMaxSocPct: number;
   /** Default SEASON_GRACE_DAYS. */
   seasonGraceDays?: number;
+  /** v1.229.0 — ARB_OUTAGE_CUSHION_HOURS is 0: nothing above the reserve is kept for an outage, so no backup leg goes before a daytime charge. */
+  floorOnly?: boolean;
 }
 
 /** Today's cycle: the overnight window carries the cost buy, nothing else. */
@@ -340,7 +342,7 @@ export function chooseChargeCycle(
   const veto = middayRunVeto(model, run.startMs, cfg);
   if (veto != null) return overnightCycle(veto);
   const cost: ChargeLeg = { role: 'cost', kind: 'super_off_peak', ...run };
-  const backup: ChargeLeg | null = overnight && overnight.endMs <= run.startMs
+  const backup: ChargeLeg | null = cfg.floorOnly !== true && overnight && overnight.endMs <= run.startMs
     ? { role: 'backup', kind: 'overnight', ...overnight } : null;
   return { legs: backup ? [backup, cost] : [cost], cost, backup, why: 'midday' };
 }
