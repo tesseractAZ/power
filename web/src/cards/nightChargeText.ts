@@ -78,9 +78,8 @@ export interface BannerTextActuation extends BannerActuation {
   writeNeverHeld?: { text: string; cancel: boolean; lead: string };
   /** v1.213.0 — what went wrong with the night, in the morning summary's words (the server's closeFlag); null/absent = nothing. */
   closeFlag?: string | null;
-  /** v1.200.0 (Fix10 review 1) — the server's chargeCycle.lineWriteUnreadStatus: a line night's write the panel has not read back.
-   *  Absent on any other night. */
-  lineWriteUnread?: boolean;
+  /** v1.200.0 (Fix10 review 1) — the server's chargeCycle.writeUnreadStatus: a write the panel has not read back. v1.228.1 — on every leg. */
+  writeUnread?: boolean;
   /** What the evening announced: the level, the expected draw, and whether the window closes before that level (the daytime banner states them). */
   announcedLevelPct?: number | null;
   announcedExpectedKwh?: number | null;
@@ -133,7 +132,8 @@ function tonightBannerState(a: BannerTextActuation, deadline: string | null, res
     const restore = a.revertVerifiedAtMs != null ? `reserve restored to ${prior}%` : `reserve restore to ${prior}% sent`;
     return { text: `Night charge: ${a.closeFlag} — ${restore}.`, settled: false, cancel: null };
   }
-  if (a.revertedAtMs != null) return { text: `Completed — reserve restored to ${prior}%.`, settled: true, cancel: null };
+  // v1.228.1 — "restored" once the panel read it back, as the branch above and the daytime text have it.
+  if (a.revertedAtMs != null) return { text: `Completed — reserve ${a.revertVerifiedAtMs != null ? `restored to ${prior}%` : `restore to ${prior}% sent`}.`, settled: true, cancel: null };
   // v1.227.0 — a restore was sent and the cloud has not confirmed it (a cancel's, the close's, an outage's): it is neither "within a minute" nor "after
   // the window closes", which stood here for as long as the cloud took no order.
   if (a.appliedAtMs != null && a.revertTriedAtMs != null) {
@@ -146,8 +146,8 @@ function tonightBannerState(a: BannerTextActuation, deadline: string | null, res
   }
   const target = a.targetPct ?? '—';
   if (a.appliedAtMs != null) {
-    // v1.200.0 (Fix10 review 1) — never "raised" on a line night's write no reading has shown: true in the apply's grace too.
-    const raised = a.lineWriteUnread === true ? `Reserve write to ${target}% has not read back` : `Reserve raised to ${target}%`;
+    // v1.200.0 (Fix10 review 1) — never "raised" on a write no reading has shown: true in the apply's grace too. v1.228.1 — on any night.
+    const raised = a.writeUnread === true ? `Reserve write to ${target}% has not read back` : `Reserve raised to ${target}%`;
     return { text: `${raised} (was ${prior}%); auto-restores after the window closes.`, settled: false, cancel: 'Cancel & revert' };
   }
   // v1.200.0 (Fix10) — a line night whose start is closed: the server's words, never "write armed" past a window no write came of.
@@ -864,7 +864,10 @@ export function daytimeBannerState(a: BannerTextActuation, when: string, deadlin
     return { ...s, text };
   }
   const to = a.announcedLevelPct != null ? `${a.announcedWindowBound === true ? 'toward' : 'to'} ~${fmtPct(a.announcedLevelPct)}` : null;
-  if (a.appliedAtMs != null) return { ...s, text: `${when} charge${to != null ? ` ${to}` : ''}: reserve raised to ${target}% (was ${prior}%); auto-restores after the window closes.` };
+  if (a.appliedAtMs != null) {
+    const raised = a.writeUnread === true ? `the reserve write to ${target}% has not read back` : `reserve raised to ${target}%`; // v1.228.1
+    return { ...s, text: `${when} charge${to != null ? ` ${to}` : ''}: ${raised} (was ${prior}%); auto-restores after the window closes.` };
+  }
   if (a.writeNeverHeld) return s;
   const what = [to, fmtKwh(a.announcedExpectedKwh ?? null)].filter(Boolean).join(', ');
   const write = a.targetPct != null && reservePct != null && reservePct >= a.targetPct

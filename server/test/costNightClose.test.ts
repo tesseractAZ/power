@@ -988,7 +988,7 @@ test('★★★ C7 notify.ts: the builder calls costNightAccount once, only wher
   const rides = builder.indexOf('  } else {\n', none);
   assert.ok(none > early && rides > none && rides < call, 'in the branch of a force-charge that rode the night');
   // The flag is the account's alone, and the title keeps the restore half.
-  assert.equal(builder.split('flagged = ').length - 1, 2, "and a low finish's (v1.213.0)");
+  assert.equal(builder.split('flagged = ').length - 1, 3, "and a low finish's (v1.213.0), and a write never read back's (v1.228.1)");
   assert.ok(builder.includes('      flagged = costAccount.flagged;\n'));
   assert.ok(builder.includes('      title: `Night-charge: ${flagged.title} — ${stood ? `reserve stood at ${raised}` : titleRestore}`,\n'));
   // The account itself declines with no close account or no finite stop, and a never-started night with no start announced.

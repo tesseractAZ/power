@@ -93,6 +93,7 @@ export function middaySummaryFromLeg(
     windowStartMs: number | null; windowEndMs: number | null; targetPct: number | null;
     forceChargeOffAtMs: number | null; forceChargeOffReason: string | null;
     forceChargeOnAtMs?: number | null; forceChargeOffVerifiedAtMs?: number | null; forceChargeOffRetries?: number;
+    applyVerifiedAtMs?: number | null;
   },
   o: {
     restorePct: number; restoredAtMs: number; expectedKwh: number | null;
@@ -121,6 +122,7 @@ export function middaySummaryFromLeg(
     ended: o.ended,
     restore: o.restore ?? 'readBack',
     ...(o.close != null ? { close: o.close } : {}),
+    ...(leg.applyVerifiedAtMs === null ? { writeUnread: true } : {}), // v1.228.1 — a record always carries the field: null is "never read back"
   };
 }
 

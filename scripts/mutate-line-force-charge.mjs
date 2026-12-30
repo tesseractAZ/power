@@ -139,6 +139,7 @@ const ACT = resolve(REPO, 'server/src/nightChargeActuator.ts');
 const CYC = resolve(REPO, 'server/src/chargeCycle.ts');
 const MRF = resolve(REPO, 'server/src/morningRefresh.ts');
 const NTF = resolve(REPO, 'server/src/notify.ts');
+const CHT = resolve(REPO, 'server/src/chargeText.ts');
 const GATE = resolve(REPO, 'server/src/nightChargeGate.ts');
 const IDX = resolve(REPO, 'server/src/index.ts');
 const CARD = resolve(REPO, 'web/src/cards/nightChargeText.ts');
@@ -153,6 +154,7 @@ const T_GOLDEN = 'test/legacyIdentity.test.ts';
 const T_RISK = 'test/lineForceChargeAtRisk.test.ts';
 const T_YEAR = 'test/lineForceChargeYear.test.ts';
 const T_UNHELD = 'test/lineNightUnheld.test.ts';
+const T_UNREAD = 'test/writeUnreadEveryLeg.test.ts';
 
 const MUTANTS = [
   /* ── P: the plan ── */
@@ -4316,51 +4318,129 @@ const MUTANTS = [
   {
     id: 'F10r1-i(v). ★★★ the summary is not told',
     file: IDX, tests: [T_UNHELD],
-    find: '      writeUnread: lineNight != null && state.applyVerifiedAtMs == null,\n',
+    find: '      writeUnread: state.applyVerifiedAtMs == null,\n',
     to: ' /* MUTANT */\n',
     why: 'The finding, through the wiring.',
   },
   {
-    id: 'F10r1-i(vi). ★★★ a night with no line is told too',
+    id: 'F10r1-i(vi). ★★★ only a line night is told (before v1.228.1)',
     file: IDX, tests: [T_UNHELD],
-    find: '      writeUnread: lineNight != null && state.applyVerifiedAtMs == null,\n',
-    to: '      writeUnread: state.applyVerifiedAtMs == null, /* MUTANT */\n',
-    why: 'v1.199.1\'s words, word for word, on a night with no line.',
+    find: '      writeUnread: state.applyVerifiedAtMs == null,\n',
+    to: '      writeUnread: lineNight != null && state.applyVerifiedAtMs == null, /* MUTANT */\n',
+    why: 'A night with no line whose write the panel never took was told as raised.',
   },
   {
     id: 'F10r1-i(vii). ★★★ the status is keyed on the stamp alone',
     file: CYC, tests: [T_UNHELD],
-    find: '  return s.appliedAtMs != null && s.applyVerifiedAtMs == null && forceChargeLineNightPct(s) != null ? { lineWriteUnread: true } : {};\n',
-    to: '  return s.applyVerifiedAtMs == null && forceChargeLineNightPct(s) != null ? { lineWriteUnread: true } : {}; /* MUTANT */\n',
+    find: '  return s.appliedAtMs != null && s.applyVerifiedAtMs == null ? { writeUnread: true } : {};\n',
+    to: '  return s.applyVerifiedAtMs == null ? { writeUnread: true } : {}; /* MUTANT */\n',
     why: 'An armed night reads as a write that has not read back.',
   },
   {
-    id: 'F10r1-i(viii). ★★★ a cost night\'s banner moves',
+    id: 'F10r1-i(viii). ★★★ only a line night\'s banner says so (before v1.228.1)',
     file: CYC, tests: [T_UNHELD],
-    find: '  return s.appliedAtMs != null && s.applyVerifiedAtMs == null && forceChargeLineNightPct(s) != null ? { lineWriteUnread: true } : {};\n',
-    to: '  return s.appliedAtMs != null && s.applyVerifiedAtMs == null ? { lineWriteUnread: true } : {}; /* MUTANT */\n',
-    why: 'A night with no line stays byte-identical.',
+    find: '  return s.appliedAtMs != null && s.applyVerifiedAtMs == null ? { writeUnread: true } : {};\n',
+    to: '  return s.appliedAtMs != null && s.applyVerifiedAtMs == null && forceChargeLineNightPct(s as never) != null ? { writeUnread: true } : {}; /* MUTANT */\n',
+    why: 'A night with no line, or a daytime charge, reads "raised" over a write the panel never took.',
   },
   {
     id: 'F10r1-i(ix). ★★★ a read-back write reads as unread',
     file: CYC, tests: [T_UNHELD],
-    find: '  return s.appliedAtMs != null && s.applyVerifiedAtMs == null && forceChargeLineNightPct(s) != null ? { lineWriteUnread: true } : {};\n',
-    to: '  return s.appliedAtMs != null && forceChargeLineNightPct(s) != null ? { lineWriteUnread: true } : {}; /* MUTANT */\n',
-    why: 'Every line night, all night.',
+    find: '  return s.appliedAtMs != null && s.applyVerifiedAtMs == null ? { writeUnread: true } : {};\n',
+    to: '  return s.appliedAtMs != null ? { writeUnread: true } : {}; /* MUTANT */\n',
+    why: 'Every night, all night.',
   },
   {
     id: 'F10r1-i(x). ★★★ the status route carries no field',
     file: IDX, tests: [T_UNHELD],
-    find: '      ...lineWriteUnreadStatus(nightActuationMem),\n',
+    find: '      ...writeUnreadStatus(nightActuationMem),\n',
     to: ' /* MUTANT */\n',
     why: 'The finding, through the wiring.',
   },
   {
     id: 'F10r1-i(xi). ★★★ the banner says raised (the finding)',
     file: CARD, tests: [T_UNHELD],
-    find: '    const raised = a.lineWriteUnread === true ? `Reserve write to ${target}% has not read back` : `Reserve raised to ${target}%`;\n',
+    find: '    const raised = a.writeUnread === true ? `Reserve write to ${target}% has not read back` : `Reserve raised to ${target}%`;\n',
     to: '    const raised = `Reserve raised to ${target}%`; /* MUTANT */\n',
     why: 'A banner beside a push telling a person to set the reserve by hand.',
+  },
+  // v1.228.1 — the same words on every leg
+  {
+    id: 'W281-a. ★★★ a night whose write never read back is "completed"',
+    file: NTF, tests: [T_UNREAD],
+    find: '  if (flagged == null && unread != null && nightLine == null && ownLine == null) flagged = WRITE_UNREAD_FLAG;\n',
+    to: ' /* MUTANT */\n',
+    why: 'The title and the card say "Completed" over a write the panel never took.',
+  },
+  {
+    id: 'W281-b. a line night that closed over its line is flagged',
+    file: NTF, tests: [T_UNREAD],
+    find: '  if (flagged == null && unread != null && nightLine == null && ownLine == null) flagged = WRITE_UNREAD_FLAG;\n',
+    to: '  if (flagged == null && unread != null) flagged = WRITE_UNREAD_FLAG; /* MUTANT */\n',
+    why: 'A line night has its own account at the close.',
+  },
+  {
+    id: 'W281-c. it takes the name of a worse finish away',
+    file: NTF, tests: [T_UNREAD],
+    find: '  if (flagged == null && unread != null && nightLine == null && ownLine == null) flagged = WRITE_UNREAD_FLAG;\n',
+    to: '  if (unread != null && nightLine == null && ownLine == null) flagged = WRITE_UNREAD_FLAG; /* MUTANT */\n',
+    why: 'A night 26 points short is told as a missing reading.',
+  },
+  {
+    id: 'W281-d. ★★★ the daytime charge is not told',
+    file: ANN, tests: [T_UNREAD],
+    find: '    ...(leg.applyVerifiedAtMs === null ? { writeUnread: true } : {}),',
+    to: '    /* MUTANT */',
+    why: 'The finding, by day.',
+  },
+  {
+    id: 'W281-e. a caller that does not say is read as unread',
+    file: ANN, tests: [T_UNREAD],
+    find: '    ...(leg.applyVerifiedAtMs === null ? { writeUnread: true } : {}),',
+    to: '    ...(leg.applyVerifiedAtMs == null ? { writeUnread: true } : {}), /* MUTANT */',
+    why: 'Nothing said is not "never read back".',
+  },
+  {
+    id: 'W281-f. ★★★ the daytime charge is "completed"',
+    file: CHT, tests: [T_UNREAD],
+    find: '  return o.writeUnread === true ? { flag: WRITE_UNREAD_FLAG.title, lead: WRITE_UNREAD_FLAG.lead } : null;',
+    to: '  return null; /* MUTANT */',
+    why: 'The title and the card, by day.',
+  },
+  {
+    id: 'W281-g. ★★★ its body says held',
+    file: CHT, tests: [T_UNREAD],
+    find: '  const reserve = unread ?? (held ?',
+    to: '  const reserve = (held ? /* MUTANT */',
+    why: 'The body, at the close.',
+  },
+  {
+    id: 'W281-h. ★★★ a daytime stop says held (the restore read back)',
+    file: CHT, tests: [T_UNREAD],
+    find: '          : `${unread != null ? `${unread}; the reserve` : `the reserve, held at ${raised},`} is restored to ${o.restorePct}%`\n',
+    to: '          : `the reserve, held at ${raised}, is restored to ${o.restorePct}%` /* MUTANT */\n',
+    why: 'The body, after a cancel or a lost grid.',
+  },
+  {
+    id: 'W281-i. ★★★ a daytime stop says held (the restore sent)',
+    file: CHT, tests: [T_UNREAD],
+    find: '          ? `${unread ?? `the reserve was held at ${raised}`}; the restore to',
+    to: '          ? `the reserve was held at ${raised}; the restore to',
+    why: 'The same, before the readback.',
+  },
+  {
+    id: 'W281-j. ★★★ the daytime banner says raised',
+    file: CARD, tests: [T_UNREAD],
+    find: '    const raised = a.writeUnread === true ? `the reserve write to ${target}% has not read back` : `reserve raised to ${target}%`;',
+    to: '    const raised = `reserve raised to ${target}%`; /* MUTANT */',
+    why: 'The card, by day.',
+  },
+  {
+    id: 'W281-k. ★★★ "restored" on the cloud\'s word alone',
+    file: CARD, tests: [T_UNREAD],
+    find: '`Completed — reserve ${a.revertVerifiedAtMs != null ? `restored to ${prior}%` : `restore to ${prior}% sent`}.`',
+    to: '`Completed — reserve restored to ${prior}%.` /* MUTANT */',
+    why: 'The panel has not read it back yet, or is not reporting.',
   },
   // (j) a missed night keeps its disposition
   {

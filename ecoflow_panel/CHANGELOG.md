@@ -1,3 +1,15 @@
+## 1.228.1
+
+### A charge the panel never took is no longer shown as done
+
+The EcoFlow cloud can accept an order for the backup reserve that the panel then does not carry out, as on 2026-08-16. The add-on repeats such an order twice and sends a notification when the panel still does not follow. But the card went on reading "Reserve raised to 50%", and the morning summary said the reserve had been raised or held and called the charge completed. Only a night with an outage line above 50 % told it as it was.
+
+- **The card says "raised" only once the panel reads the new reserve back.** Until then it says "Reserve write to 50% has not read back". This holds for the first minute or so of every charge as well, and by night as by day.
+- **The summary of such a charge is titled "reserve write never read back",** and its text no longer says raised, held or completed, or gives an expected purchase. If the battery also closed under the level announced, the title names that, as before.
+- **"Completed — reserve restored" on the card waits for the panel too.** Until the panel reads the old reserve back it says that the restore was sent.
+
+What is charged, and when, is unchanged.
+
 ## 1.228.0
 
 ### The cost charge can run in the daytime, where the lowest rate is
