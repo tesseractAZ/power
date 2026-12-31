@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { computeNightChargePlan, buildNightChargeInputs, type NightChargePlan } from '../src/nightChargeAdvisor.js';
-import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
+import { lowAsTomorrows, onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 import { buildNightChargeMessage } from '../src/notify.js';
 import { buildMiddayPlanMessage } from '../src/chargeText.js';
 import { lineOverReserveText } from '../src/nightForceCharge.js';
@@ -90,7 +90,7 @@ test('★★★ RN-8 the armed mid-day renders, the year over (line gate on and 
   let farRenders = 0;
   /** `far` (a far plan's 21:30 push) says which part a render goes into. */
   const add = (s: string, far = false): void => {
-    if (far) { farHash.update(`${undo(s)}\n`); farRenders++; } else { nearHash.update(`${undo(s)}\n`); nearRenders++; }
+    if (far) { farHash.update(`${undo(s)}\n`); farRenders++; } else { nearHash.update(`${lowAsTomorrows(undo(s))}\n`); nearRenders++; }
   };
   for (const c of CASES.filter((x) => / 21:30$/.test(x.label))) for (const b of ['np', 'm'] as const) for (let h = 4; h <= 20; h++) {
     const on = planAt(c.label, b, h, true);

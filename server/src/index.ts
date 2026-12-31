@@ -346,9 +346,9 @@ import { nextOnPeakStartMs, onPeakEndMs, nextChargeableOpenMs, legObjective, leg
 import { isMiddayLeg, middaySummaryFromLeg, middayRevertDeadlineFromLeg } from './chargeAnnounce.js';
 // ★★★ v1.228.0 — the evening on which tomorrow's daytime charge takes the place of tonight's (ARB_COST_WINDOW super_off_peak).
 import {
-  middayEveningGate, middayEveningDecision, middayPlanPush, restOfCarSession, standDownNeedOver, standDownNeedDue, standDownPv, middayLatchRecord, middayRowColumns, middayDroppedMessage, standDownReason, standDownCancelledReason,
+  middayEveningGate, middayEveningDecision, middayWaitsFor, middayPlanPush, restOfCarSession, standDownNeedOver, standDownNeedDue, standDownPv, middayLatchRecord, middayRowColumns, middayDroppedMessage, standDownReason, standDownCancelledReason,
   MIDDAY_PROOF_DAYS, MIDDAY_ROW_CLEARED,
-  type MiddayArm, type MiddayEveningDecision, type MiddayEveningGateInput,
+  type MiddayArm, type MiddayEveningDecision, type MiddayEveningGateInput, type MiddayWait,
 } from './middayEvening.js';
 import {
   middayChargeAccount, buildMiddayRevertDeadline, middayRevertDeadlineSpoken, buildMiddayRefreshMessage, onPeakDayWords,
@@ -4087,8 +4087,10 @@ function logPvBasisOnChange(sel: PvSelection, reason: PvBasisReason | null, asOf
 /** v1.228.0 — the car in the plans of a night left without a charge, which are asked whether that night still carries an outage: of one that is charging, what it is
  *  still expected to take. On any other night a whole session of the large kind is laid from the hour on, as before, whatever the car has had already. */
 function carOfTonight(ev: NightEvCommit, live: LiveEvSession | null | undefined): NightEvCommit {
-  const tonight = readNightChargeLatch().armRefused, nowMs = Date.now();
-  return tonight?.standDown === true && nowMs < tonight.windowEndMs ? restOfCarSession(ev, live, nowMs, tonight.windowEndMs) : ev;
+  const { armRefused: tonight, lastNotifyDay } = readNightChargeLatch(), nowMs = Date.now();
+  // v1.229.1 — not where an evening before that night's own waits (closeWaitingEvening): Sunday evening plans the night afresh, the car included.
+  const own = tonight?.standDown === true && lastNotifyDay === siteYmd(tonight.windowStartMs - 1);
+  return own && nowMs < tonight.windowEndMs ? restOfCarSession(ev, live, nowMs, tonight.windowEndMs) : ev;
 }
 
 /**
@@ -5791,6 +5793,25 @@ async function closeUndeliveredEvening(today: string, cutoffMin: number): Promis
   }
 }
 
+/** v1.229.1 — an evening that waits for the daytime window after the night it plans (middayEvening.middayWaitsFor): an arm left for that night goes, the notice
+ *  is sent (a push that fails throws, and the next minute tries again), and the latch gives the card and the entities the reason that night has no charge. */
+async function closeWaitingEvening(today: string, nowMs: number, w: MiddayWait, fresh: { plan: NightChargePlan; extras: NightPlanExtras } | null, say: boolean): Promise<void> {
+  cancelStalePriorArm(today, nowMs, w.reason);
+  const promised = eveningNotice?.day === today && eveningNotice.undelivered != null; // an earlier minute's card: armed once it is announced
+  if (say || promised) await sendNotification(loadNotifyConfig(), w.push);
+  eveningNotice = { ...eveningNoticeFor(eveningNotice, today), undelivered: null };
+  writeNightChargeLatch({
+    lastNotifyDay: today, armRefused: { reason: w.reason, windowStartMs: w.windowStartMs, windowEndMs: w.windowEndMs, standDown: true }, pv: pvLatchOf(fresh, today),
+  });
+  app.log.info(`night-charge: nothing armed on ${today} for ${weekdayWindowText(w.windowStartMs, w.windowEndMs)}: ${w.reason}. The evening is latched.`);
+  const stamp = legLedgerFields('cost', { arm_disposition: `not armed: ${w.reason}` }) as Partial<NightLedgerRow>;
+  try {
+    recorder.recordNightOutcome(today, stamp);
+  } catch (e: any) {
+    app.log.warn(`night-charge: the row of ${today} could not be stamped (${e?.message ?? e})`);
+  }
+}
+
 /** ★★★ v1.213.1 — the evening, once the charge it was announcing is cancelled (eveningNotice.ts): the cancel route has put tonight's arm on
  *  record as cancelled, so nothing is armed, pushed or spoken again. The card left standing says it is armed, or is still being announced;
  *  it says cancelled instead. The latch first: the minute tick must not announce it again. */
@@ -5904,6 +5925,16 @@ function middayEveningChoice(sized: MiddaySized, fresh: { plan: NightChargePlan;
   middayEveningMem = { day, arm: d.arm, line: d.line, why: d.why, failed };
   if (d.arm == null && before?.why !== d.why) app.log.info(`night-charge: no daytime charge in place of tonight's (${day}): ${d.why ?? 'no reason'}.`);
   return d;
+}
+
+/** v1.229.1 — whether this evening waits (middayWaitsFor), on what it holds. A failure here keeps the evening as it was. */
+function middayWaitChoice(sized: MiddaySized, plan: NightChargePlan | null): MiddayWait | null {
+  try {
+    return middayWaitsFor({ ...sized.asked, overnight: plan, ledger: () => recorder.readNightLedger(MIDDAY_PROOF_DAYS + 1), reserveNowPct: plan?.reserveFloorPct ?? null });
+  } catch (e: any) {
+    app.log.warn(`night-charge: whether this evening waits for a daytime window could not be worked out (${e?.message ?? e}); it plans the night it has.`);
+    return null;
+  }
 }
 
 /** A fault after the rule had passed: this evening does not try a daytime charge again, and the throw sends the job to its next minute. */
@@ -6186,6 +6217,12 @@ async function runNightChargeEveningJobInner(): Promise<void> {
     const shape: 'charge' | 'hold' | 'insufficient_basis' =
       plan == null || !plan.basisComplete ? 'insufficient_basis' : (plan.chargeTonight ? 'charge' : 'hold');
     const notifyOnHold = process.env.NIGHT_CHARGE_NOTIFY_ON_HOLD !== 'false';
+    // v1.229.1 — a night a day or more off, which its own evening gives up for the daytime window after it: neither armed nor announced.
+    const waits = mdArm == null && mdSized != null && shape !== 'insufficient_basis' ? middayWaitChoice(mdSized, plan) : null;
+    if (waits != null) {
+      await closeWaitingEvening(today, nowMs, waits, fresh, notifyOnHold);
+      return;
+    }
     if (shape === 'hold' && !notifyOnHold) {
       // v1.171.1 — the decision still counts: a prior arm must not outlive it.
       cancelStalePriorArm(today, nowMs, 'tonight the engine decided to HOLD (no buy needed)');

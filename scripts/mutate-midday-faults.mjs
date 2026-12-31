@@ -1101,7 +1101,7 @@ const MUTANTS = [
   {
     id: 'N-xxv. ★★★ the rest of a session alone is counted on the evenings that decide, too',
     file: IDX, tests: [T_EVE],
-    find: '  return tonight?.standDown === true && nowMs < tonight.windowEndMs ? restOfCarSession(ev, live, nowMs, tonight.windowEndMs) : ev;',
+    find: '  return own && nowMs < tonight.windowEndMs ? restOfCarSession(ev, live, nowMs, tonight.windowEndMs) : ev;', // v1.229.1 — anchor moved
     to: '  return nowMs > 0 ? restOfCarSession(ev, live, nowMs, tonight?.windowEndMs ?? nowMs) : ev; /* MUTANT */',
     why: "The plan that arms tonight's charge is as it was, with the option set or not.",
   },

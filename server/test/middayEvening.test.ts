@@ -18,6 +18,7 @@ import {
 import { depsOf } from './fixtures/decemberEvening.js';
 import { shadowCycleConfig, shadowServed, coerceMiddayShadowRecord, middayChargeStateFields, middayShadowPreview, shadowRefreshDue } from '../src/middayShadow.js';
 import { latchedPvBasis } from '../src/panelPvSelection.js';
+import { siteYmd } from '../src/siteTime.js';
 import { CFG, DAY, DAYTIME, NIGHT, NOW, RATED, eveningInput, phx, rated } from './fixtures/middayEveningCase.js';
 
 /**
@@ -405,13 +406,14 @@ test('★★★ M6g a car that is charging is counted with what it is still expe
   const src = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
   const a = src.indexOf('function carOfTonight(');
   const js = ts.transpileModule(src.slice(a, src.indexOf('\n}\n', a) + 3), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const counted = (armRefused: object | null, now = AT_TWO): number | null => {
+  const counted = (armRefused: object | null, now = AT_TWO, lastNotifyDay = '2026-12-21'): number | null => {
     // eslint-disable-next-line no-new-func
-    const run = new Function('readNightChargeLatch', 'restOfCarSession', 'Date', `${js}\nreturn carOfTonight;`)(() => ({ armRefused }), restOfCarSession, { now: () => now }) as (e: NightEvCommit, l: object) => NightEvCommit;
+    const run = new Function('readNightChargeLatch', 'restOfCarSession', 'Date', 'siteYmd', `${js}\nreturn carOfTonight;`)(() => ({ lastNotifyDay, armRefused }), restOfCarSession, { now: () => now }, siteYmd) as (e: NightEvCommit, l: object) => NightEvCommit;
     return run(ev, live(0.5)).p90SessionKwh;
   };
   const { standDown: _s, ...refused } = STOOD;
   assert.deepEqual([counted(STOOD), counted(STOOD, NIGHT.endMs - 1), counted(STOOD, NIGHT.endMs), counted(refused), counted(null)], [5.2, 20, 26, 26, 26]);
+  assert.equal(counted(STOOD, AT_TWO, '2026-12-20'), 26, 'v1.229.1: stood down by the evening before, which waits: its own evening counts the whole car');
 });
 
 test('★★★ M6d the web card marks the very nights the warning goes out for', () => {

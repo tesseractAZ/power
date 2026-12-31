@@ -44,6 +44,7 @@ import type { PvBasisLatch } from './panelPvSelection.js';
 import type { LiveEvSession } from './analytics.js';
 import type { NightLedgerRow } from './recorder.js';
 import { APS_PERIOD, rateAt, type TariffModel } from './tariff.js';
+import { siteDayStartOf, siteYmd, windowBeyondTonight } from './siteTime.js';
 
 /** Condition 9: a measured charge of at least this much, half an hour at the 18 kW the home takes from the grid. */
 export const MIDDAY_PROOF_KWH = 9;
@@ -216,6 +217,49 @@ export function middayEveningRule(i: MiddayEveningInput): MiddayEvening {
   // 10. The arm itself.
   if (i.armRefusal != null) return no(i.armRefusal);
   return { midday: true };
+}
+
+/* ── the evenings before that evening ─────────────────────────────────────── */
+
+/** An evening that arms nothing, because the night it plans is given up on its own evening (middayWaitsFor). */
+export interface MiddayWait {
+  /** The night's window, which stands down. */
+  windowStartMs: number;
+  windowEndMs: number;
+  /** After "No overnight charge tonight — ", on the card. */
+  reason: string;
+  push: NotifyMessage;
+}
+
+/**
+ * ★★★ v1.229.1 — A NIGHT A DAY OR MORE OFF THAT ITS OWN EVENING WILL GIVE UP. On a Saturday (or the day before a Monday holiday) the evening's plan is for the
+ * cheap night after the next one, and it was armed and announced: "charging Monday 12am–5am". Where nothing above the reserve is held for an outage, the
+ * evening just before that night takes the daytime window after it instead, so what was announced would not be done. Such an evening arms nothing; it
+ * says when the lowest rate comes and when that charge is decided. The calendar, the options and the proof (conditions 1, 2 and 9) are asked as
+ * that later evening finds them. The rest it asks itself, and plans the night where one of them fails. null: this evening is as any other. PURE.
+ */
+export function middayWaitsFor(i: MiddayEveningGateInput & {
+  overnight: NightChargePlan | null; ledger: () => readonly MiddayProofRow[]; reserveNowPct: number | null;
+}): MiddayWait | null {
+  const w = i.overnight?.window;
+  if (i.cfg.floorOnly !== true || w == null || !windowBeyondTonight(w.startMs, i.nowMs)) return null;
+  const eve = siteDayStartOf(w.startMs - 1) + (i.nowMs - siteDayStartOf(i.nowMs));
+  if (middayEveningGate({ ...i, nowMs: eve, failed: null }) != null) return null;
+  const c = chooseChargeCycle(i.model, eve, i.cfg).cost;
+  if (c?.kind !== 'super_off_peak' || !chargeMeasuredLately(i.ledger(), siteYmd(eve))) return null;
+  const when = weekdayWindowText(c.startMs, c.endMs);
+  const decided = `${phxParts(eve).weekday} evening`;
+  const reserve = fin(i.reserveNowPct) ? `stays at ${Math.round(i.reserveNowPct * 10) / 10}%` : 'stays as it is';
+  return {
+    windowStartMs: w.startMs, windowEndMs: w.endMs,
+    reason: `it waits for ${when}, which is decided on ${decided}`,
+    push: {
+      severity: 'info', dedupId: 'night_charge_plan',
+      title: `Charge plan: nothing tonight, next ${when}`,
+      body: `No charge tonight. The lowest rate comes next on ${when} (super off-peak), and the add-on decides on that charge on ${decided}. The backup reserve ${reserve}; `
+        + 'if the pool runs down to it before then, the house runs on the grid. Nothing above that reserve is held for an outage (Outage Cushion Hours is 0).',
+    },
+  };
 }
 
 /* ── what the evening job arms and says ───────────────────────────────────── */
