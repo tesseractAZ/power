@@ -1,3 +1,19 @@
+## 1.229.1
+
+### The evening notice names only a charge that will come
+
+With `ARB_COST_WINDOW` on `super_off_peak` and `ARB_OUTAGE_CUSHION_HOURS` at 0, each evening gives up the night's charge for the 10 AM–3 PM window of the next day. A Saturday evening plans further ahead: it armed and announced a charge for Monday from midnight, and Sunday evening then replaced it with Monday's daytime charge.
+
+- **Such an evening now arms nothing and says so.** The notice names the next super off-peak window and the evening that decides on it. The card and the Home Assistant entities show no charge for that night, the card with the reason, and nothing is spoken. The Sunday before a Monday holiday is treated the same way.
+- **An outage cushion is no longer called covered when none is set.** The notice of an overnight charge said "the pack already covers the outage cushion" with the hours at 0 too. It now says that nothing above the reserve is held for an outage.
+- **The low point of the projection is named by its day.** Before a weekend or a holiday it can fall two or three days ahead, and the notice called it "tomorrow's low". This applies with any number of hours.
+
+When and how much is charged stays the same: Sunday evening replaced the announced charge before, too.
+
+### A library update
+
+- **`minimatch`, used by the library that serves the web page, is 11.0.26.** A pattern made for the purpose could keep the older version busy. The add-on gives it one fixed pattern, at the start, so nobody could reach this from outside.
+
 ## 1.229.0
 
 ### With no outage margin set, the cost charge always waits for the lowest rate

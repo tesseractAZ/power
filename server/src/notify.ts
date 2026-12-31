@@ -31,6 +31,7 @@ import { isNoChargeKwh, revertRetryText, RESERVE_WRITE_MAX_PCT, PANEL_RESERVE_HO
 import { phxParts, phxShortClock, refusedCushionLineNote, WRITE_UNREAD_FLAG } from './chargeText.js';
 // v1.206.0 — a window that opens a day or more out is named from the window, never "tonight" (chargeText.farWindowWords).
 import { farWindowWords, farNoteWords } from './chargeText.js';
+import { addDaysYmd, fmtSiteWeekday, siteYmd } from './siteTime.js';
 
 /**
  * v1.120.0 — NOTIFY HTTP BUDGETS.
@@ -689,9 +690,13 @@ export function buildNightChargeMessage(
     : '';
   // v1.174.0 — an ECONOMIC-ONLY buy (cost mode on a night resilience needed nothing): say
   // so, or "without it … ~X%; with it, ~X%" reads as a buy that changes nothing.
-  const economicNote = plan.objective === 'cost_arbitrage' && plan.requiredExtraKwh === 0
+  // ★★ v1.229.1 — with the outage cushion at 0 hours the plan holds nothing for an outage, so "covers the outage cushion" was said of nothing.
+  const economicOnly = plan.objective === 'cost_arbitrage' && plan.requiredExtraKwh === 0;
+  const economicNote = economicOnly && plan.cushionBasis !== 'disabled'
     ? ` Resilience needs no buy tonight — the pack already covers the outage cushion; this ${held ? 'write' : 'buy'} is economic (cost mode).`
-    : '';
+    : economicOnly
+      ? ` Nothing above the ${pct(plan.reserveFloorPct)} reserve is held for an outage (Outage Cushion Hours is 0); this ${held ? 'write' : 'buy'} is economic (cost mode).`
+      : '';
   // v1.60.0 said both the reserve ASKED for and the arrival EXPECTED ("The pack is only expected
   // to reach ~X% — the reserve is the ask, not a forecast"). v1.187.22 — that arrival was
   // targetSocPct, the islanded worst case the plan is sized on: on a reserve-only night it read
@@ -807,9 +812,14 @@ export function buildNightChargeMessage(
     ? `with no charge, ~${pct(plan.minProjSocPct)} with the plan's full buy`
     : `without ${held && !stands ? "tonight's write" : 'this charge'}, ~${pct(plan.minProjSocPct)} with it`;
   // v1.203.0 — a cushion-only plan states its basis in place of the projection and the confidence tier (cushionOnlyPushText).
+  // ★★ v1.229.1 — the walk runs to the next cheap night, which before a weekend or a holiday is days off: its low is "tomorrow's" only where it falls on
+  // the day after this evening (21 of 120 evenings had it later). The low without the charge falls no later than the one with it, so one day covers both.
+  const lowTs = plan.minProjSocTsMs;
+  const lowOf = lowTs != null && Number.isFinite(lowTs) && siteYmd(lowTs) > addDaysYmd(siteYmd(plan.generatedAt), 1)
+    ? `the low SoC through ${fmtSiteWeekday(lowTs)}` : 'tomorrow’s low SoC';
   const projection = plan.cushionOnly != null
     ? `${cushionOnlyPushText(plan, 'charge')}${shortfallNote}${overBuyNote}${economicNote}${held ? '' : evNote} `
-    : `Whole-house island projection (if the grid were lost): tomorrow’s low SoC ~${pct(plan.baselineMinSocPct)} `
+    : `Whole-house island projection (if the grid were lost): ${lowOf} ~${pct(plan.baselineMinSocPct)} `
       + `${lowSoc}; the floor+cushion line is ${pct(line)}. `
       // v1.204.0 — a plan sized on the panel-measured band says so after its confidence tier ('' on every other plan).
       + `Confidence: ${plan.confidenceTier}.${panelBasisPushText(plan)}${shortfallNote}${overBuyNote}${economicNote}${held ? '' : evNote} `;

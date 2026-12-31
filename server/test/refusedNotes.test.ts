@@ -13,7 +13,7 @@ import { buildApsREvModel } from '../src/tariff.js';
 import { legacyIdentityCases } from './fixtures/legacyIdentityFixtures.js';
 import { MEASURED_SCALE } from './fixtures/measuredCushionLineFigures.js';
 import { darkDeps } from './fixtures/cushionOnlyFigures.js';
-import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
+import { lowAsTomorrows, onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 
 /**
  * ★★★ v1.205.1 — A REFUSED NIGHT WITH NO LINE FORCE-CHARGE.
@@ -157,13 +157,13 @@ const rn2Sweep = () => {
   for (const { where, p } of year()) {
     // The armed renders (refused unset): the 21:30 push supervised and advisory, the mid-day push and speech armed in each mode.
     for (const m of [buildNightChargeMessage(p, p.chargeTonight ? 'charge' : 'hold', SUP as never), buildNightChargeMessage(p, p.chargeTonight ? 'charge' : 'hold', null)]) {
-      if (isFarPlan(p)) { armedFar.update(`${m.title}\n${m.body}\n`); rendersFar++; } else { armedNear.update(`${m.title}\n${m.body}\n`); rendersNear++; }
+      if (isFarPlan(p)) { armedFar.update(`${m.title}\n${m.body}\n`); rendersFar++; } else { armedNear.update(`${m.title}\n${lowAsTomorrows(m.body)}\n`); rendersNear++; }
       if (UNHELD.test(m.body)) errs.push(`${where}: an armed 21:30 push says nothing is armed: ${m.body}`);
     }
     for (const mode of ['supervised', 'auto', 'advisory'] as const) {
       const i = inputOf(p, mode);
       const m = buildMiddayPlanMessage(i);
-      armedNear.update(`${m.title}\n${m.body}\n`);
+      armedNear.update(`${m.title}\n${lowAsTomorrows(m.body)}\n`);
       armedNear.update(`${JSON.stringify(middaySpokenNotice(i))}\n`);
       rendersNear++;
       if (UNHELD.test(m.body)) errs.push(`${where} ${mode}: an armed mid-day push says nothing is armed: ${m.body}`);

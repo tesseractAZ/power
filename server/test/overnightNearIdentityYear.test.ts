@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { computeNightChargePlan, buildNightChargeInputs, type NightChargePlan } from '../src/nightChargeAdvisor.js';
-import { onReferenceWalk, planWalk } from './fixtures/planWalk.js';
+import { lowAsTomorrows, onReferenceWalk, planWalk } from './fixtures/planWalk.js';
 import { clampReserveTarget } from '../src/nightChargeActuator.js';
 import { eveningAnnouncement } from '../src/chargeAnnounce.js';
 import { legacyIdentityCases } from './fixtures/legacyIdentityFixtures.js';
@@ -63,7 +63,7 @@ test('★★★ inside 24 h every 21:30 push, and far or near every spoken notic
     ];
     for (const r of routes) {
       const a = eveningAnnouncement({ cycle: 'overnight', plan: p, shape, ...r });
-      if (!far) { near.update(`${a.push.title}\n${a.push.body}\n`); n.nearPushes += 1; }
+      if (!far) { near.update(`${a.push.title}\n${lowAsTomorrows(a.push.body)}\n`); n.nearPushes += 1; }
       if (a.spoken != null) { spoken.update(`${a.spoken.en}\n${a.spoken.es}\n`); n.spoken += 1; }
     }
   };

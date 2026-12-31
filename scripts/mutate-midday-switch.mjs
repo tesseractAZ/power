@@ -12,6 +12,7 @@
  *   Words     W-i..W-vi     (chargeText.ts, chargeCycle.cancelLeg)
  *   Card      C-i..C-xiv    (NightChargeCard.tsx, nightChargeText.ts)
  *   No margin N-i..N-xiv    (v1.229.0: the outage cushion at 0 hours, everywhere it is read)
+ *   Said      N-xv..N-xxx   (v1.229.1: an evening whose night is given up later, and what the notice says of outages and of the low)
  *
  *   node scripts/mutate-midday-switch.mjs [--only <id prefix>]
  */
@@ -27,6 +28,7 @@ const MS = resolve(REPO, 'server/src/middayShadow.ts');
 const CT = resolve(REPO, 'server/src/chargeText.ts');
 const CC = resolve(REPO, 'server/src/chargeCycle.ts');
 const CW = resolve(REPO, 'server/src/chargeWindows.ts');
+const NOTIFY = resolve(REPO, 'server/src/notify.ts');
 const WEBTXT = resolve(REPO, 'web/src/cards/nightChargeText.ts');
 const WEBCARD = resolve(REPO, 'web/src/cards/NightChargeCard.tsx');
 /** Every test that guards these mutants but the one that plays whole evenings, nights and days through index.ts: that takes minutes, and is run for the
@@ -717,6 +719,118 @@ const MUTANTS = [
     find: "  const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT, option<number>('ARB_OUTAGE_CUSHION_HOURS'));\n  const cur = getMiddayShadow();",
     to: "  const cfg = shadowCycleConfig(FORCE_CHARGE_OBJECTIVE, FORCE_CHARGE_COST_MAX_SOC_PCT);\n  const cur = getMiddayShadow();",
     why: "The card shows a backup leg the evening would not make.",
+  },
+  {
+    id: "N-xv. ★★★ a house that keeps hours for an outage waits too",
+    file: ME, tests: ['test/sayWhatHappens.test.ts'],
+    find: "  if (i.cfg.floorOnly !== true || w == null || !windowBeyondTonight(w.startMs, i.nowMs)) return null;",
+    to: "  if (w == null || !windowBeyondTonight(w.startMs, i.nowMs)) return null; /* MUTANT */",
+    why: "Its Sunday may well charge that night: Saturday says that nothing is charged.",
+  },
+  {
+    id: "N-xvi. ★★ the night's own evening waits",
+    file: ME, tests: ['test/sayWhatHappens.test.ts'],
+    find: "  if (i.cfg.floorOnly !== true || w == null || !windowBeyondTonight(w.startMs, i.nowMs)) return null;",
+    to: "  if (i.cfg.floorOnly !== true || w == null) return null; /* MUTANT */",
+    why: "Where the daytime charge is refused on Sunday, the night is given up as well: \"it waits for Monday\", and nothing is armed at all.",
+  },
+  {
+    id: "N-xvii. ★★★ the later evening is not asked for its conditions",
+    file: ME, tests: ['test/sayWhatHappens.test.ts'],
+    find: "  if (middayEveningGate({ ...i, nowMs: eve, failed: null }) != null) return null;\n",
+    to: "",
+    why: "In advisory mode, or with a window pinned, Sunday charges the night: the notice promises the day.",
+  },
+  {
+    id: "N-xviii. ★★ the proof is asked as of tonight",
+    file: ME, tests: ['test/sayWhatHappens.test.ts'],
+    find: "!chargeMeasuredLately(i.ledger(), siteYmd(eve))) return null;",
+    to: "!chargeMeasuredLately(i.ledger(), siteYmd(i.nowMs))) return null; /* MUTANT */",
+    why: "It lapses overnight; Sunday charges the night after all.",
+  },
+  {
+    id: "N-xix. ★★★ the wrong evening is asked",
+    file: ME, tests: ['test/sayWhatHappens.test.ts'],
+    find: "siteDayStartOf(w.startMs - 1) + (i.nowMs",
+    to: "siteDayStartOf(w.startMs) + (i.nowMs",
+    why: "It names Tuesday, decided on Monday.",
+  },
+  {
+    id: "N-xx. ★★★ Saturday arms and announces it as before",
+    file: IDX, tests: ['test/sayWhatHappens.test.ts'],
+    find: "    const waits = mdArm == null && mdSized != null && shape !== 'insufficient_basis' ? middayWaitChoice(mdSized, plan) : null;",
+    to: "    const waits = null as MiddayWait | null; /* MUTANT */",
+    why: "A charge is announced aloud for midnight on Monday, and does not come.",
+  },
+  {
+    id: "N-xxi. ★★★ a fault in the question costs the evening",
+    file: IDX, tests: ['test/sayWhatHappens.test.ts'],
+    find: "    app.log.warn(`night-charge: whether this evening waits for a daytime window could not be worked out (${e?.message ?? e}); it plans the night it has.`);\n    return null;",
+    to: "    throw e; /* MUTANT */",
+    why: "Every minute fails alike until the cutoff: no plan, no arm, no word.",
+  },
+  {
+    id: "N-xxii. ★★★ the latch does not say that the night stands down",
+    file: IDX, tests: ['test/sayWhatHappens.test.ts'],
+    find: "windowEndMs: w.windowEndMs, standDown: true }, pv: pvLatchOf(fresh, today),",
+    to: "windowEndMs: w.windowEndMs }, pv: pvLatchOf(fresh, today), /* MUTANT */",
+    why: "Home Assistant and the card go on showing a charge for that night.",
+  },
+  {
+    id: "N-xxiii. ★★ the notice goes out where such notices are turned off",
+    file: IDX, tests: ['test/sayWhatHappens.test.ts'],
+    find: "  if (say || promised) await sendNotification(loadNotifyConfig(), w.push);",
+    to: "  await sendNotification(loadNotifyConfig(), w.push); /* MUTANT */",
+    why: "NIGHT_CHARGE_NOTIFY_ON_HOLD=false is not heeded.",
+  },
+  {
+    id: "N-xxiv. ★★ the card that promised a charge stays",
+    file: IDX, tests: ['test/sayWhatHappens.test.ts'],
+    find: "  if (say || promised) await sendNotification(loadNotifyConfig(), w.push);",
+    to: "  if (say) await sendNotification(loadNotifyConfig(), w.push); /* MUTANT */",
+    why: "\"Not armed yet: tried again every minute\", and nothing is.",
+  },
+  {
+    id: "N-xxv. ★★ the next day speaks of an arm that was given up",
+    file: IDX, tests: ['test/sayWhatHappens.test.ts'],
+    find: "  eveningNotice = { ...eveningNoticeFor(eveningNotice, today), undelivered: null };\n  writeNightChargeLatch({\n",
+    to: "  writeNightChargeLatch({\n",
+    why: "On Sunday a card says that the charge could not be announced and was not armed.",
+  },
+  {
+    id: "N-xxvi. ★★★ an arm still open for that night stays",
+    file: IDX, tests: ['test/sayWhatHappens.test.ts'],
+    find: "  cancelStalePriorArm(today, nowMs, w.reason);\n",
+    to: "",
+    why: "The reserve is raised at midnight on Monday after \"no charge tonight\".",
+  },
+  {
+    id: "N-xxvii. ★★ Sunday's own plan counts the rest of a car as the whole",
+    file: IDX, tests: ['test/middayEvening.test.ts'],
+    find: "  const own = tonight?.standDown === true && lastNotifyDay === siteYmd(tonight.windowStartMs - 1);",
+    to: "  const own = tonight?.standDown === true; /* MUTANT */",
+    why: "With a car on the charger at nine on Sunday the night is sized without the next one.",
+  },
+  {
+    id: "N-xxviii. ★★★ an outage cushion that does not exist is covered",
+    file: NOTIFY, tests: ['test/sayWhatHappens.test.ts'],
+    find: "  const economicNote = economicOnly && plan.cushionBasis !== 'disabled'",
+    to: "  const economicNote = economicOnly /* MUTANT */",
+    why: "The notice says that an outage is covered on a night for which nothing is held.",
+  },
+  {
+    id: "N-xxix. ★★ tomorrow is called by its weekday",
+    file: NOTIFY, tests: ['test/sayWhatHappens.test.ts'],
+    find: "siteYmd(lowTs) > addDaysYmd(siteYmd(plan.generatedAt), 1)",
+    to: "siteYmd(lowTs) >= addDaysYmd(siteYmd(plan.generatedAt), 1)",
+    why: "Every notice changes its words.",
+  },
+  {
+    id: "N-xxx. ★★ a low with no time breaks the notice",
+    file: NOTIFY, tests: ['test/sayWhatHappens.test.ts'],
+    find: "lowTs != null && Number.isFinite(lowTs) && siteYmd(lowTs)",
+    to: "lowTs != null && siteYmd(lowTs)",
+    why: "The evening has no notice, and arms nothing.",
   },
 ];
 

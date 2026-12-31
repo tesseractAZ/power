@@ -25,3 +25,6 @@ export function onReferenceWalk<T>(f: () => T): T {
   walk = was;
   return out;
 }
+
+/** v1.229.1 — a notice with the day of its low put back to what every notice said before ("tomorrow’s"), for the fingerprints taken then. */
+export const lowAsTomorrows = (s: string): string => s.replace(/: the low SoC through [A-Z][a-z]+day ~/g, ': tomorrow’s low SoC ~');

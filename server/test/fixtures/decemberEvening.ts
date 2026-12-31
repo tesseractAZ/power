@@ -52,9 +52,12 @@ export function depsOf(o: CaseOpts & { sizing?: ShadowLegSizing } = {}): NightCh
   const model = o.model ?? RATED;
   const scale = o.loadScale ?? 0.7;
   const sz = o.sizing;
-  const nightEnd = nowMs + 7.5 * H;
+  // v1.229.1 — a Saturday's plan is for the night that opens on Monday: the band and the night then reach it. Every other evening is as it was.
+  const open = nextChargeableOpenMs(model, nowMs) ?? nowMs;
+  const far = open - nowMs >= 24 * H;
+  const nightEnd = far ? open + 5 * H : nowMs + 7.5 * H;
   const winEnd = sz?.spec.window?.endMs ?? nightEnd;
-  const hours = band(nowMs, nowMs + 25.5 * H, scale);
+  const hours = band(nowMs, (far ? open : nowMs) + 25.5 * H, scale);
   const loads = new Map(hours.map((x) => [x.ts, x.loadP50W ?? 0]));
   const s = pvSurplusFromBand({
     hours: hours.map((x) => ({ ts: x.ts, p50W: x.pvP50W ?? 0, p90W: (x.pvP50W ?? 0) * 1.3 })),

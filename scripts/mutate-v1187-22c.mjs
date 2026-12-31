@@ -544,7 +544,7 @@ const MUTANTS = [
     file: NOTIFY,
     // v1.187.22 (recheck) — re-pointed: the projection is shared by the charge and held shapes.
     // v1.203.0 — anchor moved: the cushion-only plan's words beside it.
-    find: '    : `Whole-house island projection (if the grid were lost): tomorrow’s low SoC ~${pct(plan.baselineMinSocPct)} `',
+    find: '    : `Whole-house island projection (if the grid were lost): ${lowOf} ~${pct(plan.baselineMinSocPct)} `',
     to: '    : `Tomorrow’s low SoC ~${pct(plan.baselineMinSocPct)} ` /* MUTANT */',
     why: '"Tomorrow’s low SoC ~0% with it" reads as the outcome; with the grid present the SHP2 holds the reserve.',
   },
