@@ -1,3 +1,7 @@
+## 1.229.3
+
+This release brings what is described under 1.229.2. That version was never published: on the build machine, one of its new tests placed an announcement in the wrong minute. The clock that these tests run on did not wait for a file to be closed; now it does. The add-on itself is the same.
+
 ## 1.229.2
 
 ### A short drop of the panel's connection is no longer announced

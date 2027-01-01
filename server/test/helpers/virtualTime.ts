@@ -50,7 +50,9 @@ export const nowIs = (): number => nowMs;
 /** The clock is set (before a process's parts start: no timer runs on the way). */
 export const setNow = (ms: number): void => { nowMs = ms; };
 
-const filesBusy = (): boolean => process.getActiveResourcesInfo().some((x) => /^(FS|FileHandle)/.test(x));
+/** A file is being opened, read, written or closed. v1.229.3: closed, too (CloseReq, at the end of every readFile and writeFile). Without it the
+ *  clock ran on while a slow disk closed one, by some seconds of the night, and an announcement ended in the next minute. */
+export const filesBusy = (): boolean => process.getActiveResourcesInfo().some((x) => /^(FS|FileHandle|CloseReq)/.test(x));
 /** Files being read or written, and every promise that waits on them, run to their end. The clock stands meanwhile. */
 export async function drain(): Promise<void> {
   let quiet = 0;
