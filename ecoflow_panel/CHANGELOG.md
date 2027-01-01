@@ -1,3 +1,26 @@
+## 1.230.0
+
+### A fault in the equipment is repeated until somebody has seen it
+
+An error code from a battery unit was announced and pushed once, when it came. With nobody near a speaker at that moment, it then stood for days on a list. The announcement asked to acknowledge it at the console, and the console had no button for that.
+
+- **A red box at the top of every tab** shows each critical alarm and each fault in the equipment that nobody has acknowledged: what it is, since when, and an **Acknowledge** button. Once acknowledged, it is one quiet line for as long as the fault stands. Acknowledging mutes nothing and ends no alarm.
+- **Faults in the equipment are repeated on the speakers and on the phone**: an hour after they are first seen, if that is between 7 AM and 10 PM, and then at 9 AM and 6 PM, until they are acknowledged or over. These are the error codes of a battery unit, a slot or a solar input, a battery that has left the backup pool or lost its hardware link, faults of cells and packs, and critical temperatures. One that already stands when this version starts counts as first seen then.
+- **An error code is explained.** The alert says that the battery unit itself reports it, and what EcoFlow's public code list says of it, or that the list does not have it.
+
+### The speakers name the alarm that has just come
+
+- **A new critical alarm is announced in its own words.** When one came while another stood, the alarm sounded and the speakers could read out the older one.
+- **Every other new alarm is said once, too.** A warning that came while another alarm stood, such as a storm watch, was pushed and never said; so was a critical alarm that came in the quiet hours. Both are now announced after they have stood for some minutes. They wait for the end of the quiet hours, and warnings at least until 7 AM.
+
+### A battery unit that is offline is an advisory
+
+The Smart Home Panel reads the charge, power, temperature and error code of each battery itself. A Delta Pro Ultra that has lost its own connection to EcoFlow's cloud is therefore only shown on the Alerts tab; it is no longer spoken or pushed. It stays a warning where the panel reads its slot as not connected, and in a system without a panel. The panel itself going offline is announced as before.
+
+### A library update
+
+- **`glob`, which the web server uses to list the page's files, is 15.0.21.** The four security notices about 14.0.7 concern its `ignore` option, which nothing in this add-on sets.
+
 ## 1.229.3
 
 This release brings what is described under 1.229.2. That version was never published: on the build machine, one of its new tests placed an announcement in the wrong minute. The clock that these tests run on did not wait for a file to be closed; now it does. The add-on itself is the same.
@@ -143,33 +166,6 @@ Corrections around a reserve that the night charge has raised, or did not get to
 
 - 1.226.0 and this version were run side by side over 480 random nights of the night charge, with restarts, refused and lost orders, a panel that cannot be read, a lost grid and a reserve set by hand. 473 are the same in every write, message and record. In the other seven the panel ends the night in the same state, and the messages differ: in two, 1.226.0 announced a stuck reserve that the panel had already set back, and in five it did not say that the charge had not started.
 - Whole nights run through the add-on's own code on a made-up panel, cloud, phone and set of speakers are in the tests now, among them each of the faults above. 147 deliberate faults in the new rules are each caught by a test.
-
-## 1.226.0
-
-### "Backup at or below reserve" while the night charge holds the reserve raised
-
-The night charge raises the panel's backup reserve, to as much as 50 %, so that the grid carries the house and fills the pool, and sets it back at the end of its window. With the pool at its reserve and no battery reporting on its own, the add-on counts the grid as carrying the house only on a measured import. At the reserve kept for an outage that is the safe answer. Under a reserve the night charge has raised, it makes a critical of every reading in which no import is measured: the one taken while the panel hands the house over to the grid, and any in which the sun carries the house. No such alarm is on record. By day the sun would make such readings common, and so far the reserve has been raised only at night. The fault was found while checking what a reserve raised in daylight would do.
-
-- **A reading with no measured import is no longer a critical there, as long as the panel itself reports the grid connected.** The pool is then judged against the reserve from before the raise: ten points or more above it, a notice on screen; closer than that, a warning; at it or under it, the critical as before. A level at which the battery level alarm would warn by itself (20 % as shipped) is a warning however low that reserve is. The card reads "Backup at or below raised reserve" and names both reserves.
-- **"Backup approaching reserve" follows the same rule over a raised reserve.** One point above it that card was a warning, so it would have been louder there than the card at the reserve itself.
-- **Everything else is the critical it was:** a panel that reports no grid, a panel that the cloud lists as online and that is not being read, one whose word on the grid is more than five minutes old while the rest of its answer is new, a grid sensor in Home Assistant that reads off, batteries whose own live readings show them draining, a second panel that reports no grid, and a reserve that somebody else has set during the night.
-
-### Known limits
-
-- With the pool at or under the raised reserve and the panel listed online, a lost grid is a critical from the panel's first answer that says so, or once its last word on the grid is five minutes old. Until then the card can still be the notice or the warning. Up to ten points above the raised reserve a lost grid is a warning, and further up there is no card about the reserve, as in 1.225.0.
-- If the panel goes on reporting the grid connected after it has gone, and no battery reports on its own, only the falling pool shows it: the warning comes ten points above the reserve from before the raise, the critical at that reserve. The spoken battery levels are as before.
-- With the clock of the Home Assistant host set forward by about four minutes during a raise, the card can change between the notice and the critical for up to three quarters of an hour. And a cloud that has fallen behind by a constant time of more than five minutes is taken for such a clock from its fifth answer on, as in 1.225.0: its word on the grid counts as one of now then.
-- While a panel that the cloud lists as online gives no new answer for four to five minutes, a pool at a raised reserve is a critical, as in 1.225.0, whether the grid is there or not. The one critical on record under a raised reserve was of this kind: on 2026-11-16 at 04:22, with the pool at 49 %, the cloud repeated one answer for ten minutes.
-- Where the confirmation of the add-on's own raise was lost, the card reads as in 1.225.0 until the add-on has read the raised reserve back from the panel. On a night on which the panel at first took only a part of the raise, and for a panel whose answers carry no upload mark, it reads as in 1.225.0 throughout.
-- If the panel does not take the restore at the end of the window, the card stays the notice for as long as the raised reserve stands and the panel reports the grid connected. In 1.225.0 it was the critical then. The messages about the failed restore itself go out as before.
-- The alert history files an episode under the words of its first reading and the highest level it reached, as before. A grid lost later in the same night stands there as a critical with the words of the notice; the push and the morning digest have the right ones.
-
-### Verification
-
-9,994 server tests pass on CI; four more need pandoc or LibreOffice and run where those are installed.
-
-- The alert engine of 1.225.0 and this one were run side by side over 320,892 states of the panel, the batteries, the declared grid, the reserve and the night charge's record. 2,680 differ, all of them the readings described above, and only in these two cards.
-- A test in the code walks 9,240 states and holds the text of both cards of 1.225.0 in all but the changed ones. Another walks the readings that do change, over eight reserves from 10 to 45 %, and holds that the alarms about the pool are never quieter there than in the same house without the raise. 61 mutants of the new rules, each caught by a test, are kept with them.
 
 ## Older releases
 

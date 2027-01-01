@@ -292,7 +292,8 @@ for (const dark of [false, true]) {
       await h.go(t0 + 31 * MIN, OUT());
       assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `15:28 ${ENDED_BARE}`], '★★★ delivered at the first try after its wait');
       assert.equal(h.logs.filter((l) => l === 'notify: retired orphaned "Energy source error" at the hold deadline — Ended: Energy source error no longer read (its slot has not been read since the restart)').length, 1, '★ and the delivery is in the log, once');
-      assert.equal(h.cards.size, 0);
+      // v1.230.0 — a silent Core is an advisory while the panel reads it in its slot, and a warning once its slot reads as not connected.
+      assert.deepEqual([...h.cards], dark ? [`offline-${CORES[2]}`] : []);
       assert.equal(h.record(), undefined);
       await h.go(t0 + 45 * MIN, OUT());
       assert.equal(h.timed().length, 2, 'once');
@@ -375,7 +376,7 @@ test('★★★ F2.1 the "Ended" notice of a standing alarm whose slot went unre
 
 /* ═══════════ F2.2 — an owed "Resolved" whose slot read a fault again and then went unread ═══════════ */
 
-const OWED_ENDED_BODY = (since: string) => 'SHP2 slot 3 reports error code 533 (battery/BMS protection band).\n\n'
+const OWED_ENDED_BODY = (since: string) => 'SHP2 slot 3 reports error code 533 (battery/BMS protection band). The battery unit in that slot reports it itself. EcoFlow\'s public code list does not have this code; EcoFlow support can say what it means.\n\n'
   + `This alarm was read as cleared, and its "Resolved" was still to be sent when slot 3 reported an error code again. Since ${since} the panel has answered without an error code for slot 3, or has not listed the slot as connected. `
   + 'This alarm is closed on that, not on a reading that shows the fault cleared: whether it has cleared is not known here.';
 
@@ -484,7 +485,7 @@ test('F2.2 control: a clear reading still ends the debt with "Resolved", and a d
     await owedThenFaultThenOut(h);
     await h.go(at(14, 30), OK());                           // back in its slot, connected, code 0
     assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `14:30 ${RESOLVED}`], 'a reading decides it: "Resolved"');
-    assert.equal(h.pushes.at(-1)!.body, 'SHP2 slot 3 reports error code 533 (battery/BMS protection band).\n\n(condition cleared)');
+    assert.equal(h.pushes.at(-1)!.body, 'SHP2 slot 3 reports error code 533 (battery/BMS protection band). The battery unit in that slot reports it itself. EcoFlow\'s public code list does not have this code; EcoFlow support can say what it means.\n\n(condition cleared)');
     for (const m of [31, 62]) await h.go(at(14, m), OUT());
     assert.equal(h.timed().length, 2, 'and no "Ended" follows it');
   } finally { h.stop(); }

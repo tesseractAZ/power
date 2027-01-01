@@ -1,0 +1,250 @@
+/**
+ * v1.230.0 — A CRITICAL ALARM STANDS UNTIL SOMEBODY HAS SEEN IT, AND A FAULT IN THE EQUIPMENT IS REPEATED UNTIL THEN.
+ *
+ * WHAT HAPPENED. A critical was announced and pushed once, when it came, and never again: after every restart the replay gates hold it as
+ * already announced. One that came while the house was asleep or empty was played for less than a minute and then stood for days on a list
+ * nobody opened. Its announcement ended "Acknowledge at console", and there was nothing on the console to acknowledge.
+ *
+ * WHAT THIS MODULE IS. The memory of every critical that stands (one record a fault: the alert's id and its error code), who acknowledged
+ * it and when, and the reminders a fault in the equipment owes until then. Pure functions over the records, and a controller that keeps
+ * them in a file. It raises nothing, mutes nothing and ends nothing: the alert, its card, its push and its first announcement are the alert
+ * monitor's and the broadcast's, before and after an acknowledgement. What an acknowledgement ends is the reminders.
+ * Four warnings are a fault in the equipment as well (EQUIPMENT_WARNINGS): they keep their level and are in here beside the criticals.
+ *
+ * WHEN A RECORD ENDS. Once the fault has been out of the published set for CRITICAL_GONE_MS: a panel that drops off EcoFlow's cloud for a
+ * few seconds takes its alarms with it, and the acknowledgement must not go with them. A different error code is a different fault.
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { atomicWriteFileSync } from './atomicWrite.js';
+import type { Alert } from './alerts.js';
+
+/** The fault has been out of the published set for this long: it is over, and its next coming is a new one. */
+export const CRITICAL_GONE_MS = 30 * 60_000;
+/** A reminder falls due this long after the fault was first seen, and then at each of REMIND_HOURS on the site clock. */
+export const REMIND_FIRST_MS = 60 * 60_000;
+export const REMIND_HOURS: readonly number[] = [9, 18];
+/** The first one is made only when it falls in these hours of the site clock; outside them the next of REMIND_HOURS is. */
+export const REMIND_DAY_HOURS: readonly [number, number] = [7, 22];
+/** A reminder that could not be made when it fell due is made late by at most this much. */
+export const REMIND_LATE_MS = 3 * 60 * 60_000;
+
+/** The criticals that say a part of the equipment itself is at fault, by id. Every critical temperature counts as well (category Thermal). */
+const EQUIPMENT_FAULTS: readonly string[] = ['shp2-src-err-', 'dpu-err-', 'shp2-pool-out', 'vdiff-crit-', 'cell-ovp-', 'soh-crit-'];
+/** The warnings that say so: a battery's slot without its hardware link, the error code of a solar input, a pack with a confirmed defect. */
+const EQUIPMENT_WARNINGS: readonly string[] = ['shp2-src-hw-', 'dpu-pvh-err-', 'dpu-pvl-err-', 'pack-defective-'];
+
+/** An alarm about a physical part: an error code, a battery out of the pool, a cell, a temperature. Not the battery level, the reserve,
+ *  the weather, the feeds or the computer this runs on: those have alarms of their own. */
+export function isEquipmentFault(a: Pick<Alert, 'id' | 'severity' | 'category' | 'source'>): boolean {
+  if (a.source === 'learned') return false;
+  if (a.severity === 'critical' && a.category === 'Thermal') return true;
+  return (a.severity === 'critical' ? EQUIPMENT_FAULTS : a.severity === 'warning' ? EQUIPMENT_WARNINGS : []).some((p) => a.id.startsWith(p));
+}
+
+/** Who pressed it. */
+export type AckSource = 'web' | 'api';
+
+export interface CriticalRecord {
+  /** When the alarm began, as far as anybody knows. */
+  sinceMs: number;
+  /** When this module first saw it, and last saw it standing. */
+  seenMs: number;
+  lastMs: number;
+  ackMs: number | null;
+  ackBy: AckSource | null;
+  /** The reminder last pushed, and last spoken, by the time it fell due. */
+  pushedForMs: number | null;
+  spokenForMs: number | null;
+}
+export type CriticalRecords = Map<string, CriticalRecord>;
+
+/** One fault: the alert and, where the same alert stands for different ones, its error code. */
+export const criticalKey = (a: Pick<Alert, 'id' | 'fault'>): string => (a.fault ? `${a.id}|${a.fault}` : a.id);
+
+/** The alarms somebody should see, every critical and every fault in the equipment: not one that annunciates nowhere (a bench spare, a Core in
+ *  maintenance). */
+export const criticalsOf = (alerts: readonly Alert[]): Alert[] => alerts.filter((a) => (a.severity === 'critical' || isEquipmentFault(a)) && a.annunciate !== false);
+
+/** Bring the records up to `alerts`. True when there is something to save (`lastMs` alone is not: parseCriticals). */
+export function syncCriticals(recs: CriticalRecords, alerts: readonly Alert[], nowMs: number, onsetOf: (id: string) => number | undefined): boolean {
+  let changed = false;
+  const standing = new Set<string>();
+  for (const a of criticalsOf(alerts)) {
+    const key = criticalKey(a);
+    standing.add(key);
+    const rec = recs.get(key);
+    if (rec == null) {
+      const onset = onsetOf(a.id);
+      recs.set(key, {
+        // The onset is the id's: of an alert whose code has just changed it is the first code's, and the new fault is as old as its code.
+        sinceMs: onset != null && onset <= nowMs && ![...recs.keys()].some((k) => k.startsWith(`${a.id}|`)) ? onset : nowMs,
+        seenMs: nowMs, lastMs: nowMs, ackMs: null, ackBy: null, pushedForMs: null, spokenForMs: null,
+      });
+      changed = true;
+    } else rec.lastMs = nowMs;
+  }
+  for (const [key, rec] of recs) {
+    if (standing.has(key)) continue;
+    if (nowMs < rec.lastMs) rec.lastMs = nowMs; // the clock was set back
+    if (nowMs - rec.lastMs > CRITICAL_GONE_MS) {
+      recs.delete(key);
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+/** The site clock, as the reminders read it. */
+export interface SiteClock {
+  ymd: (ms: number) => string;
+  hour: (ms: number) => number;
+  /** That hour of that day, in epoch ms. */
+  at: (ymd: string, hour: number) => number;
+}
+
+/** When the newest reminder fell due that this fault can still be reminded of at `nowMs`, or null. */
+export function reminderDueAt(rec: Pick<CriticalRecord, 'seenMs' | 'ackMs'>, nowMs: number, clock: SiteClock): number | null {
+  if (rec.ackMs != null) return null;
+  const first = rec.seenMs + REMIND_FIRST_MS;
+  const h = clock.hour(first);
+  const times = REMIND_HOURS.map((x) => clock.at(clock.ymd(nowMs), x)).filter((t) => t >= first);
+  if (h >= REMIND_DAY_HOURS[0] && h < REMIND_DAY_HOURS[1]) times.push(first);
+  const last = Math.max(...times.filter((t) => t <= nowMs));
+  return Number.isFinite(last) && nowMs - last <= REMIND_LATE_MS ? last : null;
+}
+
+/** What the page shows of one critical. */
+export interface CriticalView {
+  key: string;
+  title: string;
+  device: string;
+  detail: string;
+  /** A fault in the equipment: repeated until acknowledged. */
+  equipment: boolean;
+  sinceMs: number;
+  ackMs: number | null;
+}
+
+/** The criticals that stand now, the ones nobody has acknowledged first, then the faults in the equipment, then the oldest. */
+export function criticalsView(recs: CriticalRecords, alerts: readonly Alert[], nowMs: number, onsetOf: (id: string) => number | undefined): CriticalView[] {
+  return criticalsOf(alerts).map((a) => {
+    const key = criticalKey(a);
+    const rec = recs.get(key);
+    return {
+      key, title: a.title, device: a.device, detail: a.detail, equipment: isEquipmentFault(a),
+      sinceMs: rec?.sinceMs ?? Math.min(onsetOf(a.id) ?? nowMs, nowMs), ackMs: rec?.ackMs ?? null,
+    };
+  }).sort((x, y) => Number(x.ackMs != null) - Number(y.ackMs != null) || Number(y.equipment) - Number(x.equipment) || x.sinceMs - y.sinceMs);
+}
+
+/* ───────────────────────────── the file ───────────────────────────── */
+
+const time = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0;
+const timeOrNull = (v: unknown): number | null => (time(v) ? v : null);
+
+/** The records as the file holds them. What cannot be read is left out: its fault is then a new one, and is repeated. Each counts as standing at
+ *  `nowMs`: nobody read it as gone while this process was not running, and its alert is not raised again in the first moments after a start. */
+export function parseCriticals(text: string, nowMs: number): CriticalRecords {
+  const out: CriticalRecords = new Map();
+  let raw: unknown;
+  try { raw = JSON.parse(text); } catch { return out; }
+  const alarms = (raw as { alarms?: unknown } | null)?.alarms;
+  if (alarms == null || typeof alarms !== 'object') return out;
+  for (const [key, v] of Object.entries(alarms as Record<string, Partial<CriticalRecord> | null>)) {
+    if (v == null || !time(v.sinceMs) || !time(v.seenMs)) continue;
+    const ackMs = timeOrNull(v.ackMs);
+    out.set(key, {
+      sinceMs: v.sinceMs, seenMs: v.seenMs, lastMs: nowMs, ackMs, ackBy: ackMs != null && (v.ackBy === 'web' || v.ackBy === 'api') ? v.ackBy : null,
+      pushedForMs: timeOrNull(v.pushedForMs), spokenForMs: timeOrNull(v.spokenForMs),
+    });
+  }
+  return out;
+}
+
+export const serializeCriticals = (recs: CriticalRecords): string => JSON.stringify({ version: 1, alarms: Object.fromEntries(recs) });
+
+/* ───────────────────────────── the controller ───────────────────────────── */
+
+/** Where the request came from, for the write log. */
+export interface Requester { ip?: string; ua?: string }
+
+export interface CriticalAckDeps {
+  path: string;
+  now: () => number;
+  /** When the alert with this id began, kept over restarts (alertOnset.getAlertOnset). */
+  onsetOf: (id: string) => number | undefined;
+  log: { info: (m: string) => void; warn: (m: string) => void };
+  /** The write log's line for an acknowledgement. */
+  audit?: (e: { action: string; params: Record<string, unknown>; source: Requester }) => void;
+  save?: (path: string, text: string) => void;
+}
+
+export interface CriticalAck {
+  /** Bring the records up to the published alerts, and save what changed. */
+  step: (alerts: readonly Alert[]) => void;
+  view: (alerts: readonly Alert[]) => CriticalView[];
+  /** Acknowledge one critical that stands, or all of them (`key` null). Saved before the answer: unsaved, nothing is acknowledged. */
+  ack: (key: string | null, by: AckSource, alerts: readonly Alert[], from?: Requester) => { ok: true; acknowledged: number } | { ok: false; code: 404 | 500; error: string };
+  /** The faults in the equipment that owe a reminder now, and when it fell due. */
+  due: (alerts: readonly Alert[], clock: SiteClock) => Array<{ alert: Alert; rec: CriticalRecord; dueMs: number }>;
+  /** A reminder was pushed, or spoken. */
+  reminded: (how: 'pushed' | 'spoken', items: ReadonlyArray<{ rec: CriticalRecord; dueMs: number }>) => void;
+}
+
+export function createCriticalAck(deps: CriticalAckDeps): CriticalAck {
+  const save = deps.save ?? atomicWriteFileSync;
+  let recs: CriticalRecords = new Map();
+  try {
+    if (existsSync(deps.path)) recs = parseCriticals(readFileSync(deps.path, 'utf8'), deps.now());
+  } catch (e) {
+    deps.log.warn(`critical-ack: the record of acknowledged alarms could not be read (${(e as Error)?.message ?? e}); every critical that stands counts as not acknowledged`);
+  }
+  let saveFailed = false;
+  const persist = (): boolean => {
+    try {
+      save(deps.path, serializeCriticals(recs));
+      saveFailed = false;
+      return true;
+    } catch (e) {
+      if (!saveFailed) deps.log.warn(`critical-ack: the record of acknowledged alarms could not be saved (${(e as Error)?.message ?? e})`);
+      saveFailed = true;
+      return false;
+    }
+  };
+  const step = (alerts: readonly Alert[]): void => {
+    if (syncCriticals(recs, alerts, deps.now(), deps.onsetOf)) persist();
+  };
+  return {
+    step,
+    view: (alerts) => criticalsView(recs, alerts, deps.now(), deps.onsetOf),
+    ack: (key, by, alerts, from) => {
+      step(alerts);
+      const nowMs = deps.now();
+      const named = criticalsOf(alerts).filter((a) => key == null || criticalKey(a) === key);
+      if (named.length === 0) return { ok: false, code: 404, error: 'that alarm does not stand any more' };
+      const fresh = named.map((a) => ({ a, rec: recs.get(criticalKey(a)) })).filter((x): x is { a: Alert; rec: CriticalRecord } => x.rec != null && x.rec.ackMs == null);
+      for (const { rec } of fresh) { rec.ackMs = nowMs; rec.ackBy = by; }
+      if (fresh.length > 0 && !persist()) {
+        for (const { rec } of fresh) { rec.ackMs = null; rec.ackBy = null; }
+        return { ok: false, code: 500, error: 'the acknowledgement could not be saved, so nothing is acknowledged' };
+      }
+      for (const { a } of fresh) {
+        deps.log.info(`critical-ack: "${a.title}" acknowledged (${by})${isEquipmentFault(a) ? '; its reminders end' : ''}`);
+        deps.audit?.({ action: 'critical-ack', params: { title: a.title, fault: a.fault ?? null, by }, source: from ?? {} });
+      }
+      return { ok: true, acknowledged: fresh.length };
+    },
+    due: (alerts, clock) => {
+      const nowMs = deps.now();
+      return criticalsOf(alerts).filter(isEquipmentFault).flatMap((alert) => {
+        const rec = recs.get(criticalKey(alert));
+        const dueMs = rec == null ? null : reminderDueAt(rec, nowMs, clock);
+        return rec == null || dueMs == null ? [] : [{ alert, rec, dueMs }];
+      });
+    },
+    reminded: (how, items) => {
+      for (const { rec, dueMs } of items) if (how === 'pushed') rec.pushedForMs = dueMs; else rec.spokenForMs = dueMs;
+      if (items.length > 0) persist();
+    },
+  };
+}

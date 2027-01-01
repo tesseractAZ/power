@@ -151,8 +151,8 @@ const MUTANTS = [
   {
     id: 'xix. ★★★ the mark does not yield the words',
     file: TT,
-    find: 'x.oldNews ? 3 : (x.codeUnread',
-    to: 'x.oldNews ? 0 : /* MUTANT */ (x.codeUnread',
+    find: 'x.oldNews || x.saidBefore ? 3 : (x.codeUnread',
+    to: 'x.oldNews ? 0 : /* MUTANT */ x.saidBefore ? 3 : (x.codeUnread',
     why: 'Likewise.',
   },
   {

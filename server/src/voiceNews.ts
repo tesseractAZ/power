@@ -18,6 +18,7 @@
 import type { Alert } from './alerts.js';
 import { DEBOUNCE_MS, EVAL_INTERVAL_MS, alertSourceSn, leftOutOfSight } from './alertMonitor.js';
 import { getAlertOnset } from './alertOnset.js';
+import { alertFingerprint } from './redReplayGate.js';
 import { cloudOfflineFirstSeenAt } from './repairIssues.js';
 import { pickPrimaryAlert } from './ttsService.js';
 
@@ -125,6 +126,18 @@ export const OLD_NEWS_MS = 24 * 60 * 60_000;
 /** A warning that has stood for more than a day. Never a critical. */
 export function isOldNews(alert: Pick<Alert, 'severity'>, nowMs: number, onsetMs: number | undefined): boolean {
   return alert.severity === 'warning' && onsetMs != null && nowMs - onsetMs >= OLD_NEWS_MS;
+}
+
+/**
+ * v1.230.0 — THE CRITICAL THAT HAS COME, BEFORE THOSE ANNOUNCED EARLIER. A new critical beside a standing one sounds the alarm; the words then
+ * named the one that ranks first by its kind, which could be the old one: "Alarm system is blind" came beside a fault of six days, and the
+ * speakers announced the fault a second time. `news`: the fingerprints of the criticals this red is about. While one of them stands, the others
+ * carry the mark by which the words pass them over (ttsService.pickPrimaryAlert). They still count.
+ */
+export function criticalNewsFirst(alerts: Alert[], news: ReadonlySet<string>): Alert[] {
+  const isNews = (a: Alert): boolean => news.has(alertFingerprint(a));
+  if (!alerts.some((a) => a.severity === 'critical' && a.annunciate !== false && isNews(a))) return alerts;
+  return alerts.map((a) => (a.severity === 'critical' && !isNews(a) ? { ...a, saidBefore: true as const } : a));
 }
 
 export const CRITICAL_CLEARED_MESSAGE = 'The critical alarm has cleared. Earlier warnings remain active.';

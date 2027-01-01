@@ -18,6 +18,7 @@ import { SectionHeader } from './components/sections';
 import { installGlossaryTooltips } from './glossary';
 import { GridVetoClear } from './components/GridVetoClear';
 import { HousePanelPin } from './components/HousePanelPin';
+import { CriticalBanner } from './components/CriticalBanner';
 import { findHousePanel, allPanels } from './shp2Membership';
 // v1.216.7 (final review) — each Core card's slot fallback, with its panel's own freshness verdict.
 import { coreSlotFallbacks } from './cards/cardText';
@@ -243,6 +244,9 @@ function NormalApp() {
           <ThemeToggle />
         </div>
       </header>
+
+      {/* v1.230.0 — the critical alarms that stand, on every tab, with the button that acknowledges them. */}
+      {snapshot && <CriticalBanner criticals={snapshot.criticals} nowMs={snapshot.generatedAt} />}
 
       {!snapshot ? (
         <div className="card">Waiting for first snapshot…</div>

@@ -18,7 +18,7 @@
  */
 
 import type { Alert } from './alerts.js';
-import { ALL_CLEAR_MESSAGE, priorityOf, priorityAnnouncementPrefix } from './alertPriority.js';
+import { ALL_CLEAR_MESSAGE, priorityOf, priorityAnnouncementPrefix, type AlarmPriority } from './alertPriority.js';
 
 /* ─── message synthesis ──────────────────────────────────────────── */
 
@@ -81,6 +81,33 @@ export function buildAlertMessage(level: 'red' | 'yellow' | 'green', alerts: Ale
   return `${head}${body}`;
 }
 
+/** v1.230.0 — how long an alarm has stood, in hours and from a day on in days. */
+export function stoodFor(ms: number): { en: string; es: string } {
+  const h = Math.max(1, Math.round(ms / 3_600_000));
+  const [n, en, es] = h < 24 ? [h, 'hour', 'hora'] : [Math.floor(h / 24), 'day', 'día'];
+  return { en: `${n} ${en}${n === 1 ? '' : 's'}`, es: `${n} ${es}${n === 1 ? '' : 's'}` };
+}
+
+/** v1.230.0 — the reminder of faults in the equipment that nobody has acknowledged (criticalAck.ts): the one the broadcast would name, how
+ *  long it has stood, how many more there are, and what ends the reminders. In both languages; null where none of them is for the voice. */
+export function buildReminderMessage(alerts: Alert[], stoodMs: (a: Alert) => number): { en: string; es: string; priority: AlarmPriority } | null {
+  const a = pickPrimaryAlert(alerts, 'red') ?? pickPrimaryAlert(alerts, 'yellow');
+  if (a == null) return null;
+  const stood = stoodFor(stoodMs(a));
+  const more = alerts.length - 1;
+  const en = `${priorityAnnouncementPrefix(priorityOf(a))} Reminder. ${verbalizeForTts(a.title)}. ${verbalizeForTts(a.spokenDetail ?? shortenDetail(a.detail))}`
+    + ` ${verbalizeForTts(`This alarm has stood for ${stood.en} and nobody has acknowledged it.`)}`
+    + (more > 0 ? ` ${verbalizeForTts(more === 1 ? '1 more equipment fault has not been acknowledged either.' : `${more} more equipment faults have not been acknowledged either.`)}` : '')
+    + ' Acknowledge at console to stop the reminders.';
+  const titleEs = a.spokenTitleEs != null ? verbalizeForTtsEs(a.spokenTitleEs) : esTitleOf(a) ?? verbalizeForTts(a.title);
+  const detailEs = a.spokenDetailEs != null ? verbalizeForTtsEs(a.spokenDetailEs) : verbalizeForTts(a.spokenDetail ?? shortenDetail(a.detail));
+  const es = `${priorityAnnouncementPrefixEs(priorityOf(a))} Recordatorio. ${titleEs}. ${detailEs}`
+    + ` ${verbalizeForTtsEs(`Esta alarma lleva ${stood.es} y nadie la ha confirmado.`)}`
+    + (more > 0 ? ` ${verbalizeForTtsEs(more === 1 ? 'Hay otra falla del equipo sin confirmar.' : `Hay ${more} fallas más del equipo sin confirmar.`)}` : '')
+    + ' Confirme en la consola para detener los recordatorios.';
+  return { en, es, priority: priorityOf(a) };
+}
+
 /** v1.208.0 — the id stem of the one alert that yields the spoken message to every other (see pickPrimaryAlert). */
 const YIELDS_THE_VOICE = 'shp2-pool-out';
 /** That alert on the house panel (the bare stem) or on any other panel (the stem, "-", the panel's serial): the same
@@ -121,7 +148,8 @@ export function pickPrimaryAlert(alerts: Alert[], level: 'red' | 'yellow'): Aler
     // for half an hour, in which the device may well fall silent altogether, or a Core with it out of the pool: "Alarm system is blind" and "Core
     // out of the backup pool" were raised beside it then, pushed, and never named aloud; the old code was named a second time.
     // v1.229.2 — and a warning that has stood for more than a day, to every younger one: it was named in place of the one that had just come.
-    const yields = (x: Alert): number => x.oldNews ? 3 : (x.codeUnread ? 2 : yieldsTheVoice(x.id) ? 1 : 0);
+    // v1.230.0 — and a critical announced earlier, to the one that has just come (voiceNews.criticalNewsFirst).
+    const yields = (x: Alert): number => x.oldNews || x.saidBefore ? 3 : (x.codeUnread ? 2 : yieldsTheVoice(x.id) ? 1 : 0);
     const yieldA = yields(a), yieldB = yields(b);
     if (yieldA !== yieldB) return yieldA - yieldB;
     const locA = (a.coreNum != null) ? 0 : 1;

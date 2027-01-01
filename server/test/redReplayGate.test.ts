@@ -701,13 +701,14 @@ test('redReplayGate (g) — write, then re-read with a FRESH instance (simulated
       lastRedAnnouncedAtMs: T0,
       voicedFingerprint: FP_STANDING,
       activeFingerprints: [FP_STANDING],
+      spokenFingerprints: [FP_STANDING], // v1.230.0
       lastPlayedLevel: 'red',
     });
 
     // ── process 2 (the restart): a brand-new instance, nothing shared in memory.
     const after = createRedReplayGate({ statePath: path, windowMs: WIN, minGapMs: GAP });
     assert.deepEqual(after.state(), {
-      lastRedAnnouncedAtMs: T0, voicedFingerprint: FP_STANDING, activeFingerprints: [FP_STANDING], lastPlayedLevel: 'red',
+      lastRedAnnouncedAtMs: T0, voicedFingerprint: FP_STANDING, activeFingerprints: [FP_STANDING], spokenFingerprints: [FP_STANDING], lastPlayedLevel: 'red',
     });
 
     // The standing fault re-appears 90 s into the new boot, 5 min after it was
@@ -782,6 +783,7 @@ test('redReplayGate — noteRedAnnounced overwrites the timestamp, the voiced fa
       lastRedAnnouncedAtMs: T0 + 1000,
       voicedFingerprint: FP_THERMAL,
       activeFingerprints: [FP_STANDING, FP_THERMAL],
+      spokenFingerprints: [FP_THERMAL, FP_STANDING], // v1.230.0 — both have been named
       lastPlayedLevel: 'red',
     });
     // the thermal fault is now the spoken one, and the pair is known
@@ -789,11 +791,18 @@ test('redReplayGate — noteRedAnnounced overwrites the timestamp, the voiced fa
       gate.shouldSuppress({ observed: 'red', voicedFingerprint: FP_THERMAL, activeFingerprints: [FP_STANDING, FP_THERMAL], msSinceBoot: 1000, nowMs: T0 + 2000 }),
       true,
     );
-    // ...but the OLD spoken fault is no longer what would be said → announce
+    // ...and so is the one named before it: it stands since, and is no news (v1.230.0; until then only the last one named was known)
     assert.equal(
       gate.shouldSuppress({ observed: 'red', voicedFingerprint: FP_STANDING, activeFingerprints: [FP_STANDING], msSinceBoot: 1000, nowMs: T0 + 2000 }),
-      false,
+      true,
     );
+    // ★ a critical that stood beside them and was NOT named is not known as heard, and one that has ended since is forgotten
+    gate.noteRedAnnounced({ voicedFingerprint: FP_THERMAL, activeFingerprints: [FP_THERMAL, FP_OTHER_CODE], nowMs: T0 + 3000 });
+    const ask = (f: string, active: string[]) => gate.shouldSuppress({ observed: 'red', voicedFingerprint: f, activeFingerprints: active, msSinceBoot: 1000, nowMs: T0 + 4000 });
+    assert.deepEqual([ask(FP_THERMAL, [FP_THERMAL, FP_OTHER_CODE]), ask(FP_OTHER_CODE, [FP_OTHER_CODE]), ask(FP_STANDING, [FP_STANDING])], [true, false, false]);
+    // ★ a list that cannot be read leaves the one voiced
+    const odd = parseRedAnnounceState({ ...gate.state(), spokenFingerprints: [FP_THERMAL, 'dpu-err-XXX0015'] });
+    assert.deepEqual([odd?.voicedFingerprint, odd?.spokenFingerprints], [FP_THERMAL, undefined]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -128,9 +128,10 @@ test('★★★ a Core in fault, whose bodies then leave its code out: the alarm
   const e = await afternoon('a Core', [[533, 5], ['nothing', 40]]);
   assert.equal(e.list, '+4 on, +36 off', '★★★ on the list for thirty minutes from the first body without it (+6)');
   assert.deepEqual(e.phone, [`+4 ${CORE_ON}`, `+36 ${CORE_ENDED}`], '★★★ the release before pushed "Resolved" at +6');
-  const plain = 'err533 Core 1 reports system error code 533 (battery/BMS protection band).';
+  const MEANING = ' EcoFlow\'s public code list does not have this code; EcoFlow support can say what it means.'; // v1.230.0
+  const plain = `err533 Core 1 reports system error code 533 (battery/BMS protection band).${MEANING}`;
   assert.equal(e.text(5), plain);
-  const unread = `${plain} Its newest replies carry no error code: this is the last one it gave.`;
+  const unread = `err533 Core 1 reports system error code 533 (battery/BMS protection band). Its newest replies carry no error code: this is the last one it gave.${MEANING}`;
   assert.equal(e.text(6), unread, '★ from the first such body');
   assert.equal(e.text(35), unread, 'and in the same words to the end: nothing about it reads as new');
   assert.deepEqual(e.unread, [6, 35, 30], 'in those minutes it yields the voice (THE VOICE, below)');
@@ -144,7 +145,7 @@ test('★★★ the same Core sends its code again as 0 after twenty-five minute
   assert.equal(e.list, '+4 on, +31 off');
   assert.deepEqual(e.phone, [`+4 ${CORE_ON}`, `+31 ${CORE_GONE}`]);
   assert.doesNotMatch(e.bodies[1], /newest replies/, '★ of a code just read as 0 the notice does not say that none is sent');
-  assert.deepEqual(e.ledger(), [['Core 1 reports system error code 533 (battery/BMS protection band).', null]], 'nor does the ledger');
+  assert.deepEqual(e.ledger(), [['Core 1 reports system error code 533 (battery/BMS protection band). EcoFlow\'s public code list does not have this code; EcoFlow support can say what it means.', null]], 'nor does the ledger');
 });
 
 test('★★★ and still in error after them, under the same code or another: one alarm, never off the list, pushed once', T, async () => {
@@ -198,8 +199,8 @@ for (const of of ['a slot', 'a slot of the second panel'] as const) {
     const e = await afternoon(of, [[533, 5], ['nothing', 40]]);
     assert.equal(e.list, '+4 on, +36 off', '★★★ the release before took it off at +6, and its card stayed until +36');
     assert.deepEqual(e.phone, [`+4 [Critical] Energy source error — ${name}`, `+36 Ended: Energy source error no longer read — ${name}`]);
-    assert.match(e.text(5)!, /\)\.$/);
-    assert.match(e.text(6)!, /\)\. The panel's newest replies carry no error code for this slot: this is the last one it gave\.$/);
+    assert.match(e.text(5)!, /what it means\.$/);
+    assert.match(e.text(6)!, /\)\. The panel's newest replies carry no error code for this slot: this is the last one it gave\. The battery unit in that slot reports it itself\. .*what it means\.$/);
     assert.deepEqual(e.unread, [6, 35, 30], 'in those minutes it yields the voice (THE VOICE, below)');
     assert.deepEqual(e.ledger().map(([, closedAs]) => closedAs), ['Ended: Energy source error no longer read']);
   });

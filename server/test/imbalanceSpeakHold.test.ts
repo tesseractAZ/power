@@ -119,7 +119,7 @@ test('the hold is applied in the broadcast tick, against the persistent onset si
   assert.deepEqual(spoken.map((a) => a.id), ['peer-voldiff-SN-2', 'vdiff-crit-SN-3'],
     'the array that feeds BOTH conditionFromAlerts and messageFor drops the warning still inside its hold');
   const B = src('broadcast.ts');
-  assert.ok(B.includes('const raw = publishedForVoice(store.get(), tickNow); // v1.229.2 — with the criticals that are only out of sight\n    const alerts = speakableAlerts(raw, tickNow, voiceOnset);'),
+  assert.ok(B.includes('const raw = publishedForVoice(store.get(), tickNow); // v1.229.2 — with the criticals that are only out of sight\n    const alerts = newsFirst(speakableAlerts(raw, tickNow, voiceOnset));'),
     'the tick reads the store\'s alerts once (v1.224.0), and builds its one array from them with speakableAlerts');
   assert.ok(src('voiceNews.ts').includes('  const noted = getAlertOnset(id);\n'), // v1.229.2 — voiceOnset
     'age comes from the restart-persistent sidecar, not an in-process map that a daily restart would reset');

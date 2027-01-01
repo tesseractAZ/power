@@ -147,7 +147,7 @@ const MUTANTS = [
   {
     id: 'xi. ★ BLOCKER 2: suppression keyed on the RECORDED ACTIVE SET, not the spoken alert',
     file: GATE,
-    find: '  if (i.voicedFingerprint !== i.persisted.voicedFingerprint) return false;',
+    find: '  if (i.voicedFingerprint !== i.persisted.voicedFingerprint && i.persisted.spokenFingerprints?.includes(i.voicedFingerprint) !== true) return false;',
     to: '  if (!i.persisted.activeFingerprints.includes(i.voicedFingerprint)) return false;',
     why: 'The original subset rule: a critical that was counted but NEVER SPOKEN would count as announced.',
   },

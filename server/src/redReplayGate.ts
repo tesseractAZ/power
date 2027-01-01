@@ -168,6 +168,10 @@ export interface RedAnnounceState {
   voicedFingerprint: string;
   /** Fingerprints of every counted critical active at that announcement. */
   activeFingerprints: string[];
+  /** v1.230.0 — those of them that were NAMED, in it or in an earlier one since the last all-clear. The words name the critical that has just
+   *  come (voiceNews.criticalNewsFirst), so the one named last need not be the one a restart finds first. Absent in an older file: the one
+   *  voiced. */
+  spokenFingerprints?: string[];
   /**
    * Level of the last VERIFIED-successful broadcast of ANY level. A yellow
    * played after that red demotes this, and a later red is then an ESCALATION —
@@ -200,6 +204,9 @@ export function parseRedAnnounceState(raw: unknown): RedAnnounceState | null {
     lastRedAnnouncedAtMs: s.lastRedAnnouncedAtMs,
     voicedFingerprint: s.voicedFingerprint,
     activeFingerprints: [...s.activeFingerprints],
+    // Malformed, it is left out: the one voiced is then the only one known to have been heard.
+    ...(Array.isArray(s.spokenFingerprints) && s.spokenFingerprints.every((f) => typeof f === 'string' && isFingerprint(f))
+      ? { spokenFingerprints: [...s.spokenFingerprints] } : {}),
     lastPlayedLevel: s.lastPlayedLevel,
   };
 }
@@ -276,8 +283,8 @@ export function isRedReplaySuppressed(i: RedReplayInputs): boolean {
   // (3) IDENTITY OF THE SPOKEN ALERT: the critical that would be voiced now must
   // be the very one that was voiced then. A different error code, a different
   // title, a different source => a different fault => announce NOW, whatever the
-  // timer says.
-  if (i.voicedFingerprint !== i.persisted.voicedFingerprint) return false;
+  // timer says. v1.230.0 — or one that was named before it in the same red (spokenFingerprints).
+  if (i.voicedFingerprint !== i.persisted.voicedFingerprint && i.persisted.spokenFingerprints?.includes(i.voicedFingerprint) !== true) return false;
   // (4) NOTHING NEW ALONGSIDE IT. The spoken alert matching is not enough on its
   // own: a second critical could have appeared that does not outrank it and so
   // would never be named. It is not evidence of "already heard" — it is evidence
@@ -399,10 +406,13 @@ export function createRedReplayGate(opts: RedReplayGateOptions): RedReplayGate {
       });
     },
     noteRedAnnounced(p) {
+      const before = persisted == null ? [] : [persisted.voicedFingerprint, ...(persisted.spokenFingerprints ?? [])];
+      const spokenFingerprints = [...new Set([p.voicedFingerprint, ...before.filter((f) => p.activeFingerprints.includes(f))])];
       persisted = {
         lastRedAnnouncedAtMs: p.nowMs,
         voicedFingerprint: p.voicedFingerprint,
         activeFingerprints: [...p.activeFingerprints],
+        spokenFingerprints,
         lastPlayedLevel: 'red',
       };
       saveState(path, persisted);

@@ -268,6 +268,7 @@ CodeQL `js/missing-rate-limiting`). Each limiter is one shared bucket per route 
 - `latchReadRateLimit` 60/min: `GET /api/defective-packs` and `GET /api/db-export`.
 - `broadcastConfigRateLimit` 30/min: `PUT /api/broadcast/config`.
 - `maintenanceWriteRateLimit` 10/min: `POST /api/maintenance` and `POST /api/maintenance/end` (v1.197.0).
+- `criticalAckRateLimit` 20/min: `POST /api/criticals/ack` (v1.230.0).
 - 120/min read limiters on `GET /api/broadcast/config`, `GET /api/alert-settings`, `GET /api/maintenance` (v1.197.0), and `GET /api/chimes` + `GET /api/chime-config` (one shared bucket).
 
 WebSocket inbound frames are capped at `maxPayload = 64 KiB`.
@@ -733,6 +734,8 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
 - `site-location.json` — Home Assistant's home location, saved by `SITE_LOCATION_FROM_HA` and applied from the next start.
 - `device-aliases.json` — optional display names by serial; `DEVICE_ALIASES` is merged over it, and it over the image's own file.
 - `writes.log` — JSONL audit log.
+- `critical-ack.json` — the critical alarms that stand, when each began, who acknowledged it and its last reminder (v1.230.0; atomic; an unreadable file counts every one as not acknowledged).
+- `said-alarms.json` — the criticals and warnings that stand and have been said (v1.230.0; atomic).
 - `maintenance-windows.json` — the Cores' maintenance windows, open and ended within 24 h, longer while a telemetry gap one absorbs stands (v1.197.0; atomic; an unreadable file shelves nothing, and an end that cannot be saved removes the file).
 - `energy-settings-check.json` — the Energy settings check's record of announced problems and their notifications (atomic; an unreadable file is kept as `.bad` and the check starts afresh; closed rows pruned after 30 days).
 - `panel-slot-temp.json` — the panel-slot battery temperature alarm's standing levels and the transitions of the last 24 h (v1.219.0; beside the database; atomic; with a missing or unreadable file no alarm is carried across the restart).

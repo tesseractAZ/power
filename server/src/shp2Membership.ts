@@ -90,6 +90,23 @@ export function shp2ConnectedDpuSns(devices: Record<string, DeviceSnapshot>): Se
 }
 
 /**
+ * v1.230.0 — is a battery unit's own connection to EcoFlow's cloud a convenience here? With a panel it is: the panel measures the house, reads
+ * each slot's charge, power, temperature and error code and counts it into the backup pool, and each of those has an alarm of its own. What goes
+ * with the connection is the unit's own detail. So its "offline", "stale" and gaps in its data are advisories: on the card, not pushed and not
+ * spoken. They stood at the level of a warning for weeks, and what stood beside them was no longer looked at.
+ *
+ * Not for a unit that a panel lists in a slot it reads as not connected, which is no matter of its Wi-Fi; and not on a plant without a panel,
+ * where this connection is the only eye there is. Those are warnings, as before.
+ */
+export function coreFeedIsAdvisory(devices: Record<string, DeviceSnapshot>): (sn: string) => boolean {
+  const connected = shp2ConnectedDpuSns(devices);
+  const apart = new Set<string>();
+  for (const panel of allShp2s(devices)) for (const s of panel.projection.sources ?? []) if (s.sn && !s.isConnected) apart.add(s.sn);
+  const withPanel = Object.values(devices).some((d) => isShp2Product(d.productName) || d.projection?.kind === 'shp2');
+  return (sn) => withPanel && (connected.has(sn) || !apart.has(sn));
+}
+
+/**
  * v1.196.0 — the slot each connected Core occupies, keyed `<panel SN>:<slot>` across every panel
  * (the panel's own connector table, `Shp2Projection.sources`). The same predicate as
  * `shp2ConnectedDpuSns` (connected, with an SN), so its values are that set; a source without a

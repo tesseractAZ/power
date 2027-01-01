@@ -114,10 +114,10 @@ test('★★★ the add-on restarts while the cloud serves the panel\'s old body
   assert.ok(said.length === 1 && said[0] >= 83, `the pool is read at minute 80: ${said}`);
 });
 
-test('★★★ v1.225.0 — off the grid, the pool at 13 % under a reserve of 15, the Cores back after nine minutes offline: one false answer says 30, and the cloud goes back to the last true one. No "All clear" over it; where the panel itself goes on at 30 it is said', { timeout: 200_000 }, (t) => {
-  // The offline Cores hold the voice at yellow; what ends that is the all-clear's turn. (At 9 % their own "Pack nearly empty" would keep it from green.)
+test('★★★ v1.225.0 — off the grid, the pool at 13 % under a reserve of 15, the panel back after nine minutes offline: one false answer says 30, and the cloud goes back to the last true one. No "All clear" over it; where the panel itself goes on at 30 it is said', { timeout: 200_000 }, (t) => {
+  // The panel's absence holds the voice up; what ends that is the all-clear's turn. (v1.230.0: until then the Cores' absence did, an advisory since.)
   const evening = (then: NightStep[]): Evening => night({ dir: dirOf(t), reserve: 15, steps: [
-    { cores: 'ok', gridSta: 0, pool: 30, panel: 'ok', min: 15 }, { to: 13, min: 17 }, { pool: 13, min: 4 }, { cores: 'dark', min: 9 }, { cores: 'ok', pool: 30, min: 1 }, ...then] });
+    { cores: 'ok', gridSta: 0, pool: 30, panel: 'ok', min: 15 }, { to: 13, min: 17 }, { pool: 13, min: 4 }, { panel: 'offline', min: 9 }, { panel: 'ok', pool: 30, min: 1 }, ...then] });
   const back = evening([{ panel: 'older', pool: 13, min: 8 }, { panel: 'ok', pool: 13, min: 12 }]), on = evening([{ min: 12 }]);
   assert.deepEqual([...back.unhandled, ...on.unhandled], []);
   for (const e of [back, on]) assert.ok(e.pushed.some((p) => Math.floor(p.min) === 45 && /Resolved: Backup at or below reserve/.test(p.title)), 'premise: the 30 % is shown at once and ends the critical');
@@ -128,9 +128,10 @@ test('★★★ v1.225.0 — off the grid, the pool at 13 % under a reserve of 1
   assert.ok(said.length === 1 && said[0] >= 47 && said[0] <= 50, `control: ${said}`);
 });
 
-test('control: a panel that comes back with its pool figure has its all-clear at once (after the three minutes a green must stand); and with no Core reporting there is none to say', { timeout: 200_000 }, (t) => {
+test('control: a panel that comes back with its pool figure has its all-clear at once (after the three minutes a green must stand), with the Cores reporting or not', { timeout: 200_000 }, (t) => {
   const steps = (cores: 'ok' | 'dark'): NightStep[] => [{ ...before, cores }, { panel: 'fails', min: 30 }, { panel: 'ok', min: 12 }];
   const said = at([night({ dir: dirOf(t), reserve: 15, steps: steps('ok') })], ALL_CLEAR);
   assert.ok(said.length === 1 && said[0] >= 53 && said[0] <= 55, `${said}`);
-  assert.deepEqual(at([night({ dir: dirOf(t), reserve: 15, steps: steps('dark') })], ALL_CLEAR), [], 'the Cores are listed offline: the condition stays yellow');
+  const dark = at([night({ dir: dirOf(t), reserve: 15, steps: steps('dark') })], ALL_CLEAR);
+  assert.ok(dark.length === 1 && dark[0] >= 53 && dark[0] <= 55, `v1.230.0 — the same with no Core reporting: each is an advisory, and the panel reads the pool: ${dark}`);
 });

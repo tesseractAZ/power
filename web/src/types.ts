@@ -264,6 +264,18 @@ export interface Alert {
   facts?: AlertFact[];
 }
 
+/** v1.230.0 — a critical alarm that stands, and whether anybody has acknowledged it (server criticalAck.ts). */
+export interface CriticalView {
+  key: string;
+  title: string;
+  device: string;
+  detail: string;
+  /** A fault in the equipment: repeated until acknowledged. */
+  equipment: boolean;
+  sinceMs: number;
+  ackMs: number | null;
+}
+
 /** v1.197.0 — a Core's maintenance window in force (the snapshot's `maintenance`, server maintenanceWindow.ts). */
 export interface MaintenanceWindowView {
   sn: string;
@@ -353,6 +365,8 @@ export interface FleetSnapshot {
   housePanel?: { sn: string | null; state?: 'pinned' | 'missing' | 'ambiguous' | 'none'; ambiguous: boolean; missing?: string | null; panels: Array<{ sn: string; name: string }> };
   /** v1.197.0 — the Cores a maintenance window holds now. */
   maintenance?: MaintenanceWindowView[];
+  /** v1.230.0 — the critical alarms that stand, the ones nobody has acknowledged first. */
+  criticals?: CriticalView[];
 }
 
 export interface ForecastHour {

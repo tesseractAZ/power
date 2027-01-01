@@ -200,7 +200,7 @@ test('v0.73.0 — home-core offline alert is INVARIANT (id/severity/fires/annunc
       const a = offlineOf(computeAlerts(fleet), HOME_CORE_2);
       assert.ok(a, `home-core offline alert must STILL fire with reachability=${r}`);
       assert.equal(a!.id, `offline-${HOME_CORE_2}`, `id unchanged (${r})`);
-      assert.equal(a!.severity, 'warning', `severity stays warning for a home core (${r})`);
+      assert.equal(a!.severity, 'info', `v1.230.0 — a Core the panel reads: an advisory, whatever its reachability (${r})`);
       assert.notEqual(a!.annunciate, false, `home core must NEVER be muted (${r})`);
     }
   });

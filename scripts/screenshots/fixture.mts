@@ -1451,6 +1451,8 @@ export const WRITE_ONLY: Readonly<Record<string, string>> = {
   // v1.197.0 — the Core card's maintenance window (MaintenanceControl reads the snapshot's `maintenance`).
   'api/maintenance': "MaintenanceControl: shelve a Core's alarms for a set time (POST)",
   'api/maintenance/end': "MaintenanceControl: end a Core's maintenance window (POST)",
+  // v1.230.0 — the red box of the criticals (CriticalBanner reads the snapshot's `criticals`).
+  'api/criticals/ack': 'CriticalBanner: acknowledge a critical alarm (POST)',
 };
 
 /** Paths that appear in web/src only inside comments (no request is made to them). */

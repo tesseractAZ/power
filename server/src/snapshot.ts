@@ -16,6 +16,7 @@ import { deviceAliases as loadedDeviceAliases, disambiguateFallbackNames, slotOf
 import { atomicWriteFileSync } from './atomicWrite.js';
 import { siteTimeZone } from './siteTime.js';
 import { poolDiagFromRaw, type PoolDiag } from './ecoflow/poolDiag.js';
+import type { CriticalView } from './criticalAck.js';
 import {
   advancePoolOut, emptyPoolOutState, parsePoolOutFile, serializePoolOutFile, poolOutAlertParts, poolOutLatestEnd, poolOutEndText,
   poolOutSensorState, poolOutOrphanHoldReleased, poolOutTitle, poolOutFault, poolOutSeverity, poolVerdictsText, poolOutAlertId, POOL_OUT_ALERT_ID,
@@ -232,6 +233,8 @@ export interface FleetSnapshot {
   off_grid?: boolean;
   /** v1.185.0 — the house panel and whether one must be pinned (the /api/snapshot enrichment). */
   housePanel?: { sn: string | null; state: 'pinned' | 'missing' | 'ambiguous' | 'none'; ambiguous: boolean; missing: string | null; panels: Array<{ sn: string; name: string }> };
+  /** v1.230.0 — the critical alarms that stand, and whether anybody has acknowledged them (the /api/snapshot enrichment; criticalAck.ts). */
+  criticals?: CriticalView[];
   /** v1.197.0 — the Cores a maintenance window holds now (the /api/snapshot enrichment; maintenanceWindow.ts). */
   maintenance?: Array<{
     sn: string; label: string; coreNum: number | null; startedAtMs: number; untilMs: number; remainingMs: number;
