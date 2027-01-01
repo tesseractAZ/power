@@ -800,9 +800,13 @@ test('redReplayGate — noteRedAnnounced overwrites the timestamp, the voiced fa
     gate.noteRedAnnounced({ voicedFingerprint: FP_THERMAL, activeFingerprints: [FP_THERMAL, FP_OTHER_CODE], nowMs: T0 + 3000 });
     const ask = (f: string, active: string[]) => gate.shouldSuppress({ observed: 'red', voicedFingerprint: f, activeFingerprints: active, msSinceBoot: 1000, nowMs: T0 + 4000 });
     assert.deepEqual([ask(FP_THERMAL, [FP_THERMAL, FP_OTHER_CODE]), ask(FP_OTHER_CODE, [FP_OTHER_CODE]), ask(FP_STANDING, [FP_STANDING])], [true, false, false]);
+    // ★ … also when it comes back beside another that is named: its second coming has been named by nobody
+    gate.noteRedAnnounced({ voicedFingerprint: FP_OTHER_CODE, activeFingerprints: [FP_THERMAL, FP_OTHER_CODE, FP_STANDING], nowMs: T0 + 3500 });
+    const three = [FP_THERMAL, FP_OTHER_CODE, FP_STANDING];
+    assert.deepEqual([ask(FP_THERMAL, three), ask(FP_OTHER_CODE, three), ask(FP_STANDING, three)], [true, true, false]);
     // ★ a list that cannot be read leaves the one voiced
     const odd = parseRedAnnounceState({ ...gate.state(), spokenFingerprints: [FP_THERMAL, 'dpu-err-XXX0015'] });
-    assert.deepEqual([odd?.voicedFingerprint, odd?.spokenFingerprints], [FP_THERMAL, undefined]);
+    assert.deepEqual([odd?.voicedFingerprint, odd?.spokenFingerprints], [FP_OTHER_CODE, undefined]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

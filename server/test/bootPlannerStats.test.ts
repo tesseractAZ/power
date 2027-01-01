@@ -219,6 +219,9 @@ const SHAPES: Shape[] = [
   // which failed the rebase with "17 statements … this test lists 16".
   { name: 'realized GHI capture probe', sql: 'SELECT rowid AS id, value FROM samples WHERE sn = ? AND metric = ? AND ts = ? LIMIT 1', params: ['WEATHER', 'ghi_wm2_realized', T0],
     sites: [[R, '`SELECT rowid AS id, value FROM samples WHERE sn = ? AND metric = ? AND ts = ? LIMIT 1`']] },
+  // v1.230.1 — the end of what stood before the standing value (runSince): the same seek as queryLast, walked back over the rows of the run.
+  { name: 'queryLastOther', sql: 'SELECT ts FROM samples WHERE sn = ? AND metric = ? AND ts >= ? AND value <> ? ORDER BY ts DESC LIMIT 1', params: ['CORE_A', 'soc', T0, 63],
+    sites: [[R, '`SELECT ts FROM samples WHERE sn = ? AND metric = ? AND ts >= ? AND value <> ? ORDER BY ts DESC LIMIT 1`']] },
   ...Object.entries(SEED_SQL).map(([name, sql]): Shape => ({
     name: `seed ${name}`, sql, params: (sql.match(/\?/g) ?? []).map(() => 'x'), sites: [[R, `'${sql}'`]],
   })),

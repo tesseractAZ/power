@@ -29,7 +29,12 @@
  *  - NO remediation available (the rolling-24h heal budget is spent, or a heal ran
  *    under BLIND_REMEDIATION_MIN_GAP_MS ago — i.e. the last remedy did not hold)
  *    means there is nothing to wait for: the alarm fires IMMEDIATELY, as before.
- *  - One remediation per episode. A blind episode that persists is never re-held.
+ *  - One HELD remediation per episode. A blind episode that persists is never re-held.
+ *  - v1.230.1: an episode that outlived it, or had none to begin with, is given further rebuilds BESIDE the alarm, each a
+ *    minimum gap after the last one of any kind: BLIND_RETRIES_MAX in 24 hours, beside the shared budget and the hourly
+ *    self-heal, which stay as they are (sessionSelfHeal.canRetryWhileBlind). Before, an alarm that came nine minutes after
+ *    a rebuild was given none; the next one came an hour after the last, and brought the readings back within a minute,
+ *    after 58 minutes blind. A retry holds nothing.
  *  - It gates ONLY the telemetry-blind alert. Every other alarm is untouched.
  *  - ★ THE COST, STATED PLAINLY: the hold does NOT look at the cause. A genuine blind
  *    condition an MQTT rebuild cannot fix (the internet down, a clock-skew auth failure,
@@ -48,11 +53,17 @@
  *  needs two distinct readings to clear); 5 min is that with margin. */
 export const BLIND_REMEDIATION_VERIFY_MS = 5 * 60_000;
 
+/** v1.230.1 — how many further rebuilds are made in 24 hours, and so in one blind episode, while its alarm stands. */
+export const BLIND_RETRIES_MAX = 3;
+
 export interface BlindRemediationState {
   /** When the current blind episode began; null = not blind. */
   episodeStartMs: number | null;
   /** When this episode's remediation fired; null = none was available. */
   remediatedAtMs: number | null;
+  /** v1.230.1 — the rebuilds made while its alarm stood, and when the last one was. */
+  retries?: number;
+  retriedAtMs?: number;
 }
 
 export type BlindRemediationPhase = 'idle' | 'remediating' | 'failed' | 'unavailable';
@@ -74,7 +85,7 @@ export function freshBlindRemediationState(): BlindRemediationState {
 export function decideBlindRemediation(
   s: BlindRemediationState,
   nowMs: number,
-  i: { blindActive: boolean; healAvailable: boolean },
+  i: { blindActive: boolean; healAvailable: boolean; retryAvailable?: boolean },
 ): BlindRemediationDecision {
   if (!i.blindActive) {
     return { phase: 'idle', hold: false, triggerHeal: false, next: freshBlindRemediationState() };
@@ -89,7 +100,12 @@ export function decideBlindRemediation(
   if (s.remediatedAtMs != null && nowMs - s.remediatedAtMs < BLIND_REMEDIATION_VERIFY_MS) {
     return { phase: 'remediating', hold: true, triggerHeal: false, next: s };
   }
-  return { phase: s.remediatedAtMs != null ? 'failed' : 'unavailable', hold: false, triggerHeal: false, next: s };
+  const phase = s.remediatedAtMs != null ? 'failed' : 'unavailable';
+  const retries = s.retries ?? 0;
+  if (i.retryAvailable === true && retries < BLIND_RETRIES_MAX) {
+    return { phase, hold: false, triggerHeal: true, next: { ...s, retries: retries + 1, retriedAtMs: nowMs } };
+  }
+  return { phase, hold: false, triggerHeal: false, next: s };
 }
 
 /**
@@ -104,13 +120,22 @@ export function blindRestoredLine(remediatedAtMs: number | null, nowMs: number):
   return `telemetry-blind: the blind condition cleared${after} (inside the ${Math.round(BLIND_REMEDIATION_VERIFY_MS / 60_000)}-min hold) — the alarm never sounded; the timing suggests the rebuild, it does not prove it`;
 }
 
+/** v1.230.1 — the same for a further rebuild, made while the alarm stood; null where the readings came later than a rebuild is given to bring them. */
+export function blindRetriedLine(s: BlindRemediationState, nowMs: number): string | null {
+  const afterMs = nowMs - (s.retriedAtMs ?? -Infinity);
+  return afterMs >= 0 && afterMs <= BLIND_REMEDIATION_VERIFY_MS
+    ? `telemetry-blind: the blind condition cleared ${Math.round(afterMs / 1000)} s after a further MQTT rebuild; the timing suggests the rebuild, it does not prove it` : null;
+}
+
 /* ─── integration (module state + hooks, like messageRateFloorAlert's set/get) ─── */
 
 export interface BlindRemediationHooks {
   /** True when a remediation may run now (budget + minimum gap). */
   canHeal: () => boolean;
-  /** Run the remediation. Must not throw into the alert tick. */
-  heal: (reason: string) => void;
+  /** v1.230.1 — true when a further rebuild may run while the alarm stands (gap, its own allowance, the cloud answers). */
+  canRetry?: () => boolean;
+  /** Run the remediation; `retry`: a further one, beside the alarm. Must not throw into the alert tick. */
+  heal: (reason: string, retry: boolean) => void;
 }
 
 let hooks: BlindRemediationHooks | null = null;
@@ -141,11 +166,19 @@ export function blindRemediationStep(
 ): { hold: boolean; phase: BlindRemediationPhase } {
   let healAvailable = false;
   try { healAvailable = hooks?.canHeal() === true; } catch { healAvailable = false; }
-  const d = decideBlindRemediation(state, nowMs, { blindActive, healAvailable });
+  let retryAvailable = false;
+  try { retryAvailable = hooks?.canRetry?.() === true; } catch { retryAvailable = false; }
+  const d = decideBlindRemediation(state, nowMs, { blindActive, healAvailable, retryAvailable });
+  const retry = d.triggerHeal && !d.hold;
   if (d.triggerHeal && hooks) {
     try {
-      hooks.heal('telemetry blind — remediating before alarming');
+      hooks.heal(retry ? 'telemetry still blind — trying again beside the alarm' : 'telemetry blind — remediating before alarming', retry);
     } catch (e: any) {
+      if (retry) {
+        log(`telemetry-blind: the further rebuild failed to start (${e?.message ?? e})`);
+        state = d.next;
+        return { hold: false, phase: d.phase };
+      }
       // The remedy could not even start: nothing to wait for. Sound now.
       log(`telemetry-blind: remediation failed to start (${e?.message ?? e}) — alarming now`);
       state = { episodeStartMs: d.next.episodeStartMs, remediatedAtMs: null };
@@ -162,6 +195,9 @@ export function blindRemediationStep(
       log('telemetry-blind: no remediation available (heal budget spent, or the last heal was too recent to have held) — alarming now');
     } else if (d.phase === 'idle' && lastPhase === 'remediating') {
       log(blindRestoredLine(state.remediatedAtMs, nowMs));
+    } else if (d.phase === 'idle') {
+      const line = blindRetriedLine(state, nowMs);
+      if (line != null) log(line);
     }
   }
   state = d.next;

@@ -102,7 +102,7 @@ const MARK = 'WORDS:';
 /** What the panel, the Cores and the line are doing now. */
 interface World { panel: NonNullable<NightStep['panel']>; cores: 'ok' | 'dark'; pool: number; gridSta: 0 | 1; importW?: number; outW: number; line: 'up' | 'down'; coreCode?: number | 'unread'; slotCode?: number | 'unread'; core1?: 'ok' | 'dark'; slot1?: 'in' | 'out'; slot3?: 'in' | 'out' }
 /** What outlives the add-on's process: the clock, the world, and the body the cloud last gave of each device. */
-interface Kept { t0: number; now: number; seq: number; world: World; last: Array<[string, Record<string, unknown>]> }
+interface Kept { t0: number; now: number; seq: number; world: World; last: Array<[string, Record<string, unknown>]>; codeRead?: { code: number; sinceMs: number } }
 
 /** The child: joins the parts, runs the steps, and prints the evening. */
 async function child(): Promise<void> {
@@ -135,6 +135,7 @@ async function child(): Promise<void> {
   agent.disableNetConnect();
   setGlobalDispatcher(agent);
   let seq = kept?.seq ?? 0;
+  let codeRead = kept?.codeRead; // v1.230.1 — since when the add-on has read slot 1's code, as its recorder has it
   let turn = 0; // 'in-turn': the panel's answers so far
   const last = new Map<string, Record<string, unknown>>(kept?.last ?? []);
   const panelBody = (): Record<string, unknown> => {
@@ -150,7 +151,10 @@ async function child(): Promise<void> {
       const slot = `pd303_mc.backupIncreInfo.Energy${i + 1}Info.`;
       Object.assign(body, { [`${slot}isConnect`]: (i === 0 && world.slot1 === 'out') || (i === 2 && world.slot3 === 'out') ? 0 : 1, [`${slot}hwConnect`]: 1, [`${slot}devInfo.modelInfo.sn`]: sn, [`${slot}devInfo.fullCap`]: CORE_WH });
     });
-    if (typeof world.slotCode === 'number') body['pd303_mc.backupIncreInfo.Energy1Info.errorCodeNum'] = world.slotCode;
+    if (typeof world.slotCode === 'number') {
+      body['pd303_mc.backupIncreInfo.Energy1Info.errorCodeNum'] = world.slotCode;
+      if (codeRead?.code !== world.slotCode) codeRead = { code: world.slotCode, sinceMs: nowIs() };
+    }
     return body;
   };
   const coreBody = (sn: string): Record<string, unknown> => {
@@ -224,7 +228,7 @@ async function child(): Promise<void> {
   const haStateCache = await import('../../src/haStateCache.js');
   const { generateAudioAssets } = await import('../../src/audioAssets.js');
   const { pcmToWav } = await import('../../src/wyomingTts.js');
-  const { createCriticalAck } = await import('../../src/criticalAck.js');
+  const { createCriticalAck, slotCodeSeries } = await import('../../src/criticalAck.js');
   const { startStandingAlarms } = await import('../../src/standingAlarms.js');
   const { voiceOnset } = await import('../../src/voiceNews.js');
   const { siteYmd, siteHour, siteTimeZone, zonedWallTimeMs } = await import('../../src/siteTime.js');
@@ -254,7 +258,10 @@ async function child(): Promise<void> {
     }) as never,
   });
   // v1.230.0 — what is said of an alarm after its first announcement.
-  const ack = createCriticalAck({ path: file('critical-ack.json'), now: Date.now, onsetOf: voiceOnset, log: { info: log, warn: log } });
+  const ack = createCriticalAck({
+    path: file('critical-ack.json'), now: Date.now, onsetOf: voiceOnset, log: { info: log, warn: log },
+    readSince: (a) => { const q = slotCodeSeries(a); return q != null && q.code === codeRead?.code ? codeRead.sinceMs : null; },
+  });
   const push = async (m: { title: string; severity: string }): Promise<void> => { evening.pushed.push({ min: minute(), severity: m.severity, title: m.title }); };
   startStandingAlarms({
     ack, alerts: () => store.get().alerts ?? [], counted: () => counted, namedAloudAt: (fp) => broadcast.namedAloudAt(fp), onsetOf: voiceOnset,
@@ -312,7 +319,7 @@ async function child(): Promise<void> {
     for (let i = 0; i < points; i++) { world.pool += Math.sign(to! - world.pool); await advance((min * MIN) / points); }
     evening.cards.push((store.get().alerts ?? []).map((a) => ({ id: a.id, severity: a.severity, title: a.title })));
   }
-  writeFileSync(file('house.json'), JSON.stringify({ t0, now: nowIs(), seq, world, last: [...last] } satisfies Kept));
+  writeFileSync(file('house.json'), JSON.stringify({ t0, now: nowIs(), seq, world, last: [...last], codeRead } satisfies Kept));
   process.stdout.write(`\n${JSON.stringify(evening)}`, () => process.exit(0)); // as an add-on is stopped: with whatever it was doing
 }
 

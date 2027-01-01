@@ -752,7 +752,7 @@ for (const dark of [false, true]) {
       assert.ok(h.cards.has('shp2-src-err-3'), 'control: the card is still open');
       await h.go(at(5, 0, 1), OUT());
       assert.deepEqual(h.timed(), [`21:00 ${RAISED}`, `05:00 ${RESOLVED}`], '★★★ 05:00: the end that was read at 23:20 is said, though the slot is not read now');
-      assert.equal(h.pushes.at(-1)!.body, 'SHP2 slot 3 reports error code 533 (battery/BMS protection band). The battery unit in that slot reports it itself. EcoFlow\'s public code list does not have this code; EcoFlow support can say what it means.\n\n(condition cleared)');
+      assert.equal(h.pushes.at(-1)!.body, 'SHP2 slot 3 reports error code 533 (battery/BMS protection band). The battery unit in that slot reports it itself. EcoFlow\'s public code list does not have this code; the EcoFlow app or EcoFlow support can say what it means.\n\n(condition cleared)');
       assert.equal(h.cards.size, 0, '★ the critical card is closed');
       assert.equal(h.record(), undefined, 'and the debt is off the file');
       for (const [hh, m] of [[5, 1], [5, 31], [6, 1], [9, 0]] as const) await h.go(at(hh, m, 1), OUT());
@@ -956,7 +956,7 @@ test('★★ (d) the 04:58 code is a blip that reads 0 again at 05:00: the owed 
     h.core = 0;
     await h.go(at(5, 0, 1), OK());
     assert.deepEqual(h.timed(INV), [`21:03 ${INV_RAISED}`, `05:00 ${INV_RESOLVED}`], '★ the Core reads code 0 at 05:00: the debt is paid then, not held by a code that is gone');
-    assert.equal(h.pushes.at(-1)!.body, 'Core 1 reports system error code 100. EcoFlow\'s public code list does not have this code; EcoFlow support can say what it means.\n\n(condition cleared)');
+    assert.equal(h.pushes.at(-1)!.body, 'Core 1 reports system error code 100. EcoFlow\'s public code list does not have this code; the EcoFlow app or EcoFlow support can say what it means.\n\n(condition cleared)');
     assert.equal(h.cards.has(CORE_ERR), false);
     assert.equal(h.record(CORE_ERR), undefined);
     for (const m of [1, 2, 10]) await h.go(at(5, m, 1), OK());

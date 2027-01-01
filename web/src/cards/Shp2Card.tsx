@@ -79,7 +79,7 @@ function Shp2ViewSection({ detail }: { detail: SlotDetailView }) {
         ))}
         <div className="kv"><span className="kv-k">Rated power</span><span className="kv-v">{detail.ratedPower}</span></div>
         <div className="kv"><span className="kv-k">HW link</span><span className="kv-v">{detail.hwLink}</span></div>
-        <div className="kv"><span className="kv-k">SHP2 errors</span><span className="kv-v">{detail.errors}</span></div>
+        <div className="kv"><span className="kv-k">Error code</span><span className="kv-v">{detail.errors}</span></div>
       </div>
 
       <div className="grid grid-cols-2 gap-2">

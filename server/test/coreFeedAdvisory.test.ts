@@ -62,9 +62,15 @@ test('★★ the same of a unit whose session went stale, and of a gap in its da
 test('★★ the words of a slot\'s error code: what reports it, in both languages; and not while the code is not read', () => {
   const a = computeAlerts(map(panel([{ slot: 3, sn: CORE, isConnected: true, hwConnect: true, errorCodeNum: 63 }])) as never).find((x) => x.id === 'shp2-src-err-3')!;
   assert.equal(a.title, 'Energy source error', 'the title is part of what the voice knows a fault by: another one would be announced again at the update');
-  assert.match(a.detail, /^SHP2 slot 3 reports error code 63\. The battery unit in that slot reports it itself\. EcoFlow's public code list does not have this code;/);
-  assert.match(buildAlertMessage('red', [a])!, /Energy source error\. The battery unit in slot 3 reports error code 63\./);
-  assert.match(buildAlertMessageEs('red', [a])!, /La unidad de batería de la ranura 3 informa el código de error 63\./);
+  // v1.230.1 — the number the panel gives and the one the EcoFlow app shows, with the app's name for it and its advice
+  assert.equal(a.detail, "SHP2 slot 3 reports error code 63. The battery unit in that slot reports it itself. The EcoFlow app shows it as 1063, internal software communication error. Its advice: force the unit to shut down, then switch it on again; if the fault stays, contact customer service. EcoFlow's guide: hold the unit's main power button for 2 to 3 seconds to switch it off, then for 1 second to switch it on.");
+  assert.equal(a.fault, 'err63', 'a fault is known by the code of the panel: another mark would announce it again at the update');
+  assert.match(buildAlertMessage('red', [a])!, /Energy source error\. The battery unit in slot 3 reports an internal software communication error, code 1063 in the EcoFlow app\./);
+  assert.match(buildAlertMessageEs('red', [a])!, /La unidad de batería de la ranura 3 informa un error interno de comunicación del software, código 1063 en la aplicación de EcoFlow\./);
+  const other = computeAlerts(map(panel([{ slot: 2, sn: CORE, isConnected: true, hwConnect: true, errorCodeNum: 461 }])) as never).find((x) => x.id === 'shp2-src-err-2')!;
+  assert.match(other.detail, / EcoFlow's public code list does not have this code; the EcoFlow app or EcoFlow support can say what it means\.$/);
+  assert.match(buildAlertMessage('red', [other])!, /The battery unit in slot 2 reports error code 461\./);
+  assert.match(buildAlertMessageEs('red', [other])!, /La unidad de batería de la ranura 2 informa el código de error 461\./);
   const known = computeAlerts(map(panel([{ slot: 1, sn: CORE, isConnected: true, hwConnect: true, errorCodeNum: 511 }])) as never).find((x) => x.id === 'shp2-src-err-1')!;
   assert.match(known.detail, / EcoFlow's code list: high temperature while charging\.$/);
 });
@@ -76,6 +82,7 @@ test('★★ index.ts: the speakers, the phone, the page and the route hang on t
     '  onCounted: (counted) => { countedByVoice = counted; },', '  counted: () => countedByVoice,', '  ack: criticalAck,',
     '  namedAloudAt: (fp) => broadcast.namedAloudAt(fp),', '  alerts: () => store.get().alerts ?? [],',
     "  pushesWarnings: () => loadNotifyConfig().minSeverity === 'warning',",
+    '    return s == null ? null : recorder.runSince?.(s.sn, s.metric, s.code, Date.now() - CODE_RUN_LOOKBACK_MS) ?? null;',
     '  push: async (msg) => { const cfg = loadNotifyConfig(); if (isConfigured(cfg)) await sendNotification(cfg, msg); },',
     '  announce: (priority, message, messageEs) => broadcast.announce(priority, message, messageEs, { selfRetried: true }),',
   ]) assert.equal(src.split(`\n${line}\n`).length - 1, 1, line);

@@ -820,8 +820,17 @@ telemetry returns inside that window, the alert clears without ever sounding; if
 is still blind at the deadline, the alert is released as before. When no remedy is
 available — the rolling-24 h heal budget shared with §2.16 is spent, or a heal ran less than
 `BLIND_REMEDIATION_MIN_GAP_MS` (15 min) ago — the alert fires immediately. There is one
-remediation per episode. A cause a rebuild cannot fix therefore alarms up to ~5 min later
+held remediation per episode. A cause a rebuild cannot fix therefore alarms up to ~5 min later
 than the stale bound alone would.
+**While the alert then stands (v1.230.1)**, the rebuild is tried again beside it
+(`canRetryWhileBlind`): 15 min after the last rebuild of any kind, `BLIND_RETRIES_MAX` (3) times in
+24 h, and only while EcoFlow's device list answers (`CLOUD_ANSWERS_MS`, 3 min), since without the
+cloud a new session has nothing at its other end. A retry holds nothing. It is booked apart
+(`retryTimesMs`) and takes nothing from the 24-h budget, the self-heal's cooldown or its dwell:
+through one stall every rebuild that is made without the retries is made with them too, and at the
+same minute. It does count in the 15 min: the readings it brought back did not last either, so an
+episode that begins sooner after it is not held for a rebuild but alarms at once. Before, such an
+episode waited for the self-heal's 60-min cooldown.
 `/api/health` returns `ok:false` **and HTTP 503** while blind, so the HA
 watchdog and any uptime probe see it.
 `/api/health`'s `pollErrorKind` is that class only while a failure is current (blind, or a failed
@@ -909,13 +918,16 @@ threshold, the dwell, a 60-min cooldown, a 6-heal cap over a **rolling 24 h
 window persisted to `/data/self-heal-budget.json`** (v1.93.0 — it was previously
 process-local, so the cap was really "6 per process lifetime"; with this add-on's
 restart cadence that yielded 10 rebuilds in 22 h against a nominal cap of 6.
-`lastHealMs` persists with it so the cooldown also survives a restart, while
+`lastHealMs` persists with it so the cooldown also survives a restart, as do the
+retries of a blind episode, `retryTimesMs`, v1.230.1, while
 `starvedSinceMs` deliberately does not — the dwell is re-earned against live
 telemetry) (v1.90.0 — previously UTC-day-keyed, which reset to zero at UTC midnight,
 17:00 at the reference plant, and granted a fresh burst mid-evening; the rolling window frees one
 slot as each heal ages past 24 h, so the cap is a true rate limit), and a
 post-heal onset reset. Read-path only — REST polling is untouched, and a failed rebuild
-falls back to the existing `startMqttWithRetry` backoff.
+falls back to the existing `startMqttWithRetry` backoff. Of two rebuilds close together (a retry
+does not move the cooldown) only the newer keeps its session (`mqttChain`, v1.230.1): one that is
+answered after a newer one began is closed, since two under one client id throw each other out.
 
 The quorum is `effectiveQuorum`: the smaller of `SELF_HEAL_MIN_DEVICES` (2 when unset) and
 the number of devices on the account (v1.191.0), so an account with a single device can still

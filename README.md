@@ -70,7 +70,7 @@ Energy Dashboard), and opt-in **Home Assistant notifications** with companion-ap
 
 Every change ships through the test suite, and a guard that a plausible refactor could silently
 disarm is held by a committed mutation harness: **186 harnesses** holding
-**10353 anchor-asserted mutants**. The harness, mutant, test and reference counts, the engine
+**10383 anchor-asserted mutants**. The harness, mutant, test and reference counts, the engine
 floor and group counts, and every engine-index row's code anchor are checked against the tree in
 CI ([Quality & accuracy](#quality--accuracy)).
 
@@ -328,7 +328,7 @@ objectives, the ledger, and the planners that only advise.
   pushed and announced at any level.
 - **The add-on watches its own sight.** When telemetry stops, it first rebuilds its
   EcoFlow cloud session and only alarms if that remedy fails within a hard
-  deadline; a budgeted self-heal also rebuilds a session whose message rate has
+  deadline, and tries again beside the alarm; a budgeted self-heal also rebuilds a session whose message rate has
   collapsed. Host thermal and vitals self-monitoring, and an optional out-of-band
   dead-man heartbeat, cover the case where the host itself fails.
 - Threshold + four families of **learned** alerts (peer-comparison, self-baseline,
@@ -456,7 +456,7 @@ want to do, and the add-on's Configuration tab shows each one's help text.
 ## Development
 
 ```bash
-cd server && npm install && npm test     # 10,282 tests
+cd server && npm install && npm test     # 10,301 tests
 cd server && ./node_modules/.bin/tsc --noEmit -p tsconfig.json      # src
 cd server && ./node_modules/.bin/tsc --noEmit -p tsconfig.test.json # src + tests
 cd web    && npm install && npm run build
