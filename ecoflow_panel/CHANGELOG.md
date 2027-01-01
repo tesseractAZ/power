@@ -1,3 +1,15 @@
+## 1.229.2
+
+### A short drop of the panel's connection is no longer announced
+
+While the EcoFlow cloud lists the panel offline, its alarms cannot be checked. When that lasted only seconds and fell on one of the add-on's checks, the speakers announced a warning and then announced every critical alarm of the panel again, as if it were new. The warning could even be read out in the words of another device that had been offline for months. Phone notifications were not affected.
+
+- **A critical alarm that is only out of sight is not announced again.** For the speakers it stands for up to five minutes after it was last read. If the panel stays away, "Alarm system is blind" is announced, as before.
+- **"Device offline" is spoken after one minute**, as its phone notification is sent.
+- **A warning that has stood for more than a day is no longer read out as news.** Any newer warning is named first. When a critical alarm ends and only such old warnings are left, the speakers say "The critical alarm has cleared. Earlier warnings remain active." If nothing has shown that the alarm is over, they stay silent.
+
+The cards, the alert history and the notifications are unchanged.
+
 ## 1.229.1
 
 ### The evening notice names only a charge that will come

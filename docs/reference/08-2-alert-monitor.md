@@ -414,7 +414,7 @@ falling-edge loop read "alert no longer computed" as "condition recovered",
 emitting false **"Resolved:"** pushes for a standing battery-protection CRITICAL.
 Three rules now hold:
 
-- **Falling-edge evidence gate.** `fallingEdgeFrozenByEvidence` maps an alert id
+- **Falling-edge evidence gate.** (v1.229.2: the speakers ask the same question of a critical, for five minutes: `leftOutOfSight`, chapter 10, section 2.1.) `fallingEdgeFrozenByEvidence` maps an alert id
   to its source SN (exact match against the live device roster; ids carry their
   subject SN by construction, and keys under 8 chars never bind). If the source
   device is absent or its `lastUpdated` is older than `ALERT_EVIDENCE_STALE_MS`

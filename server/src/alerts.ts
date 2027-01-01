@@ -297,8 +297,12 @@ export interface Alert {
    */
   fault?: string;
   /** v1.225.0 — it stands on an error code that its device's newest body no longer says (standingErrCode): it yields the spoken message to
-   *  every other alert of its level (ttsService.ts pickPrimaryAlert). */
+   *  every other alert of its level (ttsService.ts pickPrimaryAlert). v1.229.2 — the voice sets it too, on a critical it keeps while its device
+   *  is not being read (voiceNews.withCriticalsOutOfSight). */
   codeUnread?: true;
+  /** v1.229.2 — set by the voice's own filter (broadcast.speakableAlerts), never published: a warning that has stood for more than a day
+   *  (voiceNews.isOldNews). It yields the spoken message to every younger one. */
+  oldNews?: true;
   /**
    * v1.78.0 — the SERIAL of the device whose telemetry PROVES this condition,
    * for alerts whose `id` does not embed it. The falling-edge evidence gate
@@ -2519,7 +2523,8 @@ export function computeAlerts(
       // The panel is NOT held: its MQTT messages stamp lastMqttAt but are never translated into its
       // projection (only Core quotas are), and its REST quota is fetched only while listed online —
       // so while it is listed offline its backup pool, reserve and grid status are frozen. Arriving
-      // panel MQTT is not evidence the alarm inputs are live; the panel's flag alarms at once.
+      // panel MQTT is not evidence the alarm inputs are live; the panel's flag alarms at once (v1.229.2: on the card; the
+      // push waits DEBOUNCE_MS, and so do the speakers, voiceNews.offlineUnconfirmed).
       const onsetHeld = !spare && isCore && cloudOfflineOnsetHeld(d.onlineChangedAtMs, conn?.lastMqttAt, now);
       if (onsetHeld) {
         facts.push({ label: 'Onset hold', value: `MQTT data still arriving (last ${fmtAge(now - (conn?.lastMqttAt ?? now))} ago) — held up to ${Math.round(CLOUD_OFFLINE_ONSET_HOLD_MS / 60_000)} min from the transition before it is spoken or pushed` });

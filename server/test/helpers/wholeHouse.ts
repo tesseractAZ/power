@@ -29,6 +29,9 @@ export interface NightStep {
    *  v1.223.0 — 'no-pool': a new body each poll with no pool figure in it. 'older': the body before its last one, served again.
    *  v1.225.0 — 'in-turn': that one and the one before it, in turn. */
   panel?: 'ok' | 'no-pool' | 'offline' | 'fails' | 'replay' | 'older' | 'in-turn';
+  /** v1.229.2 — so many seconds into the step the cloud says on the panel's /status topic that it is offline, and `forS` seconds later that it is
+   *  back. Seen only if the alert monitor looks in between: it does 18 s into each minute. */
+  flip?: { atS: number; forS: number };
   /** v1.223.0 — the Cores: listed online, with their bodies and streams; or listed offline and silent (the plant with none reporting). */
   cores?: 'ok' | 'dark';
   /** The pool: every Core's percent, and the panel's own while it answers. */
@@ -272,8 +275,13 @@ async function child(): Promise<void> {
 
   /* ── the night ── */
   for (const step of plan.steps) {
-    const { min, to, raisedOver, ...now } = step;
+    const { to, raisedOver, flip, ...now } = step;
+    const min = step.min - (flip == null ? 0 : (flip.atS + flip.forS) * 1000 / MIN);
     Object.assign(world, now);
+    if (flip != null) {
+      await advance(flip.atS * 1000); store.setDeviceOnline(PANEL, false);
+      await advance(flip.forS * 1000); store.setDeviceOnline(PANEL, true);
+    }
     if (raisedOver !== undefined) { setReserveArbitrageRaised(raisedOver != null); setOwnerReserveFloorPct(raisedOver); }
     const points = to == null ? 0 : Math.abs(to - world.pool);
     if (to == null || points === 0) await advance(min * MIN);
