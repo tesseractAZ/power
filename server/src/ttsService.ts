@@ -120,7 +120,8 @@ export function pickPrimaryAlert(alerts: Alert[], level: 'red' | 'yellow'): Aler
     // v1.225.0 — so does an alarm on an error code that its device has stopped sending (Alert.codeUnread), and to that one as well. It goes on
     // for half an hour, in which the device may well fall silent altogether, or a Core with it out of the pool: "Alarm system is blind" and "Core
     // out of the backup pool" were raised beside it then, pushed, and never named aloud; the old code was named a second time.
-    const yields = (x: Alert): number => (x.codeUnread ? 2 : yieldsTheVoice(x.id) ? 1 : 0);
+    // v1.229.2 — and a warning that has stood for more than a day, to every younger one: it was named in place of the one that had just come.
+    const yields = (x: Alert): number => x.oldNews ? 3 : (x.codeUnread ? 2 : yieldsTheVoice(x.id) ? 1 : 0);
     const yieldA = yields(a), yieldB = yields(b);
     if (yieldA !== yieldB) return yieldA - yieldB;
     const locA = (a.coreNum != null) ? 0 : 1;

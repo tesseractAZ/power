@@ -86,8 +86,8 @@ const MUTANTS = [
     id: 'viii. ★★★ the hold is not wired into the broadcast tick',
     file: BC,
     // v1.187.0 — the tick's chain moved into the pure speakableAlerts (same filters, same order).
-    find: '    .filter((a) => !heldForImbalanceConfirm(a, nowMs, onsetOf(a.id)));',
-    to: '    ; /* MUTANT */',
+    find: '    .filter((a) => !heldForImbalanceConfirm(a, nowMs, onsetOf(a.id)))\n', // v1.229.2 — no longer the last of the chain
+    to: '    /* MUTANT */\n',
     why: 'The helper is exported, unit-tested and dead. A six-minute cell-spread excursion speaks over the house exactly as it did at 21:14 on 2026-09-21.',
   },
   {

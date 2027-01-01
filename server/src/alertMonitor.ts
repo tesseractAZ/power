@@ -95,7 +95,7 @@ import { siteHour, siteYmd, siteTimeZone, fmtSiteClock } from './siteTime.js';
  *     within minutes each time gets auto-downgraded (silenced).
  */
 
-const EVAL_INTERVAL_MS = Number(process.env.ALERT_EVAL_MS ?? 20_000);
+export const EVAL_INTERVAL_MS = Number(process.env.ALERT_EVAL_MS ?? 20_000);
 /** v1.143.0 — exported so pushDebounceMsFor’s per-family table is testable. */
 export const DEBOUNCE_MS = Number(process.env.ALERT_DEBOUNCE_MS ?? 60_000);
 
@@ -2615,6 +2615,12 @@ export function fallingEdgeFrozenByEvidence(p: {
   const slot = srcErrSlotReading(p.id, p.devices[sn]);
   if (slot != null && slot !== 'clear') return true;
   return !deviceEvidencePositive(p.devices[sn], p.nowMs);
+}
+
+/** v1.229.2 — that question of an alert that has left the set, as the falling edge below asks it: is it only out of sight? A battery
+ *  temperature read from the panel is judged by its producer's own record. Asked by the voice (voiceNews.ts). */
+export function leftOutOfSight(p: Parameters<typeof fallingEdgeFrozenByEvidence>[0]): boolean {
+  return isPanelSlotTempId(p.id) ? !panelSlotTempLeftOnRecord(p.id) : fallingEdgeFrozenByEvidence(p);
 }
 
 /**

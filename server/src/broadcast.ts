@@ -67,7 +67,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { SnapshotStore } from './snapshot.js';
+import type { FleetSnapshot, SnapshotStore } from './snapshot.js';
 import type { Alert } from './alerts.js';
 import { VDIFF_KNEE_GAP_CARRY_MS, LONGEST_RESTARTED_ONSET_MS, errCodeKey } from './alerts.js';
 import { TELEMETRY_BLIND_ALERT_ID } from './telemetryBlind.js';
@@ -225,7 +225,10 @@ import {
   ALL_CLEAR_PREVIEW_MESSAGE,
 } from './alertPriority.js';
 import { isPriorityEnabled } from './alertSettings.js';
-import { getAlertOnset } from './alertOnset.js';
+import {
+  CRITICAL_CLEARED_MESSAGE, CRITICAL_CLEARED_MESSAGE_ES, CRITICAL_OUT_OF_SIGHT_MS, criticalsLeftUnread, isOldNews, offlineUnconfirmed,
+  saysCriticalCleared, voiceOnset, withCriticalsOutOfSight, type SeenCritical,
+} from './voiceNews.js';
 // v1.64.0 — the identity-aware post-restart RED replay gate. It is a SEPARATE
 // module from isRestartContinuation on purpose: that one is level-only and must
 // stay that way (see its comment), this one is handed alert FINGERPRINTS.
@@ -1045,7 +1048,9 @@ export function heldForImbalanceConfirm(
  *  - a cell-imbalance warning still inside its speak hold (heldForImbalanceConfirm, v1.174.0).
  * v1.221.0 — and before any of them, an alert whose card is louder than its voice is taken at the voice's severity
  * (Alert.voiceSeverity): taken here, the level, the words, the replay gate and a retry all read the one severity.
- * `onsetOf` is the restart-persistent onset lookup (alertOnset.getAlertOnset in production).
+ * v1.229.2 — and last, "Device offline" inside its first minute (offlineUnconfirmed); and a warning of more than a day carries the mark by
+ * which the words pass it over (isOldNews). It still counts.
+ * `onsetOf` is the restart-persistent onset lookup (voiceNews.voiceOnset in production; before v1.229.2 alertOnset.getAlertOnset).
  */
 export function speakableAlerts(
   alerts: readonly Alert[],
@@ -1056,7 +1061,9 @@ export function speakableAlerts(
     .map((a) => (a.voiceSeverity ? { ...a, severity: a.voiceSeverity } : a))
     .filter((a) => isPriorityEnabled(priorityOf(a)))
     .filter((a) => a.audible !== false)
-    .filter((a) => !heldForImbalanceConfirm(a, nowMs, onsetOf(a.id)));
+    .filter((a) => !heldForImbalanceConfirm(a, nowMs, onsetOf(a.id)))
+    .filter((a) => !offlineUnconfirmed(a, nowMs, onsetOf(a.id)))
+    .map((a) => (isOldNews(a, nowMs, onsetOf(a.id)) ? { ...a, oldNews: true as const } : a));
 }
 
 export const BOOT_YELLOW_CONFIRM_MS = 2 * 60_000;
@@ -1629,6 +1636,8 @@ export function conditionRetryWords(
   if (now.level === level) {
     const namedFp = conditionNamedFingerprint(level, speakable);
     if (namedFp === armedFp) return { action: 'replay' };
+    // v1.229.2 — what it would name now has stood for more than a day: no news to repeat (voiceNews.ts).
+    if (pickPrimaryAlert(now.counted, level)?.oldNews) return { action: 'drop', reason: 'the alert it was armed with is over, and the warnings left have stood for more than a day' };
     return {
       action: 'rederive', namedFp,
       message: buildAlertMessage(level, now.counted), messageEs: buildAlertMessageEs(level, now.counted), rung: now.rung,
@@ -1858,6 +1867,14 @@ export function startBroadcastMonitor(
   // different critical replacing a cleared one at the same count.
   let prevCritFps: ReadonlySet<string> = new Set();
   let prevWarnFps: ReadonlySet<string> = new Set();
+  // v1.229.2 — the criticals published while their device was read (voiceNews.withCriticalsOutOfSight), and whether the committed yellow came
+  // down from a red: what is said of it is then that the critical alarm has cleared, where every warning left is old news.
+  const criticalsSeen = new Map<string, SeenCritical>();
+  let afterRed = false;
+  const publishedForVoice = ({ alerts, devices }: Pick<FleetSnapshot, 'alerts' | 'devices'>, nowMs: number): Alert[] => withCriticalsOutOfSight({
+    alerts: (alerts ?? []) as Alert[], seen: criticalsSeen, devices: devices ?? {}, nowMs,
+    onLost: (a) => log(`broadcast: ${describeFingerprint(alertFingerprint(a))} is out of sight, not over — its device is not being read, or was not at the last look; it stands for the voice for up to ${Math.round(CRITICAL_OUT_OF_SIGHT_MS / 60_000)} min`),
+  });
   // v1.187.0 (log review) — the criticals counted at a committed red, each with the last tick it was
   // present (soundedCriticalHeld refreshes and prunes it every tick). Unlike prevCritFps it
   // outlives a lower commit.
@@ -2118,6 +2135,7 @@ export function startBroadcastMonitor(
     if (l !== prevLevel) {
       conditionEpisode += 1;
       committedAudible = heard;
+      afterRed = l === 'yellow' && prevLevel === 'red'; // v1.229.2
       // v1.195.0 — a new episode starts with nothing named audible, but for a heard red (the red
       // replay gate): the critical that gate matched as announced already.
       audibleCritFps = new Set(heard && l === 'red' && heardNamed != null ? [heardNamed] : []);
@@ -3367,9 +3385,9 @@ export function startBroadcastMonitor(
     armed: RetryRunWords,
   ): RetryRunWords | { drop: string; shelvedGate?: boolean; unread?: readonly string[] } => {
     try {
-      const raw = (store.get().alerts ?? []) as Alert[];
       const nowMs = Date.now();
-      const speakable = speakableAlerts(raw, nowMs, getAlertOnset);
+      const raw = publishedForVoice(store.get(), nowMs);
+      const speakable = speakableAlerts(raw, nowMs, voiceOnset);
       const w = conditionRetryWords(level, armed.named, raw, speakable);
       // v1.187.11 (review) — the warnings counted as it plays (the repeat-warning gate) and the level
       // observed (the spoken-retry slot), for afterConditionRetry
@@ -3637,12 +3655,14 @@ export function startBroadcastMonitor(
     // formatted message; the renderer hits Wyoming directly. If Wyoming
     // is offline the render fails cleanly and the broadcast logs an error.
     // v1.187.11 — naming only an alert the condition counts (conditionNamePool).
+    if (saysCriticalCleared(level, conditionNamePool(alerts), afterRed)) return CRITICAL_CLEARED_MESSAGE; // v1.229.2
     return buildAlertMessage(level, conditionNamePool(alerts));
   };
 
   // v0.62.0 — the Spanish (Latin American) second-pass text for the same
   // condition, mirroring messageFor. Built only when needed (bilingual active).
   const messageEsFor = (level: ConditionLevel, alerts: Alert[]): string | null => {
+    if (saysCriticalCleared(level, conditionNamePool(alerts), afterRed)) return CRITICAL_CLEARED_MESSAGE_ES; // v1.229.2
     return buildAlertMessageEs(level, conditionNamePool(alerts));
   };
 
@@ -3885,8 +3905,8 @@ export function startBroadcastMonitor(
     const tickNow = Date.now();
     // v1.187.0 — and an audible:false alert, for the same reason. The chain is speakableAlerts,
     // pure and exported so the array both consumers see is pinned by behavioural tests.
-    const raw = (store.get().alerts ?? []) as Alert[];
-    const alerts = speakableAlerts(raw, tickNow, getAlertOnset);
+    const raw = publishedForVoice(store.get(), tickNow); // v1.229.2 — with the criticals that are only out of sight
+    const alerts = speakableAlerts(raw, tickNow, voiceOnset);
     const unread = unreadPools(raw, alerts); // v1.224.0 — what an all-clear would not be true of
     const { level, crit, rung, criticalIds, criticalFingerprints, warningFingerprints, counted: namePool } = conditionFromAlerts(alerts);
     for (const a of namePool) { const key = errCodeKey(a); if (key != null) codeAlarms.set(a.id, key); } // v1.225.0
@@ -3896,6 +3916,13 @@ export function startBroadcastMonitor(
     if (shelvedAllClearOwed == null) for (const id of [...heldFaults.keys()]) if (!heldNow.has(id)) heldFaults.delete(id);
     /** The faults of this condition, and those a window held, that no window holds now and that nobody has read as gone. */
     const overUnread = (): string[] => [...new Map([...codeAlarms, ...heldFaults])].filter(([id, key]) => store.errCodeLast?.(key) != null && !heldNow.has(id)).map(([id]) => id);
+    /** v1.229.2 — why "The critical alarm has cleared" would not be true now, where those would be the words; null where they are or others are. */
+    const clearedUntrue = (): string | null => {
+      if (!saysCriticalCleared(level, namePool, afterRed)) return null;
+      if (allClearSpeechBlocked(alerts)) return 'a critical alert is still active';
+      const notRead = criticalsLeftUnread(criticalsSeen);
+      return notRead.length === 0 ? null : `${notRead.join(', ')}: over, but not read as cleared`;
+    };
     // v1.64.0 — the fingerprint of the ONE critical this tick would actually SAY
     // OUT LOUD. buildAlertMessage voices pickPrimaryAlert's choice and nothing
     // else, so that choice — computed from the SAME `alerts` array messageFor()
@@ -4103,6 +4130,7 @@ export function startBroadcastMonitor(
           : !cfg.enabled ? 'broadcasts are disabled'
           : held.level === 'green' && allClearSpeechBlocked(alerts) ? 'a critical alert is still active'
           : held.level === 'yellow' && cfg.minSeverity === 'critical' ? 'yellow is below the minimum severity'
+          : clearedUntrue() != null ? clearedUntrue() // v1.229.2
           : inQuiet() && !(held.level === 'red' && cfg.criticalBreakThrough) ? 'quiet hours'
           : held.level === 'green' && unread.length > 0 ? poolsUnreadWords(unread) : null; // v1.224.0
         if (notNow != null) {
@@ -4513,6 +4541,12 @@ export function startBroadcastMonitor(
       return;
     }
     if (level === 'yellow' && cfg.minSeverity === 'critical') return;
+    // v1.229.2 — down from a red to warnings that have all stood for more than a day, and the critical not read as over: nothing is news.
+    const untrue = clearedUntrue();
+    if (untrue != null) {
+      log(`broadcast: yellow adopted silently — ${untrue}; the warnings left have stood for more than a day`);
+      return;
+    }
     // v0.23.0 — yellow/green always respect quiet hours. red (a critical
     // condition) breaks through ONLY when the operator opted in; default OFF ⇒
     // red is also suppressed overnight (the alert stays visible on-screen, and

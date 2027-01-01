@@ -117,6 +117,39 @@ silenced** on the Alert Settings page (`isPriorityEnabled(priorityOf(a))`), aler
 yet stood `IMBALANCE_SPEAK_HOLD_MS` (10 min, from the restart-persistent onset;
 `heldForImbalanceConfirm`). None of them can raise the level or be the alert named aloud. The alerts stay visible in the UI — only the audible annunciation is gated. Both cell-imbalance warning families now carry `audible: false` (`vdiff-warn-*` since v1.187.12, `peer-voldiff-*` since v1.187.21), so the `audible` filter drops them first; the speak hold is the second guard.
 
+##### What counts as news (v1.229.2, `voiceNews.ts`)
+
+While the EcoFlow cloud lists a device offline, `alerts.ts` raises "Device offline" for it and skips its
+other rules. A drop-out of seconds that fell on a look of the alert monitor therefore took every alert of
+the panel out of the set and put it back: a critical that had stood for days was announced as new, after a
+warning whose words could be those of another device, offline for months. The push path has a rule for each
+part of that (`fallingEdgeFrozenByEvidence`, the 60 s debounce). Now the speakers have one too:
+
+- **A critical that is only out of sight is not over** (`withCriticalsOutOfSight`, ahead of `speakableAlerts`).
+  A published critical that leaves the set while its device is not being read stands for the voice for up to
+  `CRITICAL_OUT_OF_SIGHT_MS` (5 min) after its last reading. Whether the device is being read is the push
+  path's own question (`leftOutOfSight`: `fallingEdgeFrozenByEvidence`, and for a battery temperature read
+  from the panel's slot `panelSlotTempLeftOnRecord`). Such a critical yields the words to every other one
+  (`codeUnread`), so "Alarm system is blind", which rises inside that time, is the one named. Past it the
+  condition falls as it did before, and the critical is announced again once it is read again. The set can be
+  one look of the alert monitor old, so for `LOOKED_AGAIN_MS` (30 s) after the device is back a missing
+  critical still counts as out of sight. One log line names each critical that goes out of sight.
+- **"Device offline" waits a minute** (`offlineUnconfirmed`, `DEBOUNCE_MS`), as its push does. Until then it
+  neither raises the level nor is named.
+- **A warning that has stood for more than a day is not news** (`isOldNews`, `OLD_NEWS_MS`). It counts for the
+  level, and every other warning is named before it (`Alert.oldNews`). Its age runs from the noted start
+  (`alertOnset.ts`); for "Device offline" from the first time the device was listed offline, where that is
+  earlier (`voiceOnset`), because the start of an alert older than a week is noted anew at a restart. When
+  the condition comes down from red and every warning left is that old, the words are "The critical alarm has
+  cleared. Earlier warnings remain active.", in both languages. They are said only when they are true: with a
+  critical still active on a path of its own, or one never read as over (an error code no longer sent, a
+  device that has gone dark), the yellow is adopted silently, with a log line that says why. A condition
+  retry whose words would turn to such a warning is dropped. With no red before it, a yellow that has nothing
+  younger to name names the old warning, as it did before.
+
+A critical is never old news. The pushes, the cards and the history do not pass through these rules.
+Harness: `scripts/mutate-voice-news.mjs` (i to xxxi).
+
 #### 2.2 The tick loop and its guards (`tick()`, every 10 s)
 
 The monitor polls `store.get().alerts` on a **10 s `setInterval`** and fires on
@@ -820,7 +853,8 @@ when that tone is deleted.
 #### 8.1 `buildAlertMessage(level, alerts)` → spoken English sentence
 
 - `green` → `"All clear. All stations report normal."`
-- `red`/`yellow` → picks a **primary alert** (`pickPrimaryAlert`: only alerts of the level's severity — critical for red, warning for yellow — then, since v1.208.0, any alert before `shp2-pool-out` (a Core out of the backup pool can stand for days, and yields the message to every other alert of its level; the test is the exact id, or the id, `-` and a panel serial, never a bare prefix) and, since v1.225.0, both before an alarm on an error code that its device no longer sends (`Alert.codeUnread`: it stands for half an hour on the last one, and in that time the device may fall silent altogether or leave the pool, which is then what is named), then those with a location (`coreNum`), then category rank Battery > SHP2 > Solar > Grid > Thermal > Connectivity; never a non-annunciating or `audible: false` alert. The tick passes only the alerts the condition counts, `conditionNamePool`, v1.187.11) and builds:
+- `yellow` after a red, with no warning left that is younger than a day → `"The critical alarm has cleared. Earlier warnings remain active."` (v1.229.2, `CRITICAL_CLEARED_MESSAGE` in `voiceNews.ts`; section 2.1)
+- `red`/`yellow` → picks a **primary alert** (`pickPrimaryAlert`: only alerts of the level's severity — critical for red, warning for yellow — then, since v1.208.0, any alert before `shp2-pool-out` (a Core out of the backup pool can stand for days, and yields the message to every other alert of its level; the test is the exact id, or the id, `-` and a panel serial, never a bare prefix) and, since v1.225.0, both before an alarm on an error code that its device no longer sends (`Alert.codeUnread`: it stands for half an hour on the last one, and in that time the device may fall silent altogether or leave the pool, which is then what is named), and since v1.229.2 every other one before a warning that has stood for more than a day (`Alert.oldNews`, section 2.1), then those with a location (`coreNum`), then category rank Battery > SHP2 > Solar > Grid > Thermal > Connectivity; never a non-annunciating or `audible: false` alert. The tick passes only the alerts the condition counts, `conditionNamePool`, v1.187.11) and builds:
 
   ```
   <ISA priority prefix> <Category clause> <Location>. <Title>. <detail>[ Acknowledge at console.][ Repeat. <prefix> <Title>.]
