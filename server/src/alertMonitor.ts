@@ -13,7 +13,7 @@ import { resolve as resolvePath } from 'node:path';
 import { assessBlind, telemetryBlindAlerts, blindAlertContext, pollState, TELEMETRY_BLIND_ALERT_ID } from './telemetryBlind.js';
 import { blindRemediationStep } from './blindRemediation.js';
 import { benchSpareSns, isOutsideHomePool, shp2ConnectedDpuSns, isExpectedOfflineSpare,
-  aggregateFleetFlow, findShp2, shp2Panels, allShp2s, shp2AnswerCurrent } from './shp2Membership.js';
+  aggregateFleetFlow, findShp2, shp2Panels, allShp2s, shp2AnswerCurrent, coreFeedIsAdvisory } from './shp2Membership.js';
 import { poolOutHouseSn } from './shp2Membership.js'; // v1.220.3 — the house panel, also while it has no projection (legacyRecordSourceSn)
 // v1.70.0 — on-peak grid-to-battery detection. Reads the SAME tariff model as
 // index.ts (tariffModelFromEnv, v1.191.0) so the two engines cannot disagree about when
@@ -4500,7 +4500,7 @@ export function startAlertMonitor(
       // gaps sidecar, so a gap detected AT BOOT (spanning the very restart that
       // caused it) still fires after the process comes back.
       // v1.155.0 — the device map names a per-device gap's SN ("Core 2").
-      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS, (sn) => snap.devices[sn]?.deviceName, (sn) => gapPanelSns.has(sn)),
+      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS, (sn) => snap.devices[sn]?.deviceName, (sn) => gapPanelSns.has(sn), coreFeedIsAdvisory(snap.devices)),
     ];
     // v1.187.22 — the audible-channel alerts are read when each set is ASSEMBLED, not once with
     // the live alarms: the second assembly follows the worker wait (up to ALERT_FEED_BUDGET_MS),

@@ -1027,8 +1027,8 @@ const MUTANTS = [
     id: 'X-vi. ★★ several dark devices each read "one device went dark"',
     file: AL,
     // v1.216.7 — repointed: the call now also passes onPanel (gapUndercountText).
-    find: '      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), devicesDarkAlongside(g, gaps), onPanel?.(g.sn) === true);',
-    to: '      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), 1, onPanel?.(g.sn) === true); /* MUTANT */',
+    find: '      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), devicesDarkAlongside(g, gaps), onPanel?.(g.sn) === true, advisory?.(g.sn) === true);',
+    to: '      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), 1, onPanel?.(g.sn) === true, advisory?.(g.sn) === true); /* MUTANT */',
     why: 'Four simultaneous warnings each say one device went dark.',
   },
   {

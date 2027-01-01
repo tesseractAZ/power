@@ -229,7 +229,7 @@ test('★ BRIDGE: the alert monitor hands the device map\'s names to outageAlert
   // every function above stays correct and the live alert names the device by serial.
   const mon = readFileSync(resolve(__dir, '../src/alertMonitor.ts'), 'utf8');
   // v1.216.7 — and the panel's connected slots, so a wired Core's gap names only what under-counts for it.
-  assert.match(mon, /\.\.\.outageAlerts\(recorder\.telemetryGaps\(\), Date\.now\(\), OUTAGE_ALERT_OPTS, \(sn\) => snap\.devices\[sn\]\?\.deviceName, \(sn\) => gapPanelSns\.has\(sn\)\),/);
+  assert.match(mon, /\.\.\.outageAlerts\(recorder\.telemetryGaps\(\), Date\.now\(\), OUTAGE_ALERT_OPTS, \(sn\) => snap\.devices\[sn\]\?\.deviceName, \(sn\) => gapPanelSns\.has\(sn\), coreFeedIsAdvisory\(snap\.devices\)\),/); // v1.230.0 — and whose gap is an advisory
   assert.match(mon, /const gapPanelSns = shp2ConnectedDpuSns\(snap\.devices\);/);
 });
 

@@ -164,7 +164,7 @@ test('★★★ the 2026-10-14 incident: held Cores write nothing, the panel kee
     const before = JSON.stringify(devices);
     const alerts = computeAlerts(devices);
     for (const sn of CORES) {
-      assert.ok(alerts.some((a) => a.id === `offline-${sn}` && a.severity === 'warning'), `★★★ offline-${sn} still fires`);
+      assert.ok(alerts.some((a) => a.id === `offline-${sn}` && a.severity === 'info'), `★★★ offline-${sn} still fires (v1.230.0: an advisory, the panel reads it)`);
       assert.ok(devices[sn].projection, 'the held projection is still in the store for the alarms to read');
     }
     rec.insertSnapshot(store.get());

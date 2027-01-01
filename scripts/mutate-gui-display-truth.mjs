@@ -449,8 +449,8 @@ const MUTANTS = [
 
   /* ── I: integration — the Solar-tab model lines, the runway's drain efficiency, the gap text reaching the live alerts ── */
   { id: "I2 the alert monitor drops the panel membership", file: F_ALERTMONITOR, tests: ["test/deviceGapAlerts.test.ts"],
-    find: ", (sn) => snap.devices[sn]?.deviceName, (sn) => gapPanelSns.has(sn)),",
-    to: ", (sn) => snap.devices[sn]?.deviceName), /* MUTANT */",
+    find: ", (sn) => snap.devices[sn]?.deviceName, (sn) => gapPanelSns.has(sn), coreFeedIsAdvisory(snap.devices)),",
+    to: ", (sn) => snap.devices[sn]?.deviceName, undefined, coreFeedIsAdvisory(snap.devices)), /* MUTANT */",
     why: "The wired-Core gap text would be correct in outageAlerts and never reach a live alert." },
   { id: "I3 the learned-model line says not fitted while pairs exist", file: F_CARDS_FORECASTTEXT, tests: ["test/forecastSolarBasisText.test.ts"],
     // v1.220.0 — re-pointed: with no reason the line still stands for a counted panel and no Core read.

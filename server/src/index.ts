@@ -20,6 +20,9 @@ import {
 import {
   createMaintenanceController, guardHomeSet, MAINT_CHOICES_MIN, MAINT_DEFAULT_MS, MAINT_ENDED_KEEP_MS, MAINT_MAX_MS, MAINT_MIN_MS,
 } from './maintenanceWindow.js';
+import { createCriticalAck } from './criticalAck.js';
+import { startStandingAlarms } from './standingAlarms.js';
+import { voiceOnset } from './voiceNews.js';
 import { siteTimeBootLines, checkHaTimeZone, siteTimeRepairIssues } from './siteTimeHa.js';
 import { productKind, warrantyChassis, configuredBenchSpareSns, deviceAliases } from './topology.js';
 import { exportDatabase, describeExistingExport, exportInProgress, DEFAULT_EXPORT_DIR, publishedSnapshotStatus } from './dbExport.js';
@@ -97,7 +100,7 @@ import { fetchVendorDay, loadVendorEnergyState, saveVendorEnergyState, driftPct,
 import { exportVendorStatistics } from './haStatistics.js';
 import { buildWarrantyBundle, renderWarrantyMarkdown, renderWarrantyCsv, loadClearedRecords } from './warrantyExport.js';
 import { startAlertMonitor, rosterMuteReasonForSn } from './alertMonitor.js';
-import { systemOutageFields, telemetryGapLedgerSummary } from './alerts.js';
+import { systemOutageFields, telemetryGapLedgerSummary, type Alert } from './alerts.js';
 import { isConfigured, reachesAPhone, getLastPushFailures } from './notify.js';
 // v0.9.18 — ship-wide audible broadcast to HomePod/Sonos via HA media_player.
 import { generateAudioAssets, BUILTIN_TONES } from './audioAssets.js';
@@ -727,6 +730,15 @@ const maintenance = createMaintenanceController({
   audit: (e) => appendWriteLog({ ts: Date.now(), action: e.action, sn: e.sn, params: e.params, source: e.source, outcome: 'success' }),
   fmtClock: fmtSiteHm,
 });
+// v1.230.0 — the critical alarms that stand, and who has acknowledged them (criticalAck.ts). Built here for the same reason; the alarms
+// themselves, their cards, pushes and first announcements do not pass through it.
+const criticalAck = createCriticalAck({
+  path: config.dataFile('critical-ack.json'),
+  now: Date.now,
+  onsetOf: voiceOnset,
+  log: { info: (m) => app.log.info(m), warn: (m) => app.log.warn(m) },
+  audit: (e) => appendWriteLog({ ts: Date.now(), action: e.action, sn: '-', params: e.params, source: e.source, outcome: 'success' }),
+});
 /** v1.197.0 — the windows in force, for the API and the snapshot (the snapshot carries serials already). */
 function maintenanceView(nowMs: number) {
   return maintenance.active(nowMs).map((w) => ({
@@ -778,7 +790,8 @@ function snapshotForClient(): FleetSnapshot {
   // v1.185.0 — which panel is the house panel, and whether one must be pinned (the dashboard's
   // prompt reads this).
   // v1.197.0 — and the Cores a maintenance window holds now (the card's strip reads it).
-  return { ...s, devices, grid, off_grid, housePanel: store.housePanelState(), maintenance: maintenanceView(nowMs) };
+  // v1.230.0 — and the critical alarms that stand, with their acknowledgement (the page's banner).
+  return { ...s, devices, grid, off_grid, housePanel: store.housePanelState(), maintenance: maintenanceView(nowMs), criticals: criticalAck.view(s.alerts ?? []) };
 }
 /** v1.69.0 — process start, for the telemetry-blind boot grace. */
 const PROCESS_BOOT_MS = Date.now();
@@ -2787,6 +2800,8 @@ energySettings.start();
 // Wyoming-direct to Piper) to every configured speaker through Music
 // Assistant's play_announcement service.
 // Off unless BROADCAST_ENABLED=true and at least one target is set.
+/** v1.230.0 — the alerts the broadcast counted at its newest tick. */
+let countedByVoice: readonly Alert[] | null = null;
 const broadcast = startBroadcastMonitor(store, (m) => app.log.info(m), {
   klaxonDir: audioDir,
   cacheDir: audioRenderDir,
@@ -2797,6 +2812,27 @@ const broadcast = startBroadcastMonitor(store, (m) => app.log.info(m), {
   // published set a hydrated delivery (provenance, not freshness: a warm feed's newer delivery joins at
   // the next publish), the boot onset debounces run, no onset clock withholding a fault.
   alertSetSettledSince: () => monitor.alertSetSettledSince(),
+  onCounted: (counted) => { countedByVoice = counted; },
+});
+// v1.230.0 — what is said of an alarm after its first announcement (standingAlarms.ts): the reminders of a fault in the equipment that
+// nobody has acknowledged, and a critical or a warning that the broadcast has not named.
+startStandingAlarms({
+  ack: criticalAck,
+  alerts: () => store.get().alerts ?? [],
+  counted: () => countedByVoice,
+  namedAloudAt: (fp) => broadcast.namedAloudAt(fp),
+  onsetOf: voiceOnset,
+  speaks: () => { const c = broadcast.config(); return { criticals: c.enabled, warnings: c.enabled && c.minSeverity === 'warning' }; },
+  pushesWarnings: () => loadNotifyConfig().minSeverity === 'warning',
+  // `selfRetried`: one that was not played is tried again by the caller.
+  announce: (priority, message, messageEs) => broadcast.announce(priority, message, messageEs, { selfRetried: true }),
+  push: async (msg) => { const cfg = loadNotifyConfig(); if (isConfigured(cfg)) await sendNotification(cfg, msg); },
+  closeCard: async (msg) => { const cfg = loadNotifyConfig(); if (isConfigured(cfg)) await sendDrawerCard(cfg, msg); },
+  clock: { ymd: siteYmd, hour: siteHour, at: (ymd, hour) => zonedWallTimeMs(ymd, hour, 0, siteTimeZone()) },
+  now: Date.now,
+  bootMs: Date.now(),
+  path: config.dataFile('said-alarms.json'),
+  log: (m) => app.log.info(m),
 });
 
 // v0.12.0 — backup-pool SoC audible alarm (50/40/30/20/15/10/8/4/2%, escalating priority): the house
@@ -9931,6 +9967,31 @@ app.post<{ Body: { priority?: AlarmRung; target?: 'browser' | 'speakers' } }>(
       reply.code(isCooldown ? 429 : 502);
     }
     return r;
+  },
+);
+
+/* ─── v1.230.0 acknowledging a critical alarm (criticalAck.ts) ──────────────────────────────
+ * POST one alarm's `key` (the snapshot's `criticals`), or `all`. It ends the reminders of a fault in the equipment and marks the alarm
+ * as seen; the alarm itself, its card and its place in every count stay until the fault is over. Write-gated and rate-limited. The key
+ * can hold a serial: it travels in the body, never the path, so it is not in the request log.
+ */
+const criticalAckRateLimit = makeRateLimiter(20, 60_000);
+app.post<{ Body: { key?: unknown; all?: unknown; source?: unknown } }>(
+  '/api/criticals/ack',
+  { preHandler: [requireWriteAuth, criticalAckRateLimit] },
+  async (req, reply) => {
+    const key = typeof req.body?.key === 'string' && req.body.key !== '' ? req.body.key : null;
+    if (key == null && req.body?.all !== true) {
+      reply.code(400);
+      return { ok: false, error: 'name one alarm (key), or all' };
+    }
+    const alerts = store.get().alerts ?? [];
+    const r = criticalAck.ack(key, req.body?.source === 'web' ? 'web' : 'api', alerts, { ip: req.ip, ua: req.headers['user-agent']?.toString() });
+    if (!r.ok) {
+      reply.code(r.code);
+      return { ok: false, error: r.error };
+    }
+    return { ok: true, acknowledged: r.acknowledged, criticals: criticalAck.view(alerts) };
   },
 );
 

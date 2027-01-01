@@ -56,12 +56,13 @@ export function resetVdiffWarnHoldForTesting(): void {
   vdiffKneeByKey.clear(); // v1.187.0 — the end-of-charge knee state is per-pack vdiff state too
 }
 import { VOL_DIFF_CRIT_MV, VOL_DIFF_PLATEAU_SOC_PCT, VOL_DIFF_PLATEAU_QUIET_SOC_PCT, vdiffCritMvFor, plateauQuietWarnSpread } from './cellSpread.js';
-import { shp2ConnectedDpuSns, isExpectedOfflineSpare as isExpectedOfflineSpareShared, housePoolFallbackSoc, housePoolFallbackNewestAtMs, lastKnownHomeRoster, shp2Panels, findShp2, secondaryPanels, panelMeanSoc, panelMeanNewestAtMs, poolOutHouseSn, connectedSourceListings, shp2ReadbackFresh, RESERVE_BLIND_AFTER_MS } from './shp2Membership.js';
+import { shp2ConnectedDpuSns, coreFeedIsAdvisory, isExpectedOfflineSpare as isExpectedOfflineSpareShared, housePoolFallbackSoc, housePoolFallbackNewestAtMs, lastKnownHomeRoster, shp2Panels, findShp2, secondaryPanels, panelMeanSoc, panelMeanNewestAtMs, poolOutHouseSn, connectedSourceListings, shp2ReadbackFresh, RESERVE_BLIND_AFTER_MS } from './shp2Membership.js';
 import { poolReadAtMs, panelSilentSinceMs } from './shp2Shadow.js';
 import { LADDER_PANEL_KEPT_MS, STAND_IN_CONFIRM_MS, panelPoolFigureAtMs, readsStandIn, type LadderFeed } from './ladderFeed.js';
 import { poolOutAlertId, poolOutDelivery, type PoolOutAlertParts } from './poolOut.js';
 import { panelSlotTempPass } from './panelSlotTemp.js';
 import { coreNumber, isDpuProduct, isShp2Product } from './topology.js';
+import { errorCodeSentence } from './ecoflow/errorCodes.js';
 import { MAINS_V, SOH_WARN_PCT, SOH_CRIT_PCT } from './hwSpec.js';
 import { liveHostPower } from './hostPower.js';
 import { mpptProducing } from './mppt.js';
@@ -303,6 +304,9 @@ export interface Alert {
   /** v1.229.2 — set by the voice's own filter (broadcast.speakableAlerts), never published: a warning that has stood for more than a day
    *  (voiceNews.isOldNews). It yields the spoken message to every younger one. */
   oldNews?: true;
+  /** v1.230.0 — set by the broadcast on its own copy (voiceNews.criticalNewsFirst): a critical announced earlier, while one that has just come
+   *  stands beside it. The words name the one that has come. */
+  saidBefore?: true;
   /**
    * v1.78.0 — the SERIAL of the device whose telemetry PROVES this condition,
    * for alerts whose `id` does not embed it. The falling-edge evidence gate
@@ -1700,6 +1704,11 @@ function srcHwLinkIssue(held: HeldVerdicts | undefined, panelSn: string, s: Shp2
 export const ERR_CODE_UNREAD_END_MS = 30 * 60_000;
 /** What such an alarm adds to its text. The same words each time, so nothing about it reads as new. */
 const SLOT_CODE_UNREAD = " The panel's newest replies carry no error code for this slot: this is the last one it gave.";
+/** v1.230.0 — the slot alarm as it is said aloud: whose code it is, in words a room understands. An unread code keeps the sentence of its detail. */
+const slotCodeSpoken = (slot: number, e: { code: number; unread: boolean }): Pick<Alert, 'spokenDetail' | 'spokenDetailEs'> => (e.unread ? {} : {
+  spokenDetail: `The battery unit in slot ${slot} reports error code ${e.code}.`,
+  spokenDetailEs: `La unidad de batería de la ranura ${slot} informa el código de error ${e.code}.`,
+});
 const CORE_CODE_UNREAD = ' Its newest replies carry no error code: this is the last one it gave.';
 /** v1.225.0 — an alert's text without them: what is said of the alarm once it has left the list, by a reading or without one. PURE. */
 export function withoutCodeUnread(detail: string): string {
@@ -2423,6 +2432,7 @@ export function computeAlerts(
   // v1.216.7 (review) — for the offline hint only: whether the panel listing a Core reads it NOW (shp2Connected is membership
   // from the kept projection, with no freshness check, and stays as it is for the spare logic). (final review) A slot with no
   // hardware link, or on a panel with a standing pool-out episode, is not counted as read.
+  const viaPanel = coreFeedIsAdvisory(devices); // v1.230.0 — a Core's own connection to the cloud
   const slotReadings = panelSlotReadings(devices, now, connectivity?.poolOutBySn);
 
   for (const d of list) {
@@ -2540,7 +2550,8 @@ export function computeAlerts(
         id: spare ? `offline-spare-${d.sn}` : `offline-${d.sn}`,
         // A designated bench spare offline is expected, not a warning, and is
         // marked non-annunciating so it never chimes/pushes/raises the condition.
-        severity: spare ? 'info' : isCore || isPanel ? 'warning' : 'info',
+        // v1.230.0 — a Core's is an advisory where a panel reads it (coreFeedIsAdvisory).
+        severity: spare ? 'info' : isPanel || (isCore && !viaPanel(d.sn)) ? 'warning' : 'info',
         // v0.76.0 — explicit ISA priority so a connectivity wedge no longer maps to
         // High/P2 ("a protective hardware limit has been crossed"), which inflated a
         // known, non-actionable cloud-offline to the same tier as a real hardware
@@ -2549,7 +2560,7 @@ export function computeAlerts(
         // Core offline is Medium/P3 (the SHP2 aggregate still covers the backup pool —
         // it needs attention, e.g. a network power-cycle, but isn't an emergency); a
         // peripheral offline is Low/P4. Spares stay non-annunciating regardless.
-        priority: spare ? 'low' : isPanel ? 'high' : isCore ? 'medium' : 'low',
+        priority: spare ? 'low' : isPanel ? 'high' : isCore && !viaPanel(d.sn) ? 'medium' : 'low',
         category: 'Connectivity',
         device: d.deviceName,
         title: spare ? 'Bench spare offline (expected)' : 'Device offline (per EcoFlow Cloud)',
@@ -2571,7 +2582,7 @@ export function computeAlerts(
         // bench spare's expected idle telemetry must not pollute the home
         // devices' 'stale' family stats.
         id: spare ? `stale-spare-${d.sn}` : `stale-${d.sn}`,
-        severity: spare ? 'info' : 'warning',
+        severity: spare || (isDpuProduct(d.productName) && viaPanel(d.sn)) ? 'info' : 'warning',
         category: 'Connectivity',
         device: d.deviceName,
         title: spare ? 'Bench spare telemetry idle (expected)' : 'Telemetry stale',
@@ -2635,7 +2646,7 @@ export function computeAlerts(
         // from "a different fault on the same device". sysErrCode is a discrete
         // device-reported code, already debounced above — stable, not drifting.
         fault: `err${code}`,
-        detail: `${d.deviceName} reports system error code ${code}${batteryBand ? ' (battery/BMS protection band)' : ''}.${srcNote}${sysErr.unread ? CORE_CODE_UNREAD : ''}`,
+        detail: `${d.deviceName} reports system error code ${code}${batteryBand ? ' (battery/BMS protection band)' : ''}.${srcNote}${sysErr.unread ? CORE_CODE_UNREAD : ''}${errorCodeSentence(code)}`,
         ...(sysErr.unread ? { codeUnread: true as const } : {}),
         ...(errFacts.length ? { facts: [{ label: 'Error code', value: String(code) }, ...errFacts] } : {}),
       });
@@ -3265,7 +3276,7 @@ export function computeAlerts(
         // slot across every code, and the TITLE never varies here at all, so the
         // code is the ONLY discriminator between two different faults on the
         // same slot. Same rule as dpu-err above (see Alert.fault).
-        out.push({ id: `shp2-src-err-${s.slot}`, severity: 'critical', category: 'SHP2', device: shp2.deviceName, sourceSn: shp2.sn, title: 'Energy source error', fault: `err${n}`, detail: `${tag} reports error code ${n}${n >= 500 && n < 600 ? ' (battery/BMS protection band)' : ''}.${srcErr.unread ? SLOT_CODE_UNREAD : ''}`, ...(srcErr.unread ? { codeUnread: true as const } : {}) });
+        out.push({ id: `shp2-src-err-${s.slot}`, severity: 'critical', category: 'SHP2', device: shp2.deviceName, sourceSn: shp2.sn, title: 'Energy source error', fault: `err${n}`, detail: `${tag} reports error code ${n}${n >= 500 && n < 600 ? ' (battery/BMS protection band)' : ''}.${srcErr.unread ? SLOT_CODE_UNREAD : ''} The battery unit in that slot reports it itself.${errorCodeSentence(n)}`, ...slotCodeSpoken(s.slot, srcErr), ...(srcErr.unread ? { codeUnread: true as const } : {}) });
       }
       if (srcHwLinkIssue(connectivity?.held, shp2.sn, s)) {
         out.push({ id: `shp2-src-hw-${s.slot}`, severity: 'warning', category: 'SHP2', device: shp2.deviceName, sourceSn: shp2.sn, title: 'Source link issue', detail: `${tag} shows connected but no hardware link.` });
@@ -3600,7 +3611,7 @@ function secondaryPanelAlerts(
       const srcErr = standingSlotErr(connectivity, panel.sn, s, now); // v1.225.0
       if (srcErr != null) {
         const n = srcErr.code;
-        out.push({ id: `shp2-src-err-${s.slot}${sfx}`, severity: 'critical', category: 'SHP2', device: name, sourceSn: panel.sn, title: 'Energy source error', fault: `err${n}`, detail: `${tag} reports error code ${n}${n >= 500 && n < 600 ? ' (battery/BMS protection band)' : ''}.${srcErr.unread ? SLOT_CODE_UNREAD : ''}`, ...(srcErr.unread ? { codeUnread: true as const } : {}) });
+        out.push({ id: `shp2-src-err-${s.slot}${sfx}`, severity: 'critical', category: 'SHP2', device: name, sourceSn: panel.sn, title: 'Energy source error', fault: `err${n}`, detail: `${tag} reports error code ${n}${n >= 500 && n < 600 ? ' (battery/BMS protection band)' : ''}.${srcErr.unread ? SLOT_CODE_UNREAD : ''} The battery unit in that slot reports it itself.${errorCodeSentence(n)}`, ...slotCodeSpoken(s.slot, srcErr), ...(srcErr.unread ? { codeUnread: true as const } : {}) });
       }
       if (srcHwLinkIssue(connectivity?.held, panel.sn, s)) {
         out.push({ id: `shp2-src-hw-${s.slot}${sfx}`, severity: 'warning', category: 'SHP2', device: name, sourceSn: panel.sn, title: 'Source link issue', detail: `${tag} shows connected but no hardware link.` });
@@ -3805,7 +3816,7 @@ export function devicesDarkAlongside(g: TelemetryGapRecord, gaps: readonly Telem
  *  v1.216.7 — `onPanel`: a panel lists the device in a connected slot. The panel measures the house load and reads the slot
  *  itself, so this device's gap does not take those with it; sums built from the device's own telemetry under-count, and the
  *  round-trip efficiency, a ratio, may read high or low or drop the days (gapUndercountText). */
-function deviceGapAlert(g: TelemetryGapRecord, sn: string, mins: number, name: string | null | undefined, darkAlongside = 1, onPanel = false): Alert {
+function deviceGapAlert(g: TelemetryGapRecord, sn: string, mins: number, name: string | null | undefined, darkAlongside = 1, onPanel = false, advisory = false): Alert {
   const label = name != null && name.trim() !== '' ? name : sn;
   const who = label === sn ? sn : `${label} (${sn})`;
   const scope = darkAlongside > 1
@@ -3813,10 +3824,10 @@ function deviceGapAlert(g: TelemetryGapRecord, sn: string, mins: number, name: s
     : 'this device went dark, not the whole feed';
   return {
     id: deviceGapAlertId(sn, g.alertStartMs ?? g.startMs, g.durationMs),
-    severity: 'warning',
+    severity: advisory ? 'info' : 'warning', // v1.230.0 — coreFeedIsAdvisory
     category: 'Connectivity',
     device: label,
-    priority: 'medium',
+    priority: advisory ? 'low' : 'medium',
     title: `Device telemetry gap — no data for ${mins} min`,
     detail: `${who} wrote no samples for ${mins} min (${fmtClock(g.startMs)} → ${fmtClock(g.endMs)}) while other home devices kept reporting — ${scope}. The gap is measured to when it was detected, so the device may still be silent. ${gapUndercountText(onPanel)}`,
     facts: [
@@ -3883,6 +3894,8 @@ export function outageAlerts(
   /** v1.216.7 — a panel lists this SN in a connected slot (shp2ConnectedDpuSns over the store's device map): the gap's text
    *  then names only what under-counts for it (gapUndercountText). Omitted: no device is on a panel, the text as before. */
   onPanel?: (sn: string) => boolean,
+  /** v1.230.0 — this SN's own feed is an advisory (coreFeedIsAdvisory): so is a gap in it. Omitted: a warning. */
+  advisory?: (sn: string) => boolean,
 ): Alert[] {
   if (!opts.enabled) return [];
   const out: Alert[] = [];
@@ -3905,7 +3918,7 @@ export function outageAlerts(
     // devices were writing, the broker was fine, and the record is written at
     // DETECTION, while the device is still dark.
     if (g.sn) {
-      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), devicesDarkAlongside(g, gaps), onPanel?.(g.sn) === true);
+      const alert = deviceGapAlert(g, g.sn, mins, deviceName?.(g.sn), devicesDarkAlongside(g, gaps), onPanel?.(g.sn) === true, advisory?.(g.sn) === true);
       startOf.set(alert.id, g.startMs);
       out.push(alert);
       continue;

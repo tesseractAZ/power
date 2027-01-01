@@ -45,7 +45,7 @@ const T = { timeout: 120_000 };
 
 const CLEARED = 'The critical alarm has cleared. Earlier warnings remain active.';
 const WHAT: ReadonlyArray<[RegExp, string]> = [
-  [/Energy source error/, 'the slot'], [/Core one\. Device offline/, 'Core 1'], [/House Panel is flagged offline/, 'the panel'],
+  [/ Reminder\. Energy source error/, 'reminder'], [/Energy source error/, 'the slot'], [/Core three\. Device offline/, 'Core 3'], [/House Panel is flagged offline/, 'the panel'],
   [/Alarm system is blind/, 'blind'], [/grid presence unconfirmed/, 'the panel is dark'], [/^All clear\./, 'all clear'],
 ];
 /** What was spoken, and pushed, from one minute up to another. `since`: how long the three Cores have been listed offline (null: as the night finds them). */
@@ -66,7 +66,8 @@ function evening(since: number | null, steps: NightStep[]) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 const MONTHS_AGO = Date.UTC(2026, 9, 1, 8, 0); // the rig's night is in December
-const DARK: NightStep = { min: 20, pool: 60, slotCode: 0, cores: 'dark' };
+// v1.230.0 — a silent Core that the panel reads in its slot is an advisory. Core 3's slot reads as not connected: it is the warning that stands.
+const DARK: NightStep = { min: 20, pool: 60, slotCode: 0, cores: 'dark', slot3: 'out' };
 const FLIP = { atS: 14, forS: 8 };
 
 test('★★★ THE CASE: three Cores silent for months, a slot in fault, and the panel gone from the cloud for some seconds: not a word; gone for two minutes, a push; for eight, "Alarm system is blind"; and the fault over, that it has cleared', T, () => {
@@ -77,12 +78,12 @@ test('★★★ THE CASE: three Cores silent for months, a slot in fault, and th
     { min: 8, panel: 'offline' }, { min: 12, panel: 'ok' },
     { min: 10, slotCode: 0 },
   ]);
-  assert.deepEqual(e.said(0, 50), ['Core 1', 'the slot'], 'control: each announced once, when it came');
+  assert.deepEqual(e.said(0, 50), ['Core 3', 'the slot'], 'control: each announced once, when it came');
   assert.equal(e.logged(/^50\.\d broadcast: shp2-src-err-1 .* is out of sight, not over/), 1, 'control: the alert monitor did look in those seconds');
   assert.deepEqual([e.said(50, 60), e.pushed(50, 60)], [[], []], '★★★ "Core one. Device offline", and then the fault a second time');
   assert.deepEqual(e.said(60, 70), [], '★★★ likewise');
   assert.deepEqual(e.pushed(60, 70), ['[High] Device offline (per EcoFlow Cloud) — House Panel', 'Resolved: Device offline (per EcoFlow Cloud) — House Panel']);
-  assert.deepEqual(e.said(70, 90), ['blind'], '★★ named, though the fault stands beside it out of sight; and the fault is no news when the panel is back');
+  assert.deepEqual(e.said(70, 90), ['blind', 'reminder'], '★★ named, though the fault stands beside it out of sight; and the fault is no news when the panel is back, only, an hour old, not acknowledged');
   assert.deepEqual(e.said(90, 101), [CLEARED], '★★★ that, and not the Core that has been silent for months');
   assert.deepEqual(e.at(/has cleared/), [93], 'after the three minutes every lower condition stands first');
 });
@@ -95,13 +96,13 @@ test('★★★ a fault that ends while the panel is away: read as over once the
   assert.deepEqual(e.said(50, 60), [CLEARED]);
   assert.deepEqual(e.said(60, 70), ['the slot'], 'control: a new episode of it is news');
   // …and then no body says the slot's code any more: after half an hour the alarm ends, and nobody has read it as over.
-  assert.deepEqual(e.said(70, 121), [], '★★★ "has cleared" would not be known to be true');
+  assert.deepEqual(e.said(70, 121), ['reminder'], '★★★ "has cleared" would not be known to be true');
   assert.equal(e.logged(/yellow adopted silently — shp2-src-err-1: over, but not read as cleared/), 1);
 });
 
 test('★★ Cores that have been silent for an hour: news still, and named when the fault is over, as before', T, () => {
   const e = evening(null, [DARK, { min: 30, slotCode: 63 }, { min: 10, slotCode: 0 }]);
-  assert.deepEqual(e.said(0, 61), ['Core 1', 'the slot', 'Core 1']);
+  assert.deepEqual(e.said(0, 61), ['Core 3', 'the slot', 'Core 3']);
 });
 
 test('★★★ nothing else the matter: the panel gone for some seconds is not announced; gone for three minutes it is, once it has been for one', T, () => {

@@ -226,7 +226,7 @@ import {
 } from './alertPriority.js';
 import { isPriorityEnabled } from './alertSettings.js';
 import {
-  CRITICAL_CLEARED_MESSAGE, CRITICAL_CLEARED_MESSAGE_ES, CRITICAL_OUT_OF_SIGHT_MS, criticalsLeftUnread, isOldNews, offlineUnconfirmed,
+  CRITICAL_CLEARED_MESSAGE, CRITICAL_CLEARED_MESSAGE_ES, CRITICAL_OUT_OF_SIGHT_MS, criticalNewsFirst, criticalsLeftUnread, isOldNews, offlineUnconfirmed,
   saysCriticalCleared, voiceOnset, withCriticalsOutOfSight, type SeenCritical,
 } from './voiceNews.js';
 // v1.64.0 — the identity-aware post-restart RED replay gate. It is a SEPARATE
@@ -1352,6 +1352,8 @@ export interface BroadcastMonitor {
     // v1.213.0 — `verified`: the speakers confirmed it. false = a dispatch that timed out (delivery UNKNOWN), which is still ok.
   ) => Promise<{ ok: boolean; verified?: boolean; error?: string }>;
   config: () => BroadcastConfig;
+  /** v1.230.0 — when the alert with this fingerprint was last named in a condition announcement that was heard, since the start. */
+  namedAloudAt: (fingerprint: string) => number | undefined;
   status: () => BroadcastStatus;
   stop: () => void;
 }
@@ -1464,6 +1466,8 @@ export interface BroadcastMonitorOpts {
    * pre-v1.187.3 outcome.
    */
   alertSetSettledSince?: () => number | null;
+  /** v1.230.0 — the alerts the condition counts, at every tick: what a new alarm is looked for in (newAlarms.ts). */
+  onCounted?: (counted: readonly Alert[]) => void;
 }
 
 /** v1.48.3 — true when EVERY per-target SIP dispatch failure is timeout-classed.
@@ -1866,6 +1870,10 @@ export function startBroadcastMonitor(
   // (adoptLevel). newCrit / newWarn compare against these: the count alone could not see a
   // different critical replacing a cleared one at the same count.
   let prevCritFps: ReadonlySet<string> = new Set();
+  /** v1.230.0 — the criticals the newest red is about (newsFirst), and those that stood at the announcement on record when this process began:
+   *  during the warm-up they come back one by one, and are no news. */
+  let critNews: ReadonlySet<string> = new Set();
+  let critsOnRecord: ReadonlySet<string> = new Set();
   let prevWarnFps: ReadonlySet<string> = new Set();
   // v1.229.2 — the criticals published while their device was read (voiceNews.withCriticalsOutOfSight), and whether the committed yellow came
   // down from a red: what is said of it is then that the critical alarm has cleared, where every warning left is old news.
@@ -2058,6 +2066,16 @@ export function startBroadcastMonitor(
   // above — it carries its own evidence (WHICH criticals were spoken, and WHEN),
   // because a level alone cannot answer "is this the same fault?".
   const redReplayGate = createRedReplayGate({ windowMs: BROADCAST_BOOT_WARMUP_MS });
+  const redOnRecord = redReplayGate.state();
+  if (redOnRecord != null) { critNews = new Set([redOnRecord.voicedFingerprint]); critsOnRecord = new Set(redOnRecord.activeFingerprints); }
+  /** v1.230.0 — what the voice may name, the criticals that have come since the last commit first (criticalNewsFirst). The tick and a deferred
+   *  retry both read the alerts through it, so that they name the same one. */
+  const newsFirst = (alerts: Alert[]): Alert[] => {
+    const booting = Date.now() - bootMs < BROADCAST_BOOT_WARMUP_MS;
+    const fresh = conditionFromAlerts(alerts).criticalFingerprints.filter((f) => !prevCritFps.has(f) && !(booting && critsOnRecord.has(f)));
+    if (fresh.length > 0) critNews = new Set(fresh);
+    return criticalNewsFirst(alerts, critNews);
+  };
   // v1.187.3 (log review) — the sounded criticals of before the restart, restored BEFORE the first
   // tick (restoreSoundedCriticals): soundedCriticalHeld then holds a sounded vdiff-crit that is
   // muted again, or absent between two readings, exactly as in one process — the green clock never
@@ -2159,6 +2177,7 @@ export function startBroadcastMonitor(
     bootYellowHold = null;
     bootRedHold = null;
     if (clearsRedReplayEvidence(l)) redReplayGate.noteConditionGreen();
+    if (l !== 'red') critsOnRecord = new Set(); // v1.230.0 — what comes now is a new episode
     // v1.186.0 — every adoption refreshes the condition record, SILENT ones included (quiet
     // hours, the all-clear speech gate, a storm-gated or disabled transition): the next boot's
     // baseline must describe the house, and a green adopted in silence must not leave an older
@@ -2439,12 +2458,15 @@ export function startBroadcastMonitor(
    * restart is a recovery, which ends the restart decisions, so it never needs to lower it).
    */
   let conditionAudibleSinceBootLevel: ConditionLevel | null = null;
+  /** v1.230.0 — when each alert was last named in a condition announcement that was heard, by its fingerprint (BroadcastMonitor.namedAloudAt). */
+  const namedAloudAt = new Map<string, number>();
   /** v1.187.4 — the attempt of `episode` (the condition episode it was requested in) made `level`
    *  audible: since the boot, and — when it is the committed level of the current episode — the
    *  committed level itself (committedAudible).
    *  v1.195.0 — and, for a red of the current red episode, the critical its words named
    *  (`named`, the attempt's conditionNamedFingerprint): audibleCritFps. */
   const noteConditionAudible = (level: ConditionLevel, episode: number, named: string | null): void => {
+    if (named != null) namedAloudAt.set(named, Date.now()); // v1.230.0
     if (conditionAudibleSinceBootLevel == null || LEVEL_RANK[level] > LEVEL_RANK[conditionAudibleSinceBootLevel]) {
       conditionAudibleSinceBootLevel = level;
     }
@@ -3387,7 +3409,7 @@ export function startBroadcastMonitor(
     try {
       const nowMs = Date.now();
       const raw = publishedForVoice(store.get(), nowMs);
-      const speakable = speakableAlerts(raw, nowMs, voiceOnset);
+      const speakable = newsFirst(speakableAlerts(raw, nowMs, voiceOnset));
       const w = conditionRetryWords(level, armed.named, raw, speakable);
       // v1.187.11 (review) — the warnings counted as it plays (the repeat-warning gate) and the level
       // observed (the spoken-retry slot), for afterConditionRetry
@@ -3906,9 +3928,10 @@ export function startBroadcastMonitor(
     // v1.187.0 — and an audible:false alert, for the same reason. The chain is speakableAlerts,
     // pure and exported so the array both consumers see is pinned by behavioural tests.
     const raw = publishedForVoice(store.get(), tickNow); // v1.229.2 — with the criticals that are only out of sight
-    const alerts = speakableAlerts(raw, tickNow, voiceOnset);
+    const alerts = newsFirst(speakableAlerts(raw, tickNow, voiceOnset));
     const unread = unreadPools(raw, alerts); // v1.224.0 — what an all-clear would not be true of
     const { level, crit, rung, criticalIds, criticalFingerprints, warningFingerprints, counted: namePool } = conditionFromAlerts(alerts);
+    opts.onCounted?.(namePool); // v1.230.0
     for (const a of namePool) { const key = errCodeKey(a); if (key != null) codeAlarms.set(a.id, key); } // v1.225.0
     // v1.225.0 — those a maintenance window holds (heldFaults), on the list the all-clear's gate reads.
     const heldNow = new Set(alerts.filter((a) => a.shelvedUntilMs != null).map((a) => a.id));
@@ -4809,6 +4832,7 @@ export function startBroadcastMonitor(
       }
     },
     config: () => cfg,
+    namedAloudAt: (fingerprint) => namedAloudAt.get(fingerprint),
     status: () => ({
       supervised,
       enabled: cfg.enabled,

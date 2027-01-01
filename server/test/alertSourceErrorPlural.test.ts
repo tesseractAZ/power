@@ -27,12 +27,12 @@ const detailFor = (n: number): string | undefined =>
 
 test('a 5xx code names the code and the battery/BMS band — never "N errors"', () => {
   const d = detailFor(533);
-  assert.equal(d, 'SHP2 slot 1 reports error code 533 (battery/BMS protection band).');
+  assert.equal(d, 'SHP2 slot 1 reports error code 533 (battery/BMS protection band). The battery unit in that slot reports it itself. EcoFlow\'s public code list does not have this code; EcoFlow support can say what it means.');
   assert.ok(!d!.includes('errors'));
 });
 
 test('a non-5xx code names the code without the band note', () => {
-  assert.equal(detailFor(461), 'SHP2 slot 1 reports error code 461.');
+  assert.equal(detailFor(461), 'SHP2 slot 1 reports error code 461. The battery unit in that slot reports it itself. EcoFlow\'s public code list does not have this code; EcoFlow support can say what it means.');
 });
 
 test('zero (no error code) raises no alert at all', () => {

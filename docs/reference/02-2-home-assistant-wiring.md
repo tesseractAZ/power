@@ -517,6 +517,7 @@ first); surfaced at **`GET /api/writes/log`**.
 | `/api/maintenance` | GET | none (120 a minute) | the maintenance windows in force and those ended in the last 24 h (the alert monitor's API summary) |
 | `/api/maintenance` | POST | write (10 a minute) | `{ sn, minutes, note?, source? }` starts or extends one Core's window; audited as `maintenance-start` / `maintenance-extend` |
 | `/api/maintenance/end` | POST | write (10 a minute) | `{ sn }` or `{ all: true }`; audited as `maintenance-end` |
+| `/api/criticals/ack` | POST | write (20 a minute) | `{ key }` or `{ all: true }`: somebody has seen this critical alarm; audited as `critical-ack` |
 | `/api/energy-settings-check` | GET | none | the Energy settings check's last result: the sensor's fields, every finding (code, fingerprint, text), every placement it could not judge, the placements judged, the last attempt, the next run, open problems and cards |
 | `/api/energy-settings-check/run` | POST | write (6 an hour) | runs the check now (sharing one in flight) and returns the same; it may create or dismiss the check's notification |
 

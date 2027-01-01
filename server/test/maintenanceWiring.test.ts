@@ -205,7 +205,7 @@ test('★★★ expiry: the window runs out with the Core\'s critical still stan
   }
 });
 
-test('★★ control: the same flapping with no window pushes the Core\'s critical and its offline warning', { timeout: 60_000 }, async () => {
+test('★★ control: the same flapping with no window pushes the Core\'s critical', { timeout: 60_000 }, async () => {
   const SN = 'COREXXX00XXX0002';
   const h = harness(SN, 2);
   try {
@@ -216,7 +216,9 @@ test('★★ control: the same flapping with no window pushes the Core\'s critic
       await h.passes(2);
     }
     assert.ok(h.sent.some((t) => t.includes('Inverter error code')), `the critical is pushed: ${h.sent.join(' | ')}`);
-    assert.ok(h.sent.some((t) => t.includes('Device offline')), `the offline warning is pushed: ${h.sent.join(' | ')}`);
+    // v1.230.0 — the panel reads this Core: its own connection is an advisory, on the card and not pushed.
+    assert.ok(!h.sent.some((t) => t.includes('Device offline')), h.sent.join(' | '));
+    assert.equal(h.onScreen().find((a) => a.id === `offline-${SN}`)?.severity, 'info');
     assert.ok(h.onScreen().every((a) => a.shelvedUntilMs == null), 'nothing carries the shelved mark');
   } finally {
     await h.stop();

@@ -21,6 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { Alert } from '../../src/alerts.js';
 
 /** What changes, and for how many minutes the clock then runs on. What a step leaves out stays as it was. */
 export interface NightStep {
@@ -53,8 +54,12 @@ export interface NightStep {
   /** v1.225.0 — Core 1 alone: 'dark', listed offline and silent. And its slot in the panel's bodies: 'out', not connected, its share gone from the pool. */
   core1?: 'ok' | 'dark';
   slot1?: 'in' | 'out';
+  /** v1.230.0 — the same of slot 3: with it, a silent Core 3 is a warning (a unit in a slot that reads as not connected). */
+  slot3?: 'in' | 'out';
   /** The night-charge plan holds the panel's reserve raised over this percent of the owner's (index.ts publishes both); null: it does not. */
   raisedOver?: number | null;
+  /** v1.230.0 — at the start of the step somebody acknowledges every critical that stands. */
+  ack?: true;
 }
 export interface Night {
   dir: string;
@@ -95,7 +100,7 @@ const MIN = 60_000;
 const MARK = 'WORDS:';
 
 /** What the panel, the Cores and the line are doing now. */
-interface World { panel: NonNullable<NightStep['panel']>; cores: 'ok' | 'dark'; pool: number; gridSta: 0 | 1; importW?: number; outW: number; line: 'up' | 'down'; coreCode?: number | 'unread'; slotCode?: number | 'unread'; core1?: 'ok' | 'dark'; slot1?: 'in' | 'out' }
+interface World { panel: NonNullable<NightStep['panel']>; cores: 'ok' | 'dark'; pool: number; gridSta: 0 | 1; importW?: number; outW: number; line: 'up' | 'down'; coreCode?: number | 'unread'; slotCode?: number | 'unread'; core1?: 'ok' | 'dark'; slot1?: 'in' | 'out'; slot3?: 'in' | 'out' }
 /** What outlives the add-on's process: the clock, the world, and the body the cloud last gave of each device. */
 interface Kept { t0: number; now: number; seq: number; world: World; last: Array<[string, Record<string, unknown>]> }
 
@@ -134,7 +139,7 @@ async function child(): Promise<void> {
   const last = new Map<string, Record<string, unknown>>(kept?.last ?? []);
   const panelBody = (): Record<string, unknown> => {
     seq += 1; // a new body is new content: the twelve channels move
-    const wh = (CORES.length - (world.slot1 === 'out' ? 1 : 0)) * CORE_WH;
+    const wh = (CORES.length - (world.slot1 === 'out' ? 1 : 0) - (world.slot3 === 'out' ? 1 : 0)) * CORE_WH;
     const body: Record<string, unknown> = {
       'pd303_mc.uploadMark.index': 5_000_000 + seq, 'pd303_mc.uploadMark.time': Math.floor(Date.now() / 1000), // v1.225.0
       'loadInfo.hall1Watt': [seq % 700, 134 + (seq % 91), 104, 302, 341, 70, 287, 70, 512, 88, 240, 60], 'wattInfo.gridWatt': world.importW ?? 0,
@@ -143,7 +148,7 @@ async function child(): Promise<void> {
     if (world.panel !== 'no-pool') Object.assign(body, { 'backupIncreInfo.backupBatPer': world.pool, 'backupIncreInfo.backupDischargeRmainBatCap': Math.round((world.pool / 100) * wh) });
     CORES.forEach((sn, i) => {
       const slot = `pd303_mc.backupIncreInfo.Energy${i + 1}Info.`;
-      Object.assign(body, { [`${slot}isConnect`]: i === 0 && world.slot1 === 'out' ? 0 : 1, [`${slot}hwConnect`]: 1, [`${slot}devInfo.modelInfo.sn`]: sn, [`${slot}devInfo.fullCap`]: CORE_WH });
+      Object.assign(body, { [`${slot}isConnect`]: (i === 0 && world.slot1 === 'out') || (i === 2 && world.slot3 === 'out') ? 0 : 1, [`${slot}hwConnect`]: 1, [`${slot}devInfo.modelInfo.sn`]: sn, [`${slot}devInfo.fullCap`]: CORE_WH });
     });
     if (typeof world.slotCode === 'number') body['pd303_mc.backupIncreInfo.Energy1Info.errorCodeNum'] = world.slotCode;
     return body;
@@ -219,6 +224,10 @@ async function child(): Promise<void> {
   const haStateCache = await import('../../src/haStateCache.js');
   const { generateAudioAssets } = await import('../../src/audioAssets.js');
   const { pcmToWav } = await import('../../src/wyomingTts.js');
+  const { createCriticalAck } = await import('../../src/criticalAck.js');
+  const { startStandingAlarms } = await import('../../src/standingAlarms.js');
+  const { voiceOnset } = await import('../../src/voiceNews.js');
+  const { siteYmd, siteHour, siteTimeZone, zonedWallTimeMs } = await import('../../src/siteTime.js');
   const { makeRecorderStub } = await import('./recorderStub.js');
   mkdirSync(file('klaxon'), { recursive: true });
   await generateAudioAssets(file('klaxon'), () => {});
@@ -232,7 +241,9 @@ async function child(): Promise<void> {
     captureLrFeatures: (async () => null) as never,
     send: (async (_channel: unknown, m: { title: string; severity: string }) => { evening.pushed.push({ min: minute(), severity: m.severity, title: m.title }); }) as never,
   });
+  let counted: readonly Alert[] | null = null;
   const broadcast = startBroadcastMonitor(store, log, {
+    onCounted: (c) => { counted = c; },
     klaxonDir: file('klaxon'), cacheDir: file('audio-render'), cacheUrlPath: '/audio-render',
     alertSetSettledSince: () => monitor.alertSetSettledSince(),
     renderTts: (async ({ text }: { text: string }) => {
@@ -241,6 +252,18 @@ async function child(): Promise<void> {
       pcm.write(MARK + text, 100, 'utf8');
       return { ok: true as const, wav: pcmToWav(pcm, 22_050, 2, 1), durationMs: 1_500 };
     }) as never,
+  });
+  // v1.230.0 — what is said of an alarm after its first announcement.
+  const ack = createCriticalAck({ path: file('critical-ack.json'), now: Date.now, onsetOf: voiceOnset, log: { info: log, warn: log } });
+  const push = async (m: { title: string; severity: string }): Promise<void> => { evening.pushed.push({ min: minute(), severity: m.severity, title: m.title }); };
+  startStandingAlarms({
+    ack, alerts: () => store.get().alerts ?? [], counted: () => counted, namedAloudAt: (fp) => broadcast.namedAloudAt(fp), onsetOf: voiceOnset,
+    speaks: () => { const c = broadcast.config(); return { criticals: c.enabled, warnings: c.enabled && c.minSeverity === 'warning' }; },
+    pushesWarnings: () => true,
+    announce: (p, en, es) => broadcast.announce(p, en, es, { selfRetried: true }),
+    push, closeCard: async () => {},
+    clock: { ymd: siteYmd, hour: siteHour, at: (ymd, hour) => zonedWallTimeMs(ymd, hour, 0, siteTimeZone()) },
+    now: Date.now, bootMs: Date.now(), path: file('said-alarms.json'), log,
   });
   let roster: ReadonlySet<string> = new Set();
   const ladders = startSocLadders(store, {
@@ -275,7 +298,8 @@ async function child(): Promise<void> {
 
   /* ── the night ── */
   for (const step of plan.steps) {
-    const { to, raisedOver, flip, ...now } = step;
+    const { to, raisedOver, flip, ack: acknowledge, ...now } = step;
+    if (acknowledge) ack.ack(null, 'web', store.get().alerts ?? []);
     const min = step.min - (flip == null ? 0 : (flip.atS + flip.forS) * 1000 / MIN);
     Object.assign(world, now);
     if (flip != null) {

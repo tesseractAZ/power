@@ -189,7 +189,7 @@ test('★★★ end to end: held while the data arrives (on screen, not pushed, 
   const devices = store.get().devices as Record<string, DeviceSnapshot>;
   devices[PANEL] = {
     sn: PANEL, deviceName: 'Smart Home Panel 2', productName: 'Smart Home Panel 2', online: true, lastUpdated: Date.now(),
-    projection: { kind: 'shp2', backupBatPercent: 60, backupReserveSoc: 15, pairedCircuits: [], sources: [{ slot: 1, sn: CORE, isConnected: true }] },
+    projection: { kind: 'shp2', backupBatPercent: 60, backupReserveSoc: 15, pairedCircuits: [], sources: [{ slot: 1, sn: CORE, isConnected: false }] }, // v1.230.0 — not connected: its offline is a warning
   } as unknown as DeviceSnapshot;
   devices[CORE] = dev(CORE, 'DELTA Pro Ultra', 'Core 5', { online: true, lastUpdated: Date.now() });
   store.markFirstPollSettled();

@@ -326,6 +326,7 @@ Served at **`GET /api/alert-settings`** (`alertSettingsResponse()`, cached in-pr
 | `/api/maintenance` | GET | `{ windows, recentlyEnded, defaultMinutes, minMinutes, maxMinutes, choicesMinutes }`: each window in force with its label, Core number, start, end, time left, held and held-critical counts, source and note; the windows ended in the last 24 h with their reason (120 a minute) |
 | `/api/maintenance` | POST | `{ sn, minutes, note?, source? }` starts or extends one Core's window (write-gated, 10 a minute; the serial travels in the body); 400 not a Core or outside 15–240 minutes, 404 unknown device, 409 at the limit, a request that would not move the end, or the last home Core, 500 not saved |
 | `/api/maintenance/end` | POST | `{ sn }` ends one Core's window (404 when none is open), `{ all: true }` every window (write-gated, 10 a minute) |
+| `/api/criticals/ack` | POST | `{ key }` acknowledges one critical alarm that stands (the snapshot's `criticals[].key`; 404 when it no longer stands), `{ all: true }` every one (write-gated, 20 a minute; the key travels in the body). It ends that fault's reminders, nothing else (broadcast chapter, section 2.7) |
 
 ---
 

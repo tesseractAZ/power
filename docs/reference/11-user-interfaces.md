@@ -97,6 +97,8 @@ Note the id/label mismatch: the **Battery** tab uses internal id `thermal` (hist
 
 #### 1.3 Dashboard tab (landing page)
 
+Above every tab, under the header: **CriticalBanner** (`components/CriticalBanner.tsx`, v1.230.0), one red block for each critical alarm or fault in the equipment that stands and nobody has acknowledged, with what it is, since when and an **Acknowledge** button (`POST /api/criticals/ack`, write-auth); once acknowledged it is one quiet line for as long as the alarm stands.
+
 Rendered inline in `App.tsx`. Top-to-bottom:
 
 - **GridVetoClear** (`components/GridVetoClear.tsx`, v1.184.0): the "Grid is back — clear" button. It appears only while the top-level `grid.vetoClearable` is set, so it shows even with no projected panel, and it posts `/api/grid-veto/clear` (write-auth). Since v1.217.0 its sentence (`gridVetoText`, `cards/shp2CardModel.ts`) says that the declared grid is not counted, because a panel's last grid reading was not Grid OK and no fresh reading has replaced it; it makes no claim about the grid itself, which another panel or a measured flow can still show present, and it adds the server's reason only where that marks the reading "(last reading…". It had read "Off-grid from the panel's last reading".

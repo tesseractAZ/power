@@ -289,8 +289,8 @@ const MUTANTS = [
   {
     id: 'xlii. ★★ the tick bypasses speakableAlerts',
     file: BC,
-    find: '    const alerts = speakableAlerts(raw, tickNow, voiceOnset);',
-    to: '    const alerts = raw; /* MUTANT */',
+    find: '    const alerts = newsFirst(speakableAlerts(raw, tickNow, voiceOnset));',
+    to: '    const alerts = newsFirst(raw); /* MUTANT */',
     why: 'Silenced priorities, audible:false and the imbalance speak hold all stop applying to the broadcast.',
   },
   {

@@ -67,8 +67,8 @@ const MUTANTS = [
   {
     id: 'iv. ★ the alert is filed under System instead of the device',
     file: ALERTS,
-    find: "    device: label,\n    priority: 'medium',\n    title: `Device telemetry gap",
-    to: "    device: 'System', /* MUTANT */\n    priority: 'medium',\n    title: `Device telemetry gap",
+    find: "    device: label,\n    priority: advisory ? 'low' : 'medium',\n    title: `Device telemetry gap",
+    to: "    device: 'System', /* MUTANT */\n    priority: advisory ? 'low' : 'medium',\n    title: `Device telemetry gap",
     why: 'notifyLocator returns "" for System, so the push title names no device at all.',
   },
   {
@@ -176,8 +176,8 @@ const MUTANTS = [
   {
     id: 'xix. ★★ the alert monitor stops passing device names',
     file: MONITOR,
-    find: '      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS, (sn) => snap.devices[sn]?.deviceName, (sn) => gapPanelSns.has(sn)),',
-    to: '      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS, undefined, (sn) => gapPanelSns.has(sn)), /* MUTANT */',
+    find: '      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS, (sn) => snap.devices[sn]?.deviceName, (sn) => gapPanelSns.has(sn), coreFeedIsAdvisory(snap.devices)),',
+    to: '      ...outageAlerts(recorder.telemetryGaps(), Date.now(), OUTAGE_ALERT_OPTS, undefined, (sn) => gapPanelSns.has(sn), coreFeedIsAdvisory(snap.devices)), /* MUTANT */',
     why: 'Every pure function stays correct and the live alert names the device only by serial.',
   },
   {
