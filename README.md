@@ -151,7 +151,7 @@ an EcoFlow **Smart Home Panel 2**, three **Delta Pro Ultra** Cores (battery and 
 >   what Power writes to your devices, options by goal, and troubleshooting.
 > - **Two lists:** every option is in [`docs/guide/options.md`](docs/guide/options.md), and every
 >   Home Assistant entity in [`docs/guide/entities.md`](docs/guide/entities.md).
-> - **The manual** is the [engineering reference](docs/reference/README.md) (~20,500 lines in 24
+> - **The manual** is the [engineering reference](docs/reference/README.md) (~21,000 lines in 24
 >   reference files). It documents **every** feature and engine: what it does, its exact math, where
 >   its data comes from, its endpoints, sensors and options, and how it handles special cases.
 >
