@@ -1372,7 +1372,7 @@ const MUTANTS = [
   {
     id: 'A-xxiii. ★ the documented SQL restore drops the samples-generation step',
     file: ARCH,
-    find: ', and advance the samples\ngeneration with `UPDATE held_generation SET gen = gen + 1 WHERE id = 1`. Without that last step the\nanalytics worker\'s closed-day memos and report caches (above) keep serving the days without the\nrestored rows until the next restart: the generation is the only signal that `samples` changed\nother than by appending.',
+    find: ', and advance the samples generation\n    with `UPDATE held_generation SET gen = gen + 1 WHERE id = 1`.\n  - Without that last step the analytics worker\'s closed-day memos and report caches (above) keep serving the days\n    without the restored rows until the next restart: the generation is the only signal that `samples` changed other\n    than by appending.',
     to: '. <!-- MUTANT -->',
     why: 'A restore by SQL leaves the worker serving the days without the restored rows until the next restart.',
   },

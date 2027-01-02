@@ -140,45 +140,53 @@ is listed in [your home](../guide/your-home.md).
 
 ### Security posture
 
-The design principle: **read endpoints are open; every write is gated.** Read endpoints
-(snapshot, history, forecast) are unauthenticated by design, and the binding reason is
-the audible alarm path, not any browser client: `/audio-render/*` and `/chimes/*` are
-plain static routes with no auth preHandler, and `BROADCAST_AUDIO_BASE` defaults to the
-add-on's own host, so Home Assistant media players, Music Assistant, and the SIP
-intercom all fetch klaxon and TTS WAVs unauthenticated at alarm time.
-★★★ **Do not gate these reads: a 401 to a speaker is a silent alarm.** Writes require
-one of three credentials, plus an extra lockdown on the raw device-command path. Defense-in-depth is layered on top with an
-AppArmor profile.
+The design principle: **read endpoints are open; every write is gated.**
+
+- **Why reads are open**
+  - Read endpoints (snapshot, history, forecast) are unauthenticated by design, and the binding reason is the audible
+    alarm path, not any browser client. `/audio-render/*` and `/chimes/*` are plain static routes with no auth
+    preHandler, and `BROADCAST_AUDIO_BASE` defaults to the add-on's own host.
+  - So Home Assistant media players, Music Assistant, and the SIP intercom all fetch klaxon and TTS WAVs unauthenticated
+    at alarm time.
+  - ★★★ **Do not gate these reads: a 401 to a speaker is a silent alarm.**
+- **Writes and AppArmor:** Writes require one of three credentials, plus an extra lockdown on the raw device-command
+  path. Defense-in-depth is layered on top with an AppArmor profile.
 
 #### Write-auth gate (`requireWriteAuth`, `server/src/auth.ts`)
 
-Built by `createAuth({ host, port, log })` at boot. Applied as a Fastify `preHandler` on
-every POST/PUT/DELETE route since v1.187.16, except the two loopback-only backup-hook routes
-(`POST /api/internal/backup-window/{pre,post}`, v1.187.20), which answer only a loopback TCP peer
-(`requireLoopbackPeer`) because the Supervisor's `backup_pre`/`backup_post` hook has no token. Until then two routes were
-open: `POST /api/alerts/outcome` (the alert-feedback log, which also updates the online
-pack-risk model) and `POST /api/energy-history/backfill` (a bounded background vendor-history
-fetch that writes the vendor ledger). `server/test/writeRoutesGated.test.ts` scans every
-`app.post`/`put`/`patch`/`delete` registration in `index.ts` and fails if one lacks the gate, and
-since v1.187.20 also every registration in any server module (template-literal paths included),
-accepting `requireWriteAuth` or `requireLoopbackPeer` (harness `scripts/mutate-v1187-16.mjs`, W-i–W-iii). The dashboard's outcome buttons reach the route
-through Ingress or same-origin, like every other dashboard write.
+Built by `createAuth({ host, port, log })` at boot. Applied as a Fastify `preHandler` on every POST/PUT/DELETE route
+since v1.187.16, except the two loopback-only backup-hook routes (`POST /api/internal/backup-window/{pre,post}`,
+v1.187.20), which answer only a loopback TCP peer (`requireLoopbackPeer`) because the Supervisor's
+`backup_pre`/`backup_post` hook has no token.
+
+- **Before v1.187.16:** Until then two routes were open: `POST /api/alerts/outcome` (the alert-feedback log, which also
+  updates the online pack-risk model) and `POST /api/energy-history/backfill` (a bounded background vendor-history fetch
+  that writes the vendor ledger).
+- **The test, and the dashboard:** `server/test/writeRoutesGated.test.ts` scans every `app.post`/`put`/`patch`/`delete`
+  registration in `index.ts` and fails if one lacks the gate, and since v1.187.20 also every registration in any server
+  module (template-literal paths included), accepting `requireWriteAuth` or `requireLoopbackPeer` (harness
+  `scripts/mutate-v1187-16.mjs`, W-i–W-iii). The dashboard's outcome buttons reach the route through Ingress or
+  same-origin, like every other dashboard write.
 
 It is also applied on the admin GETs `/api/writes/log`, `/api/admin/addons` and `/api/broadcast/discover`. A request is accepted if **any** of three conditions hold:
 
-1. **HA Ingress** — an ingress header is present (`hasIngressHeader`: `X-Forwarded-Prefix`, set
-   by Home Assistant Core since 2026.12, or `X-Ingress-Path`, which Core's code marks
-   deprecated) **AND** `isSupervisorSource(req.ip)` is true. Core 2026.12 sets both headers on
-   every ingress request (`X-Ingress-Path` deprecated), Core before 2026.12 only `X-Ingress-Path`,
-   and the Supervisor passes them on after checking the ingress session; only the header's
-   presence is read, never its value. Either header alone is forgeable from the directly-published
-   `:8787` LAN port, by another add-on, and by any reverse proxy that adds `X-Forwarded-Prefix`
-   itself, so the TCP peer is additionally pinned to the Supervisor's own address `172.30.32.2`
-   (`SUPERVISOR_IPV4`, IPv4-mapped-IPv6 normalized), not the rest of the Supervisor network
-   `172.30.32.0/23`, which holds every add-on and the gateway that host-network processes
-   connect from (before v1.213.4 the whole network was accepted). `req.ip` is the raw,
-   unspoofable socket peer because Fastify runs with **trustProxy OFF** — so a client-supplied
-   `X-Forwarded-For` cannot fake it. **Both** conditions must hold, closing the LAN-forge bypass.
+1. **HA Ingress** — an ingress header is present (`hasIngressHeader`: `X-Forwarded-Prefix`, set by
+   Home Assistant Core since 2026.12, or `X-Ingress-Path`, which Core's code marks deprecated) **AND**
+   `isSupervisorSource(req.ip)` is true.
+   - **The two headers:** Core 2026.12 sets both headers on every ingress request
+     (`X-Ingress-Path` deprecated), Core before 2026.12 only `X-Ingress-Path`, and the Supervisor
+     passes them on after checking the ingress session; only the header's presence is read, never
+     its value.
+   - **The source address**
+     - Either header alone is forgeable from the directly-published `:8787` LAN port, by another
+       add-on, and by any reverse proxy that adds `X-Forwarded-Prefix` itself, so the TCP peer is
+       additionally pinned to the Supervisor's own address `172.30.32.2` (`SUPERVISOR_IPV4`,
+       IPv4-mapped-IPv6 normalized), not the rest of the Supervisor network `172.30.32.0/23`,
+       which holds every add-on and the gateway that host-network processes connect from (before
+       v1.213.4 the whole network was accepted).
+     - `req.ip` is the raw, unspoofable socket peer because Fastify runs with **trustProxy OFF** —
+       so a client-supplied `X-Forwarded-For` cannot fake it.
+     - **Both** conditions must hold, closing the LAN-forge bypass.
 2. **Same-origin** — `req.headers.origin` is in the same-origin allow-list built by
    `buildSameOrigins(host, port)`: `http(s)://{host}:{port}`, `http(s)://homeassistant.local:{port}`,
    `http(s)://localhost:{port}`, `http(s)://127.0.0.1:{port}`, `http(s)://[::1]:{port}`, plus every
@@ -249,19 +257,24 @@ The non-debug device writes all use the documented `PD303_APP_SET` shape and the
 
 #### Audit log (`server/src/writeLog.ts`)
 
-Every write action is appended as JSON Lines to `/data/writes.log` (path override:
-`WRITE_LOG_PATH` env, default sibling-of-DB). Each row:
-`{ ts, action, sn, params, source:{ip,ua}, outcome, code, message, durationMs }`.
-Content is re-serialized through an explicit typed shape (`sanitizeWriteLogEntry`) — known
-fields only, finite-coerced numbers, control-stripped/length-bounded strings (CodeQL
-`js/http-to-file-access`); the path itself is a fixed constant, never request-influenced.
-`GET /api/writes/log?limit=N` (default 50, clamped 1–500) tails it, re-reading at most
-256 KiB — and is itself behind `requireWriteAuth` because it can leak source IPs and attempted
-command shapes. v1.197.0 — a maintenance window writes nothing to a device, but each start, extension and
-end is a row too (`maintenance-start`, `maintenance-extend`, `maintenance-end`; `sn` the Core,
-`params` its start and end, and for an end the reason and the held, held-critical, still-active
-and settings-changed counts). An acknowledged alarm is a row as well (`critical-ack`; `params` its
-title, its error code and whether it came from the page or the API).
+Every write action is appended as JSON Lines to `/data/writes.log` (path override: `WRITE_LOG_PATH` env,
+default sibling-of-DB). Each row: `{ ts, action, sn, params, source:{ip,ua}, outcome, code, message,
+durationMs }`.
+
+- **How content is bounded:** Content is re-serialized through an explicit typed shape
+  (`sanitizeWriteLogEntry`) — known fields only, finite-coerced numbers, control-stripped/length-bounded
+  strings (CodeQL `js/http-to-file-access`); the path itself is a fixed constant, never
+  request-influenced.
+- **Reading the log:** `GET /api/writes/log?limit=N` (default 50, clamped 1–500) tails it, re-reading at
+  most 256 KiB. The route is itself behind `requireWriteAuth` because it can leak source IPs and
+  attempted command shapes.
+- **Maintenance and acknowledgement rows**
+  - v1.197.0 — a maintenance window writes nothing to a device, but each start, extension and end is a
+    row too (`maintenance-start`, `maintenance-extend`, `maintenance-end`).
+  - In such a row `sn` is the Core and `params` its start and end, and for an end the reason and the
+    held, held-critical, still-active and settings-changed counts.
+  - An acknowledged alarm is a row as well (`critical-ack`; `params` its title, its error code and
+    whether it came from the page or the API).
 
 #### In-process rate limiting
 
@@ -296,26 +309,32 @@ the HA security rating and confines the process even if a Fastify endpoint is ex
 - **Capabilities explicitly denied:** `sys_admin`, `sys_module`, `sys_rawio`, `sys_ptrace`,
   `sys_boot`, `sys_time`, `mac_admin`, `mac_override`.
 - **Reads (since v1.197.2): granted per top-level folder, never per file.** The blanket `file,`
-  rule (kept from v1.7.1 to v1.197.0) is gone. The image's own folders are granted whole, so s6,
-  bashio, jq, npm, tsx, node and esbuild cannot meet a read denial: `/bin`, `/sbin`, `/lib`,
-  `/lib64`, `/usr`, `/package` and `/command` readable and mappable, `/etc`, `/var` and `/app`
-  readable, `/init` readable and executable. Outside them: `/data`, `/share/ecoflow-panel`,
-  `/tmp`, `/var/tmp` and `/run` (`rwk`), all of `/proc` (read), and in `/sys` the thermal zones,
-  the cgroup limits, the transparent-huge-page settings, the network interfaces and `/sys/devices`
-  (read). A read nothing grants is refused and logged as `apparmor="DENIED"`. The Go runtime
-  inside esbuild reads the huge-page size on every start (tsx starts esbuild in the server and in
-  each worker that loads TypeScript); `<abstractions/base>` grants that file only from AppArmor
-  3.0.12 and 3.1.6 on, so the profile grants the folder itself rather than depend on the host's
-  AppArmor version.
+  rule (kept from v1.7.1 to v1.197.0) is gone.
+  - **The image's own folders** are granted whole, so s6, bashio, jq,
+    npm, tsx, node and esbuild cannot meet a read denial: `/bin`, `/sbin`, `/lib`, `/lib64`,
+    `/usr`, `/package` and `/command` readable and mappable, `/etc`, `/var` and `/app` readable,
+    `/init` readable and executable.
+  - **Folders outside the image:** Outside them: `/data`, `/share/ecoflow-panel`, `/tmp`,
+    `/var/tmp` and `/run` (`rwk`), all of `/proc` (read), and in `/sys` the thermal zones, the
+    cgroup limits, the transparent-huge-page settings, the network interfaces and `/sys/devices`
+    (read). A read nothing grants is refused and logged as `apparmor="DENIED"`.
+  - **The huge-page size:** The Go runtime inside esbuild reads the huge-page size on every start
+    (tsx starts esbuild in the server and in each worker that loads TypeScript);
+    `<abstractions/base>` grants that file only from AppArmor 3.0.12 and 3.1.6 on, so the profile
+    grants the folder itself rather than depend on the host's AppArmor version.
 - **Exec, by the path the kernel checks:** AppArmor checks the target of a symlink, so the grants
-  name `/usr/lib/bashio/bashio` (for `/usr/bin/bashio`), npm's `npm-cli.js` (for `/usr/bin/npm`),
-  `tsx/dist/cli.mjs` (for `node_modules/.bin/tsx`), esbuild's service binary, every s6-overlay
-  package under `/package` (where `/command/*` resolves) and the scripts s6 copies into `/run` at
-  boot (`/run/service`, `/run/s6`, `/run/s6-rc*`), beside the program folders `/bin`, `/sbin`,
-  `/usr/bin`, `/usr/sbin` and `/usr/local/bin` and s6's script folders under `/etc`
-  (`/etc/s6-overlay`, `/etc/s6`, `/etc/cont-init.d`, `/etc/services.d`, `/etc/cont-finish.d`;
-  the last runs at stop). Each of these was backed up by `file,` until v1.197.2 and is now the only
-  exec grant for its folder; `apparmorProfile.test.ts` pins every one.
+  name the targets.
+  - **Symlink targets and s6:** They are `/usr/lib/bashio/bashio` (for `/usr/bin/bashio`), npm's
+    `npm-cli.js` (for `/usr/bin/npm`), `tsx/dist/cli.mjs` (for `node_modules/.bin/tsx`) and
+    esbuild's service binary. The grants also name every s6-overlay package under `/package` (where
+    `/command/*` resolves) and the scripts s6 copies into `/run` at boot (`/run/service`,
+    `/run/s6`, `/run/s6-rc*`).
+  - **Program and script folders:** Beside them stand the program folders `/bin`, `/sbin`,
+    `/usr/bin`, `/usr/sbin` and `/usr/local/bin`. So do s6's script folders under `/etc`
+    (`/etc/s6-overlay`, `/etc/s6`, `/etc/cont-init.d`, `/etc/services.d`, `/etc/cont-finish.d`; the
+    last runs at stop).
+  - **Until v1.197.2:** Each of these was backed up by `file,` until v1.197.2 and is now the only
+    exec grant for its folder; `apparmorProfile.test.ts` pins every one.
 - **`/share`: the add-on's own folder only.** `/share/ecoflow-panel` (the database snapshot and the
   backup hook's journal) is `rwk` and the listing of `/share` itself is readable; other add-ons'
   files there are refused.
@@ -354,16 +373,18 @@ the HA security rating and confines the process even if a Fastify endpoint is ex
   ALLOWED/DENIED record for either. The final profile was compiled fresh (`apparmor_parser -T -Q -K`)
   before shipping. Invariants pinned in `apparmorProfile.test.ts` (harness `mutate-v1187-15.mjs`).
 - **Review 2026-10-31 (v1.197.2), the per-tree profile:** the boot test below ran on the v1.197.0 image
-  and again on the v1.197.1 image (the image this release ships with; v1.197.2 changes no image
-  file), rules sha256 `7eb370fc…`. Each run: a complain pass and an enforced pass of three boots and
-  three stops (3–6 s, exit 0, clean-shutdown marker written), the API, a WebSocket, the worker
-  reports, the maintenance endpoints, the database snapshot to `/share/ecoflow-panel`, an SSH
-  console login and both backup-hook phases all succeeding. The complain passes logged no `ALLOWED`
-  record outside the four probes; the enforced passes logged `DENIED` for the probes only (a read
-  and a write under another `/share` folder, an executable in `/data`, a `/proc/<pid>/mem` write),
-  with no kernel audit loss. The candidate was then loaded in complain mode in place on the
-  running add-on for 20 h (2026-10-31 16:22 to 11-01 12:49), across an evening of alarm
-  announcements, a night and a scheduled backup, with no record and no audit loss, before the release.
+  and again on the v1.197.1 image (the image this release ships with; v1.197.2 changes no image file),
+  rules sha256 `7eb370fc…`.
+  - **What each run covered:** Each run: a complain pass and an enforced pass of three boots and three
+    stops (3–6 s, exit 0, clean-shutdown marker written), the API, a WebSocket, the worker reports, the
+    maintenance endpoints, the database snapshot to `/share/ecoflow-panel`, an SSH console login and
+    both backup-hook phases all succeeding.
+  - **What was logged:** The complain passes logged no `ALLOWED` record outside the four probes; the
+    enforced passes logged `DENIED` for the probes only (a read and a write under another `/share`
+    folder, an executable in `/data`, a `/proc/<pid>/mem` write), with no kernel audit loss.
+  - **On the running add-on:** The candidate was then loaded in complain mode in place on the running
+    add-on for 20 h (2026-10-31 16:22 to 11-01 12:49), across an evening of alarm announcements, a
+    night and a scheduled backup, with no record and no audit loss, before the release.
 - **Boot test for a read or exec change (v1.197.2 onward), required before it ships:**
   - *Preconditions.* Docker on the host is reachable from the shell used (on Home Assistant OS, the
     SSH add-on with protection mode off); the test never changes protection mode or the SSH
@@ -374,18 +395,19 @@ the HA security rating and confines the process even if a Fastify endpoint is ex
   - *Image.* The image the release will ship (see *Shipping gate* below). Record its image id and
     `io.hass.version` label beside the result.
   - *Run.* Compile the candidate fresh on the host (`apparmor_parser -T -Q -K`), then load a copy
-    renamed `power_aa_test` in complain mode with every new deny as `audit deny`. Run a throwaway
-    container of the image under it (`--security-opt apparmor=power_aa_test`) on an internal
-    network with no egress, throwaway `/data` and `/share` volumes, a sanitized `options.json`
-    (dummy EcoFlow keys; notifications, broadcasts, MQTT discovery and night-charge writes off; the
-    SSH console on with a throwaway password) and a stub answering as the Supervisor. Start it with
-    the real `/init` (s6 is the risk). Exercise the API, a WebSocket, the worker reports, the
-    database snapshot, the maintenance endpoints, an SSH console login and both backup-hook phases
-    (`docker exec`), and let it run at least 10 minutes for the timers. Stop and start it three
-    times, each stop with the Supervisor's stop timeout: `config.yaml` sets no `timeout:`, so the
-    Supervisor waits 10 s and then kills the container (`docker stop -t 10`). Probe what must stay
-    refused (a file under another `/share` folder, an executable copied into `/data`, a write to
-    `/proc/self/mem`).
+    renamed `power_aa_test` in complain mode with every new deny as `audit deny`.
+    - **The test container:** Run a throwaway container of the image under it (`--security-opt
+      apparmor=power_aa_test`) on an internal network with no egress, throwaway `/data` and
+      `/share` volumes, a sanitized `options.json` (dummy EcoFlow keys; notifications, broadcasts,
+      MQTT discovery and night-charge writes off; the SSH console on with a throwaway password) and
+      a stub answering as the Supervisor. Start it with the real `/init` (s6 is the risk).
+    - **What to exercise:** Exercise the API, a WebSocket, the worker reports, the database
+      snapshot, the maintenance endpoints, an SSH console login and both backup-hook phases
+      (`docker exec`), and let it run at least 10 minutes for the timers.
+    - **Stops and refused access:** Stop and start it three times, each stop with the Supervisor's
+      stop timeout: `config.yaml` sets no `timeout:`, so the Supervisor waits 10 s and then kills
+      the container (`docker stop -t 10`). Probe what must stay refused (a file under another
+      `/share` folder, an executable copied into `/data`, a write to `/proc/self/mem`).
   - *Complain pass.* Read the host audit journal for the test profile: every `ALLOWED` record
     outside the probes becomes a rule or a documented denial, and the run repeats until there are
     none.
@@ -425,27 +447,32 @@ the HA security rating and confines the process even if a Fastify endpoint is ex
 
 ★ Two hard-won footguns baked into the profile comments (do not "clean up"):
 
-1. **`/init` and the s6 trees stay readable AND executable; reads are granted per folder, never
-   per file, and never without the boot test.** v1.7.0 replaced the blanket `file,` rule with a
-   per-path allow-list that had `/init ix` (execute only), but `/init` is a `/bin/sh` script and
-   s6-overlay **re-opens `/init` for READING** → `/bin/sh: can't open '/init': Permission
-   denied` crash-loop → whole add-on (and alarm) down, invisibly (init never reaches the server's
-   log). Reverted v1.7.1; v1.7.2 kept `file,` and layered **write-immutability** deny rules on the
-   code/binary/lib dirs (`deny /app|/usr|/bin|/sbin|/lib|/lib64|/init … wl`). v1.197.2 drops
-   `file,` again, granting the image's folders whole and only after the isolated boot test above.
-   Two traps the test exists for: AppArmor checks an exec by the symlink's **target**
-   (`/usr/bin/bashio` is `/usr/lib/bashio/bashio`; `/command/*` are files under versioned
-   `/package/admin/<package>-<version>` folders), and a `*` or `**` that starts a path element
-   never matches an empty name (`/data/**` does not match `/data/`; a folder's own listing needs
-   `/data/{,**}`).
-2. **★★ The write-mask is `wl`, NOT `wal`.** The append bit `a` and write bit `w` are mutually
-   exclusive in a single rule on the stricter apparmor parser HAOS ships on **kernel 6.18**.
-   v1.7.2–v1.9.0 shipped `wal`, which parsed on the old feature set but the compiled result was
-   cached; a host reboot into the new feature set forced a fresh compile that rejected `wal`
-   (`Conflict 'a' and 'w' perms are mutually exclusive`) → profile failed to load → container
-   couldn't start → **whole alarm DOWN** until hot-patched (v1.9.1 fix). **Never combine `a`
-   with `w`; validate any mask change with `apparmor_parser -T -Q` (fresh, cache-skipping)
-   before shipping.**
+1. **`/init` and the s6 trees stay readable AND executable.**
+
+   **Reads are granted per folder, never per file, and never without the boot test.**
+   - **The v1.7.0 crash-loop:** v1.7.0 replaced the blanket `file,` rule with a per-path
+     allow-list that had `/init ix` (execute only). But `/init` is a `/bin/sh` script and
+     s6-overlay **re-opens `/init` for READING**. The result was a `/bin/sh: can't open '/init':
+     Permission denied` crash-loop, and the whole add-on (and alarm) down, invisibly (init never
+     reaches the server's log).
+   - **From v1.7.1 to v1.197.2:** Reverted v1.7.1; v1.7.2 kept `file,` and layered **write-immutability**
+     deny rules on the code/binary/lib dirs (`deny /app|/usr|/bin|/sbin|/lib|/lib64|/init … wl`).
+     v1.197.2 drops `file,` again, granting the image's folders whole and only after the isolated
+     boot test above.
+   - **Two traps** the test exists for: AppArmor checks an exec by the symlink's **target**
+     (`/usr/bin/bashio` is `/usr/lib/bashio/bashio`; `/command/*` are files under versioned
+     `/package/admin/<package>-<version>` folders), and a `*` or `**` that starts a path element
+     never matches an empty name (`/data/**` does not match `/data/`; a folder's own listing needs
+     `/data/{,**}`).
+2. **★★ The write-mask is `wl`, NOT `wal`.**
+   - **The two bits:** The append bit `a` and write bit `w` are mutually exclusive in a single
+     rule on the stricter apparmor parser HAOS ships on **kernel 6.18**. v1.7.2–v1.9.0 shipped
+     `wal`, which parsed on the old feature set but the compiled result was cached.
+   - **After a host reboot:** A host reboot into the new feature set forced a fresh compile
+     that rejected `wal` (`Conflict 'a' and 'w' perms are mutually exclusive`) → profile failed
+     to load → container couldn't start → **whole alarm DOWN** until hot-patched (v1.9.1 fix). **Never
+     combine `a` with `w`; validate any mask change with `apparmor_parser -T -Q` (fresh,
+     cache-skipping) before shipping.**
 
 Diagnostic note: on Home Assistant OS, AppArmor records go to the host's audit journal
 (`journalctl _TRANSPORT=audit` on the host), not to `/var/log/audit/audit.log` and not to `dmesg`.
@@ -507,18 +534,21 @@ pinned the last three floating tags: `actions/setup-node` in `ci.yml`'s advisory
 `actions/checkout` in `release.yml` and `tag-release.yml`, the two workflows with write
 permissions.
 
-**Every job runs on a pinned runner image** (`ubuntu-26.04`; `ubuntu-26.04-arm` for the
-aarch64 image build and for `codeql.yml`), never `ubuntu-latest`. GitHub moves `ubuntu-latest` to Ubuntu 26.04 in a
-rollout from 2026-10-19 to 2026-11-19 (actions/runner-images#14748); that one move would change
-python3, Docker, the docs jobs' pandoc and LibreOffice, possibly coreutils, and CodeQL's platform,
-under every job at once. Moving to a newer image is a one-commit label change, made deliberately:
-v1.187.20 moved every job but CodeQL to 26.04 after a trial of all fifteen checks (#520, pandoc
-3.7.0.2, LibreOffice 26.2.6) and of the native per-arch image builds (#523) on it. `codeql.yml`
-followed on 2026-12-28, from `ubuntu-24.04` to the arm64 image: CodeQL has a native Linux arm64 build
-since CLI 2.27.0 (`codeql-action` 4.38.0 downloads it), and its system requirements list Linux on
-arm64, though they name only Ubuntu 22.04 and 24.04. `server/test/workflowRunners.test.ts` fails on a
-`-latest` label, a quoted or matrix `-latest` runner, a job without `runs-on`, and a CodeQL runner
-other than `ubuntu-26.04-arm`.
+**Every job runs on a pinned runner image** (`ubuntu-26.04`; `ubuntu-26.04-arm` for the aarch64 image build and for
+`codeql.yml`), never `ubuntu-latest`.
+
+- **Why not ubuntu-latest:** GitHub moves `ubuntu-latest` to Ubuntu 26.04 in a rollout from 2026-10-19 to
+  2026-11-19 (actions/runner-images#14748); that one move would change python3, Docker, the docs jobs' pandoc and
+  LibreOffice, possibly coreutils, and CodeQL's platform, under every job at once.
+- **Moving to a newer image**
+  - Moving to a newer image is a one-commit label change, made deliberately: v1.187.20 moved every job but CodeQL
+    to 26.04 after a trial of all fifteen checks (#520, pandoc 3.7.0.2, LibreOffice 26.2.6) and of the native
+    per-arch image builds (#523) on it.
+  - `codeql.yml` followed on 2026-12-28, from `ubuntu-24.04` to the arm64 image: CodeQL has a native Linux arm64
+    build since CLI 2.27.0 (`codeql-action` 4.38.0 downloads it), and its system requirements list Linux on arm64,
+    though they name only Ubuntu 22.04 and 24.04.
+- **The test:** `server/test/workflowRunners.test.ts` fails on a `-latest` label, a quoted or matrix `-latest`
+  runner, a job without `runs-on`, and a CodeQL runner other than `ubuntu-26.04-arm`.
 
 ---
 
@@ -563,45 +593,61 @@ since the previous tag if empty). It:
 - `Type-check server` / `Type-check web` (`tsc --noEmit`).
 - `Type-check server tests` (`tsconfig.test.json`, src + test).
 - `Mutant anchors resolve` (`scripts/check-mutant-anchors.mjs`).
-- `Server tests`: `npm test`, then `scripts/check-doc-claims.mjs` against the pass count and the engine index ([Appendix A.13](A-feature-inventory.md#a13-engine-index)): each row's file must declare its identifier in code (a mention in a comment or a string does not count), every row must have the header's cell count (a pipe inside a cell is written `\|`), the index's count sentence (total, thread tallies, strict reading and its live and waiting split), the README's group counts and its count of write-capable engines must equal the rows, the README's floor must sit below the strict reading, and the swept surfaces (the README, the add-on's README, documentation and configuration, the image labels, the web manifest, and every guide and reference page) are read for the wordings that drifted before: an engine count that is neither the index total nor the README's floor, an approximate one ("~40", "about 40", "40+") or one in words, and a sentence that puts the engines as a whole on one thread. The sweep reads those known wordings, not every possible sentence; [`scripts/lib/engineIndex.mjs`](../../scripts/lib/engineIndex.mjs) lists exactly what it reads and what it does not. The suite has gated the PR since v1.58.0.
+- `Server tests`: `npm test`, then `scripts/check-doc-claims.mjs` against the pass count and the engine index ([Appendix A.13](A-feature-inventory.md#a13-engine-index)).
+  - **Engine index and README counts**
+    - Each row's file must declare its identifier in code (a mention in a comment or a string does not count). Every row must have the header's cell count (a pipe inside a cell is written `\|`).
+    - The index's count sentence (total, thread tallies, strict reading and its live and waiting split), the README's group counts and its count of write-capable engines must equal the rows. The README's floor must sit below the strict reading.
+  - **The wording sweep**
+    - The swept surfaces are read for the wordings that drifted before. Those surfaces are the README, the add-on's README, documentation and configuration, the image labels, the web manifest, and every guide and reference page.
+    - The wordings are an engine count that is neither the index total nor the README's floor, an approximate one ("~40", "about 40", "40+") or one in words, and a sentence that puts the engines as a whole on one thread.
+    - The sweep reads those known wordings, not every possible sentence; [`scripts/lib/engineIndex.mjs`](../../scripts/lib/engineIndex.mjs) lists exactly what it reads and what it does not. The suite has gated the PR since v1.58.0.
 - `No personal data in the tree` (`scripts/check-no-secrets.py`). It reads tracked text files and
-  skips anything else, so a tracked image is outside it. The README screenshots are therefore
-  rendered from the synthetic fleet in `scripts/screenshots/` (`fixture.mts`, served by
-  `serve.mts`), and `capture.mts` gates each one before writing it: the page may ask for no
-  endpoint the fixture does not serve (a read of a path the UI only writes to included), the
-  page's text may hold no serial outside the fixture's placeholders, and neither the page's text
-  nor an OCR read of the image, full-size or downscaled, may hold a device name ending in a hyphen
-  and four digits. The serial rule is not applied to an OCR read, which can read a 0 as an O.
-  Each tab's positive controls must be read and an OCR read must return at least 20 lines, so a
-  blank read cannot pass. The page text also goes through `check-no-secrets.py --stdin`, the same
-  rules on standard input. The capture is run by hand on macOS (headless Chrome, Vision OCR), not
-  in CI; its fixture, server and gate are held by `server/test/screenshotFixture.test.ts`,
-  `server/test/checkNoSecretsStdin.test.ts` and `scripts/mutate-screenshot-gate.mjs`.
+  skips anything else, so a tracked image is outside it.
+  - **The screenshot gate**
+    - The README screenshots are therefore rendered from the synthetic fleet in
+      `scripts/screenshots/` (`fixture.mts`, served by `serve.mts`), and `capture.mts` gates each
+      one before writing it. The page may ask for no endpoint the fixture does not serve (a read
+      of a path the UI only writes to included).
+    - The page's text may hold no serial outside the fixture's placeholders. Neither the page's
+      text nor an OCR read of the image, full-size or downscaled, may hold a device name ending in
+      a hyphen and four digits.
+  - **OCR and page-text checks:** The serial rule is not applied to an OCR read, which can read a
+    0 as an O. Each tab's positive controls must be read and an OCR read must return at least 20
+    lines, so a blank read cannot pass. The page text also goes through `check-no-secrets.py --stdin`,
+    the same rules on standard input.
+  - **Where the capture runs:** The capture is run by hand on macOS (headless Chrome, Vision OCR),
+    not in CI; its fixture, server and gate are held by `server/test/screenshotFixture.test.ts`,
+    `server/test/checkNoSecretsStdin.test.ts` and `scripts/mutate-screenshot-gate.mjs`.
 - `Dependency advisories` (`scripts/check-npm-audit.mjs`).
 - `Validate add-on config + translations`.
 - `Dockerfile smoke build (amd64)`.
 - `Build documentation (.docx + .pdf)` (bounded, and the PDF's table of contents checked; see Step 4).
 
-`release-pr.yml` runs on every pull request to `main` (`opened`, `synchronize`, `reopened` and
-`edited`, so a title edit re-runs it): `Release PR declares the version it names`
-(`scripts/check-release-pr.py`). It checks out with `fetch-depth: 0` and compares the version in
-`config.yaml` before and after GitHub's test merge (`HEAD^1` against `HEAD`), so a branch cut
-before the last release is not read as a downgrade. It fails: a version change under a title other
-than `Release v<new>`; a `Release vX` title that changes no version (v1.130.0, or a second release
-PR racing one that already merged); for a one-commit PR, a commit subject starting `Release v` that
-names another version or changes none (the repository's squash default lands a one-commit PR with
-its commit's subject, not the title, and `tag-release.yml` judges that subject); a version that is not strict `X.Y.Z` or is declared twice; a
-downgrade; a version already tagged or below the highest strict tag; and a missing CHANGELOG
-section, matched with `images.yml`'s exact `^## v?X\b`. It fails closed when `HEAD` is not a merge
-commit, unless `BASE_REV` names the revision to compare against (as `release.yml` does). The job
-ran in `ci.yml` until v1.187.17; its name, the required check's context, is unchanged.
+`release-pr.yml` runs on every pull request to `main` (`opened`, `synchronize`, `reopened` and `edited`, so a title edit
+re-runs it): `Release PR declares the version it names` (`scripts/check-release-pr.py`).
 
-Required before a merge: since 2026-10-11 branch protection on `main` requires every check above — the
-ten `ci.yml` checks (the type-check job runs for server and web), `release-pr.yml`'s release-PR check, `codeql.yml`'s three `Analyze (…)` jobs and the `CodeQL` result, fifteen in all
-(branch protection's `strict` is off). The `BranchAuth` ruleset also requires `CodeQL`, and its status-check
-rule requires the branch to be up to date with `main`; repository admins may bypass the ruleset. A job
-that is renamed or removed must have its old name replaced or removed in that list, or every pull
-request waits on a check that never reports; a new job is not required until it is added.
+- **What it compares:** It checks out with `fetch-depth: 0` and compares the version in `config.yaml` before and after
+  GitHub's test merge (`HEAD^1` against `HEAD`), so a branch cut before the last release is not read as a downgrade.
+- **What the check fails**
+  - It fails: a version change under a title other than `Release v<new>`. A `Release vX` title that changes no version
+    (v1.130.0, or a second release PR racing one that already merged).
+  - For a one-commit PR, a commit subject starting `Release v` that names another version or changes none (the
+    repository's squash default lands a one-commit PR with its commit's subject, not the title, and `tag-release.yml`
+    judges that subject). A version that is not strict `X.Y.Z` or is declared twice. A downgrade.
+  - A version already tagged or below the highest strict tag. And a missing CHANGELOG section, matched with
+    `images.yml`'s exact `^## v?X\b`.
+- **No merge commit; job name:** It fails closed when `HEAD` is not a merge commit, unless `BASE_REV` names the revision
+  to compare against (as `release.yml` does). The job ran in `ci.yml` until v1.187.17; its name, the required check's
+  context, is unchanged.
+
+Required before a merge: since 2026-10-11 branch protection on `main` requires every check above — the ten `ci.yml`
+checks (the type-check job runs for server and web), `release-pr.yml`'s release-PR check, `codeql.yml`'s three `Analyze
+(…)` jobs and the `CodeQL` result, fifteen in all (branch protection's `strict` is off).
+
+- **The ruleset:** The `BranchAuth` ruleset also requires `CodeQL`, and its status-check rule requires the branch to be
+  up to date with `main`; repository admins may bypass the ruleset.
+- **Renamed, removed or new jobs:** A job that is renamed or removed must have its old name replaced or removed in that
+  list, or every pull request waits on a check that never reports; a new job is not required until it is added.
 
 `codeql.yml` analyses `actions`, `javascript-typescript` and `python` on every push/PR and weekly.
 It fails on an `error`-level result or a `security-severity` ≥ 7.0 (`.github/scripts/check-sarif.mjs`).
@@ -623,15 +669,18 @@ on `workflow_dispatch`, one run at a time (`concurrency: tag-release`, `cancel-i
    continues, and still tags or re-dispatches what it should).
 3. `main` has since moved to another version → notice, exit 0 (that push's run reconciles it).
 4. `vV` is already tagged: at this commit or a later commit on `main` → fine; off `main` → red run.
-   At an earlier commit it is judged on the state: while a higher strict tag exists (`main` was
-   reverted to an older release, which HA offers as a downgrade) every push and dispatch is red until
-   `main` moves above it; and a push from another released version to it (a reused number) is red.
-   Leaving a version that was never tagged (a pre-release spelling, or a release whose run was
-   superseded) for the released one is not. If it has no GitHub Release, a re-run
-   (`GITHUB_RUN_ATTEMPT` > 1) or a manual dispatch re-dispatches `images.yml`; a first attempt only
-   warns, since `images.yml` may still be running. Only a 404 from the Release lookup
-   (`gh api repos/…/releases/tags/vV`) counts as no Release; any other lookup failure is a red run,
-   never a re-dispatch that would rebuild a sealed version's images.
+   - **Tagged at an earlier commit**
+     - At an earlier commit it is judged on the state: while a higher strict tag exists (`main` was
+       reverted to an older release, which HA offers as a downgrade) every push and dispatch is red
+       until `main` moves above it; and a push from another released version to it (a reused number)
+       is red.
+     - Leaving a version that was never tagged (a pre-release spelling, or a release whose run was
+       superseded) for the released one is not.
+   - **A tag without GitHub Release:** If it has no GitHub Release, a re-run (`GITHUB_RUN_ATTEMPT` > 1)
+     or a manual dispatch re-dispatches `images.yml`; a first attempt only warns, since `images.yml`
+     may still be running. Only a 404 from the Release lookup (`gh api repos/…/releases/tags/vV`)
+     counts as no Release; any other lookup failure is a red run, never a re-dispatch that would
+     rebuild a sealed version's images.
 5. `vV` is untagged and not above the highest strict tag → red run, nothing tagged.
 6. Otherwise it creates the annotated tag and pushes it, then
    **`gh workflow run images.yml -f version=X.Y.Z`**. It tags this commit when the push changed the
@@ -639,16 +688,18 @@ on `workflow_dispatch`, one run at a time (`concurrency: tag-release`, `cancel-i
    `main`, found by a first-parent walk. A bump under a subject other than `Release vX` is tagged
    with a warning; a subject naming another version is a red run after tagging.
 
-An ordinary push (version unchanged, tagged and released) is a no-op. A tag pushed with the default
-`GITHUB_TOKEN` won't trigger other workflows (GitHub's recursion guard), so it dispatches
-`images.yml` explicitly, after the tag push. Permissions: `contents: write`, `actions: write`;
-`timeout-minutes: 10`. Before this, the workflow ran only for a push that touched `config.yaml`
-with a subject starting `Release v`: a bump merged under another subject (v0.54.1) was never
-tagged (its Release was made by hand), and a `Release v` merge without the bump (v1.130.0) was
-never evaluated.
-`server/test/tagRelease.test.ts` and `tagReleaseEdges.test.ts` run the script in temporary
-repositories against a stub `gh`; `releasePrCheck.test.ts` runs `check-release-pr.py` against real
-test merges (harness `scripts/mutate-v1187-18r.mjs`).
+An ordinary push (version unchanged, tagged and released) is a no-op.
+
+- **Dispatch and permissions:** A tag pushed with the default `GITHUB_TOKEN` won't trigger other
+  workflows (GitHub's recursion guard), so it dispatches `images.yml` explicitly, after the tag
+  push. Permissions: `contents: write`, `actions: write`; `timeout-minutes: 10`.
+- **Before this workflow:** Before this, the workflow ran only for a push that touched
+  `config.yaml` with a subject starting `Release v`: a bump merged under another subject (v0.54.1)
+  was never tagged (its Release was made by hand), and a `Release v` merge without the bump
+  (v1.130.0) was never evaluated.
+- **Tests:** `server/test/tagRelease.test.ts` and `tagReleaseEdges.test.ts` run the script in
+  temporary repositories against a stub `gh`; `releasePrCheck.test.ts` runs `check-release-pr.py`
+  against real test merges (harness `scripts/mutate-v1187-18r.mjs`).
 
 #### Step 4 — `images.yml` (build + publish + release)
 
@@ -658,64 +709,79 @@ input. Its run name carries the version, and one run per version executes at a t
 build to `gh release create`. Jobs:
 1. **resolve** — validate/normalize the version: strict `X.Y.Z`, as `tag-release.yml` tags.
 2. **test** — checkout the tag, `npm ci`, `npm test`, `tsc --noEmit` on the server.
-3. **build** (matrix aarch64 + amd64, each on its **native** runner: `ubuntu-26.04-arm` /
-   `ubuntu-26.04` — no QEMU emulation, about a minute per arch vs 30–60 min under QEMU) — buildx build + push to
-   `ghcr.io/<owner>/{arch}-ecoflow-panel` as both `:{version}` and `:latest`. Base images
-   digest-pinned. GHA cache uses `ignore-error=true` so a flaky cache backend can't fail a release.
-   There is no QEMU step: nothing runs a foreign-arch binary, and it only pulled `tonistiigi/binfmt`
-   from Docker Hub on every job (`server/test/workflowNativeBuild.test.ts` fails if a matrix entry
-   pairs a platform with the other arch's runner, or if the step returns). The Buildx setup step
-   gets one retry after a 30 s pause, and a second failure fails the job: on the v1.187.12 release
-   run (2026-10-10) a Docker Hub token timeout failed the amd64 job before it built, so the release
-   job was skipped. On that run the `binfmt` pull recovered on its own retry; `setup-buildx-action`
-   v4.1.0 pulled `moby/buildkit` once and failed. From v4.4.0 (now pinned) that action
-   pre-pulls the BuildKit image itself, up to five attempts on a transient registry error, inside
-   the outer retry. The build step still resolves its Dockerfile frontend and `node:22-alpine` from
-   Docker Hub without a retry.
-4. **release** — extract the version's `CHANGELOG.md` section and `gh release create` the
-   GitHub Release (skipped if it already exists). The section header may be `## X.Y.Z` or
-   `## vX.Y.Z`; if there is no section, the job fails instead of publishing a placeholder. The
-   Release is marked Latest only when its tag is the highest strict `vX.Y.Z` tag, compared as
-   numbers (`--latest=false` otherwise; GitHub decides if the lookup fails), so re-running an older
-   version's release cannot demote a newer one, and a stray `v1.2.3-rc1` (which `sort -V` ranked
-   above `v1.2.3`) does not count. **The Release appearing = "go ahead and update the host."**
-   Permissions: `contents: write`, `packages: write`. The printable documentation (.docx and
-   .pdf) is built first and attached at creation; those steps are best-effort
-   (`continue-on-error`) and **bounded** (v1.187.3): each has `timeout-minutes` (pandoc 6,
-   .docx 5, LibreOffice 10, .pdf 5), `apt-get` runs under `timeout` with
-   `Acquire::Retries` / `Acquire::http(s)::Timeout`, and the docs tools under `timeout`, so a
-   stall ends as a failed step the Release survives. The Release step itself is bounded
-   (10 min) and not best-effort, and the job's bound (45 min) sits above the sum of its steps'
-   bounds, so a docs step running to its limit cannot cancel the job. Before v1.187.3 nothing
-   was bounded: `continue-on-error` covers a step that fails, not one that hangs, and a mirror
-   stall in `apt-get update` ran the v1.187.1 release job into the 6 h platform limit, which
-   cancelled it before the Release was created. Because a bounded step can be killed mid-write,
-   a document is attached only when its build step's own `outcome` (before `continue-on-error`)
-   is `success` and the file is non-empty, and the .pdf is rendered only from a .docx whose
-   build succeeded: an immutable Release never seals a truncated asset. Both this job and CI's
-   `docs-docx` job render the .pdf with `scripts/build-docs-pdf.py`, which has LibreOffice update
-   the table of contents before it exports (a plain `--convert-to pdf` does not, and every PDF up
-   to 1.209.0 printed the contents heading over nothing) and fails unless the contents lists every
-   level-1 and level-2 heading with a page number: as many entries as the .docx caches in its
-   field, one per Heading1 and Heading2 paragraph, counted before LibreOffice starts, with pages
-   that rise. A LibreOffice still running after 200 s is stopped by the script itself, with a line
-   that says so, inside the step's 240 s `timeout`. Here its steps run only where the tagged tree
-   has the script. The .docx carries the same entries as links without page numbers, which Word
-   adds when it updates the field. The images are pushed
-   by `build` before this job starts. CI's `docs-docx` job (a hard PR gate) is bounded the same way,
-   with a 45-min job limit at least 5 min above the sum of its steps' bounds (38 min).
-   `server/test/workflowTimeouts.test.ts` holds these bounds. The CI job also drops the runner's
-   regional apt mirror from `/etc/apt/apt-mirrors.txt`: the first entry, which the runner's cloud
-   decides (`azure.archive.ubuntu.com` on Azure, `<region>.ec2.archive.ubuntu.com` on AWS). Any
-   `*.archive.ubuntu.com` entry is dropped, and only while `archive.ubuntu.com` stays listed;
-   apt leaves a mirror only when it fails, never when it is slow. The Azure mirror served the
-   29 MB pandoc package at about 39 kB/s on several runs, and the AWS one took 1-2 min for
-   LibreOffice's 100 MB, against 3-12 s from `archive.ubuntu.com`. The job installs pandoc 3.7.0.2
-   from the upstream release `.deb`, checked against a pinned SHA-256, with apt as the fallback
-   and a warning in the log when it ran. Each apt install downloads under its own bound first and
-   then installs from the local cache, so a bound fires only during the download, never while
-   dpkg unpacks, and both steps wait up to 60 s for the dpkg lock. The test runs the mirror step's
-   own script against both clouds' lists. The release job still installs pandoc with apt.
+3. **build** (matrix aarch64 + amd64, each on its **native** runner: `ubuntu-26.04-arm` / `ubuntu-26.04` — no
+   QEMU emulation, about a minute per arch vs 30–60 min under QEMU) — buildx build + push to
+   `ghcr.io/<owner>/{arch}-ecoflow-panel` as both `:{version}` and `:latest`. Base images digest-pinned.
+   - **Cache, and no QEMU step:** GHA cache uses `ignore-error=true` so a flaky cache backend can't fail a
+     release. There is no QEMU step: nothing runs a foreign-arch binary, and it only pulled `tonistiigi/binfmt`
+     from Docker Hub on every job (`server/test/workflowNativeBuild.test.ts` fails if a matrix entry pairs a
+     platform with the other arch's runner, or if the step returns).
+   - **The Buildx retry**
+     - The Buildx setup step gets one retry after a 30 s pause, and a second failure fails the job: on the
+       v1.187.12 release run (2026-10-10) a Docker Hub token timeout failed the amd64 job before it built, so
+       the release job was skipped.
+     - On that run the `binfmt` pull recovered on its own retry; `setup-buildx-action` v4.1.0 pulled
+       `moby/buildkit` once and failed. From v4.4.0 (now pinned) that action pre-pulls the BuildKit image
+       itself, up to five attempts on a transient registry error, inside the outer retry.
+   - **Without a retry:** The build step still resolves its Dockerfile frontend and `node:22-alpine` from Docker
+     Hub without a retry.
+4. **release** — extract the version's `CHANGELOG.md` section and `gh release create` the GitHub
+   Release (skipped if it already exists).
+   - **The changelog section:** The section header may be `## X.Y.Z` or `## vX.Y.Z`; if there is no
+     section, the job fails instead of publishing a placeholder.
+   - **Latest mark and permissions:** The Release is marked Latest only when its tag is the highest
+     strict `vX.Y.Z` tag, compared as numbers (`--latest=false` otherwise; GitHub decides if the
+     lookup fails), so re-running an older version's release cannot demote a newer one, and a stray
+     `v1.2.3-rc1` (which `sort -V` ranked above `v1.2.3`) does not count. **The Release appearing =
+     "go ahead and update the host."** Permissions: `contents: write`, `packages: write`.
+   - **Documents and step bounds**
+     - The printable documentation (.docx and .pdf) is built first and attached at creation; those
+       steps are best-effort (`continue-on-error`) and **bounded** (v1.187.3): each has
+       `timeout-minutes` (pandoc 6, .docx 5, LibreOffice 10, .pdf 5), `apt-get` runs under `timeout`
+       with `Acquire::Retries` / `Acquire::http(s)::Timeout`, and the docs tools under `timeout`, so
+       a stall ends as a failed step the Release survives.
+     - The Release step itself is bounded (10 min) and not best-effort, and the job's bound (45 min)
+       sits above the sum of its steps' bounds, so a docs step running to its limit cannot cancel
+       the job.
+   - **Before v1.187.3** nothing was bounded: `continue-on-error` covers a step
+     that fails, not one that hangs, and a mirror stall in `apt-get update` ran the v1.187.1 release
+     job into the 6 h platform limit, which cancelled it before the Release was created.
+   - **Which documents are attached:** Because a bounded step can be killed mid-write, a document is
+     attached only when its build step's own `outcome` (before `continue-on-error`) is `success` and
+     the file is non-empty, and the .pdf is rendered only from a .docx whose build succeeded: an
+     immutable Release never seals a truncated asset.
+   - **Rendering the PDF**
+     - Both this job and CI's `docs-docx` job render the .pdf with `scripts/build-docs-pdf.py`,
+       which has LibreOffice update the table of contents before it exports. A plain `--convert-to
+       pdf` does not, and every PDF up to 1.209.0 printed the contents heading over nothing.
+     - The script fails unless the contents lists every level-1 and level-2 heading with a page
+       number. That means as many entries as the .docx caches in its field, one per Heading1 and
+       Heading2 paragraph, counted before LibreOffice starts, with pages that rise.
+     - A LibreOffice still running after 200 s is stopped by the script itself, with a line that
+       says so, inside the step's 240 s `timeout`. Here its steps run only where the tagged tree has
+       the script.
+     - The .docx carries the same entries as links without page numbers, which Word adds when it
+       updates the field.
+   - **Images, and CI's docs job:** The images are pushed by `build` before this job starts. CI's
+     `docs-docx` job (a hard PR gate) is bounded the same way, with a 45-min job limit at least 5
+     min above the sum of its steps' bounds (38 min). `server/test/workflowTimeouts.test.ts` holds
+     these bounds.
+   - **The apt mirror in CI**
+     - The CI job also drops the runner's regional apt mirror from `/etc/apt/apt-mirrors.txt`: the
+       first entry, which the runner's cloud decides (`azure.archive.ubuntu.com` on Azure,
+       `<region>.ec2.archive.ubuntu.com` on AWS). Any `*.archive.ubuntu.com` entry is dropped, and
+       only while `archive.ubuntu.com` stays listed; apt leaves a mirror only when it fails, never
+       when it is slow.
+     - The Azure mirror served the 29 MB pandoc package at about 39 kB/s on several runs, and the
+       AWS one took 1-2 min for LibreOffice's 100 MB, against 3-12 s from `archive.ubuntu.com`.
+   - **Pandoc and apt installs**
+     - The job installs pandoc 3.7.0.2 from the upstream release `.deb`, checked against a pinned
+       SHA-256, with apt as the fallback and a warning in the log when it ran.
+     - Each apt install downloads under its own bound first and then installs from the local cache,
+       so a bound fires only during the download, never while dpkg unpacks, and both steps wait up
+       to 60 s for the dpkg lock.
+     - The test runs the mirror step's own script against both clouds' lists. The release job still
+       installs pandoc with apt.
 
 First-time-only: toggle the two new GHCR packages from Private → Public so HA can pull anonymously.
 
@@ -728,11 +794,14 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
 
 > Title the release PR `Release vX.Y.Z …` with the version above every `vX.Y.Z` tag (and, for a
 > one-commit PR, give the commit the same subject: its squash merge lands with it);
-> `release-pr.yml` fails it otherwise, or when the CHANGELOG section is missing. Whatever lands,
-> `tag-release.yml` runs on the push and tags what `config.yaml` declares, or fails the run when
-> that version cannot be published: HA already offers it, so a red `tag-release` run on `main` is
-> a production event, not a cosmetic one. A bump merged under another subject is still tagged (with
-> a warning). To recover a lost dispatch, re-run the `tag-release` job or dispatch it by hand.
+> `release-pr.yml` fails it otherwise, or when the CHANGELOG section is missing.
+>
+> - **What the tag workflow does:** Whatever lands, `tag-release.yml` runs on the push and tags
+>   what `config.yaml` declares, or fails the run when that version cannot be published: HA already
+>   offers it, so a red `tag-release` run on `main` is a production event, not a cosmetic one. A
+>   bump merged under another subject is still tagged (with a warning).
+> - **A lost dispatch:** To recover a lost dispatch, re-run the `tag-release` job or dispatch it by
+>   hand.
 
 ---
 
@@ -771,36 +840,42 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
 - **`401` from `api-a.ecoflow.com`** — switch `ECOFLOW_API_HOST` to `api-e` (EU) / `api-us` (US).
 - **Dashboard loads but no devices** — check the Log tab; the REST poll fills the snapshot in 15–60 s.
 - **SSH refuses the connection or the login** — confirm `SSH_ENABLED` is on, `:2323` is exposed in the Network tab, and a `TUI_PASSWORD` is set: without one every login is refused, and the log says so. The startup log line carries the host key fingerprint to compare with the client's prompt.
-- **The forecast card reads "Building the forecast — needs a little recorded history first."**
-  (or the Solar tab's response card reads "Learning your arrays — needs a bit more paired
-  sunlight + output history."). The learned solar model needs recorded daylight PV first; give it
-  a day. While no Core with a solar array reports directly, the response card reads "Not
-  evaluated · Cores not reporting — …" instead; with no Core PV recorded in the 30-day history
-  window the forecast cards read "Solar not forecast — no PV history", or "Solar not forecast — no
-  Core PV history (Cores not reporting)" when none of the panel's Cores reports, and project the
-  SoC with no solar (v1.216.7). Both are built only from the Cores' own PV readings, so waiting
-  does not fill them while the Cores are dark. Since v1.218.0, in the second case (with no other
-  panel listing a connected Core), once the night plan's checks admit days of the panel's own
-  per-slot readings and while the add-on holds a basis built on a fresh panel reading (a restart drops
-  it), the forecast cards show the solar
-  from those readings instead ("Solar from N days of the panel's readings"). Since v1.220.0 the runway,
-  its alerts and Home Assistant's forecast sensors count that solar too, while the checks accept the
-  readings; while they do not, the runway alarm's own figures stand beside it with the reason. The
-  learned response model does not read them.
-- **AppArmor profile change → container won't start / alarm dark.** There are two causes. A bad
-  mask (e.g. `wal`) fails the profile compile, so the container cannot start. A wrong deny in the s6
-  init trees compiles but makes init crash-loop. Validate with a fresh, cache-skipping
-  `apparmor_parser -T -Q`, and read denials from the host audit journal (`journalctl
-  _TRANSPORT=audit`). Explicit `deny` rules are silent, so boot-test new denies as `audit deny`.
-  Since v1.187.15 `/command`, `/package` and `/etc` are write-locked (`deny … wl`); `/command` and
-  `/package` are the s6 PID1 trees. The locks were added after that boot test (§12 AppArmor
-  profile). A mistaken denial in those trees is an *invisible* init crash-loop, so any further
-  change to them needs the same boot test. Since v1.197.2 the profile also confines reads, and a
-  read or exec it does not grant logs `apparmor="DENIED"` in the host audit journal under the
-  add-on's slug. A profile change needs the isolated boot test before it ships, and a deliberate
-  restart right after the deploy (the profile loads with the update; the v1.7.0 failure showed at
-  start), followed by a check that the add-on is `started` and the journal holds no `DENIED`
-  record for the slug.
+- **The forecast card reads "Building the forecast — needs a little recorded history first."** (or the
+  Solar tab's response card reads "Learning your arrays — needs a bit more paired sunlight + output
+  history."). The learned solar model needs recorded daylight PV first; give it a day.
+  - **While Cores do not report**
+    - While no Core with a solar array reports directly, the response card reads "Not evaluated · Cores
+      not reporting — …" instead.
+    - With no Core PV recorded in the 30-day history window the forecast cards read "Solar not forecast
+      — no PV history" and project the SoC with no solar (v1.216.7). They read "Solar not forecast — no
+      Core PV history (Cores not reporting)" when none of the panel's Cores reports.
+    - Both are built only from the Cores' own PV readings, so waiting does not fill them while the
+      Cores are dark.
+  - **Solar from the panel's readings**
+    - Since v1.218.0, in the second case (with no other panel listing a connected Core), once the night
+      plan's checks admit days of the panel's own per-slot readings and while the add-on holds a basis
+      built on a fresh panel reading (a restart drops it), the forecast cards show the solar from those
+      readings instead ("Solar from N days of the panel's readings").
+    - Since v1.220.0 the runway, its alerts and Home Assistant's forecast sensors count that solar too,
+      while the checks accept the readings; while they do not, the runway alarm's own figures stand
+      beside it with the reason. The learned response model does not read them.
+- **AppArmor profile change → container won't start / alarm dark.** There are two causes.
+  - **The two causes:** A bad mask (e.g. `wal`) fails the profile compile, so the container cannot
+    start. A wrong deny in the s6 init trees compiles but makes init crash-loop.
+  - **Validation:** Validate with a fresh, cache-skipping `apparmor_parser -T -Q`, and read denials
+    from the host audit journal (`journalctl _TRANSPORT=audit`). Explicit `deny` rules are silent,
+    so boot-test new denies as `audit deny`.
+  - **Write-locked trees since v1.187.15:** Since v1.187.15 `/command`, `/package` and `/etc` are
+    write-locked (`deny … wl`); `/command` and `/package` are the s6 PID1 trees. The locks were
+    added after that boot test (§12 AppArmor profile). A mistaken denial in those trees is an *invisible*
+    init crash-loop, so any further change to them needs the same boot test.
+  - **Confined reads since v1.197.2:** Since v1.197.2 the profile also confines reads, and a read or
+    exec it does not grant logs `apparmor="DENIED"` in the host audit journal under the add-on's
+    slug.
+  - **Before and after shipping:** A profile change needs the isolated boot test before it ships,
+    and a deliberate restart right after the deploy (the profile loads with the update; the v1.7.0
+    failure showed at start), followed by a check that the add-on is `started` and the journal holds
+    no `DENIED` record for the slug.
 - **Errored add-on after a bad boot**: updating an add-on that is already in the `error` state
   installs the new image but does not start it. Start it explicitly, with the add-on page's Start
   button or the Supervisor `POST /addons/<slug>/restart`.
@@ -858,136 +933,149 @@ safe) fetching yesterday's SHP2 historical-data record: `homeWh`, `gridWh`,
 `solarWh`, `generatorWh`, `batteryInWh`/`batteryOutWh` (extra 1/2), and 12
 per-circuit rows split by source (`energy_hour_{grid,oil,bak}_ch{n}`).
 
-Reconciliation scores LIKE BASES ONLY (`driftPct`, signed toward the vendor,
-null under 100 Wh on either side): vendor home ↔ local `fleet.panelLoadWh`,
-vendor solar ↔ local `fleet.pvWh` (both from the analytics `totals` report
-over the same site-time day). Grid/generator/battery are recorded unscored —
-see the two-grid-quantities note in §7.0.2. No alert is emitted from this engine.
-Local solar is what the Cores themselves reported: on a day with `pvCoverage`
-under 0.95 (a Core was offline in the EcoFlow cloud for part of it, for example)
-the difference is stored as `impliedDarkPvWh`, the output that was not measured,
-and the solar drift says nothing about the meters.
+Reconciliation scores LIKE BASES ONLY (`driftPct`, signed toward the vendor, null
+under 100 Wh on either side): vendor home ↔ local `fleet.panelLoadWh`, vendor
+solar ↔ local `fleet.pvWh` (both from the analytics `totals` report over the same
+site-time day).
 
-State: `/data/vendor-energy-daily.json` (atomic writes, 120-day cap, corrupt
-file = start fresh). API: `GET /api/energy-history[?day=]` (includes the
-advisory `empiricalRte` summary since v1.85.0),
-`GET /api/debug/vendor-history?day=` (live, unstored),
-`POST /api/energy-history/backfill?days=N` (bounded manual backfill; write-auth since v1.187.16).
-**v1.85.0**: the morning job also backfills up to 10 older missing days
-(60-day horizon, per-day persistence) and reports empirical RTE
-(`computeEmpiricalRte`: qualifying days need ≥ 1 kWh vendor battery-in;
-≥ 5 qualifying days before any number is reported; advisory only —
-`DISPATCH_RTE` is untouched until the vendor's battery-in semantics have a
-proven baseline). Failure mode: any
-single fetch failure logs at warn, leaves that field null, and the batch
-continues; a failed batch retries each tick inside the window.
-**v1.90.0**: the morning digest carries a one-line ledger summary
-(`vendorDigestLine`, pure): home (with signed home drift), solar, grid, battery
-out / grid-charge, and the dark-core PV estimate when present. Null when the
-record is missing or empty — the digest never carries a hollow line.
-**v1.100.0**: the line had never rendered. The digest fires at
-`NOTIFY_DIGEST_HOUR` (default 7, so 07:00 site time) while this job is gated to 06:35-09:00
-site time, so `prevYmd(today)` is absent at digest time whenever the digest hour comes
-before the job completes. That is every morning at a digest hour of 6 or earlier, or when the job runs late in its window. It now falls back to `latestVendorDay(state)` and NAMES the day:
-"Yesterday per the EcoFlow ledger: …" only when the record genuinely is
-yesterday, otherwise "Per the EcoFlow ledger (YYYY-MM-DD): …". Moving the job
-earlier was rejected — the 06:35 window exists so ~19 sequential vendor requests
-do not compete with the morning poll budget, and the vendor's daily record is
-not reliably complete before then.
+- **Unscored figures and alerts:** Grid/generator/battery are recorded unscored —
+  see the two-grid-quantities note in §7.0.2. No alert is emitted from this
+  engine.
+- **Days with a dark Core:** Local solar is what the Cores themselves reported:
+  on a day with `pvCoverage` under 0.95 (a Core was offline in the EcoFlow cloud
+  for part of it, for example) the difference is stored as `impliedDarkPvWh`, the
+  output that was not measured, and the solar drift says nothing about the
+  meters.
+
+State: `/data/vendor-energy-daily.json` (atomic writes, 120-day cap, corrupt file = start fresh). API: `GET
+/api/energy-history[?day=]` (includes the advisory `empiricalRte` summary since v1.85.0), `GET
+/api/debug/vendor-history?day=` (live, unstored), `POST /api/energy-history/backfill?days=N` (bounded manual backfill;
+write-auth since v1.187.16).
+
+- **Backfill and empirical RTE:** **v1.85.0**: the morning job also backfills up to 10 older missing days (60-day
+  horizon, per-day persistence) and reports empirical RTE (`computeEmpiricalRte`). Qualifying days need ≥ 1 kWh vendor
+  battery-in, and ≥ 5 qualifying days are needed before any number is reported. The figure is advisory only:
+  `DISPATCH_RTE` is untouched until the vendor's battery-in semantics have a proven baseline.
+- **Failures and the digest line**
+  - Failure mode: any single fetch failure logs at warn, leaves that field null, and the batch continues; a failed batch
+    retries each tick inside the window. **v1.90.0**: the morning digest carries a one-line ledger summary
+    (`vendorDigestLine`, pure): home (with signed home drift), solar, grid, battery out / grid-charge, and the dark-core
+    PV estimate when present.
+  - Null when the record is missing or empty — the digest never carries a hollow line. **v1.100.0**: the line had never
+    rendered.
+- **Why the line never rendered:** The digest fires at `NOTIFY_DIGEST_HOUR` (default 7, so 07:00 site time) while this
+  job is gated to 06:35-09:00 site time, so `prevYmd(today)` is absent at digest time whenever the digest hour comes
+  before the job completes. That is every morning at a digest hour of 6 or earlier, or when the job runs late in its
+  window.
+- **The day it names:** It now falls back to `latestVendorDay(state)` and NAMES the day: "Yesterday per the EcoFlow
+  ledger: …" only when the record genuinely is yesterday, otherwise "Per the EcoFlow ledger (YYYY-MM-DD): …".
+- **An earlier job, rejected:** Moving the job earlier was rejected — the 06:35 window exists so ~19 sequential vendor
+  requests do not compete with the morning poll budget, and the vendor's daily record is not reliably complete before
+  then.
 
 ### 12b. Settings-drift watchdog (`settingsDrift.ts`, v1.83.0)
 
 Read-only 60 s tick over the raw quota of the SHP2 + every DPU (since v1.225.0 the panel's is the
 body on show, `getSettingsRaw`: an older copy the cloud goes back to, with the reserve of its hour,
-is no change). Pure core:
-`extractSettingsSurface` (flat-first with `pd303_mc.` fallback; DPU keys under
-`hs_yj751_pd_app_set_info_addr.`), `diffSurfaces` (both-sides rule — a key
-missing on either side is availability, never drift), `evaluateDrift`
-(2-observation debounce; confirmed baseline advances and persists),
-`classifyChange` (own-write = SHP2 `backupReserveSoc` moving to the actuator's
-target/restore while a night is in flight — judged per leg of the charge cycle,
-`legDriftActive`: the overnight leg by this rule, a mid-day leg only in its apply
-window and its write — or to the owner's pending
-`/api/reserve-floor` value — logged, not pushed; v1.165.0 adds the force-charge
-keys `ch{n}ForceCharge` / `foceChargeHight` inside our force-charge window and its
-15-min tails; everything else external). v1.187.10 — inside that window a
-force-charge key is own-write only at a value this add-on COMMANDED
-(`forceChargeCommandsOf`, nightForceCharge.ts: ON to the slots it switched on while
-no OFF has been issued, OFF to those slots once it has, the ceiling at the synced
-backstop or, once the restore is issued, the panel's own value). Any other movement
-in the window is `panel-side` — logged at info as changed on the panel, not by the
-add-on (the panel's own ceiling stop, or a manual Charge Now), and not pushed, as
-before. On 2026-10-02 the panel's 87% ceiling stopped slots 2 and 1 at ~04:24–04:25,
-~4 min before the add-on's OFF, and both were logged as the add-on's write. v1.216.6 —
-each pending change keeps when the drift tick first saw it (`evaluateDrift(state, surface,
-nowMs)`; the confirmed change carries `firstSeenMs`), and `forceChargeCommandsOf` gives when
-the first ON and OFF were issued (the record's write-ahead `forceChargeOnAtMs` /
-`forceChargeOffAtMs`). A slot's ON or OFF (`ch{n}ForceCharge`) first seen before the
-command it matches was issued is `panel-side`, whenever it confirms; one first seen at or
-after it, or with either time unknown, is judged as above. The ceiling key is judged by its
-value alone, as before. On 2026-12-15 the panel's 80% stop turned slot 2 off at 04:31:22,
-the tick confirmed it at 04:32:22, just after the add-on's OFF was stamped, and it was logged
-as the add-on's write. Known limits of the timing rule (the log label only; neither label is
-pushed): the first sighting is the drift tick's own clock, so a panel stop that reaches the
-add-on in the minute before the OFF and is first seen at or after the stamp (the drift tick
-runs after the force-charge tick in the same pass) is still logged as the add-on's write; the
-first-seen times are kept in memory, so a restart between a sighting and its confirmation
-forgets it; and both times are wall-clock, so a clock stepped back between the stamp and a
-sighting can label the add-on's own write panel-side. Harness:
-`scripts/mutate-drift-first-seen-coverage.mjs` (DF group). Known
-limit: a manual Charge Now inside the window or its tails is still not pushed. v1.197.0 —
-a key of a Core a maintenance window holds (its settings-surface label, `shelvedLabels`, unless
-another device shares that label) is `maintenance`: logged at info, its baseline saved as for an
-own write, and listed in the window's end push; a `backupReserveSoc` key never is, whatever the
-labels say. External changes batch into ONE [Medium] push (dedupId
-`settings_drift`) held through `NOTIFY_QUIET_HOURS`. First boot adopts
-silently. Sidecar `/data/settings-surface.json` (atomic; corrupt = silent
-re-adoption). Harness: `scripts/mutate-settings-drift.mjs` (6 mutants).
+is no change).
+
+- **The pure core:** Pure core: `extractSettingsSurface` works flat-first with `pd303_mc.` fallback
+  and reads DPU keys under `hs_yj751_pd_app_set_info_addr.`. `diffSurfaces` follows the both-sides
+  rule: a key missing on either side is availability, never drift. `evaluateDrift` has a
+  2-observation debounce, and the confirmed baseline advances and persists.
+- **What counts as own write**
+  - `classifyChange` calls a change own-write when SHP2 `backupReserveSoc` moves to the actuator's
+    target/restore while a night is in flight, or to the owner's pending `/api/reserve-floor`
+    value.
+  - The night is judged per leg of the charge cycle (`legDriftActive`): the overnight leg by this
+    rule, a mid-day leg only in its apply window and its write. An own write is logged, not pushed.
+  - v1.165.0 adds the force-charge keys `ch{n}ForceCharge` / `foceChargeHight` inside our
+    force-charge window and its 15-min tails. Everything else is external.
+- **Force-charge keys since v1.187.10**
+  - v1.187.10 — inside that window a force-charge key is own-write only at a value this add-on
+    COMMANDED (`forceChargeCommandsOf`, nightForceCharge.ts). For the slots it switched on that is
+    ON while no OFF has been issued, and OFF once it has.
+  - For the ceiling it is the synced backstop or, once the restore is issued, the panel's own
+    value.
+  - Any other movement in the window is `panel-side` — logged at info as changed on the panel, not
+    by the add-on (the panel's own ceiling stop, or a manual Charge Now), and not pushed, as
+    before.
+  - On 2026-10-02 the panel's 87% ceiling stopped slots 2 and 1 at ~04:24–04:25, ~4 min before the
+    add-on's OFF, and both were logged as the add-on's write.
+- **First-seen times since v1.216.6**
+  - v1.216.6 — each pending change keeps when the drift tick first saw it (`evaluateDrift(state,
+    surface, nowMs)`; the confirmed change carries `firstSeenMs`). `forceChargeCommandsOf` gives
+    when the first ON and OFF were issued (the record's write-ahead `forceChargeOnAtMs` /
+    `forceChargeOffAtMs`).
+  - A slot's ON or OFF (`ch{n}ForceCharge`) first seen before the command it matches was issued is
+    `panel-side`, whenever it confirms; one first seen at or after it, or with either time unknown,
+    is judged as above. The ceiling key is judged by its value alone, as before.
+  - On 2026-12-15 the panel's 80% stop turned slot 2 off at 04:31:22, the tick confirmed it at
+    04:32:22, just after the add-on's OFF was stamped, and it was logged as the add-on's write.
+- **Known limits**
+  - Known limits of the timing rule (the log label only; neither label is pushed): the first
+    sighting is the drift tick's own clock.
+  - A panel stop that reaches the add-on in the minute before the OFF and is first seen at or after
+    the stamp is therefore still logged as the add-on's write. The drift tick runs after the
+    force-charge tick in the same pass.
+  - The first-seen times are kept in memory, so a restart between a sighting and its confirmation
+    forgets it. And both times are wall-clock, so a clock stepped back between the stamp and a
+    sighting can label the add-on's own write panel-side. Harness:
+    `scripts/mutate-drift-first-seen-coverage.mjs` (DF group).
+  - Known limit: a manual Charge Now inside the window or its tails is still not pushed.
+- **Cores under maintenance:** v1.197.0 — a key of a Core a maintenance window holds is
+  `maintenance` (its settings-surface label, `shelvedLabels`, unless another device shares that
+  label). Such a key is logged at info, its baseline saved as for an own write, and listed in the
+  window's end push. A `backupReserveSoc` key never is, whatever the labels say.
+- **Push, first boot and storage:** External changes batch into ONE [Medium] push (dedupId
+  `settings_drift`) held through `NOTIFY_QUIET_HOURS`. First boot adopts silently. Sidecar
+  `/data/settings-surface.json` (atomic; corrupt = silent re-adoption). Harness:
+  `scripts/mutate-settings-drift.mjs` (6 mutants).
 
 ### 12c. Charge Now responder (`chargeNowResponder.ts`, v1.84.0)
 
-Consumes the peak-grid-draw observation (verdict + slot-numbered force-charge
-states) published by the alert monitor (`setLastPeakDrawObservation`) — never
-re-derives the economics; a stale observation (>3 min) is no basis to act. The
-draw is the AC input of the Cores that report and, for a Core that sends no reading, what the
-panel meters at its slot (v1.231.0, `peakDrawFlows`). While that slot is not read either, the
-verdict is `unread`: the responder pushes and writes nothing, and the episode goes on.
-Modes via `CHARGE_NOW_RESPONSE` (fail-safe to `advisory`): advisory = one
-[Medium] push per episode; supervised = announce + audited
-`setChannelForceCharge` write (PD303_APP_SET, 5-min per-slot cooldown) +
-readback; off = inert. **The readback** (v1.225.0): only a body that the panel sent after the
-write counts (`PeakDrawObservation.slotsReadAtMs`, from the store's
-`settingsReadAtMs`: the time the body on show was sent, by its upload mark, or its first
-arrival where that does not say; of a body with no mark or no circuit reading, the poll that
-brought it, each time it comes; null while an older one is all that is known). It confirms the OFF once it has
-read every slot OFF; a slot it says nothing of is not confirmed, and one it has read OFF
-is not written again if someone switches it ON. Six minutes after the write
-(`FORCE_OFF_RETRY_AFTER_MS`, past the write path's own cooldown) a slot that is not
-confirmed gets its one retry, but only while the on-peak draw itself, measured at the
-Cores or their slots, goes on, and not while a storm advisory stands. Twelve minutes after the first write (six after the retry) a push says
-that the OFF did not take effect, where a body from three minutes or more after the
-write reads ON, or that it is not confirmed, where none shows what came of it. Once the
-night's own force charge has switched slots ON (`forceChargeInFlight`) the check ends
-with a log line and nothing is written. Up to v1.223.0 the slots on show were taken
-as read now, whatever their age, and the retry went out after three minutes, where the
-write path refused it every time. Rails: storm-prep hold (stand-down while any `storm-*` advisory
-is active, logged once per episode); episode latch (releases when the verdict
-clears or force charge reads OFF); daily cap 2 (past it: advise, never
-write); OFF is the only writable value. Harness:
-`scripts/mutate-charge-now.mjs` (17 mutants).
+Consumes the peak-grid-draw observation (verdict + slot-numbered force-charge states) published by the alert monitor
+(`setLastPeakDrawObservation`) — never re-derives the economics; a stale observation (>3 min) is no basis to act.
+
+- **Where the draw is measured:** The draw is the AC input of the Cores that report and, for a Core that sends no
+  reading, what the panel meters at its slot (v1.231.0, `peakDrawFlows`). While that slot is not read either, the
+  verdict is `unread`: the responder pushes and writes nothing, and the episode goes on.
+- **Modes** via `CHARGE_NOW_RESPONSE` (fail-safe to `advisory`): advisory = one [Medium] push per episode;
+  supervised = announce + audited `setChannelForceCharge` write (PD303_APP_SET, 5-min per-slot cooldown) + readback; off
+  = inert.
+- **Which reading counts**
+  - **The readback** (v1.225.0): only a body that the panel sent after the write counts
+    (`PeakDrawObservation.slotsReadAtMs`, from the store's `settingsReadAtMs`). That is the time the body on show was
+    sent, by its upload mark, or its first arrival where that does not say.
+  - Of a body with no mark or no circuit reading it is the poll that brought it, each time it comes. It is null while an
+    older one is all that is known.
+- **What the readback confirms:** It confirms the OFF once it has read every slot OFF; a slot it says nothing of is not
+  confirmed, and one it has read OFF is not written again if someone switches it ON.
+- **The one retry:** Six minutes after the write (`FORCE_OFF_RETRY_AFTER_MS`, past the write path's own cooldown) a slot
+  that is not confirmed gets its one retry, but only while the on-peak draw itself, measured at the Cores or their
+  slots, goes on, and not while a storm advisory stands.
+- **When the OFF stays unconfirmed:** Twelve minutes after the first write (six after the retry) a push says that the
+  OFF did not take effect, where a body from three minutes or more after the write reads ON, or that it is not
+  confirmed, where none shows what came of it. Once the night's own force charge has switched slots ON
+  (`forceChargeInFlight`) the check ends with a log line and nothing is written.
+- **Up to v1.223.0** the slots on show were taken as read now, whatever their age, and the retry went
+  out after three minutes, where the write path refused it every time.
+- **Limits on acting:** Rails: storm-prep hold (stand-down while any `storm-*` advisory is active, logged once per
+  episode); episode latch (releases when the verdict clears or force charge reads OFF); daily cap 2 (past it: advise,
+  never write); OFF is the only writable value. Harness: `scripts/mutate-charge-now.mjs` (17 mutants).
 
 ### 12d. HA statistics export (`haStatistics.ts`, v1.89.0)
 
-Publishes the vendor ledger as EXTERNAL long-term statistics over the
-supervisor's Core WebSocket (`recorder/import_statistics`): five `Wh` series
-under source `ecoflow_panel` (`vendor_home_energy`, `vendor_solar_energy`,
-`vendor_grid_energy`, `vendor_battery_in_energy`, `vendor_battery_out_energy`).
-One hourly row per ledger day at 12:00 site time, floored to the UTC hour (19:00 UTC on the
-reference plant, whose zone has no DST); `sum` cumulative in day order; null days skipped. Full idempotent
-re-import after each morning job + `POST /api/energy-history/export-ha`.
-Never writes `sensor.*` statistics — dashboard healing is by selecting the
-ledger series (a grid connection on the ledger series tracks no cost). Failures log and retry the next morning; a missing
-SUPERVISOR_TOKEN fails all series without throwing.
+Publishes the vendor ledger as EXTERNAL long-term statistics over the supervisor's Core WebSocket
+(`recorder/import_statistics`): five `Wh` series under source `ecoflow_panel` (`vendor_home_energy`,
+`vendor_solar_energy`, `vendor_grid_energy`, `vendor_battery_in_energy`, `vendor_battery_out_energy`).
+
+- **Rows and re-import:** One hourly row per ledger day at 12:00 site time, floored to the UTC hour (19:00 UTC on the
+  reference plant, whose zone has no DST); `sum` cumulative in day order; null days skipped. Full idempotent re-import
+  after each morning job + `POST /api/energy-history/export-ha`.
+- **Limits and failures:** Never writes `sensor.*` statistics — dashboard healing is by selecting the ledger series (a
+  grid connection on the ledger series tracks no cost). Failures log and retry the next morning; a missing
+  SUPERVISOR_TOKEN fails all series without throwing.
 
 **B2 (same release):** `computeTotals` exposes `fleet.batteryChargeWh` /
 `batteryDischargeWh` (gross pack-DC, SHP2-connected members); the daily job
@@ -998,19 +1086,25 @@ reports the pack-DC round-trip ratio on `/api/energy-history` — declared
 
 ### 12e. Long-offline reconnect auto-audit (`reconnectAudit.ts`, v1.90.0)
 
-Watches every non-spare DPU's cloud presence and, when one returns after
-≥ 24 h continuously offline, runs a 30-minute transition audit automatically —
-the checkpoints every manual review of a long outage has asked for: online
-flip time, first-telemetry latency, `offline-<sn>` alert resolution latency
-(measured against the alert monitor's real tracked set via
-`monitor.activeAlertIds()`), a pack SoC/spread table captured ≥ 10 min after
-the flip, and fleet `pvCoverage` at flip vs. at report (the dark-core
-blind-spot restoration signal). Exactly one `[Medium]` push per reconnect.
-The report states those checkpoints and nothing else; the PV-coverage change is
-the outcome it reports (`renderReconnectReport`). Until v1.187.23 every report
-also ended with a fixed solar-yield prediction written for one device of one
-installation — a constant from a past outage, never computed, pushed whichever
-device returned.
+Watches every non-spare DPU's cloud presence and, when one returns after ≥ 24 h
+continuously offline, runs a 30-minute transition audit automatically.
+
+**Its checkpoints** are those every manual review of a long outage
+has asked for: online flip time, first-telemetry latency and `offline-<sn>`
+alert resolution latency (measured against the alert monitor's real tracked set
+via `monitor.activeAlertIds()`).
+
+The others are a pack SoC/spread table captured ≥ 10 min after the flip, and
+fleet `pvCoverage` at flip vs. at report (the dark-core blind-spot restoration
+signal).
+
+**The report:** Exactly one `[Medium]` push per reconnect. The report states
+those checkpoints and nothing else; the PV-coverage change is the outcome it
+reports (`renderReconnectReport`).
+
+**Until v1.187.23** every report also ended with a fixed
+solar-yield prediction written for one device of one installation — a constant
+from a past outage, never computed, pushed whichever device returned.
 
 - Pure decision core (`evaluateReconnectWatch`) over injected `DeviceObs`
   snapshots; the index.ts driver ticks at 60 s and only feeds and dispatches.
@@ -1029,21 +1123,23 @@ device returned.
 
 ### 12f. Warranty evidence export (`warrantyExport.ts`, v1.90.0)
 
-`GET /api/warranty-export?sn=<SN>&format=md|csv|json` (with no `sn`: the built-in serial while that device is on the account, Core 3 of the
-reference plant; else the one latched-defective chassis; else a 400 naming each serial's last
-four characters;
-default format = markdown) renders a paste-ready RMA evidence bundle from the
-last reading of that Core (404 while there is none since the start; the bundle does
-not say how old it is, so export it while the Core is online) plus the persisted
-`cleared-alerts.json` history: device error
-code, EMS parallel-voltage window, a per-pack table (pack SN, SoC, SoH, pack
-voltage, cell spread, cycles, remaining capacity, temperature), the full
-per-cell voltage grid (markdown lists or one-row-per-cell CSV), and up to 200
-alert-history rows for the serial and the packs it holds (admitted by id-contains-SN,
-by `sourceSn` — the v1.78.0 SN-less-id lesson — or by `sourcePackSn`; `packSn=<SN>` narrows
-them to one pack, in whichever Core it was). Spread is computed from the real
-cell grid when present (min/max), falling back to the projected
-`maxVolDiffMv`. Read-only and, like the other reads, open: it carries no write gate.
+`GET /api/warranty-export?sn=<SN>&format=md|csv|json` renders a paste-ready RMA evidence bundle from the last reading of
+that Core plus the persisted `cleared-alerts.json` history (default format = markdown).
+
+- **Which Core**
+  - With no `sn` it takes the built-in serial while that device is on the account, Core 3 of the reference plant. Else
+    it takes the one latched-defective chassis, else it answers a 400 naming each serial's last four characters.
+  - It answers 404 while there is no reading of that Core since the start. The bundle does not say how old the reading
+    is, so export it while the Core is online.
+- **What the bundle holds**
+  - The bundle holds the device error code, the EMS parallel-voltage window and a per-pack table (pack SN, SoC, SoH,
+    pack voltage, cell spread, cycles, remaining capacity, temperature).
+  - It also holds the full per-cell voltage grid (markdown lists or one-row-per-cell CSV), and up to 200 alert-history
+    rows for the serial and the packs it holds. The rows are admitted by id-contains-SN, by `sourceSn` (the v1.78.0
+    SN-less-id lesson) or by `sourcePackSn`.
+  - `packSn=<SN>` narrows them to one pack, in whichever Core it was.
+- **Spread and access:** Spread is computed from the real cell grid when present (min/max), falling back to the
+  projected `maxVolDiffMv`. Read-only and, like the other reads, open: it carries no write gate.
 
 **Discovery probe (same release):** `GET /api/debug/vendor-history-probe`
 (`?month=YYYY-MM`, default last month) asks the historical-data endpoint
@@ -1102,38 +1198,50 @@ from that conflation; they are fixed by one shared fact.
 
 **`ownerReserveFloorPct(state, liveReservePct, nowMs)`** (`nightChargeActuator.ts`)
 returns `priorReservePct` while our own write is holding the reserve up
-(`isReserveArbitrageRaised` = applied && !reverted, persisted across restarts)
-or — v1.187.10 — while the revert is still settling (`isRevertSettling`: the live
-value still exactly our target, within `REVERT_READBACK_GRACE_MS` = 5 min of the
-revert; the predicate the alert posture has used since v1.120.0), and the live
-value otherwise. The revert stamps `revertedAtMs` on the cloud ACK, and the SHP2
-reports our 50% for another ~20–60 s; the floor fell to that 50 until the readback,
-and the runway (60 s cache) measured against it for ~90 s — 2026-10-03 00:01:25
-"reserve in 5.6 h" from a 67 kWh pool with ~52 kWh above the real 16% floor, on 6 of
-10 revert nights in 14 days. On grid the runway alarm is backstopped; a revert on a
-grid loss (`decideActuation`'s grid-loss abort) would have run the full ladder
-against 50, and a pool below 50 reads "at the reserve floor". Every call site passes
-the clock: the boot seed, the per-snapshot push (which ends the hold on the
-readback), `persistNightActuation`, the planner and the owner-floor route. Known
-limit, shared with the posture: an owner or Storm Guard change to exactly the
-night-charge target within 5 min of a revert reads as our echo until the grace
-ends. Out-of-envelope or missing restore values fall back to the live reading
-rather than inventing a floor.
+(`isReserveArbitrageRaised` = applied && !reverted, persisted across restarts), and
+the live value otherwise.
 
-**From which reading a write is ours (v1.227.0).** A write whose confirmation was
-lost is on record as an attempt, and the tick that adopts it (`decideActuation`)
-comes up to a minute after the reading that shows its target. An alert evaluated
-between the two took our raise for the owner's floor. What `index.ts` publishes of
-the record (posture, floor, hold) is therefore read off `asReadByPanel(state, live, now)`:
-the record as that reading completes it (`attemptAdoptable`). An order proven never to
-have landed (`attemptUnlandedAtMs`) is not completed so past its night's close: the
-record stands until the next arm, and a reserve that a person sets to the same value on
-the Saturday was taken for it and set back. The way down has the
-same rule since (`restoreTaken`): a restore the cloud never confirmed is over once
-the panel reads the restored value in an answer it sent after the first order. It had
-been sent again until the cloud's word came, and paged as stuck the third time (on
-2026-09-21, with the form of the cloud's answers changed, 16 orders in 75 minutes for
-a restore the panel had carried out at the first).
+- **While the revert settles:** Since v1.187.10 it also returns the prior reserve
+  while the revert is still settling (`isRevertSettling`). That means the live value
+  is still exactly our target, within `REVERT_READBACK_GRACE_MS` = 5 min of the
+  revert. It is the predicate the alert posture has used since v1.120.0.
+- **Why the settling counts**
+  - The revert stamps `revertedAtMs` on the cloud ACK, and the SHP2 reports our 50%
+    for another ~20–60 s. The floor fell to that 50 until the readback, and the
+    runway (60 s cache) measured against it for ~90 s.
+  - On 2026-10-03 00:01:25 it read "reserve in 5.6 h" from a 67 kWh pool with ~52
+    kWh above the real 16% floor. The same happened on 6 of 10 revert nights in 14
+    days.
+  - On grid the runway alarm is backstopped; a revert on a grid loss
+    (`decideActuation`'s grid-loss abort) would have run the full ladder against 50,
+    and a pool below 50 reads "at the reserve floor".
+- **Where the clock is passed:** Every call site passes the clock: the boot seed,
+  the per-snapshot push (which ends the hold on the readback),
+  `persistNightActuation`, the planner and the owner-floor route.
+- **Known limit and fallback:** Known limit, shared with the posture: an owner or
+  Storm Guard change to exactly the night-charge target within 5 min of a revert
+  reads as our echo until the grace ends. Out-of-envelope or missing restore values
+  fall back to the live reading rather than inventing a floor.
+
+**From which reading a write is ours (v1.227.0).** A write whose confirmation was lost is
+on record as an attempt, and the tick that adopts it (`decideActuation`) comes up to a
+minute after the reading that shows its target.
+
+- **Before the adopting tick:** An alert evaluated between the two took our raise for the
+  owner's floor. What `index.ts` publishes of the record (posture, floor, hold) is
+  therefore read off `asReadByPanel(state, live, now)`: the record as that reading
+  completes it (`attemptAdoptable`).
+- **Orders that never landed:** An order proven never to have landed
+  (`attemptUnlandedAtMs`) is not completed so past its night's close: the record stands
+  until the next arm, and a reserve that a person sets to the same value on the Saturday
+  was taken for it and set back.
+- **Restores never confirmed**
+  - The way down has the same rule since (`restoreTaken`): a restore the cloud never
+    confirmed is over once the panel reads the restored value in an answer it sent after
+    the first order.
+  - It had been sent again until the cloud's word came, and paged as stuck the third time
+    (on 2026-09-21, with the form of the cloud's answers changed, 16 orders in 75 minutes
+    for a restore the panel had carried out at the first).
 
 **What a record says with night charging switched off (v1.227.0).** Nothing ends a
 record then but the undo (15-1), so `index.ts` publishes `recordInForce`: the record while
@@ -1169,52 +1277,59 @@ Consumers, each of which had the bug independently:
   under the raise the runtime alert did not come at all. They read
   `ownerFloorOr(live, fallback)`. The floor is published to both threads on every
   snapshot; the main thread's copy had stood at the value of the last charge write.
-- **`shp2-below-reserve` without a measured import (v1.226.0).**
-  At the floor the grid resolver credits a grid only on a measured import
-  (`floorWithoutFlow`; where no Core reports, the panel's Grid OK is withheld
-  there too). With no Core reporting, every reading without one under a reserve
-  this add-on raised was therefore a critical, with the pool above the owner's
-  floor: the reading taken while the panel hands the house to the grid, and each
-  one in which the sun carries the house. (None was on record when this was
-  written. By day the sun would make them common, and the raise had stood only at
-  night.) One state is taken out of it: the posture stands, the reserve the
-  panel reports is our raise (`ownRaiseFloorPct`: exactly the value of the write
-  on record, `chargeWriteHold`, on a night the panel granted in full at once), and the
-  panel says Grid OK now with nothing against it (`GridBackstop.okUndisputed`,
-  [chapter 5](05-runway-and-soc-alarms.md), of the pool's own verdict and of the
-  plant's). The pool is then judged against the owner's floor: info; a warning
-  within ten points of it (`RESERVE_NEAR_BAND_PCT`, the band of
-  `shp2-near-reserve`), or where the level ladder has a band of medium or worse
-  (`lowBandOf`: the level card gives way within ten points of the raised reserve,
-  so this card says what that one would); at or under it the critical. `shp2-near-reserve` follows
-  the same rule over our raise: the resolver counts the pool as at the floor up
-  to `GRID_FLOOR_SLACK_PCT` over it, so at 51 % over a raised 50 that card was a
-  warning. The title, "Backup at or below raised reserve", can stand for a whole
-  episode in the history and in the morning digest (in the digest one that
-  reaches the critical has the critical's title), so nothing in it is of one
-  reading; the detail names both reserves and what is read of the grid now. Under
-  a daytime charge's raise (v1.228.0, [chapter 15.6](15-6-night-charge-daytime-cycle.md))
-  the same card stands for the point and a half in which the panel's word alone
-  counts as the grid carrying the house.
-  Every other state is what it was: at or under the raise the critical, a panel
-  that is listed online and not being read among them. The one critical on record
-  under a raise (2026-11-16 04:22, pool 49 %) was a cloud repeating one answer for
-  ten minutes. A restore that the panel does not take leaves the raise standing,
-  and the card is then a notice for as long as the panel says Grid OK; the pages
-  of the restore itself go out as they did.
+- **`shp2-below-reserve` without a measured import (v1.226.0).** At the floor the grid resolver
+  credits a grid only on a measured import (`floorWithoutFlow`; where no Core reports, the panel's
+  Grid OK is withheld there too).
+  - **With no Core reporting**
+    - With no Core reporting, every reading without one under a reserve this add-on raised was
+      therefore a critical, with the pool above the owner's floor: the reading taken while the
+      panel hands the house to the grid, and each one in which the sun carries the house.
+    - None was on record when this was written. By day the sun would make them common, and the
+      raise had stood only at night.
+  - **The state taken out:** One state is taken out of it: the posture stands, the reserve the
+    panel reports is our raise, and the panel says Grid OK now with nothing against it. Our raise
+    (`ownRaiseFloorPct`) is exactly the value of the write on record (`chargeWriteHold`), on a
+    night the panel granted in full at once. Nothing against it (`GridBackstop.okUndisputed`,
+    [chapter 5](05-runway-and-soc-alarms.md)) is said of the pool's own verdict and of the
+    plant's.
+  - **Severity against the owner's floor**
+    - The pool is then judged against the owner's floor: info, or a warning within ten points of
+      it (`RESERVE_NEAR_BAND_PCT`, the band of `shp2-near-reserve`).
+    - It is a warning too where the level ladder has a band of medium or worse (`lowBandOf`): the
+      level card gives way within ten points of the raised reserve, so this card says what that
+      one would. At or under the owner's floor it is the critical.
+    - `shp2-near-reserve` follows the same rule over our raise: the resolver counts the pool as at
+      the floor up to `GRID_FLOOR_SLACK_PCT` over it, so at 51 % over a raised 50 that card was a
+      warning.
+  - **Title and detail:** The title, "Backup at or below raised reserve", can stand for a whole
+    episode in the history and in the morning digest (in the digest one that reaches the critical
+    has the critical's title), so nothing in it is of one reading; the detail names both reserves
+    and what is read of the grid now.
+  - **Under a daytime charge:** Under a daytime charge's raise (v1.228.0, [chapter 15.6](15-6-night-charge-daytime-cycle.md))
+    the same card stands for the point and a half in which the panel's word alone counts as the
+    grid carrying the house.
+  - **Every other state** is what it was: at or under the raise the critical, a
+    panel that is listed online and not being read among them. The one critical on record under a
+    raise (2026-11-16 04:22, pool 49 %) was a cloud repeating one answer for ten minutes.
+  - **A restore not taken:** A restore that the panel does not take leaves the raise standing, and
+    the card is then a notice for as long as the panel says Grid OK; the pages of the restore
+    itself go out as they did.
 
-**`POST /api/reserve-floor?pct=N` (v1.114.0)** lets the owner set the floor
-through the add-on (write-auth, rate-limited, same audited helper and `[10,50]`
-envelope as the actuator). It **refuses with 409 while a night-charge write is
-in flight**: the actuator restores `priorReservePct` at window close, so a
-change made underneath a live write would be silently reverted hours later. The
-refusal names when that is (`reserveRestoreNote`, `restoreAtMs`): the window
-close, or an hour before on-peak if that is sooner (`revertDueMs`); within a
-minute on a cancelled night; or that the restore was due and has not completed.
-Once the cloud has accepted the restore the endpoint is open again; where the panel has
-not carried that restore out, it is still being sent, and the value set here is the one
-sent from then on (v1.228.0). It also answers 409 while two panels stand with none pinned as the
-house panel, or while the pinned one is not on the account. `GET` is not provided — the device value is authoritative and already published.
+**`POST /api/reserve-floor?pct=N` (v1.114.0)** lets the owner set the floor through the add-on
+(write-auth, rate-limited, same audited helper and `[10,50]` envelope as the actuator).
+
+- **During a night-charge write:** It **refuses with 409 while a night-charge write is in
+  flight**: the actuator restores `priorReservePct` at window close, so a change made underneath
+  a live write would be silently reverted hours later. The refusal names when that is
+  (`reserveRestoreNote`, `restoreAtMs`): the window close, or an hour before on-peak if that is
+  sooner (`revertDueMs`); within a minute on a cancelled night; or that the restore was due and
+  has not completed.
+- **After the restore is accepted:** Once the cloud has accepted the restore the endpoint is
+  open again; where the panel has not carried that restore out, it is still being sent, and the
+  value set here is the one sent from then on (v1.228.0).
+- **Panel conflicts and reading:** It also answers 409 while two panels stand with none pinned
+  as the house panel, or while the pinned one is not on the account. `GET` is not provided — the
+  device value is authoritative and already published.
 
 **Drift disclosure (v1.119.0).** A `backupReserveSoc` change carries its own
 dedupId (`settings_drift_reserve_floor`) and a title naming the consequence, so
@@ -1271,14 +1386,17 @@ Phone notifications reuse the drawer card's id as their `tag`, so a notification
 same subject replaces its predecessor rather than stacking, and a resolve supersedes the
 alert it closes.
 
-**v1.187.10 — no device serials in a phone push.** The companion-app push travels through
-Apple's or Google's push service, so a serial-shaped token (16 upper-case letters and digits, at
-least two of each) in the push title or message is shown as its last six characters
-(`maskDeviceSerials`, the pack-tail convention), and in the `tag` it becomes a short stable digest
-(`maskSerialsInId`): a resolve still replaces its own alert, and two devices sharing a tail never
-share a tag. The drawer card, the logs and the API keep full serials. A push already on a phone
-from before the upgrade keeps its old tag, so its resolve after the upgrade arrives as a separate
-notification.
+**v1.187.10 — no device serials in a phone push.**
+
+- **In the title and message:** The companion-app push travels through Apple's or Google's push
+  service. A serial-shaped token (16 upper-case letters and digits, at least two of each) in the
+  push title or message is therefore shown as its last six characters (`maskDeviceSerials`, the
+  pack-tail convention).
+- **In the tag:** In the `tag` such a token becomes a short stable digest (`maskSerialsInId`): a
+  resolve still replaces its own alert, and two devices sharing a tail never share a tag.
+- **Full serials and old pushes:** The drawer card, the logs and the API keep full serials. A push
+  already on a phone from before the upgrade keeps its old tag, so its resolve after the upgrade
+  arrives as a separate notification.
 
 **`reachesAPhone` is now a distinct question from `isConfigured`.** The old
 `configured: true` was satisfied by a supervisor token alone, while delivering only a
@@ -1287,17 +1405,20 @@ became indistinguishable. `/api/notify/status` reports both, plus the resolved t
 list and any per-target push failures.
 
 **v1.131.0 — the failure record is written before the throw.** `lastPushFailures`
-used to be assigned *after* the all-targets-failed `throw`. In the live
-single-target configuration that made the assignment unreachable on the only path
-that can fail: with one target, 100% down is the sole way to fail. The field
-therefore read `[]` both when the push channel was healthy and when it was
-completely dead — beside `reachesAPhone: true` — and it is the only
-machine-readable push-health signal the add-on exposes. The dispatch loop is now
-`dispatchMobilePush(targets, payload, call)` with the service call injected: it
-records, then throws if every target failed (the throw is deliberate — the
-caller's dispatch marks the alert failed so the next evaluate tick retries it).
-Mutation-proven load-bearing (`scripts/mutate-detector-honesty.mjs`, mutants
-xvi–xvii).
+used to be assigned *after* the all-targets-failed `throw`.
+
+- **With a single target:** In the live single-target configuration that made the
+  assignment unreachable on the only path that can fail: with one target, 100%
+  down is the sole way to fail. The field therefore read `[]` both when the push
+  channel was healthy and when it was completely dead — beside `reachesAPhone:
+  true` — and it is the only machine-readable push-health signal the add-on
+  exposes.
+- **The dispatch loop now:** The dispatch loop is now
+  `dispatchMobilePush(targets, payload, call)` with the service call injected: it
+  records, then throws if every target failed (the throw is deliberate — the
+  caller's dispatch marks the alert failed so the next evaluate tick retries it).
+  Mutation-proven load-bearing (`scripts/mutate-detector-honesty.mjs`, mutants
+  xvi–xvii).
 
 Removing the five dead options was verified safe before shipping: posting the option set
 without them and re-reading it returned all five, proving `info.options` is the effective
@@ -1331,16 +1452,19 @@ bounded outage:
 cushionKwh = outageHours × (islandedLoadKw × safetyFactor / dischargeEff + standbyW / 1000)
 ```
 
-tested against the pack at window close. The standby term arrived in v1.201.0: the Cores' own
-standby draw, which `panel_load` does not carry, counted for the cushion's hours as the runway's
-pool overhead figure (270 W at the defaults), neither multiplied by the safety factor nor divided
-by the discharge efficiency (chapter 15 part 1, "The Cores' standby in the cushion"). The
-figures in this section are the v1.125.0 load leg alone. At 1.445 kW, 8 h and a 1.5× factor that is
-~18.5 kWh — *larger* than the old flat 13.8 kWh band, so this is not a loosening in
-magnitude. What changes is that it is a reachable, physically meaningful statement
-("we can run the backup circuits for eight hours") instead of an unreachable one ("we
-can run the whole house for two days"), so the flag becomes a signal again and the
-three disarmed mechanisms re-arm.
+tested against the pack at window close.
+
+- **Standby term since v1.201.0:** The standby term arrived in v1.201.0: the Cores' own standby
+  draw, which `panel_load` does not carry, counted for the cushion's hours as the runway's pool
+  overhead figure (270 W at the defaults), neither multiplied by the safety factor nor divided by
+  the discharge efficiency (chapter 15 part 1, "The Cores' standby in the cushion"). The figures in
+  this section are the v1.125.0 load leg alone.
+- **Size against the old band:** At 1.445 kW, 8 h and a 1.5× factor that is ~18.5 kWh — *larger*
+  than the old flat 13.8 kWh band, so this is not a loosening in magnitude.
+- **What changes** is that it is a reachable, physically meaningful statement ("we
+  can run the backup circuits for eight hours") instead of an unreachable one ("we can run the
+  whole house for two days"), so the flag becomes a signal again and the three disarmed mechanisms
+  re-arm.
 
 Two knobs: `ARB_OUTAGE_CUSHION_HOURS` (default 4) and `ARB_ISLANDED_LOAD_SAFETY`
 (default 1.25). The safety factor is **monotone the strict way** — raising it makes the
@@ -1355,21 +1479,23 @@ on *when* the plan happened to run, and a quiet-hour sample would understate it
 threefold. `selfCons.loadKwh` is already the SHP2 `panel_load` energy over seven days;
 its mean is **4.47 kW** on the reference plant.
 
-**The defaults were calibrated against what the plant can actually reach.** The panel's
-charge limit, `chargeWattPower`, is 7.2 kW for each connected battery (the Delta Pro Ultra's AC
-input ceiling; every source slot's `ratePower` reads the same), not for the pool. Measured on
-the reference plant on 2026-09-16/18 and again on 2026-10-13/14, with three Cores connected the grid import pins at
-~19.1 kW and the pack takes (19.1 − house) × ~0.93, up to ~17 kW (the hardware charge envelope
-in [15-4, failure modes and known limitations](15-4-night-charge-surfaces-and-de-bias.md#11-failure-modes--known-limitations)),
-so a clean six-hour night can fill the pool from any evening SoC. The figure the defaults were
-first checked against read that per-battery limit as the pool's (7.2 kW × 6 h = 43.2 kWh,
-about 72 % from a 25 % evening SoC) and under-stated the envelope by more than half; the
-reachable-band test keeps that 72 % as its upper bound, the stricter one. Four hours at 1.25×
-needs ~42 % at window close: comfortably reachable on a clean night, missed when the EV
-contends for the grid input — which is exactly the discrimination that makes the flag
-informative again. Eight hours at 1.5× would have needed **78 %**, which is simply a different
-permanently-true flag. A test pins the default inside the reachable band in both directions,
-so a future change cannot quietly make it unreachable *or* trivially satisfiable.
+**The defaults were calibrated against what the plant can actually reach.** The panel's charge limit, `chargeWattPower`,
+is 7.2 kW for each connected battery (the Delta Pro Ultra's AC input ceiling; every source slot's `ratePower` reads the
+same), not for the pool.
+
+- **Measured charge envelope:** Measured on the reference plant on 2026-09-16/18 and again on 2026-10-13/14, with three
+  Cores connected the grid import pins at ~19.1 kW and the pack takes (19.1 − house) × ~0.93, up to ~17 kW (the hardware
+  charge envelope in [15-4, failure modes and known
+  limitations](15-4-night-charge-surfaces-and-de-bias.md#11-failure-modes--known-limitations)), so a clean six-hour
+  night can fill the pool from any evening SoC.
+- **The figure first checked against:** The figure the defaults were first checked against read that per-battery limit
+  as the pool's (7.2 kW × 6 h = 43.2 kWh, about 72 % from a 25 % evening SoC) and under-stated the envelope by more than
+  half; the reachable-band test keeps that 72 % as its upper bound, the stricter one.
+- **Four hours against eight:** Four hours at 1.25× needs ~42 % at window close: comfortably reachable on a clean night,
+  missed when the EV contends for the grid input — which is exactly the discrimination that makes the flag informative
+  again. Eight hours at 1.5× would have needed **78 %**, which is simply a different permanently-true flag.
+- **The pinning test:** A test pins the default inside the reachable band in both directions, so a future change cannot
+  quietly make it unreachable *or* trivially satisfiable.
 
 Worth knowing plainly: the reference plant can carry its protected panel for roughly **four hours**
 at a typical post-charge state, not a day. Raising `ARB_OUTAGE_CUSHION_HOURS` will make

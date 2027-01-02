@@ -54,34 +54,41 @@ outside that boundary needs to reach it.
   add-on at alarm time; a credential check there would turn an alarm into silence.
   Telemetry, history and forecasts are therefore readable by anything that can
   reach port 8787.
-- **Write authorization** accepts a request that meets any one of three conditions:
-  it arrives through **HA Ingress** (an ingress header, either `X-Forwarded-Prefix`,
-  which Home Assistant Core sets since 2026.12, or the deprecated `X-Ingress-Path`,
-  *and* a TCP peer that is the Supervisor itself, `172.30.32.2`, taken from the socket
-  and never from a forwarded header; another add-on or a reverse proxy on the
-  Supervisor network does not qualify); it carries an **`Origin`** in
-  the add-on's same-origin list (plus any `TUI_TRUSTED_ORIGINS`); or it carries the
-  **`X-Panel-Write-Token`**, a random token stored at `/data/panel-write-token.txt`
-  with mode 0600 and compared in constant time (delete the file and restart to
-  rotate it). The `Origin` condition stops a web page on another site from writing
-  through a browser; it is not an identity check, and a program on the LAN can send
-  any header. Port 8787 is a **trusted-LAN interface**. For remote access, use
-  Home Assistant Ingress, which carries Home Assistant's own authentication.
-- **The console is display-only.** The SSH TUI and the browser console at
-  `/console` show the same screens and issue no commands. The browser console
-  refuses a WebSocket upgrade from an `Origin` outside the CORS list below (a
-  request without an `Origin` passes), caps concurrent sessions at 16 and
-  closes idle sessions after 5 minutes; the SSH server caps connections at 16 (4 per
-  address), closes a connection that receives nothing for 5 minutes, ends one
-  that has not logged in within 2 minutes, holds the terminal size a client
-  asks for to 60–200 columns by 16–80 rows, and refuses exec, sftp and port
-  forwarding: one terminal per connection. With a password set, both transports
-  require a login: 3 attempts per connection and at most 10 failures in 10 minutes
-  from one address, which refuse that address alone (a login that succeeds clears
-  it); without one, the SSH console refuses every login. Usernames
-  and passwords are never logged. The SSH host key is generated on first start in
-  `/data`, and its fingerprint is printed in the add-on log at every start, to
-  compare with what `ssh` shows on the first connection.
+- **Write authorization** accepts a request that meets any one of three conditions.
+  - **Through Ingress**
+    - The first is that it arrives through **HA Ingress**: an ingress header *and* a
+      TCP peer that is the Supervisor itself, `172.30.32.2`, taken from the socket and
+      never from a forwarded header. The ingress header is either
+      `X-Forwarded-Prefix`, which Home Assistant Core sets since 2026.12, or the
+      deprecated `X-Ingress-Path`.
+    - Another add-on or a reverse proxy on the Supervisor network does not qualify
+      this way. The request may instead meet either of the next two conditions.
+  - **By origin or token:** It carries an **`Origin`** in the add-on's same-origin
+    list (plus any `TUI_TRUSTED_ORIGINS`). Or it carries the **`X-Panel-Write-Token`**,
+    a random token stored at `/data/panel-write-token.txt` with mode 0600 and compared
+    in constant time (delete the file and restart to rotate it).
+  - **Origin check, LAN, remote access:** The `Origin` condition stops a web page on
+    another site from writing through a browser; it is not an identity check, and a
+    program on the LAN can send any header. Port 8787 is a **trusted-LAN interface**.
+    For remote access, use Home Assistant Ingress, which carries Home Assistant's own
+    authentication.
+- **The console is display-only.** The SSH TUI and the browser console at `/console`
+  show the same screens and issue no commands.
+  - **The browser console** refuses a WebSocket upgrade from an
+    `Origin` outside the CORS list below (a request without an `Origin` passes),
+    caps concurrent sessions at 16 and closes idle sessions after 5 minutes.
+  - **The SSH server** caps connections at 16 (4 per address), closes a
+    connection that receives nothing for 5 minutes, ends one that has not logged in
+    within 2 minutes, holds the terminal size a client asks for to 60–200 columns by
+    16–80 rows, and refuses exec, sftp and port forwarding: one terminal per
+    connection.
+  - **Login:** With a password set, both transports require a login: 3 attempts per
+    connection and at most 10 failures in 10 minutes from one address, which refuse
+    that address alone (a login that succeeds clears it); without one, the SSH
+    console refuses every login. Usernames and passwords are never logged.
+  - **The SSH host key** is generated on first start in `/data`, and
+    its fingerprint is printed in the add-on log at every start, to compare with
+    what `ssh` shows on the first connection.
 - **CORS** lets the add-on's own origins, Home Assistant's, and private-network or
   loopback origins (`10.x`, `127.x`, `172.16–31.x`, `192.168.x`, single-label
   `<name>.local`; any port or none) read API responses; other origins get no
@@ -96,15 +103,18 @@ outside that boundary needs to reach it.
   statistics-export, reserve-floor, defective-pack, alarm-acknowledgement,
   maintenance and Energy settings check routes are also
   rate-limited.
-- **The two backup-window hook routes are loopback-only** (v1.187.20).
-  `POST /api/internal/backup-window/pre` and `/post` are what the Supervisor's
+- **The two backup-window hook routes are loopback-only** (v1.187.20). `POST
+  /api/internal/backup-window/pre` and `/post` are what the Supervisor's
   `backup_pre` / `backup_post` hook calls from inside the container, with no
-  token. They answer only a TCP peer on the container's own loopback
-  (`127.0.0.1`, `::ffff:127.0.0.1`, `::1`), read from the raw socket, never from
-  a header; the LAN port and Ingress get 403. They can only pause and resume the
-  database's WAL checkpoints for a backup copy, and a 10-minute dead-man resumes
-  them if `post` never arrives. The write-route test scans every server module,
-  so a route registered outside `index.ts` with neither gate fails the build.
+  token.
+  - **Who may call them:** They answer only a TCP peer on the container's own
+    loopback (`127.0.0.1`, `::ffff:127.0.0.1`, `::1`), read from the raw socket,
+    never from a header; the LAN port and Ingress get 403.
+  - **What they can do:** They can only pause and resume the database's WAL
+    checkpoints for a backup copy, and a 10-minute dead-man resumes them if
+    `post` never arrives.
+  - **Build test:** The write-route test scans every server module, so a route
+    registered outside `index.ts` with neither gate fails the build.
 
 Do not forward ports 8787 or 2323 to the internet.
 
@@ -193,30 +203,32 @@ never blocked); the last two go to the device named in the request.
   panel reports only whether a credential is present. The heartbeat URL is treated
   as a credential and is never logged.
 - Phone pushes shorten device serial numbers to their last six characters.
-- CI runs `scripts/check-no-secrets.py` on every push to `main` and every pull
-  request into it. It fails
-  on `192.168.x` addresses outside the example subnets `192.168.0.x` and
-  `192.168.1.x` (the other private ranges are not checked), email addresses outside
-  the documentation, placeholder, GitHub and Home Assistant domains, phone numbers outside the fictional
-  555-01xx range, VoIP credential shapes and any token shaped like an EcoFlow
-  serial number that is not a placeholder. Every rule is shape-based and lists
-  no real value; three runtime files that still hold a serial are pinned to an
-  exact count, so a new serial — or a fix that forgets its exemption — fails the
-  build.
+- CI runs `scripts/check-no-secrets.py` on every push to `main` and every pull request into it.
+  - **What fails the scan:** It fails on `192.168.x` addresses outside the example subnets `192.168.0.x`
+    and `192.168.1.x` (the other private ranges are not checked), email addresses outside the
+    documentation, placeholder, GitHub and Home Assistant domains, phone numbers outside the fictional
+    555-01xx range, VoIP credential shapes and any token shaped like an EcoFlow serial number that is
+    not a placeholder.
+  - **Rule shapes and exemptions:** Every rule is shape-based and lists no real value; three runtime
+    files that still hold a serial are pinned to an exact count, so a new serial — or a fix that forgets
+    its exemption — fails the build.
 - A maintainer-side pre-push check compares outgoing commits against the real
   serial numbers and personal values, which are kept outside the repository so
   that the detector does not publish what it guards.
 - `check-no-secrets.py` reads text files only and cannot see inside an image, so
   the README screenshots are rendered from a synthetic fleet
-  (`scripts/screenshots/`), never from an installation. Before the capture tool
-  writes an image it checks the page's text for a serial that is not one of the
-  fixture's placeholders, and both the page's text and an OCR read of the pixels
-  for a device name ending in a hyphen and four digits (EcoFlow names a device
-  after the last four digits of its serial until it is renamed, which no
-  serial-shape rule matches) and for a read that found nothing; each of these
-  stops it. The serial rule is not applied to the OCR read, which can read a 0 as
-  an O. `check-no-secrets.py --stdin` applies the scan's rules, and the private
-  value rules where configured, to the page text.
+  (`scripts/screenshots/`), never from an installation.
+  - **Checks before writing an image**
+    - Before the capture tool writes an image it checks the page's text for a
+      serial that is not one of the fixture's placeholders. It checks both the
+      page's text and an OCR read of the pixels for a device name ending in a
+      hyphen and four digits.
+    - EcoFlow names a device after the last four digits of its serial until it is
+      renamed, which no serial-shape rule matches. It also checks both for a read
+      that found nothing. Each of these stops it.
+  - **Rules applied to each text:** The serial rule is not applied to the OCR
+    read, which can read a 0 as an O. `check-no-secrets.py --stdin` applies the
+    scan's rules, and the private value rules where configured, to the page text.
 
 ### Supply chain
 

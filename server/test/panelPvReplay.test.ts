@@ -58,7 +58,7 @@ const INDEX = readFileSync(resolve(HERE, '../src/index.ts'), 'utf8');
 // v1.211.0 — the panel-measured solar basis moved from chapter 15 part 1 to part 5 of its own (the part's size limit).
 const DOC15_5 = readFileSync(resolve(HERE, '../../docs/reference/15-5-night-charge-panel-solar-basis.md'), 'utf8');
 const DOC_PERF = readFileSync(resolve(HERE, '../../docs/PERFORMANCE.md'), 'utf8');
-/** What the balance does with a fault planted on the record from 10-20, as the chapter and the performance record state it (V2 measures it). */
+/** What the balance does with a fault planted on the record from 10-20, as the performance record states it (V2 measures it; the chapter says the same in three sentences). */
 const V2_SENTENCE = 'the balance refuses ×1.10 and ×1.25 from the first evening, ×1.05 after 4 accepted nights (2 at the 1.04 line of v1.204.0 to v1.207.0) and ×1.03 after 6 (5 before v1.212.0, 4 at the 1.04 line)';
 interface ReplayNight {
   plan_date: string; nowMs: number; socAt21: number | null; socAt2130: number | null; l50: number; l90: number; islandedKw: number;
@@ -473,8 +473,11 @@ test('★★★ V2: a fault the balance sees (planted on the record from 10-20, 
   assert.deepEqual(NIGHTS.map((n) => replay(n, 'cost', 1, { ro: { threshold: 1.04 } })).map((o) => [o.sel.use, fmt(o.b.arm)]), COST.map((o) => [o.sel.use, fmt(o.b.arm)]));
   // The reference chapter states it so (the band alone, and the balance seeing it).
   assert.ok(DOC15_5.includes("On the planning band alone (the balance's verdict held), a reading ×1.05, ×1.10 or ×1.25 leaves every reserve write and every line as it is and only lowers the cost fill."));
-  assert.ok(DOC15_5.includes(`Planted on the record itself from 10-20 (the panel's daily total scaled alike), ${V2_SENTENCE}, and each night it refuses is v1.203.0's plan`));
-  assert.ok(DOC15_5.includes('the reserve write falls from 50 to 29–30% or none on every night but Friday 10-30, whose fill rises from 79.1 to the long-gap fill to 90'));
+  for (const said of [
+    "Over-reads were planted on the record itself from 10-20 (the panel's daily total scaled alike). The balance refuses ×1.10 and ×1.25 from the first evening.",
+    'It refuses ×1.05 after 4 accepted nights (2 at the 1.04 line of v1.204.0 to v1.207.0) and ×1.03 after 6 (5 before v1.212.0, 4 at the 1.04 line).',
+    "Each night it refuses is v1.203.0's plan: the reserve write falls from 50 to 29–30% or none on every night but Friday 10-30. That Friday's fill rises from 79.1 to the long-gap fill to 90.",
+  ]) assert.ok(DOC15_5.includes(said), said);
   assert.ok(!DOC15_5.includes('leaves every reserve write and every line as it is and only lowers the cost fill. On the resilience'));
   for (const d of [DOC15_5, DOC_PERF]) assert.ok(!d.includes('the balance refuses it after 0–1 accepted nights'), 'the 1.04 figure is not stated as current');
   for (const d of [DOC15_5, DOC_PERF]) assert.ok(!d.includes('×1.05 after 2 accepted nights (1 at the 1.04 line'), 'the v1.207.1–v1.210.3 figure is not stated as current');
@@ -500,7 +503,10 @@ test('★★★ W2: the band\'s provenance, on the record (cost) — a ±5% band
   assert.deepEqual(writesMoved(o15), ['11-01 50->49', '11-02 50->49', '11-04 50->—'], '×1.5: three writes fall');
   assert.deepEqual(linesMoved(o15), [], '×1.5: the line does not move');
   const clause = 'a ±5% band moves each fill by up to about 2 points, except the fills on the 90 ceiling (10-29, and the superseded 10-31), which do not move, and the panel-night sums about 9–11 kWh; the reserve writes (50) and the line do not move with the band from ×0.95 through ×1.4';
-  assert.ok(DOC15_5.includes(`${clause} on the record, and at ×1.5 three writes fall (11-01 and 11-02 to 49, 11-04 to none) while the line still does not move.`));
+  for (const said of [
+    'A ±5% band moves each fill by up to about 2 points, and the panel-night sums by about 9–11 kWh. The fills on the 90 ceiling (10-29, and the superseded 10-31) do not move.',
+    'The reserve writes (50) and the line do not move with the band from ×0.95 through ×1.4 on the record, and at ×1.5 three writes fall (11-01 and 11-02 to 49, 11-04 to none) while the line still does not move.',
+  ]) assert.ok(DOC15_5.includes(said), said);
   assert.ok(DOC_PERF.includes(clause));
   assert.ok(DOC_PERF.includes('and at ×1.5 three writes fall (11-01 and 11-02 to 49, 11-04 to none) while the line still does not move.'));
   for (const d of [DOC15_5, DOC_PERF]) assert.ok(!d.includes('a ±5% band moves each fill about 2 points'), 'the unscoped clause is gone');

@@ -28,14 +28,17 @@ Because the analytics worker is single-threaded this is a **head-of-line block**
 six concurrent requests were observed completing together at **~20.2 s**, on
 exactly the endpoints the dashboard fetches on load.
 
-★ **It is not a threading problem, and the measurement is what says so.** The
-host is a 4-core Pi at **load average 0.22** with **98.8% idle**. Threads address
-contention; there was none. The other five requests in that burst were not
-computing for 20 s — they were *waiting* on one slow one. A worker pool would
-have bought a SQLite connection per thread against a 1.72 GB database, duplicated
-heap on a host already at 3.7 GB used, and cross-thread cache coherence across the
-report dependency graph: new failure surface on a life-safety system, to route
-*around* one expensive query rather than remove it.
+★ **It is not a threading problem, and the measurement is what says so.** The host
+is a 4-core Pi at **load average 0.22** with **98.8% idle**. Threads address
+contention; there was none.
+
+The other five requests in that burst were not computing for 20 s — they were *waiting*
+on one slow one.
+
+A worker pool would have bought a SQLite connection per thread against a 1.72 GB
+database, duplicated heap on a host already at 3.7 GB used, and cross-thread cache
+coherence across the report dependency graph: new failure surface on a life-safety
+system, to route *around* one expensive query rather than remove it.
 
 **v1.151.0 result, measured the same way:**
 

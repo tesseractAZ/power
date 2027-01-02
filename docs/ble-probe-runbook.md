@@ -7,13 +7,15 @@
 > probe was never carried through**, so nothing below has been executed against this fleet — treat
 > every step as untried.
 >
-> Two things settled it. First, the recurring "cloud-offline" pain that prompted it turned out to
-> be an EcoFlow cloud **session** wedge rather than radio loss, and what shipped is a label that
-> tells the two apart (the cloud-wedge-vs-real-outage classification, on LAN reachability per
-> DPU), then rebuilds of the add-on's own cloud session — see the closing section. Second, the decision gates below were never going to be passed by a source with BLE's
-> range, decode fragility and per-firmware breakage: it can never be an alarm authority here, and
-> the *only* role left for it was a nice-to-have cross-check nobody needed once the real cause was
-> understood.
+> Two things settled it.
+>
+> - **Cause of the outages:** First, the recurring "cloud-offline" pain that prompted it turned out to be an EcoFlow
+>   cloud **session** wedge rather than radio loss, and what shipped is a label that tells the two apart (the
+>   cloud-wedge-vs-real-outage classification, on LAN reachability per DPU), then rebuilds of the add-on's own cloud
+>   session — see the closing section.
+> - **Limits of BLE:** Second, the decision gates below were never going to be passed by a source with BLE's range,
+>   decode fragility and per-firmware breakage: it can never be an alarm authority here, and the *only* role left for it
+>   was a nice-to-have cross-check nobody needed once the real cause was understood.
 >
 > It is kept because the research is sound and the constraint it documents is durable — the DPU
 > and SHP2 expose **no LAN-IP protocol at all**, so if a cloud-independent path is ever wanted
@@ -21,17 +23,19 @@
 > **not** read it as an open invitation to run the probe.
 
 ## Why BLE (and why only as a cross-check)
-Research (2026-06-25; summarised in the engineering reference, [The EcoFlow IoT-Open cloud protocol (no LAN)](reference/02-1-cloud-protocol-and-snapshot.md#the-ecoflow-iot-open-cloud-protocol-no-lan))
-established that the Delta Pro
-Ultra (DPU, `EF-YJ`/`hs_yj751`) and SHP2 (`EF-HD3`/`pd303`) expose **no LAN-IP protocol** — no Modbus,
-no local HTTP, no honor-a-local-MQTT-broker. The *only* genuinely cloud-free telemetry path is
-reverse-engineered **BLE** via [`rabits/ha-ef-ble`](https://github.com/rabits/ha-ef-ble) +
-[`rabits/ef-ble-reverse`](https://github.com/rabits/ef-ble-reverse). It decodes per-pack SoC/power/
-temp and port power for the DPU. It is unsuitable as a *primary/alarm* source because it is:
-single-BLE-connection (the EcoFlow phone app and the add-on cannot both connect), RF/range-bound,
-firmware-fragile (a FW update can silently break decoding), and — critically for SHP2 — only exposes
-per-circuit channels, **not** the `backupIncreInfo` aggregate the floor/SoC/runway alarms depend on
-(re-summing channels reintroduces the exact over/under-count we engineered against).
+Research (2026-06-25; summarised in the engineering reference, [The EcoFlow IoT-Open cloud protocol (no
+LAN)](reference/02-1-cloud-protocol-and-snapshot.md#the-ecoflow-iot-open-cloud-protocol-no-lan)) established that the
+Delta Pro Ultra (DPU, `EF-YJ`/`hs_yj751`) and SHP2 (`EF-HD3`/`pd303`) expose **no LAN-IP protocol** — no Modbus, no
+local HTTP, no honor-a-local-MQTT-broker.
+
+- **The BLE path:** The *only* genuinely cloud-free telemetry path is reverse-engineered **BLE** via
+  [`rabits/ha-ef-ble`](https://github.com/rabits/ha-ef-ble) +
+  [`rabits/ef-ble-reverse`](https://github.com/rabits/ef-ble-reverse). It decodes per-pack SoC/power/ temp and port
+  power for the DPU.
+- **Why not for alarms:** It is unsuitable as a *primary/alarm* source because it is: single-BLE-connection (the EcoFlow
+  phone app and the add-on cannot both connect), RF/range-bound, firmware-fragile (a FW update can silently break
+  decoding), and — critically for SHP2 — only exposes per-circuit channels, **not** the `backupIncreInfo` aggregate the
+  floor/SoC/runway alarms depend on (re-summing channels reintroduces the exact over/under-count we engineered against).
 
 ## What this probe answers (the decision gates)
 1. **Stability** — over a continuous 24–48 h read, what is the disconnect / `unavailable` rate?
@@ -91,16 +95,19 @@ per-circuit channels, **not** the `backupIncreInfo` aggregate the floor/SoC/runw
 - The cloud source remains the validated alarm authority throughout.
 
 ## Relationship to the resilience track (shipped separately)
-What shipped for the recurring "cloud-offline" pain is **not** BLE, because the documented root
-cause is an EcoFlow cloud *session* wedge, not radio loss. The cloud-wedge-vs-real-outage
-classification (LAN reachability via HA ping sensors) labels a device's offline alert, and only
-while `ECOFLOW_DEVICE_REACHABILITY` maps that device to a ping sensor; it restores nothing. BLE here only adds an
-optional, cloud-independent **cross-check** for the DPUs if you want one. See
-[Cloud-wedge vs. real-outage classification](reference/02-1-cloud-protocol-and-snapshot.md#cloud-wedge-vs-real-outage-classification-devicelinkts) in the engineering reference.
-Later releases address the same cause directly: the cloud-session self-heal (v1.76.0,
-`sessionSelfHeal.ts`) rebuilds the add-on's own MQTT session when message rates collapse, and
-since v1.166.0 a telemetry-blind episode is remediated first (`blindRemediation.ts`) and alarms
-only if the remedy fails within a hard deadline, or at once when no rebuild is available; since
-v1.230.1 up to three more rebuilds a day are tried beside that alarm. While a Core stays offline
-in the cloud, what the panel reads of its slot (the pool, its solar, one temperature, its error
-code) stands in for it; its cells are not read.
+What shipped for the recurring "cloud-offline" pain is **not** BLE, because the documented root cause is an EcoFlow
+cloud *session* wedge, not radio loss.
+
+- **Outage label and BLE's role:** The cloud-wedge-vs-real-outage classification (LAN reachability via HA ping sensors)
+  labels a device's offline alert, and only while `ECOFLOW_DEVICE_REACHABILITY` maps that device to a ping sensor; it
+  restores nothing. BLE here only adds an optional, cloud-independent **cross-check** for the DPUs if you want one. See
+  [Cloud-wedge vs. real-outage
+  classification](reference/02-1-cloud-protocol-and-snapshot.md#cloud-wedge-vs-real-outage-classification-devicelinkts)
+  in the engineering reference.
+- **Later remedies:** Later releases address the same cause directly. The cloud-session self-heal (v1.76.0,
+  `sessionSelfHeal.ts`) rebuilds the add-on's own MQTT session when message rates collapse. Since v1.166.0 a
+  telemetry-blind episode is remediated first (`blindRemediation.ts`) and alarms only if the remedy fails within a hard
+  deadline, or at once when no rebuild is available. Since v1.230.1 up to three more rebuilds a day are tried beside
+  that alarm.
+- **While a Core stays offline** in the cloud, what the panel reads of its slot (the pool,
+  its solar, one temperature, its error code) stands in for it; its cells are not read.

@@ -73,22 +73,25 @@ figures, the dispatch planner and the MPC share since v1.191.0.
 | `TARIFF_ON_PEAK_HOURS_ENV` | `TARIFF_ON_PEAK_HOURS` | `"15-20"`; with a plan other than `aps_r_ev` and neither window option set, the plan's own on-peak period (`legacyOnPeakWindow`) |
 | `TARIFF_ON_PEAK_DAYS_ENV` | `TARIFF_ON_PEAK_DAYS` | `"1-5"` (Mon–Fri); likewise |
 
-> **v0.9.58:** defaults to a **flat** rate — the prior 25¢/8¢ split implied a TOU
-> plan most utility customers lack and silently overstated both cost and solar value.
-> The tariff model is chosen with `TARIFF_PLAN` (v1.191.0, `tariffModelFromEnv`; the old
-> `apsREvModelFromEnv` is an alias of it): unset or `aps_r_ev` is the built-in APS R-EV
-> preset, priced with the `TARIFF_APS_*_CENTS` options; `flat` is `TARIFF_FLAT_CENTS_PER_KWH`
-> every hour; `two_tier` is one on-peak period, `TARIFF_ON_PEAK_HOURS` on `TARIFF_ON_PEAK_DAYS`,
-> at `TARIFF_ON_PEAK_CENTS` / `TARIFF_OFF_PEAK_CENTS` (the MPC's `…_CENTS_PER_KWH` names are
-> accepted as aliases there only); `custom` is a period table in `TARIFF_PERIODS` with
-> `TARIFF_RATES`. Every plan takes `TARIFF_SUMMER_MONTHS` (`4-9` unset), `TARIFF_HOLIDAYS`
-> (unset: `aps` for the preset, `none` otherwise) and `TARIFF_FIXED_DAILY_CENTS`. Its rates
-> count as confirmed with `TARIFF_RATES_CONFIRMED`, or `TARIFF_APS_RATES_CONFIRMED` while that
-> is unset (`tariffRatesConfirmation`, §4.2b). A spec that does not parse fails closed
-> (`failClosedTariffModel`: no periods, no rates, nothing confirmed, no cheap window), so the
-> cost figures price at the flat fallback and a repair issue names the option; it never falls
-> back to the R-EV table. `TARIFF_CURRENCY` (USD unset; EUR, GBP, CAD or AUD) sets the unit of
-> the money sensors below.
+> **v0.9.58:** defaults to a **flat** rate — the prior 25¢/8¢ split implied a TOU plan most
+> utility customers lack and silently overstated both cost and solar value.
+>
+> - **The plans:** The tariff model is chosen with `TARIFF_PLAN` (v1.191.0,
+>   `tariffModelFromEnv`; the old `apsREvModelFromEnv` is an alias of it). Unset or `aps_r_ev`
+>   is the built-in APS R-EV preset, priced with the `TARIFF_APS_*_CENTS` options. `flat` is
+>   `TARIFF_FLAT_CENTS_PER_KWH` every hour. `two_tier` is one on-peak period,
+>   `TARIFF_ON_PEAK_HOURS` on `TARIFF_ON_PEAK_DAYS`, at `TARIFF_ON_PEAK_CENTS` /
+>   `TARIFF_OFF_PEAK_CENTS` (the MPC's `…_CENTS_PER_KWH` names are accepted as aliases there
+>   only). `custom` is a period table in `TARIFF_PERIODS` with `TARIFF_RATES`.
+> - **Options of every plan:** Every plan takes `TARIFF_SUMMER_MONTHS` (`4-9` unset),
+>   `TARIFF_HOLIDAYS` (unset: `aps` for the preset, `none` otherwise) and
+>   `TARIFF_FIXED_DAILY_CENTS`. Its rates count as confirmed with `TARIFF_RATES_CONFIRMED`, or
+>   `TARIFF_APS_RATES_CONFIRMED` while that is unset (`tariffRatesConfirmation`, §4.2b).
+> - **A spec that fails:** A spec that does not parse fails closed (`failClosedTariffModel`: no
+>   periods, no rates, nothing confirmed, no cheap window), so the cost figures price at the
+>   flat fallback and a repair issue names the option; it never falls back to the R-EV table.
+> - **Currency:** `TARIFF_CURRENCY` (USD unset; EUR, GBP, CAD or AUD) sets the unit of the money
+>   sensors below.
 >
 > The table above pins the **unconfigured-install** contract. On an install that
 > has confirmed its utility's rate table, §4.2b supersedes it — do not read the
@@ -102,15 +105,15 @@ work priced correctly there and nowhere else. `resolveTariffCents` is the single
 exported resolver both now call; it returns `{ onPeak, offPeak, basis }` (cents)
 and picks the first tier that applies:
 
-> **Superseded in part by v1.136.0.** `resolveTariffCents` returns TWO tiers, and
-> both call sites used to price every hour as `onPeakAt(t) ? onPeak : offPeak`.
-> The APS R-EV preset has **four** priced periods, so every overnight kWh was billed at the
-> off-peak rate — 16.91¢ instead of 12.59¢ on the reference plant's rates. The KPI tally and the dispatch planner
-> now call `hourlyRateCents(tsMs, fallback)` and `isOnPeakHour(tsMs)`, which read
-> the confirmed rate table's period for that hour and fall back to the two-tier
-> answer only when no table is configured. `resolveTariffCents` remains correct
-> for the two-tier fallback it describes; it is no longer the whole story for a
-> configured install.
+> **Superseded in part by v1.136.0.** `resolveTariffCents` returns TWO tiers, and both call sites used to price
+> every hour as `onPeakAt(t) ? onPeak : offPeak`.
+>
+> - **Four priced periods:** The APS R-EV preset has **four** priced periods, so every overnight kWh was billed
+>   at the off-peak rate — 16.91¢ instead of 12.59¢ on the reference plant's rates.
+> - **What prices an hour now:** The KPI tally and the dispatch planner now call `hourlyRateCents(tsMs,
+>   fallback)` and `isOnPeakHour(tsMs)`, which read the confirmed rate table's period for that hour and fall back
+>   to the two-tier answer only when no table is configured. `resolveTariffCents` remains correct for the
+>   two-tier fallback it describes; it is no longer the whole story for a configured install.
 
 | # | Tier | `basis` | Condition |
 |---|---|---|---|
@@ -181,25 +184,27 @@ Cache latched only when `dpus.length > 0 && shp2 != null` (v0.15.13 — `&&`, no
 bench spare counts) it is rebuilt per read: a dark Core has no restored `ac_in`. v1.191.3 cut
 the rebuild's cost.
 
-**The stated window and rates are the ones that price (v1.187.0, `tariffPricingView`).**
-The window and cents fields come from the table the tally above is priced with, mirroring
-`hourlyRateCents` / `isOnPeakHour`. With the plan's rates confirmed (`pricingBasis:
-'rate-table'`) they are the tariff model's (the APS R-EV preset's while `TARIFF_PLAN` is unset): `onPeakHours` / `onPeakDays` from its
-on-peak period (`onPeakWindowStrings`, tariff.ts: hours `start-end` local and end-exclusive,
-days on the 1=Mon…7=Sun scale — `16-19`, `1-5` on the preset; the legacy window for a plan with
-none), and the current season's `onPeakCents`,
-`offPeakCents`, `overnightCents` and `superOffPeakCents` (the in-season periods with the ids
-`overnight` / `super_off_peak`: winter only on the preset), each falling back to
-the two-tier figure exactly where `hourlyRateCents` does (a period with no rate this season;
-`overnightCents` null then). Otherwise (`pricingBasis: 'two-tier'`) the report carries the
-two-tier pair and the legacy `TARIFF_ON_PEAK_HOURS` / `TARIFF_ON_PEAK_DAYS` window it is priced
-with (defaults `15-20`, `1-5`; a plan other than the preset with neither set, its own on-peak
-period), and `overnightCents` / `superOffPeakCents` are null. Before
-v1.187.0 the report printed the legacy `15-20` default on a confirmed install — two hours of
-"on-peak" nothing charged — and omitted the overnight rate. `tariffBasis` still names the
-two-tier tier (`resolveTariffCents`, §4.2). Observed holidays (all-day off-peak in the model)
-are not expressible in the window strings. The HA `tariff_on_peak_cents` /
-`tariff_off_peak_cents` fields read the same values. Test: `tariffReportHonest.test.ts`.
+**The stated window and rates are the ones that price (v1.187.0, `tariffPricingView`).** The window and cents fields
+come from the table the tally above is priced with, mirroring `hourlyRateCents` / `isOnPeakHour`.
+
+- **With confirmed rates**
+  - With the plan's rates confirmed (`pricingBasis: 'rate-table'`) they are the tariff model's (the APS R-EV preset's
+    while `TARIFF_PLAN` is unset). `onPeakHours` / `onPeakDays` come from its on-peak period (`onPeakWindowStrings`,
+    tariff.ts).
+  - Hours are `start-end` local and end-exclusive, days on the 1=Mon…7=Sun scale: `16-19`, `1-5` on the preset, and the
+    legacy window for a plan with none. The cents are the current season's `onPeakCents`, `offPeakCents`,
+    `overnightCents` and `superOffPeakCents`.
+  - The last two are the in-season periods with the ids `overnight` / `super_off_peak`: winter only on the preset. Each
+    falls back to the two-tier figure exactly where `hourlyRateCents` does (a period with no rate this season;
+    `overnightCents` null then).
+- **Without confirmed rates:** Otherwise (`pricingBasis: 'two-tier'`) the report carries the two-tier pair and the
+  legacy `TARIFF_ON_PEAK_HOURS` / `TARIFF_ON_PEAK_DAYS` window it is priced with (defaults `15-20`, `1-5`; a plan other
+  than the preset with neither set, its own on-peak period), and `overnightCents` / `superOffPeakCents` are null.
+- **Before v1.187.0** the report printed the legacy `15-20` default on a confirmed install — two hours
+  of "on-peak" nothing charged — and omitted the overnight rate.
+- **Basis, holidays, HA fields:** `tariffBasis` still names the two-tier tier (`resolveTariffCents`, §4.2). Observed
+  holidays (all-day off-peak in the model) are not expressible in the window strings. The HA `tariff_on_peak_cents` /
+  `tariff_off_peak_cents` fields read the same values. Test: `tariffReportHonest.test.ts`.
 
 ---
 
@@ -269,19 +274,20 @@ allGridCost += loadKwh·rate;  plannedCost += hourlyCost
 The **reserve guard** always tests the *drawn* amount (`socKwh − drawn ≥
 reserveKwh`) so a discharge can never dip the pack below reserve.
 
-**The top-off hours** (v1.187.10, `dispatchTopOffHours`): an off-peak hour may top
-off only when an on-peak hour lies later in the horizon, and only at the cheapest
-rate of the off-peak run before that on-peak hour (from the previous on-peak hour or
-the horizon start); a run with no on-peak after it inside the horizon never tops off.
-Before v1.187.10 every off-peak deficit hour below the 80% target imported. On a
-weekend — the APS R-EV preset has no on-peak and no overnight tier — the reference plant's 2026-10-03 plan
-imported for 12 h at 16.91¢ with the pack at 76–79% ($6.55, "savings" $6.20) while
-Sunday PV later filled it to 100% and the night-charge engine bought nothing; a
-weekday evening imported 19:00–23:00 at 16.91¢ ahead of the 12.59¢ overnight tier.
-On an unconfirmed table every off-peak hour carries the same fallback rate, so every
-off-peak hour ahead of an on-peak hour qualifies. The 80% target and the
-`min(deficit + 10% of the gap, deficit + 1 kWh)` top-off size are unchanged. Tests:
-`dispatchTopOff.test.ts`.
+**The top-off hours** (v1.187.10, `dispatchTopOffHours`): an off-peak hour may top off only when an
+on-peak hour lies later in the horizon, and only at the cheapest rate of the off-peak run before that
+on-peak hour (from the previous on-peak hour or the horizon start); a run with no on-peak after it inside
+the horizon never tops off.
+
+- **Before v1.187.10** every off-peak deficit hour below the 80% target imported. On a
+  weekend the APS R-EV preset has no on-peak and no overnight tier. The reference plant's 2026-10-03 plan
+  imported for 12 h at 16.91¢ with the pack at 76–79% ($6.55, "savings" $6.20). Sunday PV later filled it
+  to 100% and the night-charge engine bought nothing. A weekday evening imported 19:00–23:00 at 16.91¢
+  ahead of the 12.59¢ overnight tier.
+- **Unconfirmed table, top-off size:** On an unconfirmed table every off-peak hour carries the same
+  fallback rate, so every off-peak hour ahead of an on-peak hour qualifies. The 80% target and the
+  `min(deficit + 10% of the gap, deficit + 1 kWh)` top-off size are unchanged. Tests:
+  `dispatchTopOff.test.ts`.
 
 #### 5.5 Outputs — `GET /api/dispatch-plan` (cached 60 s at the route; 30 min engine)
 
@@ -350,21 +356,26 @@ want the shape) but `expectedSavingsUsd` is zeroed.
 
 #### 6.5 Endpoint — `GET /api/dispatch/recommend` (cached 300 s)
 
-Returns `503 {error:'SHP2 not online'}` if no SHP2, and (v1.187.18) `503 {error:'backup pool
-unknown'}` when `mpcPoolBasis` (`dispatch/mpc.ts`) returns null: `backupFullCapWh` missing, not
-finite or ≤ 0, or `backupBatPercent` missing, not finite or outside 0–100 (0 % is valid). Before
-v1.187.18 the route substituted a 60 kWh pool at 50 % and served that plan with a 200. Inputs
-assembled in `index.ts`: `currentSocPct` and `capacityKwh` from `mpcPoolBasis` (no substitute
-values), `reserveFloorPct = ownerFloorOr(backupReserveSoc, 20)` (v1.227.0), per-hour
-`pvP50`/`pvP10` (from forecast + probabilistic bands), `loadForecast`,
-`tariffByHour` (`hourlyRateCents` for each hour of the local day in site time, falling back to the two-tier pair `TARIFF_ON_PEAK_CENTS_PER_KWH` / `TARIFF_OFF_PEAK_CENTS_PER_KWH`, default the flat rate, when the rate table is unconfirmed; v1.136.0; since v1.191.0 the pair is `mpcFallbackPair`, which with `TARIFF_PLAN` set is the cost figures' own pair, `resolveTariffCents`, so an unconfirmed `two_tier` plan's hours are priced at its two rates, not at the flat default), and **`gridAvailable = process.env.GRID_AVAILABLE
-=== 'true'`** (default **false** — v0.15.2 off-grid honesty: a hardcoded `true`
-let the optimizer "assume away" reserve dips via imports that don't physically
-exist on an islanded site). `cyclingCostUsdPerKwh` is fed **live** from RTE:
-`baseWear (CYCLING_BASE_WEAR_USD_PER_KWH, an add-on option, 0.015) + (1−effFrac)·(flatCents/100)`,
-fallback 0.02. Response = `{ inputs, ...MpcResult }` where `MpcResult` carries
-`steps[]`, `totalCostUsd`, `costBreakdown`, `savingsVsBaselineUsd`,
-`expectedSavingsUsd`, `setpointSchedule[]`, `degradeReason`, `notes[]`.
+Returns `503 {error:'SHP2 not online'}` if no SHP2, and (v1.187.18) `503 {error:'backup pool unknown'}` when
+`mpcPoolBasis` (`dispatch/mpc.ts`) returns null: `backupFullCapWh` missing, not finite or ≤ 0, or `backupBatPercent`
+missing, not finite or outside 0–100 (0 % is valid).
+
+- **Before v1.187.18** the route substituted a 60 kWh pool at 50 % and served that plan with a 200.
+- **Inputs** are assembled in `index.ts`: `currentSocPct` and `capacityKwh` from `mpcPoolBasis` (no substitute
+  values), `reserveFloorPct = ownerFloorOr(backupReserveSoc, 20)` (v1.227.0), per-hour `pvP50`/`pvP10` (from forecast +
+  probabilistic bands), `loadForecast` and `tariffByHour`.
+- **Tariff by hour:** The tariff is `hourlyRateCents` for each hour of the local day in site time, falling back to the
+  two-tier pair `TARIFF_ON_PEAK_CENTS_PER_KWH` / `TARIFF_OFF_PEAK_CENTS_PER_KWH`, default the flat rate, when the rate
+  table is unconfirmed (v1.136.0). Since v1.191.0 the pair is `mpcFallbackPair`, which with `TARIFF_PLAN` set is the
+  cost figures' own pair, `resolveTariffCents`. So an unconfirmed `two_tier` plan's hours are priced at its two rates,
+  not at the flat default.
+- **Grid available:** The last input is **`gridAvailable = process.env.GRID_AVAILABLE === 'true'`** (default **false** —
+  v0.15.2 off-grid honesty). A hardcoded `true` let the optimizer "assume away" reserve dips via imports that don't
+  physically exist on an islanded site.
+- **Cycling cost and response:** `cyclingCostUsdPerKwh` is fed **live** from RTE: `baseWear
+  (CYCLING_BASE_WEAR_USD_PER_KWH, an add-on option, 0.015) + (1−effFrac)·(flatCents/100)`, fallback 0.02. Response = `{
+  inputs, ...MpcResult }` where `MpcResult` carries `steps[]`, `totalCostUsd`, `costBreakdown`, `savingsVsBaselineUsd`,
+  `expectedSavingsUsd`, `setpointSchedule[]`, `degradeReason`, `notes[]`.
 
 ---
 
@@ -464,87 +475,104 @@ so an hour of a full pool and a held panel was counted as curtailed and could be
 `no-home-dpus`.
 
 **With the Cores dark.** SoC, PV and the charge limit are the Cores' own readings; the panel's
-slot readings do not stand in for them. With no home Core projected (every one dark since a
-restart) the report is the empty one (`no-home-dpus`, `basisComplete` false) and its HA figures
-read unknown. A Core that goes dark while the add-on runs keeps its last SoC and PV in the live
-state; the hour walks find no rows for it, and do not count an hour in which fewer than half of
-the home Cores recorded PV. In an hour they do count, that Core's missing solar reads as surplus.
-While no Core reports, the dashboard's card withholds the live state and marks the totals as
-recorded hours only (v1.216.7, [chapter 11](11-user-interfaces.md)); on the empty report it
-withholds both.
+slot readings do not stand in for them.
+
+- **No home Core projected:** With no home Core projected (every one dark since a restart) the
+  report is the empty one (`no-home-dpus`, `basisComplete` false) and its HA figures read
+  unknown.
+- **Dark while the add-on runs:** A Core that goes dark while the add-on runs keeps its last SoC
+  and PV in the live state; the hour walks find no rows for it, and do not count an hour in which
+  fewer than half of the home Cores recorded PV. In an hour they do count, that Core's missing
+  solar reads as surplus.
+- **On the dashboard card:** While no Core reports, the dashboard's card withholds the live state
+  and marks the totals as recorded hours only (v1.216.7, [chapter 11](11-user-interfaces.md)); on
+  the empty report it withholds both.
 
 #### 8.3 History & outputs — `GET /api/curtailment` (cached 60 s route; `CURTAIL_TTL_MS = 5 min` engine)
 
-`today` walks past hours with weather and is always live; `recent7d`
-(`CURTAIL_HISTORY_DAYS = 7`) covers the 7 finished local days before today. An hour is
-weather-verified when the analytics worker's own Open-Meteo cache (`past_days=7`, UTC days)
-holds a value the provider sent for it: below `CURTAIL_MIN_GHI_WM2` such an hour is dark or
-cloudy, never curtailment (v1.186.2), and otherwise it needs posterior support. Only an hour
-with no such value takes the heuristic path: load ≥ 100 W with PV ≤
-`CURTAIL_PV_MATCH_LOAD_FACTOR` × load, and expected PV = μ × `curtailGhiCapWm2()` (site.ts) —
-900 W/m² while no `PV_*` key is set, the site's own clear-sky noon GHI (never above 900) once
-one is (v1.191.0). **Frozen days (v1.186.1, `curtailmentFreeze.ts`).** A finished day is
-walked only until it *settles*: the weather in hand was fetched at least
-`CURTAIL_SETTLE_LAG_MS` (12 h) after the day ended, so none of its hours is a forecast value
-and the provider's past-hour revisions are done (past hours are stitched from each model run's
-first hours; the slowest listed model is ingested ~7.2 h after initialisation); every hour of
-the day is in that cache with a value the provider sent (no `radiationMissing`); a posterior
-exists; and the home roster is sound for that day (v1.186.2, `curtailmentMembershipSound`: the
-same all day and now, every Core on it projected at the walk and recorded at least once that day,
-so a day a home Core was dark throughout stays live). The walk that first finds a day settled
-freezes its kWh and curtailed hours (hour of day,
-surplus W); from then on `recent7dKwh`, `recent7dHoursCount` and `hourlyHistogram` read the
-frozen record, whatever the posterior or the weather cache later says. A stale cache (every
-fetch failing) keeps its old `fetchedAt`, so the days after it stay live. Frozen days persist in
-`curtailment-days.json` next to the database (atomic; `CURTAILMENT_DAYS_PATH` overrides; memory
-only outside the add-on) and are pruned once they leave the window, so the figure changes
-between midnights only while an unsettled day is still being estimated, and by one step at local
-midnight when the window slides. `CurtailmentReport` fields: `active`, `currentSurplusW`,
-`current{socAvg, pvActualW, pvExpectedW, loadW, ghiWm2, bayesianSamples,
-chargeCeilingPct, saturationThresholdPct}`, `inactiveReason`, `todayKwh`,
-`todayHours[]`, `recent7dKwh`, `recent7dHoursCount`, `recent7dSettledDays` (days read
-frozen), `hourlyHistogram[]` (hour-of-day siting for opportunistic loads), and `opportunisticLoads[]` (the
-add-on option `OPPORTUNISTIC_LOADS`, `<id>:<watts>:<category>[:<label>]` comma-separated, or while
-it is unset the reference plant's suggestions — pool pump 1800 W, dehumidifier 700 W, AC pre-cool
-3500 W, water heater 4500 W, EV full-rate 7200 W — each with `fitsInSurplus`).
-`computeCurtailmentAlerts` wraps this for the alert monitor.
+`today` walks past hours with weather and is always live; `recent7d` (`CURTAIL_HISTORY_DAYS = 7`) covers
+the 7 finished local days before today.
 
-→ `/api/ha-state`: `pv_curtailment_active`, `pv_curtailment_kwh_today`
-(=`todayKwh`). MQTT: `ecoflow_pv_curtailment_active` (binary — ON means "we are
-curtailing", not power-present), `ecoflow_pv_curtailment_surplus_watts`,
-`ecoflow_pv_curtailment_kwh_today` (kWh with no device class, `state_class: total` with
-`last_reset`), `ecoflow_pv_curtailment_kwh_7d`, `ecoflow_charge_ceiling` (diagnostic).
-**v1.187.10:** today's curtailed and clipped kWh are re-estimated on every walk (each hour
-of today re-walked on the current posterior and weather cache, the partial hour included),
-so they go down as well as up; on 2026-10-02 PV Curtailed Today read 3.54 → 3.03 kWh after
-curtailment had ended, then 3.79. As `total_increasing`, Home Assistant reads a drop of
-10 % or more as a meter reset and counts the day again, and a smaller one as a negative
-delta. Both are now `state_class: total` with `last_reset_value_template` on
-`pv_curtailment_kwh_today_since` / `pv_clipped_kwh_today_since` (also on `/api/ha-state`):
-the local midnight that starts the day the report covers, ISO 8601, taken from the report's
-`generatedAt` (`dailyFigureResetIso`), never the publish clock, so a report from before
-midnight republished after it keeps its own day. A revision is then a correction, and only
-a new day is a reset. Neither carries `expire_after`. The table audit
-(`auditDiscoveryTables`, rule `daily-figure-needs-total-with-reset`) refuses a `_today`
-figure declared `total_increasing`, or `total` without a `last_reset_value_template`.
-Upgrade effect of v1.187.10: the existing statistics rows carry no `last_reset`, and the first
-state after the update carries the day's midnight, which Home Assistant's statistics compiler
-treats as a new cycle — so the long-term sum may count the update day's value up to the update
-a second time, once (not verified against Home Assistant).
+- **Weather-verified hours**
+  - An hour is weather-verified when the analytics worker's own Open-Meteo cache (`past_days=7`, UTC days)
+    holds a value the provider sent for it: below `CURTAIL_MIN_GHI_WM2` such an hour is dark or cloudy,
+    never curtailment (v1.186.2), and otherwise it needs posterior support.
+  - Only an hour with no such value takes the heuristic path: load ≥ 100 W with PV ≤
+    `CURTAIL_PV_MATCH_LOAD_FACTOR` × load, and expected PV = μ × `curtailGhiCapWm2()` (site.ts) — 900 W/m²
+    while no `PV_*` key is set, the site's own clear-sky noon GHI (never above 900) once one is
+    (v1.191.0).
+- **Frozen days (v1.186.1, `curtailmentFreeze.ts`).** A finished day is walked only until it *settles*:
+  the weather in hand was fetched at least `CURTAIL_SETTLE_LAG_MS` (12 h) after the day ended. So none of
+  its hours is a forecast value and the provider's past-hour revisions are done.
+- Past hours are stitched from each model run's first hours; the slowest listed model is ingested ~7.2 h
+  after initialisation. Every hour of the day is in that cache with a value the provider sent (no
+  `radiationMissing`). A posterior exists.
+- And the home roster is sound for that day (v1.186.2, `curtailmentMembershipSound`: the same all day and
+  now, every Core on it projected at the walk and recorded at least once that day, so a day a home Core
+  was dark throughout stays live).
+- **What a frozen day keeps:** The walk that first finds a day settled freezes its kWh and curtailed hours
+  (hour of day, surplus W); from then on `recent7dKwh`, `recent7dHoursCount` and `hourlyHistogram` read
+  the frozen record, whatever the posterior or the weather cache later says. A stale cache (every fetch
+  failing) keeps its old `fetchedAt`, so the days after it stay live.
+- **Where frozen days are stored:** Frozen days persist in `curtailment-days.json` next to the database
+  (atomic; `CURTAILMENT_DAYS_PATH` overrides; memory only outside the add-on) and are pruned once they
+  leave the window, so the figure changes between midnights only while an unsettled day is still being
+  estimated, and by one step at local midnight when the window slides.
+- **Report fields and alerts**
+  - `CurtailmentReport` fields: `active`, `currentSurplusW`, `current{socAvg, pvActualW, pvExpectedW,
+    loadW, ghiWm2, bayesianSamples, chargeCeilingPct, saturationThresholdPct}`, `inactiveReason`,
+    `todayKwh`, `todayHours[]`, `recent7dKwh`, `recent7dHoursCount`, `recent7dSettledDays` (days read
+    frozen), `hourlyHistogram[]` (hour-of-day siting for opportunistic loads), and `opportunisticLoads[]`
+    (the add-on option `OPPORTUNISTIC_LOADS`, `<id>:<watts>:<category>[:<label>]` comma-separated, or
+    while it is unset the reference plant's suggestions — pool pump 1800 W, dehumidifier 700 W, AC
+    pre-cool 3500 W, water heater 4500 W, EV full-rate 7200 W — each with `fitsInSurplus`).
+  - `computeCurtailmentAlerts` wraps this for the alert monitor.
+
+→ `/api/ha-state`: `pv_curtailment_active`, `pv_curtailment_kwh_today` (=`todayKwh`). MQTT:
+`ecoflow_pv_curtailment_active` (binary — ON means "we are curtailing", not power-present),
+`ecoflow_pv_curtailment_surplus_watts`, `ecoflow_pv_curtailment_kwh_today` (kWh with no device
+class, `state_class: total` with `last_reset`), `ecoflow_pv_curtailment_kwh_7d`,
+`ecoflow_charge_ceiling` (diagnostic).
+
+- **Why today's figures can fall**
+  - *v1.187.10:* today's curtailed and clipped kWh are re-estimated on every walk, so they go
+    down as well as up. Each hour of today is re-walked on the current posterior and weather
+    cache, the partial hour included.
+  - On 2026-10-02 PV Curtailed Today read 3.54 → 3.03 kWh after curtailment had ended, then 3.79.
+    As `total_increasing`, Home Assistant reads a drop of 10 % or more as a meter reset and
+    counts the day again, and a smaller one as a negative delta.
+- **The daily reset:** Both are now `state_class: total` with `last_reset_value_template` on
+  `pv_curtailment_kwh_today_since` / `pv_clipped_kwh_today_since` (also on `/api/ha-state`):
+  the local midnight that starts the day the report covers, ISO 8601, taken from the report's
+  `generatedAt` (`dailyFigureResetIso`), never the publish clock, so a report from before
+  midnight republished after it keeps its own day. A revision is then a correction, and only a
+  new day is a reset. Neither carries `expire_after`.
+- **The table audit** (`auditDiscoveryTables`, rule
+  `daily-figure-needs-total-with-reset`) refuses a `_today` figure declared
+  `total_increasing`, or `total` without a `last_reset_value_template`.
+- **Upgrading to v1.187.10:** Upgrade effect of v1.187.10: the existing statistics rows carry
+  no `last_reset`, and the first state after the update carries the day's midnight, which Home
+  Assistant's statistics compiler treats as a new cycle — so the long-term sum may count the
+  update day's value up to the update a second time, once (not verified against Home
+  Assistant).
 
 Neither figure carries a device class. Both are estimates of solar energy the array did not
 deliver, and Home Assistant 2026.12 offers every sensor with device class `energy` and a sum
 statistic that is not yet on the Energy dashboard as a meter to add to it: added as solar,
-either would count energy never produced. The class does not carry the statistics. With no
-class, Home Assistant takes the statistics' unit class from the unit (kWh, energy) and the sum
-from `state_class: total`, and the statistics metadata holds no device class, so dropping the
-class from both has no upgrade effect on the statistics: the existing rows continue in the same
-series and no repair is raised. Home Assistant takes the change from the republished discovery
-config with no restart of its own: the state that config update writes has no `device_class`,
-and the same write refreshes the entity registry's original device class. A display unit chosen
-for either sensor no longer applies, since Home Assistant converts a sensor's display unit only
-when it has a device class; the value shows in kWh. The table audit's rule
-`energy-class-needs-total-increasing` keeps device class `energy` to counters that only rise.
+either would count energy never produced.
+
+- **Effect on the statistics:** The class does not carry the statistics. With no class, Home
+  Assistant takes the statistics' unit class from the unit (kWh, energy) and the sum from
+  `state_class: total`, and the statistics metadata holds no device class, so dropping the
+  class from both has no upgrade effect on the statistics: the existing rows continue in the
+  same series and no repair is raised.
+- **Without a restart:** Home Assistant takes the change from the republished discovery config
+  with no restart of its own: the state that config update writes has no `device_class`, and
+  the same write refreshes the entity registry's original device class.
+- **Display unit, table audit:** A display unit chosen for either sensor no longer applies,
+  since Home Assistant converts a sensor's display unit only when it has a device class; the
+  value shows in kWh. The table audit's rule `energy-class-needs-total-increasing` keeps device
+  class `energy` to counters that only rise.
 
 ---
 
@@ -601,25 +629,34 @@ gridToBatteryW = max(0, gridImportW - max(0, panelLoadW - pvW)) + slotIntakeW
 
 Grid import, PV and `slotIntakeW` come from `peakDrawFlows` in `alertMonitor.ts`, the panel load from
 `aggregateFleetFlow(devices)`, and SoC/reserve from `findShp2().projection` (`backupBatPercent`,
-`strategy.backupReserveSoc`). Grid import and PV are sums over the Cores that report: online in the
-EcoFlow cloud, and in a panel slot only with a reading that changed in the last 5 minutes
-(`dpuContentFresh`; the device list can go on calling a Core online that sends nothing any more). Any
-other connected Core is read at its panel slot (v1.231.0): `sourceWatts` above 0
-is what the Core takes in, below 0 what it supplies to the house. `slotIntakeW` is the sum of what the
-slots of a panel take in, held to what that panel's main draws from the grid (`gridWatt`), since
-anything above that came from another Core. It goes in as it stands: the slot's meter reads what
-the Core takes, so no house load is taken off it. With every home Core dark it is the whole figure.
-Until v1.230.1 only the Cores' own readings counted, and with all of them dark the residual was 0.
+`strategy.backupReserveSoc`).
+
+- **Cores that report:** Grid import and PV are sums over the Cores that report: online in the EcoFlow
+  cloud, and in a panel slot only with a reading that changed in the last 5 minutes
+  (`dpuContentFresh`; the device list can go on calling a Core online that sends nothing any more).
+- **Cores read at the slot**
+  - Any other connected Core is read at its panel slot (v1.231.0): `sourceWatts` above 0 is what the
+    Core takes in, below 0 what it supplies to the house.
+  - `slotIntakeW` is the sum of what the slots of a panel take in, held to what that panel's main
+    draws from the grid (`gridWatt`), since anything above that came from another Core.
+  - It goes in as it stands: the slot's meter reads what the Core takes, so no house load is taken off
+    it. With every home Core dark it is the whole figure.
+- **Until v1.230.1** only the Cores' own readings counted, and with all of them dark
+  the residual was 0.
 
 **A slot that is not read.** Such a Core is one of `unreadCores` while no body of its panel has come for
 5 minutes (`shp2ReadbackFresh`; the panel's online flag is no reading), while the panel answers with an
-old copy, or while it leaves the figure out. If the rest is enough for the condition, the notice stands
-on it. If it is not, and one of the Cores that took the power in is among them, the verdict carries the
-last reading (`unread`): the notice stays on the list with those figures and says that they are the last
-ones read, its start is kept, no "Resolved" goes out, and the Charge Now responder
-([chapter 12](12-configuration-deployment-security.md)) decides nothing. It ends when these Cores are
-read again, or with the on-peak hours. After a restart the boot sweep holds a notice pushed before it
-while the charging goes on, or cannot be read.
+old copy, or while it leaves the figure out.
+
+- **Whether the notice stands**
+  - If the rest is enough for the condition, the notice stands on it.
+  - If it is not, and one of the Cores that took the power in is among them, the verdict carries the
+    last reading (`unread`): the notice stays on the list with those figures and says that they are the
+    last ones read, its start is kept, no "Resolved" goes out, and the Charge Now responder ([chapter
+    12](12-configuration-deployment-security.md)) decides nothing.
+  - It ends when these Cores are read again, or with the on-peak hours.
+- **After a restart** the boot sweep holds a notice pushed before it while the charging
+  goes on, or cannot be read.
 
 > **Basis caveat (documented, not incidental).** This subtracts an SHP2-measured house
 > load from a DPU-measured grid import. Those are different meters, and this codebase
@@ -652,21 +689,23 @@ on-peak, so this detector and the idle-pool one below stay `off-peak`.
 > sensitive and is therefore invisible in review — it is covered by mutant `iii` of the
 > committed harness for exactly that reason.
 
-**Against the owner's floor while a night-charge restore has not taken (heldByChargeWrite).**
-The guard protects the owner's floor. A night-charge restore that did not take, or a daytime
-charge's (v1.228.0), leaves the charge's target (at most 50%) as the panel's reserve, and a pool
-refilling to it at the on-peak rate
-then reads "near the reserve". While a write of ours is past its restore with the restore not
-read back (`chargeWriteHold`, published by the actuator) and the panel still reads its
-target (on a partly granted night, any value within what was asked for),
-`moneyDetectorReservePct` hands this detector and the idle-pool detector below the
-prior floor, and each alert names the reserve the panel reads and the one to restore
-(`heldByChargeWriteText`). It applies only once the restore has had its readback grace
-(`heldFromMs`: 5 minutes after the restore fell due, or after it was accepted when that came
-within those 5 minutes), so a restore that goes to plan, whose panel echoes the old value for a minute after
-the window's close, never engages it. It does not reach the runway alarms, which read the owner's floor until a
-restore has been accepted, and for five minutes after that, and then the live value; nor the below-reserve card,
-which keeps the live value but for one state (v1.226.0, [chapter 12](12-configuration-deployment-security.md)).
+**Against the owner's floor while a night-charge restore has not taken (heldByChargeWrite).** The guard protects
+the owner's floor.
+
+- **What a missed restore leaves:** A night-charge restore that did not take, or a daytime charge's (v1.228.0),
+  leaves the charge's target (at most 50%) as the panel's reserve, and a pool refilling to it at the on-peak
+  rate then reads "near the reserve".
+- **Which floor is used:** While a write of ours is past its restore with the restore not read back
+  (`chargeWriteHold`, published by the actuator) and the panel still reads its target, `moneyDetectorReservePct`
+  hands this detector and the idle-pool detector below the prior floor. On a partly granted night the panel may
+  read any value within what was asked for. Each alert names the reserve the panel reads and the one to restore
+  (`heldByChargeWriteText`).
+- **When it applies:** It applies only once the restore has had its readback grace (`heldFromMs`: 5 minutes
+  after the restore fell due, or after it was accepted when that came within those 5 minutes), so a restore that
+  goes to plan, whose panel echoes the old value for a minute after the window's close, never engages it.
+- **What it does not reach:** It does not reach the runway alarms, which read the owner's floor until a restore
+  has been accepted, and for five minutes after that, and then the live value; nor the below-reserve card, which
+  keeps the live value but for one state (v1.226.0, [chapter 12](12-configuration-deployment-security.md)).
 
 **Tuning** (env, all with defaults — no add-on config option):
 
@@ -716,14 +755,15 @@ are standby and are not named; when none qualify the fact reads `no single Core 
 
 #### 10.1 On-peak grid while the house pool sits idle (`peakGridDraw.ts`, v1.187.0)
 
-The detector above watches grid flowing **into** the pack. It cannot see the opposite
-waste: the grid carrying the house on-peak while the pool, well above its reserve, does
-nothing. On Mon 2026-09-28 the house bought 4.27 kWh at 44.2¢ (16:00–19:00) with the pool
-at 26% against a 16% reserve and every SHP2 channel at 0 W. The measured cause is the
-panel's **re-entry band**: after the pool stops at its reserve, the SHP2 resumes discharging
-only once the pool has climbed back roughly 20 points above it (36–38% against 16 on
-2026-09-13, 09-14 and 09-27); a pool that refills only part of the way on solar holds in
-between.
+The detector above watches grid flowing **into** the pack. It cannot see the opposite waste:
+the grid carrying the house on-peak while the pool, well above its reserve, does nothing.
+
+- **The afternoon of 2026-09-28:** On Mon 2026-09-28 the house bought 4.27 kWh at 44.2¢
+  (16:00–19:00) with the pool at 26% against a 16% reserve and every SHP2 channel at 0 W.
+- **The re-entry band:** The measured cause is the panel's **re-entry band**: after the pool
+  stops at its reserve, the SHP2 resumes discharging only once the pool has climbed back
+  roughly 20 points above it (36–38% against 16 on 2026-09-13, 09-14 and 09-27); a pool that
+  refills only part of the way on solar holds in between.
 
 **Condition** (`classifyIdlePool`, one tick, pure): grid present; `rateAt(model, now).isOnPeak`;
 the house panel's reading live (`deviceEvidencePositive`) and of now (`shp2AnswerCurrent`,
@@ -739,60 +779,68 @@ discharging, positive charging) ≤ `IDLE_MAX_POOL_FLOW_W` (150 W); and SoC abov
 > to spend outage margin — the same reason as the grid-to-battery detector's below-reserve
 > band. Mutant `xxii` of `scripts/mutate-v1187-d.mjs`.
 
-**Episode** (`stepIdlePool`, pure): active after `IDLE_DWELL_MS` (10 min) of continuous
-holding; an active episode ends at once when on-peak ends or the grid goes, otherwise only
-after the condition has been absent for `IDLE_CLEAR_MS` (10 min), so a load dip is not a
-resolution, and a tick on which the panel is not read is neither an outage nor an absence
-(v1.220.2: the episode stands, and is not shown, while unread); at most **one episode per on-peak day** (the local date it rose). The episode is
-in memory, but the day it rose is not: the monitor restores it at start-up from
-`idle-pool-state.json` beside the database (`IDLE_POOL_STATE_PATH` overrides;
-`loadIdlePoolFiredDay` / `restoreIdlePoolFiredDay`) and writes it whenever it changes
-(`persistIdlePoolFiredDay`), so a restart inside an on-peak afternoon re-earns the dwell but
-cannot push the notice a second time that day. A missing or malformed file restores nothing. The
-day is written on the tick the notice rises, so a restart inside the push debounce that follows
-(about a minute) loses that day's notice. The wiring is pinned by running the real monitor twice
-on the same state files (`peakIdlePoolRestart.test.ts`).
-Because the episode is not carried, the boot orphan sweep (`orphanedNotifiedIds`) **drops** a
-pushed `peak-idle-pool` record without a "Resolved:", as it does `msg-rate-floor-`: ten minutes
-after an auto-update the id is absent while the house may still be buying on-peak, and there is
-no evidence the condition ended. The card then stands until the next notice (same id, updated in
-place) or a manual dismissal.
+**Episode** (`stepIdlePool`, pure): active after `IDLE_DWELL_MS` (10 min) of continuous holding.
+
+- **When it ends:** An active episode ends at once when on-peak ends or the grid goes. Otherwise it ends only after the
+  condition has been absent for `IDLE_CLEAR_MS` (10 min), so a load dip is not a resolution. A tick on which the panel
+  is not read is neither an outage nor an absence (v1.220.2: the episode stands, and is not shown, while unread).
+- **One episode per day**
+  - At most **one episode per on-peak day** (the local date it rose).
+  - The episode is in memory, but the day it rose is not: the monitor restores it at start-up from
+    `idle-pool-state.json` beside the database (`IDLE_POOL_STATE_PATH` overrides; `loadIdlePoolFiredDay` /
+    `restoreIdlePoolFiredDay`) and writes it whenever it changes (`persistIdlePoolFiredDay`), so a restart inside an
+    on-peak afternoon re-earns the dwell but cannot push the notice a second time that day.
+  - A missing or malformed file restores nothing.
+- **Restart before the push:** The day is written on the tick the notice rises, so a restart inside the push debounce
+  that follows (about a minute) loses that day's notice. The wiring is pinned by running the real monitor twice on the
+  same state files (`peakIdlePoolRestart.test.ts`).
+- **The boot orphan sweep:** Because the episode is not carried, the boot orphan sweep (`orphanedNotifiedIds`) **drops**
+  a pushed `peak-idle-pool` record without a "Resolved:", as it does `msg-rate-floor-`: ten minutes after an auto-update
+  the id is absent while the house may still be buying on-peak, and there is no evidence the condition ended. The card
+  then stands until the next notice (same id, updated in place) or a manual dismissal.
 
 **Alert.** Id `peak-idle-pool`, severity `warning` (so it pushes), priority `low`, category
-`Grid`; the detail names the pool, the reserve, the kWh held above it, the import and its
-on-peak cost per hour, describes the re-entry band, and says the add-on changes no setting.
-The kWh held above the reserve is (SoC − reserve)% of the pool's **measured** capacity, the
-capacity the panel's percent is a share of (v1.187.19): the day forecast's `poolFullWh`
-(`backupFullCapWh × poolCapacityScale`, §5.1.3a), which the monitor reads from its forecast
-feed each pass and hands `idlePoolInputsFrom` together with the forecast's own
-`poolCapacityBasis`. The forecast's figure counts as measured only when that basis is `measured`,
-`held` or `min-known` (an allowlist, §5.1.3a); with basis `nameplate` — no Core capacity ratio
-ever measured, as on a fresh install or with packs that never report `fullCapMah`/`designCapMah`
-— the forecast's figure is the nameplate itself, and a forecast with no basis vouches for nothing.
-The forecast can be up to its day TTL old, and the worker resets its report caches when a Core
-joins the pool but not when one leaves, so a measured figure is also taken only while it lies
-between `CAPACITY_SCALE_MIN` (0.8) and 1 × the panel's live nameplate: outside that band it
-describes a different pool. Only when no measured capacity is available — no forecast delivered
-yet after a start, one with no pool, one whose basis is not a measured one, or one outside the
-live-pool band — is the panel's nameplate `backupFullCapWh`
-used, and the alert then names it: "(about 9.2 kWh above it on the nameplate capacity)", and the
-card's *Above reserve* fact "9.2 kWh (nameplate capacity)" (`poolCapacityBasis` on the inputs and
-the verdict). Until v1.187.23 the figure was always on the nameplate, high by
-the packs' whole measured fade (~6% at a 0.944 scale). Pinned through the real monitor in
-`peakIdlePoolMeasuredCapacity.test.ts`.
-**Never audible**: the alert carries `audible: false`, which is what keeps it off the speakers —
-`speakableAlerts` (broadcast.ts) drops it from the array the condition count and the spoken
-message are both built from, and `pickPrimaryAlert` refuses it, so it neither raises the chime
-nor becomes the alert a yellow raised by another warning names aloud. (Until the v1.187.0 log
-review only the id exclusion in `conditionFromAlerts` applied: it kept the notice out of the
-count, but when the alarm host running hot raised a yellow on an on-peak afternoon this
-unlocated Grid notice outranked that Connectivity warning and was the alert voiced.) The id
-exclusion stays as a second guard. The card and the `[Low]` push remain (`risingEdgePushes`
-reads `annunciate` only). A device-derived family (`DEVICE_ALERT_ID_PREFIXES`).
-No device write. On a multi-panel plant it reads the house panel only: the inputs are
-assembled by `idlePoolInputsFrom` (alertMonitor.ts) from `findShp2`, and `fresh` is
-`deviceEvidencePositive` on that panel — a cloud-dark panel's kept projection is never read
-as an idle pool.
+`Grid`; the detail names the pool, the reserve, the kWh held above it, the import and its on-peak
+cost per hour, describes the re-entry band, and says the add-on changes no setting.
+
+- **Energy above the reserve:** The kWh held above the reserve is (SoC − reserve)% of the pool's **measured**
+  capacity, the capacity the panel's percent is a share of (v1.187.19): the day forecast's
+  `poolFullWh` (`backupFullCapWh × poolCapacityScale`, §5.1.3a), which the monitor reads from its
+  forecast feed each pass and hands `idlePoolInputsFrom` together with the forecast's own
+  `poolCapacityBasis`.
+- **Which capacity counts as measured**
+  - The forecast's figure counts as measured only when that basis is `measured`, `held` or
+    `min-known` (an allowlist, §5.1.3a); with basis `nameplate` — no Core capacity ratio ever
+    measured, as on a fresh install or with packs that never report `fullCapMah`/`designCapMah` —
+    the forecast's figure is the nameplate itself, and a forecast with no basis vouches for
+    nothing.
+  - The forecast can be up to its day TTL old, and the worker resets its report caches when a Core
+    joins the pool but not when one leaves, so a measured figure is also taken only while it lies
+    between `CAPACITY_SCALE_MIN` (0.8) and 1 × the panel's live nameplate: outside that band it
+    describes a different pool.
+- **On the nameplate**
+  - The panel's nameplate `backupFullCapWh` is used only when no measured capacity is available:
+    no forecast delivered yet after a start, one with no pool, one whose basis is not a measured
+    one, or one outside the live-pool band.
+  - The alert then names it: "(about 9.2 kWh above it on the nameplate capacity)". The card's *Above
+    reserve* fact then reads "9.2 kWh (nameplate capacity)" (`poolCapacityBasis` on the inputs and
+    the verdict).
+  - Until v1.187.23 the figure was always on the nameplate, high by the packs' whole measured fade
+    (~6% at a 0.944 scale). Pinned through the real monitor in
+    `peakIdlePoolMeasuredCapacity.test.ts`.
+- **Never audible**: the alert carries `audible: false`, which is what keeps it off the speakers —
+  `speakableAlerts` (broadcast.ts) drops it from the array the condition count and the spoken
+  message are both built from, and `pickPrimaryAlert` refuses it, so it neither raises the chime
+  nor becomes the alert a yellow raised by another warning names aloud.
+- (Until the v1.187.0 log review only the id exclusion in `conditionFromAlerts` applied: it kept
+  the notice out of the count, but when the alarm host running hot raised a yellow on an on-peak
+  afternoon this unlocated Grid notice outranked that Connectivity warning and was the alert
+  voiced.) The id exclusion stays as a second guard.
+- The card and the `[Low]` push remain (`risingEdgePushes` reads `annunciate` only).
+- **Alert family and panel:** A device-derived family (`DEVICE_ALERT_ID_PREFIXES`). No device
+  write. On a multi-panel plant it reads the house panel only: the inputs are assembled by
+  `idlePoolInputsFrom` (alertMonitor.ts) from `findShp2`, and `fresh` is `deviceEvidencePositive`
+  on that panel — a cloud-dark panel's kept projection is never read as an idle pool.
 
 **Counts like the grid-to-battery notice.** It carries no `source`, so while active it counts
 in the HA `alert_warning_count` (**Warning Alerts**, `makeAlertCounter`) and — through its

@@ -6,11 +6,14 @@ The ecoflow-panel pack-risk model does not sit frozen. Every time the operator
 tells the panel whether an alert was *real* or *noise*, that verdict is turned
 into a labeled training example and fed back into a **shadow copy** of the
 pack-risk logistic-regression (LR) model via a single stochastic-gradient-descent
-(SGD) step. Over days and weeks the shadow model drifts away from the shipped
-"champion" baseline in the direction that would have predicted the operator's
-verdicts better. A separate model-health report (`/api/models/health`) tracks how
-far the shadow has moved, whether that movement is real or a no-op, and whether
-the currently-served model has degraded enough to be auto-benched.
+(SGD) step.
+
+- **Drift over time:** Over days and weeks the shadow model drifts away from the
+  shipped "champion" baseline in the direction that would have predicted the
+  operator's verdicts better.
+- **Model-health report:** A separate model-health report (`/api/models/health`)
+  tracks how far the shadow has moved, whether that movement is real or a no-op,
+  and whether the currently-served model has degraded enough to be auto-benched.
 
 This is the codebase's one genuine closed-loop learning system. The module header
 of `server/src/models/onlineLR.ts` is blunt about the intent: it is the thing that
