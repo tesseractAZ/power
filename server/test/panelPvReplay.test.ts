@@ -502,13 +502,14 @@ test('★★★ W2: the band\'s provenance, on the record (cost) — a ±5% band
   const o15 = run(1.5);
   assert.deepEqual(writesMoved(o15), ['11-01 50->49', '11-02 50->49', '11-04 50->—'], '×1.5: three writes fall');
   assert.deepEqual(linesMoved(o15), [], '×1.5: the line does not move');
-  const clause = 'a ±5% band moves each fill by up to about 2 points, except the fills on the 90 ceiling (10-29, and the superseded 10-31), which do not move, and the panel-night sums about 9–11 kWh; the reserve writes (50) and the line do not move with the band from ×0.95 through ×1.4';
   for (const said of [
     'A ±5% band moves each fill by up to about 2 points, and the panel-night sums by about 9–11 kWh. The fills on the 90 ceiling (10-29, and the superseded 10-31) do not move.',
     'The reserve writes (50) and the line do not move with the band from ×0.95 through ×1.4 on the record, and at ×1.5 three writes fall (11-01 and 11-02 to 49, 11-04 to none) while the line still does not move.',
   ]) assert.ok(DOC15_5.includes(said), said);
-  assert.ok(DOC_PERF.includes(clause));
-  assert.ok(DOC_PERF.includes('and at ×1.5 three writes fall (11-01 and 11-02 to 49, 11-04 to none) while the line still does not move.'));
+  for (const said of [
+    'A ±5% band moves each fill by up to about 2 points, and the panel-night sums by about 9–11 kWh. The fills on the 90 ceiling do not move (10-29, and the superseded 10-31). From ×0.95 through ×1.4 the reserve writes (50) and the line do not move with the band.',
+    'At ×1.5 three writes fall: 11-01 and 11-02 to 49, 11-04 to none. The line still does not move.',
+  ]) assert.ok(DOC_PERF.includes(said), said);
   for (const d of [DOC15_5, DOC_PERF]) assert.ok(!d.includes('a ±5% band moves each fill about 2 points'), 'the unscoped clause is gone');
 });
 
