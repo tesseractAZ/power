@@ -12,9 +12,18 @@
 > [the panel-measured solar basis](reference/15-5-night-charge-panel-solar-basis.md) and
 > [the daytime cycle](reference/15-6-night-charge-daytime-cycle.md).
 
-_Originated 2026-07-17 as a design plan (12-agent design dive + 4-agent APS-EV/EcoFlow verification), implemented v1.36.0–v1.51.0, amended 2026-07-31. **Rewritten 2026-09-06 against the shipped system at v1.133.1; amended 2026-09-11 for v1.148.0–v1.149.0** (see §I6 and the note below); **amended 2026-10-11 for v1.164.0–v1.187.15** (force-charge, billing-cycle seasons, off-peak holidays, apply/revert timing, the readiness-gate fix); **amended 2026-10-26 for v1.187.22–v1.191.2** (what is announced, the on-peak bound and the revert-deadline pages, the foreign-reserve rule, the mid-day cycle in shadow, the site clock and the tariff from the options); **amended 2027-01-01 for v1.200.0–v1.229.1** (the outage line's force-charge, a plan without the Cores' solar, the daytime charge, a restore that goes on being sent). Dated status lines below are the reference plant's at their dates; the reference chapters describe the code as it ships._
+_Originated 2026-07-17 as a design plan (12-agent design dive + 4-agent APS-EV/EcoFlow verification), implemented v1.36.0–v1.51.0, amended 2026-07-31._ _**Rewritten 2026-09-06 against the shipped system at v1.133.1.**_
 
-> **2026-09-11 — the basis gate is CLOSED on the live plant, and this is what that looks like.** `bandCoverageFrac` is **0.72** against the `BASIS_MIN_BAND_COVERAGE = 0.78` threshold, so I6 is binding and the advisor is returning a null plan every night. Three of the four basis conditions pass; the miss is six points on one. v1.148.0 added **`basisBlockedBy`**, which names *which* condition closed — “forecast/telemetry basis incomplete” was four conditions wearing one coat, and reconstructing which one had bitten took an hour of live probing. The rationale now reads `PV band coverage 72% < 78% (forecast present, tier=forecast, calDays 29/14)`, and that string reaches the 21:30 notification and the spoken broadcast, not just the API.
+- **Amendments of 2026:** _**amended 2026-09-11 for v1.148.0–v1.149.0** (see §I6 and the note below)._ _**amended 2026-10-11 for v1.164.0–v1.187.15** (force-charge, billing-cycle seasons, off-peak holidays, apply/revert timing, the readiness-gate fix)._ _**amended 2026-10-26 for v1.187.22–v1.191.2** (what is announced, the on-peak bound and the revert-deadline pages, the foreign-reserve rule, the mid-day cycle in shadow, the site clock and the tariff from the options)._
+- **Amendment of 2027-01-01:** _**amended 2027-01-01 for v1.200.0–v1.229.1** (the outage line's force-charge, a plan without the Cores' solar, the daytime charge, a restore that goes on being sent)._
+- **Dated status lines:** _Dated status lines below are the reference plant's at their dates; the reference chapters describe the code as it ships._
+
+> **2026-09-11 — the basis gate is CLOSED on the live plant, and this is what that looks like.**
+>
+> - **Measured coverage:** `bandCoverageFrac` is **0.72** against the `BASIS_MIN_BAND_COVERAGE = 0.78` threshold, so I6 is binding and the advisor is returning a null plan every night.
+> - **Naming the closed condition**
+>   - Three of the four basis conditions pass; the miss is six points on one. v1.148.0 added **`basisBlockedBy`**, which names *which* condition closed — “forecast/telemetry basis incomplete” was four conditions wearing one coat, and reconstructing which one had bitten took an hour of live probing.
+>   - The rationale now reads `PV band coverage 72% < 78% (forecast present, tier=forecast, calDays 29/14)`, and that string reaches the 21:30 notification and the spoken broadcast, not just the API.
 >
 > Two consequences are worth stating here rather than only in `PERFORMANCE.md` §2, because they are design-level:
 >
@@ -23,7 +32,10 @@ _Originated 2026-07-17 as a design plan (12-agent design dive + 4-agent APS-EV/E
 >
 > v1.149.0 additionally publishes **`bandSigmaCalBasis`**, because a saturated calibrator and one that never engaged both published `bandSigmaCal = 1`.
 
-**This document previously described a plan. It now describes what runs.** The 2026-08-01 revision had accumulated two "superseded" section headers over sections left otherwise intact, and eighty-two releases had landed on top of it — including the entire supervised write path, EV contention, readback verification on both the apply and revert legs, the cushion re-scope, and cost mode, none of which appeared anywhere in it. §6 in particular still described the write path as "dormant, toggle-ready, deferred" while it had been live and actuating nightly for five weeks. A reader trusting that section would have concluded the system never touches the hardware.
+**This document previously described a plan. It now describes what runs.**
+
+- **The 2026-08-01 revision** had accumulated two "superseded" section headers over sections left otherwise intact, and eighty-two releases had landed on top of it. Those releases included the entire supervised write path, EV contention, readback verification on both the apply and revert legs, the cushion re-scope, and cost mode. None of these appeared anywhere in the document.
+- **Its write-path section:** §6 in particular still described the write path as "dormant, toggle-ready, deferred" while it had been live and actuating nightly for five weeks. A reader trusting that section would have concluded the system never touches the hardware.
 
 The design rationale is preserved wherever it is still load-bearing, because the *reasons* for the constraints outlived the plan. Where a decision was later reversed, the reversal is stated with its cause rather than the original quietly deleted — a design record that hides its own corrections cannot be audited.
 
@@ -59,7 +71,10 @@ As of 2026-09-11; see `PERFORMANCE.md` §3 for the latest reading.
 
 ### 1.2 The write envelope is the ceiling on everything
 
-The reserve actuation is `setBackupReserveSoc`, and the device accepts a backup reserve **only in `[10, 50]` percent** (confirmed 2026-09-16: a write of 90 settled at 50). Since v1.165.0 a second, separately bounded actuation carries cost-mode targets above 50, and since v1.200.0 an outage line higher than a 50% reserve holds, whatever the objective: the per-channel force-charge (`setChannelForceCharge`, `setForceChargeCeiling`, `nightForceCharge.ts`), started only on a night whose reserve write applied and verified, or (v1.200.1) a line night whose reserve already read the write behind the same guards. The [10, 50] reserve bound is enforced twice: `clampReserveTarget` in `nightChargeActuator.ts`, and `setBackupReserveSoc`'s own range check in `ecoflow/commands.ts`, which refuses out-of-range *before any network call*.
+The reserve actuation is `setBackupReserveSoc`, and the device accepts a backup reserve **only in `[10, 50]` percent** (confirmed 2026-09-16: a write of 90 settled at 50).
+
+- **Force-charge:** Since v1.165.0 a second, separately bounded actuation carries cost-mode targets above 50, and since v1.200.0 an outage line higher than a 50% reserve holds, whatever the objective: the per-channel force-charge (`setChannelForceCharge`, `setForceChargeCeiling`, `nightForceCharge.ts`), started only on a night whose reserve write applied and verified, or (v1.200.1) a line night whose reserve already read the write behind the same guards.
+- **Where the bound is enforced:** The [10, 50] reserve bound is enforced twice: `clampReserveTarget` in `nightChargeActuator.ts`, and `setBackupReserveSoc`'s own range check in `ecoflow/commands.ts`, which refuses out-of-range *before any network call*.
 
 Until v1.133.1 this was a bare `50` in both places. Nothing in the codebase said out loud that it caps everything the engine can achieve — which is how `ARB_COST_MAX_SOC_PCT` came to ship with schema `int(50,100)`, **a minimum equal to the write maximum**, so every legal value produced the same instruction. It is now named (`RESERVE_WRITE_MIN_PCT` / `RESERVE_WRITE_MAX_PCT`) and anything reporting a reserve figure reconciles against it.
 
@@ -98,9 +113,15 @@ The original design **banned** `backupReserveSoc` as the charge lever (Invariant
 | On-peak winter (Mon–Fri 16:00–19:00) | **39.5 ¢** |
 | Super off-peak, winter (10:00–15:00, weekdays; winter billing cycles only) | **8.2 ¢** |
 
-The schedule's super off-peak period is the winter 10:00–15:00 one; the 23:00–05:00 period is its overnight period, the window of every charge before v1.228.0. A winter weekday cost buy in the super off-peak window, with an outage backup in the overnight window before it, is computed beside the live overnight cycle and writes nothing until it is switched on (reference chapter 15 part 6, "The mid-day cycle in shadow"). ★ **Amended (v1.228.0):** `ARB_COST_WINDOW` on `super_off_peak` (unset as shipped) arms that buy, without the outage backup, in place of tonight's on an evening whose conditions hold (the same part, "The daytime charge in place of tonight's").
+The schedule's super off-peak period is the winter 10:00–15:00 one; the 23:00–05:00 period is its overnight period, the window of every charge before v1.228.0.
 
-Season (APS billing cycles): summer bills May–Oct, winter bills Nov–Apr — by usage month (each bill covers the usage since the early-month meter read) summer = Apr–Sep and winter = Oct–Mar (v1.187.10; the boundary is the 1st of the month, ± the meter-read day). Plan = APS **R-EV**, **no demand charge** — the ~40% of conditional machinery §0.3 of the original hinged on collapsed when that was confirmed. Tariff source is **manual**; the EcoFlow API exposes no rates, and there is **no expiry check** — a rate change would be silently stale. Since v1.191.0 the plan is an option: `TARIFF_PLAN` unset is this R-EV preset; `flat`, `two_tier` and `custom` tables are built from their own options, and the night charge plans in the plan's cheap period (`NIGHT_CHARGE_CHEAP_PERIOD` overrides it).
+- **Mid-day cycle in shadow:** A winter weekday cost buy in the super off-peak window, with an outage backup in the overnight window before it, is computed beside the live overnight cycle and writes nothing until it is switched on (reference chapter 15 part 6, "The mid-day cycle in shadow").
+- **Since v1.228.0:** ★ **Amended (v1.228.0):** `ARB_COST_WINDOW` on `super_off_peak` (unset as shipped) arms that buy, without the outage backup, in place of tonight's on an evening whose conditions hold (the same part, "The daytime charge in place of tonight's").
+
+Season (APS billing cycles): summer bills May–Oct, winter bills Nov–Apr — by usage month (each bill covers the usage since the early-month meter read) summer = Apr–Sep and winter = Oct–Mar (v1.187.10; the boundary is the 1st of the month, ± the meter-read day).
+
+- **Plan and rate source:** Plan = APS **R-EV**, **no demand charge** — the ~40% of conditional machinery §0.3 of the original hinged on collapsed when that was confirmed. Tariff source is **manual**; the EcoFlow API exposes no rates, and there is **no expiry check** — a rate change would be silently stale.
+- **Since v1.191.0** the plan is an option: `TARIFF_PLAN` unset is this R-EV preset; `flat`, `two_tier` and `custom` tables are built from their own options, and the night charge plans in the plan's cheap period (`NIGHT_CHARGE_CHEAP_PERIOD` overrides it).
 
 `rateAt(model, ts)` resolves month/dow/hour explicitly in the model's time zone, the site clock (`SITE_TIMEZONE`, else the container's `TZ`, else America/Phoenix; v1.191.0) — America/Phoenix (no DST) on the reference plant. At `DISPATCH_ROUND_TRIP_EFFICIENCY = 0.86` — charge leg `√0.86 = 0.9274`, discharge leg `0.94`, product **0.872** — **stored overnight energy delivers at 15.02 ¢/kWh.** Note this is *not* a flat 0.86: code that assumes it will be wrong by ~1.4%.
 
@@ -119,7 +140,11 @@ The overnight `weekdays` gate is evaluated **per instant**, which makes the wind
 
 On an APS off-peak holiday there is **no** overnight window (v1.187.13).
 
-`tariff.ts` flags this in-code as an owner-confirmable edge. Measured over seven days, on-peak import was 0 kWh on most days but 22.89 kWh on Friday 2026-08-28, 16:00–19:00. ★ **Corrected (v1.187.0):** that was read as the cost of the day whose window is truncated to one hour, and priced at ~$6/week, ~$312/yr. It is not evidence about the truncation: Friday's on-peak **precedes** Friday's 23:00 window — the energy that could have covered it was Thursday's full window — so the ~$312/yr does not stand. The truncation's on-peak exposure is the Monday 16:00–19:00 after the weekend, which the ledger records (from v1.187.0) as the governed on-peak of the plan owning the Monday window (reference chapter 15, [6. The learning ledger](reference/15-3-night-charge-ledger-and-scoring.md#6-the-learning-ledger-night_charge_ledger-recorderts-v1380)). One call to APS still settles whether Fri 23:00 → Sat 05:00 is a single overnight block; its value is unmeasured until the ledger holds Monday rows on the corrected basis.
+`tariff.ts` flags this in-code as an owner-confirmable edge. Measured over seven days, on-peak import was 0 kWh on most days but 22.89 kWh on Friday 2026-08-28, 16:00–19:00.
+
+- ★ **Corrected (v1.187.0):** that was read as the cost of the day whose window is truncated to one hour, and priced at ~$6/week, ~$312/yr. It is not evidence about the truncation: Friday's on-peak **precedes** Friday's 23:00 window — the energy that could have covered it was Thursday's full window — so the ~$312/yr does not stand.
+- **On-peak exposure:** The truncation's on-peak exposure is the Monday 16:00–19:00 after the weekend, which the ledger records (from v1.187.0) as the governed on-peak of the plan owning the Monday window (reference chapter 15, [6. The learning ledger](reference/15-3-night-charge-ledger-and-scoring.md#6-the-learning-ledger-night_charge_ledger-recorderts-v1380)).
+- **Open question for APS:** One call to APS still settles whether Fri 23:00 → Sat 05:00 is a single overnight block; its value is unmeasured until the ledger holds Monday rows on the corrected basis.
 
 By contrast the weekend gap itself is nearly worthless: because every weekend hour is off-peak, the only weekend arbitrage is carrying 13.1 ¢ energy into 17.0 ¢ hours — a **1.77 ¢/kWh** spread, ≈ $0.50–0.80 per weekend, **~$25–42/yr**, against a hard physical ceiling of $1.28/weekend. Any estimate near $73/yr assumes buying *inside* the missing hours, which price at 17.0 ¢ and would lose money.
 
@@ -136,11 +161,24 @@ Pure `computeNightChargePlan(inputs)` → module holder → `nightChargeStateFie
 `ARB_OBJECTIVE` selects between two objectives:
 
 - **`resilience`** — buy exactly enough that the post-window trough holds reserve + cushion. The buy is a *requirement*; anything beyond it is waste.
-- **`cost`** (live) — the resilience answer becomes a **floor**, not a target. `costModeTargetKwh` raises the target toward `min(ARB_COST_MAX_SOC_PCT % of pool, pool − morning-PV surplus)` — the P50 surplus since v1.168.0 (the P90 stands in when it is unknown; a long-gap night uses the pre-peak P10), on a de-biased load since v1.187.1 — and records which bound it in the ledger's `cost_ceiling_basis` (`'max-soc'` | `'pv-headroom'`). It is bounded below by the resilience target, so **the safety margin can never shrink when the objective changes**; the only direction cost mode moves a buy is up. Every physical cap downstream is re-applied unchanged.
+- **`cost`** (live) — the resilience answer becomes a **floor**, not a target.
+  - **How the target is raised:** `costModeTargetKwh` raises the target toward `min(ARB_COST_MAX_SOC_PCT % of pool, pool − morning-PV surplus)` — the P50 surplus since v1.168.0 (the P90 stands in when it is unknown; a long-gap night uses the pre-peak P10), on a de-biased load since v1.187.1 — and records which bound it in the ledger's `cost_ceiling_basis` (`'max-soc'` | `'pv-headroom'`).
+  - **Safety margin and caps:** It is bounded below by the resilience target, so **the safety margin can never shrink when the objective changes**; the only direction cost mode moves a buy is up. Every physical cap downstream is re-applied unchanged.
 
-★ **Cost mode is rate-blind.** `costModeTargetKwh` reads no tariff. "Cost" means *fill further*, on the premise that overnight energy is the cheapest the day offers — **not** that the planner optimises against the rate table. §2's tariff model informs the *window*, not the *target*. This is a known gap, not a subtlety: cost mode that genuinely optimises against the rate table has been an open requirement since 2026-09-06 and is not yet built. ★ **Amended (v1.228.0):** with `ARB_COST_WINDOW` on `super_off_peak` the choice of the window does compare two rates, the overnight one and the next day's super off-peak one; the target still reads none.
+★ **Cost mode is rate-blind.** `costModeTargetKwh` reads no tariff.
 
-★ **Superseded (v1.174.0): cost mode is now asked before it holds** — the no-shortfall hold returns early only in `resilience` mode, and a cost-mode night holds only when the pack already sits at or above the night's cost ceiling or the window can deliver less than `ARB_MIN_BUY_KWH` toward it (reference chapter 15, [8b. Supervised write mode](reference/15-2-night-charge-writes.md#8b-supervised-write-mode-nightchargeactuatorts-v1500)). The pre-v1.174.0 behaviour, kept for the record: **the cost question was only asked on nights that need a buy.** The no-shortfall hold returns before `objectiveMode` is read — the objective is consulted ~120 lines later — so on a night whose projected trough already clears floor + cushion, `ARB_OBJECTIVE` has no effect at all. Measured over the trailing seven ledger rows: **one** row held, and it held because a one-hour Friday window could not serve the requirement, not because the night was comfortable. Reordering the check was investigated on 2026-09-06 and **deliberately not shipped** — the addressable population is close to empty, on-peak import measured 0 on every scored night, and the per-night ceiling is 8.09 kWh (the gap between the 41.2% hold bar and the 50% write clamp). ★ **Qualified (v1.187.0):** that column was measured on the pre-v1.187.0 **plan-day anchor** — each weekday row integrated the 16:00–19:00 *before* its own ~21:30 plan existed (the previous night's outcome), and Saturday/Sunday rows counted off-peak afternoons as zeros — so it never measured the on-peak each plan governed (Monday 2026-09-28 imported 4.27 kWh on-peak). It is not evidence that governed on-peak import is zero; the corrected measure is the rows with `onpeak_basis = 'governed'` (reference chapter 15, [6. The learning ledger](reference/15-3-night-charge-ledger-and-scoring.md#6-the-learning-ledger-night_charge_ledger-recorderts-v1380)).
+- **What cost means here:** "Cost" means *fill further*, on the premise that overnight energy is the cheapest the day offers — **not** that the planner optimises against the rate table. §2's tariff model informs the *window*, not the *target*. This is a known gap, not a subtlety: cost mode that genuinely optimises against the rate table has been an open requirement since 2026-09-06 and is not yet built.
+- **Since v1.228.0:** ★ **Amended (v1.228.0):** with `ARB_COST_WINDOW` on `super_off_peak` the choice of the window does compare two rates, the overnight one and the next day's super off-peak one; the target still reads none.
+
+★ **Superseded (v1.174.0): cost mode is now asked before it holds** — the no-shortfall hold returns early only in `resilience` mode, and a cost-mode night holds only when the pack already sits at or above the night's cost ceiling or the window can deliver less than `ARB_MIN_BUY_KWH` toward it (reference chapter 15, [8b. Supervised write mode](reference/15-2-night-charge-writes.md#8b-supervised-write-mode-nightchargeactuatorts-v1500)).
+
+- **Before v1.174.0:** The pre-v1.174.0 behaviour, kept for the record: **the cost question was only asked on nights that need a buy.** The no-shortfall hold returns before `objectiveMode` is read — the objective is consulted ~120 lines later — so on a night whose projected trough already clears floor + cushion, `ARB_OBJECTIVE` has no effect at all.
+- **Ledger rows and the reordering**
+  - Measured over the trailing seven ledger rows: **one** row held, and it held because a one-hour Friday window could not serve the requirement, not because the night was comfortable.
+  - Reordering the check was investigated on 2026-09-06 and **deliberately not shipped** — the addressable population is close to empty, on-peak import measured 0 on every scored night, and the per-night ceiling is 8.09 kWh (the gap between the 41.2% hold bar and the 50% write clamp).
+- **Correction of v1.187.0**
+  - ★ **Qualified (v1.187.0):** that column was measured on the pre-v1.187.0 **plan-day anchor** — each weekday row integrated the 16:00–19:00 *before* its own ~21:30 plan existed (the previous night's outcome), and Saturday/Sunday rows counted off-peak afternoons as zeros — so it never measured the on-peak each plan governed (Monday 2026-09-28 imported 4.27 kWh on-peak).
+  - It is not evidence that governed on-peak import is zero; the corrected measure is the rows with `onpeak_basis = 'governed'` (reference chapter 15, [6. The learning ledger](reference/15-3-night-charge-ledger-and-scoring.md#6-the-learning-ledger-night_charge_ledger-recorderts-v1380)).
 
 ### 3.2 Sizing math and caps
 
@@ -153,13 +191,30 @@ Pure `computeNightChargePlan(inputs)` → module holder → `nightChargeStateFie
 
 **Caps.** `bindingCap` reports which bound produced the answer: `requirement` · `chargePower` · `evContention` · `poolHeadroom` · `overBuy`.
 
-★ **EV contention is the routine limiter.** With `ARB_GRID_INPUT_CAP_KW = 17` and the EVSE drawing ~11.5 kW, the packs are left ~5.5 kW against the charge cap (`ARB_CHARGE_CAP_KW`, default 0 = auto since v1.173.0: connected Cores × the per-Core rate (`FORCE_CHARGE_KW_PER_CORE`, 5.5 kW while unset, v1.191.0) ÷ the charge-leg efficiency, ≈ 17.8 kW with three Cores; the fixed 7.2 kW survives only as `LEGACY_CHARGE_CAP_KW` when the Core count is unknown). Measured: `binding_cap = 'evContention'` on **five consecutive nights**. `evContention` is a *more specific* `chargePower`, not a parallel vocabulary, and it is claimed **only** when an EVSE prediction actually covers the window — a missing prediction can never masquerade as a modelled one.
+★ **EV contention is the routine limiter.**
+
+- **Power left for the packs**
+  - With `ARB_GRID_INPUT_CAP_KW = 17` and the EVSE drawing ~11.5 kW, the packs are left ~5.5 kW against the charge cap. That cap (`ARB_CHARGE_CAP_KW`) has the default 0 = auto since v1.173.0: connected Cores × the per-Core rate ÷ the charge-leg efficiency, ≈ 17.8 kW with three Cores.
+  - The per-Core rate is `FORCE_CHARGE_KW_PER_CORE`, 5.5 kW while unset (v1.191.0). The fixed 7.2 kW survives only as `LEGACY_CHARGE_CAP_KW` when the Core count is unknown.
+- **When it is claimed:** Measured: `binding_cap = 'evContention'` on **five consecutive nights**. `evContention` is a *more specific* `chargePower`, not a parallel vocabulary, and it is claimed **only** when an EVSE prediction actually covers the window — a missing prediction can never masquerade as a modelled one.
 
 **Under-buy remains classified as a safety miss**, not a cost miss (the original life-safety reclassification, still binding): P10 PV, P90 load, `p90SessionKwh` for a committed EV charge rather than the probability-weighted expected value, EV double-count guarded, and any thin/climatology-only basis resolving to null rather than a best-effort small buy the owner might trust as cushion.
 
-★ **Amended (v1.198.0): a thin basis plans on a WIDER band rather than not at all.** The basis gate needed N_MIN = 14 scored calibration days. A day on which a home Core had no readings is a coverage gap and does not score (v1.196.0), so after the Cores were cloud-offline for weeks the planner refused every plan for about two weeks after they reported again, and the backup pool spent those nights at its reserve floor — a null plan buys nothing, which is the under-buy this section classifies as a safety miss. The planner now plans sooner, on a deliberately wider band: from 4 scored days the planner sizes on a P10 PV pushed below the published P10 by a Student-t predictive factor k(n) (1.31 at 4 days, 1 at 14) and widens the beyond-24 h carry by k × the band's own lower half-width; the coverage gate (78%, on the published band, unanimous at 4 days) is unchanged, and from 14 days every plan is byte-identical to before. Lower P10 PV never lowers the requirement on a night that can still meet it, nor the written setpoint or the cost ceiling (a night it turns unmeetable states the pool-headroom placeholder, which can sit under the meetable requirement, while what is written still does not fall); the published band, the ledger's band columns and `CURRENT_ALGO_VERSION` 3 do not move. The write-readiness gate (section 7) was examined and left as it is: it does not gate the write — BLOCKED or LEARNING only demotes `auto` to `supervised` — so it costs a provisional night nothing, and its thresholds are graduation evidence. Reference chapter 15 part 1, "The provisional band".
+★ **Amended (v1.198.0): a thin basis plans on a WIDER band rather than not at all.**
 
-★ **Amended (v1.203.0, v1.204.0): a refused solar basis still plans in a write mode.** While the Cores are offline in the EcoFlow cloud their solar band scores no day at all, and every plan was refused. The evening now plans on the panel's own per-slot solar readings once they have passed a 7-day energy balance (v1.204.0), else on the outage cushion alone with no solar credited (v1.203.0); both arm and write like any other plan. In `advisory` mode and on a stale panel reading neither is made, and the second also needs a cushion that is not disabled and a measured islanded load: without them the answer is still no plan. Reference chapter 15 part 1, "The cushion-only plan", and part 5.
+- **Before v1.198.0**
+  - The basis gate needed N_MIN = 14 scored calibration days. A day on which a home Core had no readings is a coverage gap and does not score (v1.196.0).
+  - After the Cores were cloud-offline for weeks, the planner therefore refused every plan for about two weeks after they reported again, and the backup pool spent those nights at its reserve floor. A null plan buys nothing, which is the under-buy this section classifies as a safety miss.
+- **The wider band**
+  - The planner now plans sooner, on a deliberately wider band: from 4 scored days the planner sizes on a P10 PV pushed below the published P10 by a Student-t predictive factor k(n) (1.31 at 4 days, 1 at 14) and widens the beyond-24 h carry by k × the band's own lower half-width.
+  - The coverage gate (78%, on the published band, unanimous at 4 days) is unchanged, and from 14 days every plan is byte-identical to before.
+- **What does not move:** Lower P10 PV never lowers the requirement on a night that can still meet it, nor the written setpoint or the cost ceiling. A night it turns unmeetable states the pool-headroom placeholder, which can sit under the meetable requirement, while what is written still does not fall. The published band, the ledger's band columns and `CURRENT_ALGO_VERSION` 3 do not move.
+- **The write-readiness gate** (section 7) was examined and left as it is: it does not gate the write — BLOCKED or LEARNING only demotes `auto` to `supervised` — so it costs a provisional night nothing, and its thresholds are graduation evidence. Reference chapter 15 part 1, "The provisional band".
+
+★ **Amended (v1.203.0, v1.204.0): a refused solar basis still plans in a write mode.**
+
+- **While the Cores are offline** in the EcoFlow cloud their solar band scores no day at all, and every plan was refused. The evening now plans on the panel's own per-slot solar readings once they have passed a 7-day energy balance (v1.204.0), else on the outage cushion alone with no solar credited (v1.203.0); both arm and write like any other plan.
+- **When no plan is made:** In `advisory` mode and on a stale panel reading neither is made, and the second also needs a cushion that is not disabled and a measured islanded load: without them the answer is still no plan. Reference chapter 15 part 1, "The cushion-only plan", and part 5.
 
 ### 3.3 The cushion — three bases, and why the distinction matters
 
@@ -173,7 +228,10 @@ Pure `computeNightChargePlan(inputs)` → module holder → `nightChargeStateFie
 
 **v1.125.0 re-scoped the cushion** from a whole-house band to `outageHours × islandedLoadKw × safetyFactor / dischargeEff` (since v1.201.0 plus the Cores' own standby over those hours). The motivating error: the original sim ran the *whole house* off battery, but the SHP2 carries only the backup circuits — `panel_load` against `runway_recent_load_watts` differ by roughly 3×. Live: 4 h × 4.37 kW × 1.25 / 0.94 ≈ **23.2 kWh**.
 
-**v1.133.0 made a deliberate zero mean zero.** The guard had folded `outageHours <= 0` into the same branch as *"no measurement available"*, so setting the option to 0 silently returned the legacy flat band — and, because the legacy basis also switches to the harsher whole-house trough, **asking for no cushion made the requirement larger**. An exact `0` is now honoured on the `disabled` basis and checked *first*, so a missing load reading cannot resurrect the legacy band underneath a deliberate zero. Negative, `NaN` and `Infinity` still fall back: a malformed value is not a decision, and the fallback direction is more cushion, never less.
+**v1.133.0 made a deliberate zero mean zero.**
+
+- **Before v1.133.0:** The guard had folded `outageHours <= 0` into the same branch as *"no measurement available"*, so setting the option to 0 silently returned the legacy flat band — and, because the legacy basis also switches to the harsher whole-house trough, **asking for no cushion made the requirement larger**.
+- **Zero and malformed values:** An exact `0` is now honoured on the `disabled` basis and checked *first*, so a missing load reading cannot resurrect the legacy band underneath a deliberate zero. Negative, `NaN` and `Infinity` still fall back: a malformed value is not a decision, and the fallback direction is more cushion, never less.
 
 **A disabled cushion announces itself** in the rationale — *"the N% reserve floor alone — the outage cushion is DISABLED, so nothing is held back for an outage."* Without that, a night with no outage margin reads as one whose floor-plus-cushion was comfortably covered: a standard that was *lowered*, reported as one that was *met*.
 
@@ -185,9 +243,21 @@ Under `disabled`, `cushionShortfall` **changes meaning**: it fires only when the
 
 It is stated on the trough itself rather than through a window walk, because it is a property of the post-window trajectory alone and must not inherit the charge model's caps.
 
-★ **The setpoint is the arm test of its leg (v1.196.0).** "Holds floor + cushion" means the test the leg arms on. On the overnight leg with an `islanded-outage` or `disabled` cushion that test is the pack **at the window close** against reserve + cushion, because the outage energy lives in the line. The setpoint is that same test: the line, asked to the whole percent above it (the actuator writes a whole percent, and a write under the line is not the line; since v1.203.0 one point more on `islanded-outage`, within the 50% maximum, because the panel holds a pool it charged up at one point under the reserve), and in cost mode the cost target where that is higher — the target, never the derated arrival. Until v1.196.0 this leg's setpoint was solved on the whole-house P10 PV / P90 load walk from the close to the next recharge, against the same line: a day of whole-house drain and the outage cushion on top of it. On this plant that walk falls under the line from any start, so every charge night asked ~73–100% and wrote the 50% maximum while the plan was sized on the line (31.1% on a 16% floor with 4 h × 2.62 kW × 1.25 islanded), and a cost ceiling under 50% bought past itself. The whole-house walk remains the setpoint where it is the arm test: the `legacy-pct` band and the outage backup leg — and it is T_mid's R on a mid-day leg.
+★ **The setpoint is the arm test of its leg (v1.196.0).** "Holds floor + cushion" means the test the leg arms on.
 
-★ **What is announced is what is written.** Until v1.133.1 the rationale printed `setpointSocPct` un-clamped, so a live plan announced *"the reserve is set to 100%"* — in the 21:30 notification **and the spoken broadcast** — while the panel was being told 50. The sentence then named three quantities for what each is: what the device is **told**, what the requirement **asked for** when the envelope truncated it, and what the window is expected to **reach**. ★ **Amended (v1.187.22):** the reserve sentence names the written reserve and the ask only. Every spoken or pushed line states the level the write drives the pool to and the energy it is expected to draw; the islanded worst-case buy and arrival appear once, in a labelled sizing sentence (reference chapter 15 part 1, "What is stated").
+- **On the overnight leg** with an `islanded-outage` or `disabled` cushion that test is the pack **at the window close** against reserve + cushion, because the outage energy lives in the line.
+- **Setpoint on that leg**
+  - The setpoint is that same test: the line, asked to the whole percent above it. The actuator writes a whole percent, and a write under the line is not the line.
+  - Since v1.203.0 it is one point more on `islanded-outage`, within the 50% maximum, because the panel holds a pool it charged up at one point under the reserve. In cost mode the setpoint is the cost target where that is higher — the target, never the derated arrival.
+- **Until v1.196.0**
+  - Until v1.196.0 this leg's setpoint was solved on the whole-house P10 PV / P90 load walk from the close to the next recharge, against the same line: a day of whole-house drain and the outage cushion on top of it.
+  - On this plant that walk falls under the line from any start, so every charge night asked ~73–100% and wrote the 50% maximum while the plan was sized on the line (31.1% on a 16% floor with 4 h × 2.62 kW × 1.25 islanded), and a cost ceiling under 50% bought past itself.
+- **The whole-house walk** remains the setpoint where it is the arm test: the `legacy-pct` band and the outage backup leg — and it is T_mid's R on a mid-day leg.
+
+★ **What is announced is what is written.**
+
+- **Before v1.187.22:** Until v1.133.1 the rationale printed `setpointSocPct` un-clamped, so a live plan announced *"the reserve is set to 100%"* — in the 21:30 notification **and the spoken broadcast** — while the panel was being told 50. The sentence then named three quantities for what each is: what the device is **told**, what the requirement **asked for** when the envelope truncated it, and what the window is expected to **reach**.
+- **Since v1.187.22:** ★ **Amended (v1.187.22):** the reserve sentence names the written reserve and the ask only. Every spoken or pushed line states the level the write drives the pool to and the energy it is expected to draw; the islanded worst-case buy and arrival appear once, in a labelled sizing sentence (reference chapter 15 part 1, "What is stated").
 
 ### 3.5 The three holds
 
@@ -211,13 +281,20 @@ Before v1.132.0 all three printed one string, which reported `buyKwh` — the *d
 
 ### 4.1 Arm
 
-The evening job announces the plan (notification + audible broadcast) with the level the write drives the pool to, its expected draw (since v1.187.22; the worst-case buy is never pushed) and a cancel deadline. The armed state persists only after an announcement channel confirms delivery. Arming is refused while a prior night's write is unresolved — since v1.189.0 also while its restore has not read back and the panel still reads the raise or nothing. Deadline phrasing is **day-qualified beyond 24 h** (e.g. "on Monday at 12:00 AM" — since v1.187.0 the write moment, and so the cancel deadline, is the window open: `APPLY_LEAD_MS = 0`), because weekend tariff semantics routinely resolve a Saturday-evening plan's window to Monday 00:00 — a bare clock time would read as tonight.
+The evening job announces the plan (notification + audible broadcast) with the level the write drives the pool to, its expected draw (since v1.187.22; the worst-case buy is never pushed) and a cancel deadline.
+
+- **Conditions to arm:** The armed state persists only after an announcement channel confirms delivery. Arming is refused while a prior night's write is unresolved — since v1.189.0 also while its restore has not read back and the panel still reads the raise or nothing.
+- **Wording of the deadline:** Deadline phrasing is **day-qualified beyond 24 h** (e.g. "on Monday at 12:00 AM" — since v1.187.0 the write moment, and so the cancel deadline, is the window open: `APPLY_LEAD_MS = 0`), because weekend tariff semantics routinely resolve a Saturday-evening plan's window to Monday 00:00 — a bare clock time would read as tonight.
 
 **Sat + Sun share one window** (both resolve to Mon 00:00–05:00), so an earlier evening's never-applied arm being replaced is normal. **Friday does not share** — it has its own one-hour window. A comment claiming otherwise was corrected in v1.132.0.
 
 ### 4.2 Apply, and lost-confirmation adoption
 
-The attempt is a **write-ahead intent**: the state file records the attempt and its pre-write baseline *before* the device call. One write raises `backupReserveSoc` to `clampReserveTarget(setpointSocPct)`, audit-logged with a retry cooldown. Every apply guard fails closed — advisory mode, a cancelled night, red host vitals (the add-on's own process struggling, not an alert condition), an incoherent SoC read, an unknown or out-of-range current reserve, a missed window, the on-peak guard (no raise from an hour before the on-peak start, v1.189.0), a grid the panel reads as lost at that moment (v1.228.0), or a target at or below the current reserve all produce no write.
+The attempt is a **write-ahead intent**: the state file records the attempt and its pre-write baseline *before* the device call. One write raises `backupReserveSoc` to `clampReserveTarget(setpointSocPct)`, audit-logged with a retry cooldown.
+
+- **Apply guards**
+  - Every apply guard fails closed, and each of the following produces no write. These are advisory mode, a cancelled night, red host vitals (the add-on's own process struggling, not an alert condition), an incoherent SoC read, an unknown or out-of-range current reserve, and a missed window.
+  - The on-peak guard (no raise from an hour before the on-peak start, v1.189.0) is another. So are a grid the panel reads as lost at that moment (v1.228.0) and a target at or below the current reserve.
 
 **Adoption:** when an attempted write reports failure but the live reserve later reads back *exactly* the attempted target (and differs from the attempt-time baseline), the write is proven applied — the confirmation was lost, not the write. Strict equality: any other reading means either the write truly failed or something else moved the floor, and the actuator never guesses a revert target from it.
 
@@ -227,15 +304,26 @@ The attempt is a **write-ahead intent**: the state file records the attempt and 
 
 **v1.131.0 added the same to the revert leg**, which had kept the original bug. Because the revert branch is gated on `revertedAtMs == null`, stamping it on the cloud ACK also stopped the actuator looking at the panel at all. A restore the SHP2 accepted-then-ignored would leave the reserve pinned at the raised target with the ledger recording a clean, completed night — and that is the *expensive* end state, because the panel holds the raised value as its floor and buys grid at on-peak instead of discharging the pack the plan had just paid overnight rates to fill.
 
-Both legs now: verify → retry (capped) → escalate once. Since v1.228.0 a restore that the panel goes on not taking is, beyond that, sent again every quarter of an hour for up to a day from the close. On the revert leg, a reading that is **neither** the restore target nor the raised target is treated as the owner moving their own floor, and the actuator falls through rather than overwriting it. Since v1.189.0 the same in-envelope value read twice at least 5 minutes apart, once the write has read back, settles the night as someone else's (the foreign-reserve rule): nothing more is written to the reserve, a riding force-charge switches OFF, and an info push says what the reserve reads.
+Both legs now: verify → retry (capped) → escalate once.
+
+- **Restore not taken:** Since v1.228.0 a restore that the panel goes on not taking is, beyond that, sent again every quarter of an hour for up to a day from the close.
+- **Reserve moved by someone else**
+  - On the revert leg, a reading that is **neither** the restore target nor the raised target is treated as the owner moving their own floor, and the actuator falls through rather than overwriting it.
+  - Since v1.189.0 the same in-envelope value read twice at least 5 minutes apart, once the write has read back, settles the night as someone else's (the foreign-reserve rule): nothing more is written to the reserve, a riding force-charge switches OFF, and an info push says what the reserve reads.
 
 ### 4.4 Revert
 
-The prior value restores at window close (`REVERT_LAG_MS = 0` since v1.187.0; 5 min before, `LEGACY_REVERT_LAG_MS`) or an hour before the on-peak start if that is sooner (the on-peak guard, v1.189.0), with force-charge's OFF run first on the same tick, or immediately on a post-apply cancel. Mode-independent — it runs even if the owner flips back to advisory mid-night or, since v1.227.0, switches night charging off — and it refuses an invalid restore value. After `REVERT_ESCALATE_AFTER = 3` consecutive **cloud-rejected** writes it annunciates a critical once and keeps retrying, unless the panel reads the restored value in an answer it sent after the first of them (`restoreTaken`, v1.227.0): then the restore is over. The readback-failure path (§4.3) escalates separately. The floor/runway/SoC alarm spine is fully independent throughout.
+The prior value restores at window close (`REVERT_LAG_MS = 0` since v1.187.0; 5 min before, `LEGACY_REVERT_LAG_MS`) or an hour before the on-peak start if that is sooner (the on-peak guard, v1.189.0), with force-charge's OFF run first on the same tick, or immediately on a post-apply cancel.
+
+- **Independent of the mode:** Mode-independent — it runs even if the owner flips back to advisory mid-night or, since v1.227.0, switches night charging off — and it refuses an invalid restore value.
+- **Escalation:** After `REVERT_ESCALATE_AFTER = 3` consecutive **cloud-rejected** writes it annunciates a critical once and keeps retrying, unless the panel reads the restored value in an answer it sent after the first of them (`restoreTaken`, v1.227.0): then the restore is over. The readback-failure path (§4.3) escalates separately. The floor/runway/SoC alarm spine is fully independent throughout.
 
 **Revert settling.** The projection keeps reporting the raised reserve for ~20–60 s after the ACK. `isRevertSettling` holds the arbitrage posture true through a 5-minute grace window, because otherwise the alert engine sees `arbitrageRaised = false` against a still-raised reserve and classifies a normal pool as a floor breach — observed live as a false "[Medium] Backup at reserve" push followed by its own resolve ~40 s later. The readback verdict deliberately cannot be reached inside that same window.
 
-**The revert deadline (v1.189.0).** A panel whose readback goes dark at the close gives neither escalation its evidence. While a write may still hold the reserve, a critical page (push, and speech outside the broadcast quiet hours) goes 30 minutes after the window close (or 30 minutes before on-peak, if sooner) and again at the on-peak start, when the panel then reads the raise or no valid reserve; each stage is decided once, and none is paged after its on-peak period. The morning summary says "restored" only once the restore reads back. While a restore that has not read back leaves the panel reading the raise, the on-peak money detectors measure against the prior floor and the next night does not arm.
+**The revert deadline (v1.189.0).** A panel whose readback goes dark at the close gives neither escalation its evidence.
+
+- **When it pages:** While a write may still hold the reserve, a critical page (push, and speech outside the broadcast quiet hours) goes 30 minutes after the window close (or 30 minutes before on-peak, if sooner). It goes again at the on-peak start. Each page goes when the panel then reads the raise or no valid reserve. Each stage is decided once, and none is paged after its on-peak period.
+- **Until the restore reads back:** The morning summary says "restored" only once the restore reads back. While a restore that has not read back leaves the panel reading the raise, the on-peak money detectors measure against the prior floor and the next night does not arm.
 
 ### 4.5 Grid-loss abort
 
@@ -258,7 +346,12 @@ One row per `plan_date` (the site date; America/Phoenix on the reference plant),
 
 **Scoring is completion-gated** (v1.39.0): a night is outcome-captured only after its full scored span elapses, paired to the plan's own frozen charge window. The pre-v1.39.0 scorer fired mid-window and froze truncated actuals, permanently starving the gate. A row with no stored window is unscoreable, and v1.132.0 distinguishes the two reasons — a *pre-v1.39.0* row (a data-vintage problem) from a current-version row that simply **had no cheap window to resolve that night**, which is normal on a tariff day that offers none.
 
-**`delivered_kwh` measures storage, not value.** On 2026-08-31 the write applied, 16.54 kWh was imported over the window at full measurement coverage, and `delivered_kwh` was **0** — the import served the house rather than charging the pack (pack minimum 48%). Not a failed actuation and not a measurement gap; the energy was bought at 13.1 ¢ and consumed, it simply was not *stored*. `actual_grid_to_battery_kwh` is a declared column that is never written, so the exact split of that night cannot be recovered. ★ **Superseded basis (v1.187.3):** that figure was window import minus the concurrent house load. `delivered_kwh` is now the energy into the home Cores on the panel's source channels over the hold (`delivered_basis = 'source-charge'`), which measures the stored part directly; earlier rows are kept as recorded and are never de-bias samples.
+**`delivered_kwh` measures storage, not value.**
+
+- **The night of 2026-08-31**
+  - On 2026-08-31 the write applied, 16.54 kWh was imported over the window at full measurement coverage, and `delivered_kwh` was **0** — the import served the house rather than charging the pack (pack minimum 48%).
+  - Not a failed actuation and not a measurement gap; the energy was bought at 13.1 ¢ and consumed, it simply was not *stored*. `actual_grid_to_battery_kwh` is a declared column that is never written, so the exact split of that night cannot be recovered.
+- **Since v1.187.3:** ★ **Superseded basis (v1.187.3):** that figure was window import minus the concurrent house load. `delivered_kwh` is now the energy into the home Cores on the panel's source channels over the hold (`delivered_basis = 'source-charge'`), which measures the stored part directly; earlier rows are kept as recorded and are never de-bias samples.
 
 ---
 
@@ -277,7 +370,10 @@ All surfaces read one holder. One HA namespace `night_charge_*` (beside it since
 
 ## 7. Write-readiness gate (v2)
 
-Evidence is scored **actuated** nights. Graduation to `auto` requires: ≥ 21 scored actuated nights, under-buy ≤ 10%, delivery bias in [0, 5] kWh *(Amendment, v1.187.10: named "sizing bias" — since algo v3, v1.105.0, the criterion is the mean `buy_err_kwh`, the planner's P50 PV/load forecast miss in kWh; delivered energy is not part of it)*, band coverage in [78, 92]% over ≥ 14 verdict nights, zero engine-fault strikes. A strike requires the plan to have *claimed hold* (`cushionShortfall` falsy — a disclosed shortfall is physics, not fault) **and** a trajectory or realized breach; strikes live in a rolling 45-day window and clear after 14 consecutive strike-free nights.
+Evidence is scored **actuated** nights.
+
+- **Graduation to auto:** Graduation to `auto` requires: ≥ 21 scored actuated nights, under-buy ≤ 10%, delivery bias in [0, 5] kWh, band coverage in [78, 92]% over ≥ 14 verdict nights, zero engine-fault strikes. *Amendment, v1.187.10: the delivery bias is named "sizing bias" — since algo v3, v1.105.0, the criterion is the mean `buy_err_kwh`, the planner's P50 PV/load forecast miss in kWh. Delivered energy is not part of it.*
+- **Engine-fault strikes:** A strike requires the plan to have *claimed hold* (`cushionShortfall` falsy — a disclosed shortfall is physics, not fault) **and** a trajectory or realized breach; strikes live in a rolling 45-day window and clear after 14 consecutive strike-free nights.
 
 ★★ **The gate cannot open on current inputs, and says so itself:**
 
@@ -338,5 +434,14 @@ Listed so a quiet reading is not mistaken for a healthy one. Every entry here wa
 
 **Not yet built:**
 
-4. **Make cost mode genuinely rate-optimising** (§3.1) — requested 2026-09-06. The marginal test is whether a bought kWh displaces something dearer than the 15.02 ¢ it delivers at: on-peak (+26.6 ¢), off-peak (+1.98 ¢), or morning PV, which is free and therefore a **negative** margin. Measured on-peak import is currently 0 kWh on every scored night, so the honest expectation is that a rate-aware objective buys little more than resilience on this plant until the Friday-window question (§2.1) is settled. ★ **Qualified (v1.187.0):** that column was measured on the pre-v1.187.0 **plan-day anchor** — each weekday row integrated the 16:00–19:00 *before* its own ~21:30 plan existed (the previous night's outcome), and Saturday/Sunday rows counted off-peak afternoons as zeros — so it never measured the on-peak each plan governed (Monday 2026-09-28 imported 4.27 kWh on-peak). It is not evidence that governed on-peak import is zero; the corrected measure is the rows with `onpeak_basis = 'governed'` (reference chapter 15, [6. The learning ledger](reference/15-3-night-charge-ledger-and-scoring.md#6-the-learning-ledger-night_charge_ledger-recorderts-v1380)).
-5. **The mid-day switch.** Since v1.189.0 the winter weekday cycle — the cost buy in the 10:00–15:00 super off-peak window, an outage backup in the overnight window before it, and a morning refresh that can lower or cancel but never raise — is computed beside the live overnight cycle and recorded in the ledger's `shadow_*` columns; nothing of it is armed, written, pushed or spoken. **v1.228.0 built the switch for one leg** (`ARB_COST_WINDOW`, default off; reference chapter 15 part 6, "The daytime charge in place of tonight's"): the daytime charge runs in place of tonight's on evenings that need no outage backup; with `ARB_OUTAGE_CUSHION_HOURS` at `0` that is not asked, and the cost charge waits for the daytime window on every evening whose other conditions hold (v1.229.0). Still open: the backup leg in the night before it, and the morning refresh.
+4. **Make cost mode genuinely rate-optimising** (§3.1) — requested 2026-09-06.
+   - **The marginal test** is whether a bought kWh displaces something dearer than the 15.02 ¢ it delivers at: on-peak (+26.6 ¢), off-peak (+1.98 ¢), or morning PV, which is free and therefore a **negative** margin.
+   - **Expected gain:** Measured on-peak import is currently 0 kWh on every scored night, so the honest expectation is that a rate-aware objective buys little more than resilience on this plant until the Friday-window question (§2.1) is settled.
+   - **Correction of v1.187.0**
+     - ★ **Qualified (v1.187.0):** that column was measured on the pre-v1.187.0 **plan-day anchor** — each weekday row integrated the 16:00–19:00 *before* its own ~21:30 plan existed (the previous night's outcome), and Saturday/Sunday rows counted off-peak afternoons as zeros — so it never measured the on-peak each plan governed (Monday 2026-09-28 imported 4.27 kWh on-peak).
+     - It is not evidence that governed on-peak import is zero; the corrected measure is the rows with `onpeak_basis = 'governed'` (reference chapter 15, [6. The learning ledger](reference/15-3-night-charge-ledger-and-scoring.md#6-the-learning-ledger-night_charge_ledger-recorderts-v1380)).
+5. **The mid-day switch.** Since v1.189.0 the winter weekday cycle — the cost buy in the 10:00–15:00 super off-peak window, an outage backup in the overnight window before it, and a morning refresh that can lower or cancel but never raise — is computed beside the live overnight cycle and recorded in the ledger's `shadow_*` columns.
+   - **Daytime leg since v1.228.0**
+     - Nothing of it is armed, written, pushed or spoken. **v1.228.0 built the switch for one leg** (`ARB_COST_WINDOW`, default off; reference chapter 15 part 6, "The daytime charge in place of tonight's"): the daytime charge runs in place of tonight's on evenings that need no outage backup.
+     - With `ARB_OUTAGE_CUSHION_HOURS` at `0` that is not asked, and the cost charge waits for the daytime window on every evening whose other conditions hold (v1.229.0).
+   - **Remaining parts:** Still open: the backup leg in the night before it, and the morning refresh.

@@ -2,15 +2,24 @@
 
 This cluster covers every long-horizon *health* analytic in the ecoflow-panel add-on: pack state-of-health (SoH) fade and end-of-life (EOL) projection, coulombic efficiency, internal resistance, round-trip efficiency (RTE), charge-curve fingerprinting, ambient-coupled thermal forecasting, thermal-event counting, string-mismatch / per-Core underperformance, soiling decomposition, inverter clipping, MPPT/inverter equipment health, and the two pack-risk scorers (heuristic v1 + ML v2).
 
-All of these live in `server/src/analytics.ts` (~700 KB) except the ML risk model, which lives in `server/src/ml.ts`. They are pure(ish) compute functions fed by the `Recorder` time-series store plus the live `DeviceSnapshot` map, cached with per-engine TTLs, and surfaced over `/api/*` endpoints. Most run in the analytics worker; the two pack-risk scorers, with the v2 model's novelty track, run on the main thread, and the [engine index](A-feature-inventory.md#a13-engine-index) gives each engine's thread. None of these engines is an *alarm* source (the alarm paths are documented separately); they are diagnostic/planning KPIs, and every one of them prefers an honest `null`/`no-data`/`learning` state over a fabricated number.
+All of these live in `server/src/analytics.ts` (~700 KB) except the ML risk model, which lives in `server/src/ml.ts`.
+
+- **How they run:** They are pure(ish) compute functions fed by the `Recorder` time-series store plus the live `DeviceSnapshot` map, cached with per-engine TTLs, and surfaced over `/api/*` endpoints. Most run in the analytics worker; the two pack-risk scorers, with the v2 model's novelty track, run on the main thread, and the [engine index](A-feature-inventory.md#a13-engine-index) gives each engine's thread.
+- **Diagnostics, not alarms:** None of these engines is an *alarm* source (the alarm paths are documented separately); they are diagnostic/planning KPIs, and every one of them prefers an honest `null`/`no-data`/`learning` state over a fabricated number.
 
 ### Shared conventions
 
-- **Recorder queries.** `recorder.query(sn, metric, since, now, bucketSec?)` and `recorder.queryMulti(sn, [metrics], since, now, bucketSec?)` return `Array<{ts, value}>` in ascending-ts order, optionally SQL-bucketed (GROUP BY) to a coarser interval to cut row counts. `queryMulti` collapses N per-metric round-trips to one. `node:sqlite` is fully synchronous, so several engines run `await new Promise(r => setImmediate(r))` between packs to yield the event loop. Since v1.188.1 the recorder writes no rows for a device whose readings are held (cloud-dark, its last projection kept in the store) and moves held stretches already written to `held_samples` (heldSamples.ts), so every series here has a gap where it once had restated readings.
+- **Recorder queries.** `recorder.query(sn, metric, since, now, bucketSec?)` and `recorder.queryMulti(sn, [metrics], since, now, bucketSec?)` return `Array<{ts, value}>` in ascending-ts order, optionally SQL-bucketed (GROUP BY) to a coarser interval to cut row counts.
+  - **Round-trips and yielding:** `queryMulti` collapses N per-metric round-trips to one. `node:sqlite` is fully synchronous, so several engines run `await new Promise(r => setImmediate(r))` between packs to yield the event loop.
+  - **Held readings:** Since v1.188.1 the recorder writes no rows for a device whose readings are held (cloud-dark, its last projection kept in the store) and moves held stretches already written to `held_samples` (heldSamples.ts), so every series here has a gap where it once had restated readings.
 - **Site clock.** Every hour-of-day bucket and calendar day here is the site's (`siteHour`, site day starts; `SITE_TIMEZONE`, else the container's `TZ`, else `America/Phoenix`).
 - **Pack keying.** Packs are keyed `` `${sn}|${pk.num}` ``. Per-pack metric names are templated: `pack${n}_soh`, `pack${n}_cycles`, `pack${n}_temp`, `pack${n}_in`, `pack${n}_out`, `pack${n}_soc`, `pack${n}_vol_max_mv`, `pack${n}_lifetime_chg_mah`, `pack${n}_lifetime_dsg_mah`. DPU-bus metrics: `bat_vol`, `bat_amp`, `pv_total`, `total_in`, `total_out`, `panel_load`.
-- **Fleet scoping.** `shp2ConnectedDpuSns(devices)` returns the SNs of DPU Cores actually wired into the SHP2 backup panel; `homeConnectedDpus(dpus, connected)` filters to them; `isShp2Connected(sn, connected)` tests membership; with no panel roster (no panel, or none reporting its sources) every DPU counts, except, since v1.191.0, a unit `BENCH_SPARE_SNS` names that the last known roster does not list. Bench-spare Cores (any DPU not on the panel's connected-source roster) are still *analyzed* per-pack but are excluded from any *baseline* that a Core is compared against (they cycle differently — storage SoC, bench top-ups). This "filter the baseline, score everyone" pattern recurs in degradation peer-fade, RTE, string-mismatch, novelty, clipping, and soiling.
-- **Cores without telemetry.** These engines read the Cores' own telemetry, never the panel's slot readings. A Core that goes offline in the EcoFlow cloud while the add-on runs keeps its row: its current figures are the last ones received, and its series has a gap until it returns. A Core offline since a restart has no projection and no row (clipping alone still reads the PV recorded for it). With no Core projected the reports are empty, and the dashboard says "not evaluated · Cores not reporting" (v1.216.7, [chapter 11](11-user-interfaces.md)). A dark battery's temperature is watched apart from these engines, from the panel's slot reading (v1.219.0, [chapter 8](08-1-alerts.md)).
+- **Fleet scoping.** `shp2ConnectedDpuSns(devices)` returns the SNs of DPU Cores actually wired into the SHP2 backup panel; `homeConnectedDpus(dpus, connected)` filters to them; `isShp2Connected(sn, connected)` tests membership; with no panel roster (no panel, or none reporting its sources) every DPU counts, except, since v1.191.0, a unit `BENCH_SPARE_SNS` names that the last known roster does not list.
+  - **Bench-spare Cores** (any DPU not on the panel's connected-source roster) are still *analyzed* per-pack but are excluded from any *baseline* that a Core is compared against (they cycle differently — storage SoC, bench top-ups). This "filter the baseline, score everyone" pattern recurs in degradation peer-fade, RTE, string-mismatch, novelty, clipping, and soiling.
+- **Cores without telemetry.** These engines read the Cores' own telemetry, never the panel's slot readings.
+  - **Offline while the add-on runs:** A Core that goes offline in the EcoFlow cloud while the add-on runs keeps its row: its current figures are the last ones received, and its series has a gap until it returns.
+  - **Offline since a restart:** A Core offline since a restart has no projection and no row (clipping alone still reads the PV recorded for it). With no Core projected the reports are empty, and the dashboard says "not evaluated · Cores not reporting" (v1.216.7, [chapter 11](11-user-interfaces.md)).
+  - **Battery temperature:** A dark battery's temperature is watched apart from these engines, from the panel's slot reading (v1.219.0, [chapter 8](08-1-alerts.md)).
 - **Robust statistics.** `median(arr)`, `mad(arr, med)` (median absolute deviation), and `robustZ(x, med, mad, floor, zAtFloor)` (MAD-floored modified z-score) are shared helpers. `Z_INFO = 3.5`, `Z_WARN = 5`. `linregress(pts)` returns `{slopePerMs, slopeStdErrPerMs, r2}`; `lstsq2(rows)` returns a 2-regressor fit `{b0, b1, b2, r2}`.
 - **Endpoint wrapper.** Almost all endpoints go through `analytics.report('<name>', opts?)` on the worker, then `cached(req, reply, value, seconds)` which adds a hash-ETag + `Cache-Control`.
 
@@ -30,7 +39,11 @@ Regresses each pack's BMS-reported SoH history into a calendar-fade rate (%/yr),
 | `pack${n}_lifetime_chg_mah`, `pack${n}_lifetime_dsg_mah` | coulombic efficiency (see §2) |
 | Device fields `pk.actSoh ?? pk.soh`, `pk.fullCapMah`, `pk.designCapMah`, `pk.accuDsgMah`/`accuChgMah`, `pk.cycles` | current-state snapshot |
 
-`degradationWindowDays(retention)` — **v1.187.10** the report window is the configured samples retention (`RECORDER_RETENTION_DAYS`) clamped to `[DEGRADE_WINDOW_MIN_DAYS = 120, DEGRADE_WINDOW_MAX_DAYS = 365]` days (it was a fixed 30 days, under which no linear fade could pass both the 1.5-pt observed-drop floor and the 10 %/yr ceiling: the quartile means of a W-day window sit 0.75·W apart, so the floor needs a fade of 1.5 / (0.75·W/365.25) %/yr — about 24 %/yr at 30 days, 6 %/yr at 120 days, 2 %/yr at 365 days). The 120-day floor equals the forecast-soh alert's window, so the dated EOL and the alert read the same history; the 365-day cap bounds the scan on a multi-year retention. The window is computed in the analytics worker, whose environment is the main thread's at spawn. Reported as `windowDays` on the report, `DEGRADE_BUCKET_SEC = 6*3600` (6-hour buckets to de-noise SoH jitter), `DEGRADE_REPORT_TTL_MS = 30 min`.
+`degradationWindowDays(retention)` — **v1.187.10** the report window is the configured samples retention (`RECORDER_RETENTION_DAYS`) clamped to `[DEGRADE_WINDOW_MIN_DAYS = 120, DEGRADE_WINDOW_MAX_DAYS = 365]` days.
+
+- **The former fixed window:** It was a fixed 30 days, under which no linear fade could pass both the 1.5-pt observed-drop floor and the 10 %/yr ceiling. The quartile means of a W-day window sit 0.75·W apart, so the floor needs a fade of 1.5 / (0.75·W/365.25) %/yr. That is about 24 %/yr at 30 days, 6 %/yr at 120 days and 2 %/yr at 365 days.
+- **The two bounds:** The 120-day floor equals the forecast-soh alert's window, so the dated EOL and the alert read the same history; the 365-day cap bounds the scan on a multi-year retention.
+- **Where it is computed:** The window is computed in the analytics worker, whose environment is the main thread's at spawn. Reported as `windowDays` on the report, `DEGRADE_BUCKET_SEC = 6*3600` (6-hour buckets to de-noise SoH jitter), `DEGRADE_REPORT_TTL_MS = 30 min`.
 
 #### Calculation — step by step
 
@@ -111,7 +124,13 @@ Included days accumulate into `totalCharged`/`totalDischarged`. **Steady-state c
 **Extended-lookback backstop (v0.65.0):** if the primary window found no balanced day (`effPct == null` — typically a sustained drawdown), it recurses once over `RTE_EXTENDED_WINDOW_DAYS` (`max(7, round(env RTE_EXTENDED_WINDOW_DAYS ?? 30))`, environment-only) at coarse buckets and reports the most-recent real balanced cycles. Stateless, self-terminating, still ≤100%, honest `null` if even the wide window has none.
 
 #### Outputs
-`GET /api/round-trip-efficiency?days=N` (N clamped 1–30, default 7) → `RoundTripEfficiency { generatedAt, windowDays, daysWithData, totalChargedKwh, totalDischargedKwh, efficiencyPct, perDay: RoundTripDay[] }`. Feeds the RTE HA sensor, the Degradation card and the cycling cost of the MPC dispatch recommender ([chapter 7](07-2-cost-and-dispatch.md)); the runway's pool drain does not read it. **Corrected in v1.137.0:** this previously described `/api/lifetime-energy` as reporting `charge == discharge` exactly, held there by a steady-state clamp. That clamp was removed in v0.45.0 and the claim is false — measured on the reference plant 2026-09-07, lifetime charge is 2,154.541 kWh against 2,169.44 kWh discharged, a 14.9 kWh *excess* on the discharge side. The two counters are coulomb accumulators re-zeroed at one instant and mediated by delta-SoC, so their ratio breathes with pack SoC and can sit either side of unity. Near-equality is coulombic efficiency, not an invariant; do not treat a departure from it as a defect, and do not substitute the watt integral, which measures a different quantity.
+`GET /api/round-trip-efficiency?days=N` (N clamped 1–30, default 7) → `RoundTripEfficiency { generatedAt, windowDays, daysWithData, totalChargedKwh, totalDischargedKwh, efficiencyPct, perDay: RoundTripDay[] }`.
+
+- **What reads it:** Feeds the RTE HA sensor, the Degradation card and the cycling cost of the MPC dispatch recommender ([chapter 7](07-2-cost-and-dispatch.md)); the runway's pool drain does not read it.
+- **Corrected in v1.137.0:** this previously described `/api/lifetime-energy` as reporting `charge == discharge` exactly, held there by a steady-state clamp.
+- That clamp was removed in v0.45.0 and the claim is false — measured on the reference plant 2026-09-07, lifetime charge is 2,154.541 kWh against 2,169.44 kWh discharged, a 14.9 kWh *excess* on the discharge side.
+- The two counters are coulomb accumulators re-zeroed at one instant and mediated by delta-SoC, so their ratio breathes with pack SoC and can sit either side of unity.
+- Near-equality is coulombic efficiency, not an invariant; do not treat a departure from it as a defect, and do not substitute the watt integral, which measures a different quantity.
 
 #### Config / edge cases
 `RTE_EXTENDED_WINDOW_DAYS` (environment-only; the add-on never exports it). `daysWithData` counts only days with a non-null `efficiencyPct`. Cache keyed by `d${windowDays}`.
@@ -303,25 +322,71 @@ Per DPU build a 24-bucket hour-of-day median. For each hour, compute a **leave-o
 Extends the fleet soiling estimate into a **per-Core** breakdown ("wash everything or just the east run?") plus a **per-hour** shape. `SOILING_DECOMP_TTL_MS = 30 min`.
 
 #### Per-Core estimate (`computeSoiling`)
-Reads a Core's `pv_total` hourly map + weather + the Core's charge-taper hours. **Pairing** (`soilingClearSkyHour`, v1.187.1): the PV of the completed recorder hour [H, H+1) pairs with the radiation labelled H+1 (`coveringRadiationEpoch` — Open-Meteo's value labelled H is the average of [H−1, H)); the hour is clear only when the cloud reading at **both** labels H and H+1 is ≤ 25% (cloud cover is an instant reading; a missing label is not clear), and an hour pairs only once its covering label predates the last weather fetch (`soilingPairedUntil`: the earlier of the clock and the live cache's `fetchedAt`). The live cache overlays the recorder rows and is refetched every 2 h, so its row for a label after its own fetch was a forecast when fetched, and no realized row exists for that label yet; the hour in progress never pairs. The bound applies to the soiling callers only (the forecast's estimate and the decomposition); the solar model and its GHI map are unchanged. Clear-daytime filter: that covering `radiationWm2 ≥ 250`. `coeff = pv / GHI` (drop non-finite / ≤0).
-**Charge-taper hours** (`chargeTaperHoursFromPts`, v1.187.1) are left out like cloudy ones: an hour in which the Core's own pack reached the taper band — its highest bucketed `soc` in the hour ≥ `saturationThresholdPct(ceiling)` (ceiling − 10, the curtailment engine's predicate; the hour's recorded `chg_max_soc`, else the Core's live `chgMaxSoc`, else 100) — or for which no `soc` was recorded. Near its ceiling a DPU backs its MPPTs off to the load, so the PV of such an hour is what the pack and the house take, not what the array makes; per Core, because each DPU sheds on its own pack. Leaving an hour out only loses a sample; a real fault that lowers PV keeps the packs further from full and yields more measurement hours, not fewer. The count is `taperHours` (diagnostic).
-Per clear day with ≥3 clear hours, `dayCoeff = median(hour coeffs)`. A day that lost any clear hour to the taper counts (in the baseline or the recent pool) only when its remaining hours reach `covBar` — a morning sliver is not a day; `covBar` is set by the best-covered day, which always passes. Needs ≥6 clean days. When too few days remain the estimate is null or `recentCovered` false and the alert stays quiet: a maintenance estimate may fail quiet; a safety alarm may not.
+Reads a Core's `pv_total` hourly map + weather + the Core's charge-taper hours.
+
+**Pairing** (`soilingClearSkyHour`, v1.187.1): the PV of the completed recorder hour [H, H+1) pairs with the radiation
+labelled H+1 (`coveringRadiationEpoch` — Open-Meteo's value labelled H is the average of [H−1, H)).
+
+The hour is clear only when the cloud reading at **both** labels H and H+1 is ≤ 25% (cloud cover is an instant reading;
+a missing label is not clear), and an hour pairs only once its covering label predates the last weather fetch
+(`soilingPairedUntil`: the earlier of the clock and the live cache's `fetchedAt`).
+
+**Live cache and fetch bound:** The live cache overlays the recorder rows and is refetched every 2 h, so its row for a
+label after its own fetch was a forecast when fetched, and no realized row exists for that label yet; the hour in
+progress never pairs.
+
+The bound applies to the soiling callers only (the forecast's estimate and the decomposition); the solar model and its
+GHI map are unchanged.
+
+**Filter and coefficient:** Clear-daytime filter: that covering `radiationWm2 ≥ 250`. `coeff = pv / GHI` (drop
+non-finite / ≤0).
+
+**Charge-taper hours** (`chargeTaperHoursFromPts`, v1.187.1) are left out like cloudy ones: an hour in which the Core's
+own pack reached the taper band — its highest bucketed `soc` in the hour ≥ `saturationThresholdPct(ceiling)` (ceiling −
+10, the curtailment engine's predicate; the hour's recorded `chg_max_soc`, else the Core's live `chgMaxSoc`, else 100) —
+or for which no `soc` was recorded.
+
+Near its ceiling a DPU backs its MPPTs off to the load, so the PV of such an hour is what the pack and the house take,
+not what the array makes; per Core, because each DPU sheds on its own pack.
+
+**Effect of leaving hours out:** Leaving an hour out only loses a sample; a real fault that lowers PV keeps the packs
+further from full and yields more measurement hours, not fewer. The count is `taperHours` (diagnostic).
+
+**Which days count:** Per clear day with ≥3 clear hours, `dayCoeff = median(hour coeffs)`. A day that lost any clear
+hour to the taper counts (in the baseline or the recent pool) only when its remaining hours reach `covBar` — a morning
+sliver is not a day; `covBar` is set by the best-covered day, which always passes. Needs ≥6 clean days.
+
+**Too few days:** When too few days remain the estimate is null or `recentCovered` false and the alert stays quiet: a
+maintenance estimate may fail quiet; a safety alarm may not.
 - **`baselineCoeff` = p90 of the clean-day coeffs** (`sortedAsc[floor(0.9×(n−1))]`) — the robust "best clean day" reference, NOT the all-time max (v0.54.2 — a freak cool-clear peak inflated `dropPct`).
 - **`recentCoeff` = median of the last 5 well-covered days** (coverage bar `covBar = max(3, round(maxDayHours × 0.5))`; with fewer than 3 well-covered days it falls back to all days). The 5-day median rejects 1–2 transient/gap-depressed outliers while a sustained real drop still lowers it.
-- **`recentCovered`** = at least 3 well-covered days **and**, since v1.187.1, at least 3 of the recent pool's days began within the last 10 days (`SOILING_RECENT_WINDOW_DAYS`, judged against the clock, not the pairing bound). With full-pack days left out the last five well-covered days can reach weeks back: on 2026-09-30 one Core's were 09-03 to 09-26, mostly from before a rain, and read a 13.9% drop on panels the rain had washed; a pool that old can equally call a newly dimmed array clean. Three distinct days inside ten calendar days also put the newest within seven, and with three of up to five days inside the window the median lies within the range of those three. `dropPct` is still computed for display; only the verdict is withheld.
+- **`recentCovered`** = at least 3 well-covered days **and**, since v1.187.1, at least 3 of the recent pool's days began within the last 10 days (`SOILING_RECENT_WINDOW_DAYS`, judged against the clock, not the pairing bound).
+  - **Why old days mislead:** With full-pack days left out the last five well-covered days can reach weeks back: on 2026-09-30 one Core's were 09-03 to 09-26, mostly from before a rain, and read a 13.9% drop on panels the rain had washed; a pool that old can equally call a newly dimmed array clean.
+  - **What three days ensure:** Three distinct days inside ten calendar days also put the newest within seven, and with three of up to five days inside the window the median lies within the range of those three. `dropPct` is still computed for display; only the verdict is withheld.
 - `dropPct = round(((baseline − recent)/baseline) × 1000)/10`.
 
 #### Fleet aggregation (`fleetSoilingFromDevices`)
-Fleet soiling = **median** of each home Core's own `dropPct` (the Cores with a `recentCovered` estimate when at least two have one, otherwise every Core with an estimate, and then `recentCovered` is false: the figure is published and the alert stays quiet; needs ≥2; each Core judged on its own taper hours — the forecast's per-Core `queryMulti` carries `soc` and `chg_max_soc` for home Cores; since v1.189.0 without the hours in which a mid-day charge of the add-on held the pool). This is immune to the coverage-deflation artifact where one Core's cloud-offline `pv_total` gap on a clear hour deflates a *summed* fleet coefficient into a phantom ~35% "soiling" while every array is ~3–6% (real soiling dims all arrays roughly uniformly and shows up equally per-Core). **This is the documented "monsoon rinse" behavior: published soiling decays toward 0 over ~a week; do not re-surface "panels want cleaning".**
+Fleet soiling = **median** of each home Core's own `dropPct`.
+
+- **Which Cores count:** It takes the Cores with a `recentCovered` estimate when at least two have one. Otherwise it takes every Core with an estimate, and then `recentCovered` is false: the figure is published and the alert stays quiet. It needs ≥2.
+- **Which hours count:** Each Core is judged on its own taper hours: the forecast's per-Core `queryMulti` carries `soc` and `chg_max_soc` for home Cores. Since v1.189.0 the hours in which a mid-day charge of the add-on held the pool are left out.
+- **One Core with a gap:** This is immune to the coverage-deflation artifact where one Core's cloud-offline `pv_total` gap on a clear hour deflates a *summed* fleet coefficient into a phantom ~35% "soiling" while every array is ~3–6% (real soiling dims all arrays roughly uniformly and shows up equally per-Core).
+- **This is the documented "monsoon rinse" behavior: published soiling decays toward 0 over ~a week; do not re-surface "panels want cleaning".**
 
 #### Per-Core panel (in `computeSoilingDecomposition`)
 For each DPU it emits `SoilingPerDevice { sn, device, coreNum, dropPct, cleanDays, recentCoeff, baselineCoeff, recentCovered }` from `computeSoiling` (`recentCovered` false when there is no estimate), with that DPU's own charge-taper hours (its `soc` and `chg_max_soc` over the window, live `chgMaxSoc` as the fallback ceiling) — so the wash card reads the same hours as the alert, except those of a mid-day charge of the add-on, which only the alert's estimate leaves out (v1.189.0).
 
 #### F29 multi-week weather backfill
-The decomposition window (`since = now − 60 d`, a query ceiling only) seeds weather from the **recorder-persisted** series first — `recorder.query('weather', 'ghi_wm2'/'cloud_pct', since, now, 3600)`, GHI realized-first via `preferRealizedGhiRows` since v1.173.0, through `mergeRecorderWeather` — then lets the live `getWeather()` cache overwrite its freshest hours. Before F29 the baseline was paired only with `getWeather()`'s 7-day cache, so the soiling baseline **slid forward with the dirt it exists to measure** (reported 0.9–1.6% while the truth was ~10–12%). Now the weather spans the same window as the PV it's compared against (bounded by the configured samples retention — default 30 days — or the 60-day query ceiling, whichever is smaller). Bails only if neither source produced any weather.
+The decomposition window (`since = now − 60 d`, a query ceiling only) seeds weather from the **recorder-persisted** series first — `recorder.query('weather', 'ghi_wm2'/'cloud_pct', since, now, 3600)`, GHI realized-first via `preferRealizedGhiRows` since v1.173.0, through `mergeRecorderWeather` — then lets the live `getWeather()` cache overwrite its freshest hours.
+
+- **Before F29** the baseline was paired only with `getWeather()`'s 7-day cache, so the soiling baseline **slid forward with the dirt it exists to measure** (reported 0.9–1.6% while the truth was ~10–12%).
+- **The span of the weather:** Now the weather spans the same window as the PV it's compared against (bounded by the configured samples retention — default 30 days — or the 60-day query ceiling, whichever is smaller). Bails only if neither source produced any weather.
 
 #### Per-hour shape (fleet, home-connected only)
-Sums home-Core `pv_total` per hour-epoch (`fleetPvE`). An hour in which **any** home Core was in its charge taper is left out (that Core's share of the sum is shed). Pairing, the cloud gate and the fetch bound are `soilingClearSkyHour`'s (above); filter `radiationWm2 ≥ PERHOUR_MIN_GHI_WM2 (400)` — a raised floor (v1.24.0) because at dawn/dusk the pv/GHI ratio is geometry-dominated (sun angle/tilt), not soiling (hour 18 once read an impossible 67.3% drop). Split by hour-of-day into `baseline` (older than 7 d) and `recent` (last 7 d). Need ≥3 baseline + ≥2 recent. `base = p90 of baseline` (`sorted[floor(0.9×(n−1))]`, not all-time max), `rec = median(recent)`, `dropPct = ((base−rec)/base)×100`.
+Sums home-Core `pv_total` per hour-epoch (`fleetPvE`). An hour in which **any** home Core was in its charge taper is left out (that Core's share of the sum is shed).
+
+- **Pairing and radiation floor:** Pairing, the cloud gate and the fetch bound are `soilingClearSkyHour`'s (above); filter `radiationWm2 ≥ PERHOUR_MIN_GHI_WM2 (400)` — a raised floor (v1.24.0) because at dawn/dusk the pv/GHI ratio is geometry-dominated (sun angle/tilt), not soiling (hour 18 once read an impossible 67.3% drop).
+- **Baseline, recent and drop:** Split by hour-of-day into `baseline` (older than 7 d) and `recent` (last 7 d). Need ≥3 baseline + ≥2 recent. `base = p90 of baseline` (`sorted[floor(0.9×(n−1))]`, not all-time max), `rec = median(recent)`, `dropPct = ((base−rec)/base)×100`.
 
 #### Output
 `GET /api/soiling-decomposition` → `SoilingDecomposition { generatedAt, perDevice: SoilingPerDevice[], perHour: [{hour, dropPct, samples}] }`. Per-Core medians are the honest F29 output; `perHour` is display-only (no alarm/wash-card consumer). Feeds `/api/repair-issues`.
@@ -359,31 +424,39 @@ Two DPU-electronics KPIs: **MPPT conversion efficiency** (reported W ÷ reported
 #### Output
 `GET /api/equipment-health` → `EquipmentHealth { generatedAt, mpptStrings: MpptString[], inverterStandby: InverterStandby[] }`. Per string: `recentEffPct`, `baselineEffPct` (earliest 30% of history), `driftPctPts` (recent − baseline; negative = drift), `samples`, `spanDays`. Per DPU standby: `idleWatts` (recent standby FLOOR of ac_out — see below), `baselineIdleWatts`, `trendWattsPerWeek`, `samples`, `blockedReason` (**v1.131.1**; `null` when a figure is published). Feeds `/api/repair-issues`.
 
-**v1.131.0 — the standby detector could not fire.** The idle-sample gate was
-`pv < 20 W && panel_load < 20 W && 0 < ac_out < 200 W`, where `panel_load` is the
-SHP2's whole-panel draw. That panel carries the backup circuits of an occupied
-house and on the reference plant never drops below roughly 1.4 kW (7-day mean 1,445 W), so the
-conjunct was false at every sample: `idleSeries` stayed empty, every DPU reported
-`idleWatts: null`, and the Advanced-Insights card rendered as *nothing to
-report* for the entire life of the feature. The surviving conditions are both
-about the DPU itself — `isInverterIdleSample({pvW, acOutW})` requires only that
-this DPU's PV is dark and its own AC output sits in the standby window — and the
-SHP2 `panel_load` query the loop used to make is gone.
+**v1.131.0 — the standby detector could not fire.** The idle-sample gate was `pv < 20 W &&
+panel_load < 20 W && 0 < ac_out < 200 W`, where `panel_load` is the SHP2's whole-panel draw.
+
+- **The panel's house load:** That panel carries the backup circuits of an occupied house and
+  on the reference plant never drops below roughly 1.4 kW (7-day mean 1,445 W), so the
+  conjunct was false at every sample: `idleSeries` stayed empty, every DPU reported
+  `idleWatts: null`, and the Advanced-Insights card rendered as *nothing to report* for the
+  entire life of the feature.
+- **The conditions that remain:** The surviving conditions are both about the DPU itself —
+  `isInverterIdleSample({pvW, acOutW})` requires only that this DPU's PV is dark and its own
+  AC output sits in the standby window — and the SHP2 `panel_load` query the loop used to make
+  is gone.
 
 Removing the house gate changes what the window contains, so the statistic
-changed with it. The (0, 200 W) window still admits small real loads, so the
-headline is now the **p10 floor** of the population (`idleFloorWatts`), not its
-median: on a night with three samples at the true ~45 W floor and seven on real
-load, a median publishes ~140 W of household draw as inverter overhead. The
-trend is likewise fitted to **one floor per day** (`dailyIdleFloors`, ≥ 3 samples
-per day) rather than to raw samples, so it tracks the inverter rather than how
-many small loads happened to land inside the window on a given night. A bucket
-runs from 17:00 to 17:00 site time, so a local 19:00→06:00 night falls inside one
-bucket in any zone, while a local-midnight bucket would split every night in two.
-On the reference plant (MST, UTC−7, no DST) that bucket is exactly the UTC day,
-as it was when the buckets were UTC days. Guards are
-mutation-proven load-bearing (`scripts/mutate-detector-honesty.mjs`, mutants
-i–v), including an exemplar that reproduces the shipped gate verbatim.
+changed with it.
+
+- **The headline figure:** The (0, 200 W) window still admits small real loads,
+  so the headline is now the **p10 floor** of the population (`idleFloorWatts`),
+  not its median: on a night with three samples at the true ~45 W floor and seven
+  on real load, a median publishes ~140 W of household draw as inverter overhead.
+- **Trend and daily buckets**
+  - The trend is likewise fitted to **one floor per day** (`dailyIdleFloors`, ≥ 3
+    samples per day) rather than to raw samples, so it tracks the inverter rather
+    than how many small loads happened to land inside the window on a given
+    night.
+  - A bucket runs from 17:00 to 17:00 site time, so a local 19:00→06:00 night
+    falls inside one bucket in any zone, while a local-midnight bucket would
+    split every night in two.
+  - On the reference plant (MST, UTC−7, no DST) that bucket is exactly the UTC
+    day, as it was when the buckets were UTC days.
+- **Tests:** Guards are mutation-proven load-bearing
+  (`scripts/mutate-detector-honesty.mjs`, mutants i–v), including an exemplar
+  that reproduces the shipped gate verbatim.
 
 **v1.131.1 — and the register carries no standby plateau.** Live-verifying
 v1.131.0 found every DPU still reporting `idleWatts: null`: `ac_out` reads **0 on
@@ -393,19 +466,22 @@ grid-tied operation that inverter stage is not energised. A second blocker,
 independent of the whole-house gate, and visible only by querying the device
 rather than reasoning about the code.
 
-**The `blockedReason` field then corrected the first version of this paragraph,
-which is what it is for.** It was written asserting the register is *structurally*
-zero; the live classification disagreed. Over the 60-day window only **Core 4** (reference plant)
-has an all-zero series (`ac-output-stage-idle`). The other four report
-`insufficient-idle-samples`, meaning at least one non-zero sample exists — the
-output stage has been energised, presumably while islanding — but fewer than ten
-samples land inside the (0, 200 W) standby window with PV dark. The register is
-effectively bimodal: exactly 0 when grid-tied, kilowatts when islanded, with no
-idle plateau in between, because an inverter that is off reads 0 rather than its
-own self-consumption. The conclusion is unchanged and the reasoning behind it is
-now the measured one. Standby self-consumption is real but is not exposed here; it would have to
-be inferred from pack drain (`bat_amp × bat_vol` while PV is dark and output is
-zero), which is a different measurement and a separate piece of work.
+**The `blockedReason` field then corrected the first version of this paragraph, which is what it
+is for.** It was written asserting the register is *structurally* zero; the live classification
+disagreed.
+
+- **What the series show:** Over the 60-day window only **Core 4** (reference plant) has an
+  all-zero series (`ac-output-stage-idle`). The other four report `insufficient-idle-samples`,
+  meaning at least one non-zero sample exists — the output stage has been energised, presumably
+  while islanding — but fewer than ten samples land inside the (0, 200 W) standby window with PV
+  dark.
+- **Why the register reads so:** The register is effectively bimodal: exactly 0 when grid-tied,
+  kilowatts when islanded, with no idle plateau in between, because an inverter that is off reads
+  0 rather than its own self-consumption. The conclusion is unchanged and the reasoning behind it
+  is now the measured one.
+- **Standby self-consumption** is real but is not exposed here; it
+  would have to be inferred from pack drain (`bat_amp × bat_vol` while PV is dark and output is
+  zero), which is a different measurement and a separate piece of work.
 
 Until then the detector states its own blindness rather than rendering blank:
 `InverterStandby.blockedReason` is `null` when a figure is published and
@@ -423,7 +499,10 @@ exactly like a healthy one, which is how this detector hid for its entire life.
 - **Pack-risk v1/v2** consume degradation, thermalEvents, internalResistance, chargeCurve (see §9–10).
 
 ### Global honest-null / anti-footgun summary
-Every engine here caches only when `dpus.length > 0`; prefers `null`/`learning`/`no-data`/`insufficient-cadence` to a fabricated number; excludes spare Cores from baselines while still scoring them; floors MAD in every robust-z test to avoid unbounded scores at zero scatter; and clamps published physical quantities (SoH ≤100, CE ≤100, RTE ≤100). The following HA sensors can read `unknown` **by design**, not because anything is broken: `..._soonest_pack_eol` (degradation — no pack has a plausible, clear-enough fade inside the window; before v1.187.10 it could never read otherwise, see §6.1), all `coulombicEffPct` (F17), predictive-SoH, and the immature IR trend. With no Core projected (every Core dark since a restart) the RTE, soiling, clipping and EOL sensors read `unknown` as well.
+Every engine here caches only when `dpus.length > 0`; prefers `null`/`learning`/`no-data`/`insufficient-cadence` to a fabricated number; excludes spare Cores from baselines while still scoring them; floors MAD in every robust-z test to avoid unbounded scores at zero scatter; and clamps published physical quantities (SoH ≤100, CE ≤100, RTE ≤100).
+
+- **Unknown by design:** The following HA sensors can read `unknown` **by design**, not because anything is broken: `..._soonest_pack_eol` (degradation — no pack has a plausible, clear-enough fade inside the window; before v1.187.10 it could never read otherwise, see §6.1), all `coulombicEffPct` (F17), predictive-SoH, and the immature IR trend.
+- **With no Core projected** (every Core dark since a restart) the RTE, soiling, clipping and EOL sensors read `unknown` as well.
 
 
 ---

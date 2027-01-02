@@ -29,25 +29,36 @@ real pressure but not red-klaxon events. During the dwell the condition
 surfaces as the warning (on the card; audible only once the episode has stood the warning dwell
 below); QoS shedding keys on the raw assessment level and engages immediately regardless.
 
-**Warning dwell (v1.187.20).** `host-pressure-warn` is on the card from the first non-ok
-assessment and its push keeps the usual 60 s debounce (overnight it goes to the morning digest),
-but it counts toward the audible condition only after the pressure episode has stood
-`HOST_PRESSURE_WARN_DWELL_S` (default 300 s, range 0–900; 0 = audible at once) or the critical has
-sustained; until then it carries `audible: false` and its card says when it would be announced (the
-critical dwell when the reading is at critical level). Once audible it stays audible for the episode,
-which ends only after ok has stood 180 s (the broadcast's clear dwell), so a dip does not speak an
-all-clear and then a second yellow. The episode (onset, audible, last held) is written to
-`host-pressure-state.json` beside the database (`HOST_PRESSURE_STATE_PATH`) and carried across a
-restart when the add-on held it at most 10 minutes before. The 2026-10-10 22:33 yellow came from a
-59 s spike during the HA Core 2026.10.1 update.
+**Warning dwell (v1.187.20).** `host-pressure-warn` is on the card from the first non-ok assessment
+and its push keeps the usual 60 s debounce (overnight it goes to the morning digest), but it counts
+toward the audible condition only after the pressure episode has stood `HOST_PRESSURE_WARN_DWELL_S`
+(default 300 s, range 0–900; 0 = audible at once) or the critical has sustained.
+
+- **Silent, then audible:** Until then it carries `audible: false` and its card says when it would be
+  announced (the critical dwell when the reading is at critical level). Once audible it stays audible
+  for the episode, which ends only after ok has stood 180 s (the broadcast's clear dwell), so a dip
+  does not speak an all-clear and then a second yellow.
+- **Across a restart:** The episode (onset, audible, last held) is written to
+  `host-pressure-state.json` beside the database (`HOST_PRESSURE_STATE_PATH`) and carried across a
+  restart when the add-on held it at most 10 minutes before.
+- **The 2026-10-10 spike:** The 2026-10-10 22:33 yellow came from a 59 s spike during the HA Core 2026.10.1
+  update.
 
 ### 13.0c Out-of-band dead-man heartbeat (v1.43.0)
 
-In-band self-monitoring fails with the host, so the final layer lives outside the failure domain: `heartbeat.ts` sends an HTTPS GET to an operator-configured external heartbeat receiver (`HEARTBEAT_URL`, healthchecks.io-style) every `HEARTBEAT_INTERVAL_S` (60–3600 s, default 300, ±10 % jitter), starting at boot. When the pings stop — host dead, container OOM-killed, kernel wedged, power lost — the external service notifies the operator from outside the house. Properties: fully inert when no URL is configured; https-only; the URL is treated as a capability token and never logged (only its host, in the line at start that says the heartbeat is enabled, or that the URL is not https); state-transition-only logging; a send failure is local information only (internet-down ≠ host-down — the external service's own grace period makes the dead-man decision), so the module raises no alerts and only reports `heartbeatStatus()` on `/api/health`. Recommended external configuration: check period = the configured interval, grace ≈ 2 intervals.
+In-band self-monitoring fails with the host, so the final layer lives outside the failure domain: `heartbeat.ts` sends an HTTPS GET to an operator-configured external heartbeat receiver (`HEARTBEAT_URL`, healthchecks.io-style) every `HEARTBEAT_INTERVAL_S` (60–3600 s, default 300, ±10 % jitter), starting at boot.
+
+- **When the pings stop** — host dead, container OOM-killed, kernel wedged, power lost — the external service notifies the operator from outside the house.
+- **Address and logging:** Properties: fully inert when no URL is configured. Https-only. The URL is treated as a capability token and never logged (only its host, in the line at start that says the heartbeat is enabled, or that the URL is not https). State-transition-only logging.
+- **A failed send:** A send failure is local information only (internet-down ≠ host-down — the external service's own grace period makes the dead-man decision), so the module raises no alerts and only reports `heartbeatStatus()` on `/api/health`.
+- **External service setup:** Recommended external configuration: check period = the configured interval, grace ≈ 2 intervals.
 
 *Process guard, host-power self-monitor, HA state cache, onset persistence, message-rate floor, and log/format hygiene — the reliability layer that keeps a life-safety monitor alive and honest.*
 
-This cluster is not a feature the operator sees on a screen. It is the connective tissue that lets every other engine survive the real-world failure modes of a small always-on host, as seen on the reference plant's Raspberry Pi: a daily Supervisor maintenance bounce, a host that loses power almost every day, an EcoFlow cloud session that wedges without going fully silent, and a log stream that floods during outages. Three of these modules (`processGuard`, `hostPower`, `messageRateFloor`) are load-bearing safety components — a bug in them can either kill the alarm or blind it. The rest bound what lands on disk and in the log so a real signal stays greppable and a hostile device name can't hijack the operator's terminal.
+This cluster is not a feature the operator sees on a screen.
+
+- **Failure modes it covers:** It is the connective tissue that lets every other engine survive the real-world failure modes of a small always-on host, as seen on the reference plant's Raspberry Pi: a daily Supervisor maintenance bounce, a host that loses power almost every day, an EcoFlow cloud session that wedges without going fully silent, and a log stream that floods during outages.
+- **Load-bearing modules and the rest:** Three of these modules (`processGuard`, `hostPower`, `messageRateFloor`) are load-bearing safety components — a bug in them can either kill the alarm or blind it. The rest bound what lands on disk and in the log so a real signal stays greppable and a hostile device name can't hijack the operator's terminal.
 
 All file paths below are relative to `server/src/`. Line numbers cite v1.230.1; function and constant names are authoritative where they drift.
 
@@ -123,7 +134,10 @@ It covers the **post-boot steady state**, where a transient DNS error can escape
 
 #### What + why
 
-The alarm's own host — a Raspberry Pi on the reference plant — is the single point of failure for the entire monitor: if it loses power, every channel goes dark **at once**. Any under-voltage `binary_sensor` serves; on a Raspberry Pi, HA's *"Raspberry Pi Power Supply Checker"* exposes the kernel under-voltage/throttling flag as a `binary_sensor` with `device_class: problem` (`on` = under-voltage/throttling detected, `off` = OK). A marginal supply — or a sagging power circuit — trips this flag *before* the host actually browns out, so surfacing it is an early warning to fix the supply while the alarm is still up. (On the reference plant the host's circuit has historically lost power daily for 84–187 min; this signal is the leading indicator for that class of failure.)
+The alarm's own host — a Raspberry Pi on the reference plant — is the single point of failure for the entire monitor: if it loses power, every channel goes dark **at once**.
+
+- **Which sensor serves:** Any under-voltage `binary_sensor` serves; on a Raspberry Pi, HA's *"Raspberry Pi Power Supply Checker"* exposes the kernel under-voltage/throttling flag as a `binary_sensor` with `device_class: problem` (`on` = under-voltage/throttling detected, `off` = OK).
+- **What it warns of:** A marginal supply — or a sagging power circuit — trips this flag *before* the host actually browns out, so surfacing it is an early warning to fix the supply while the alarm is still up. (On the reference plant the host's circuit has historically lost power daily for 84–187 min; this signal is the leading indicator for that class of failure.)
 
 #### Inputs
 
@@ -248,7 +262,10 @@ Read accessors:
 
 #### What + why
 
-The `Alert` type is **stateless** — every field is recomputed fresh on each `alertMonitor.evaluate()` tick — so nothing on the alert records *when* it first became active. The console's ALM screen (`console/plant/alm.ts`, the ALARM screen the SSH console and the browser console share) used to stamp every alarm row with `snapshot.generatedAt` (this refresh's clock), which is wrong for any alarm that's been active longer than one poll. `alertMonitor`'s in-memory `TrackedAlert.firstSeen` would be correct, but it lives only in the in-process `tracked` Map and resets to "now" on **every add-on restart — and this host restarts roughly daily**. This sidecar is the durable source of truth for first-seen time.
+The `Alert` type is **stateless** — every field is recomputed fresh on each `alertMonitor.evaluate()` tick — so nothing on the alert records *when* it first became active.
+
+- **The ALM screen:** The console's ALM screen (`console/plant/alm.ts`, the ALARM screen the SSH console and the browser console share) used to stamp every alarm row with `snapshot.generatedAt` (this refresh's clock), which is wrong for any alarm that's been active longer than one poll.
+- **Memory and the sidecar:** `alertMonitor`'s in-memory `TrackedAlert.firstSeen` would be correct, but it lives only in the in-process `tracked` Map and resets to "now" on **every add-on restart — and this host restarts roughly daily**. This sidecar is the durable source of truth for first-seen time.
 
 #### Storage
 
@@ -268,7 +285,11 @@ Entries older than 7 days are dropped at load. Scaled up from the notify-state s
 
 - `loadAlertOnsets(path, nowMs)` — parse the file; keep only entries where `v` is a finite number **and** `v > nowMs - ALERT_ONSET_MAX_AGE_MS`. Corrupt/missing file ⇒ empty map (start fresh, never throw).
 - `saveAlertOnsets(path, state)` — atomic write; on failure, swallow (ALM just falls back to `generatedAt`).
-- `syncAlertOnsets(activeIds, nowMs, { prune })` — **the single per-cycle hook.** Each active id not yet recorded is stamped `nowMs` (`changed = true`). Each recorded id no longer active is deleted (`changed = true`) unless `prune` withholds it: `prune: false` keeps every absent id, and a predicate (v1.186.0) prunes only the ids it returns true for. It persists **only if `changed`**. `alertMonitor` prunes an absent id once its absence is evidence: the analytics-worker feed that owns it has delivered since boot, or, for a live-snapshot id, the store has hydrated. As a fallback bound, it also prunes once `LEARNED_RESOLVE_GRACE_MS` (10 min) has passed, counted from hydration for a device-derived id (v1.186.3) and from boot for any other. The onset of an error code's alert (`dpu-err-`, `dpu-pvh-err-`, `dpu-pvl-err-`, `shp2-src-err-`) is therefore pruned at every start: its 3-minute debounce begins again with the process, so it is absent for at least that long although the fault stands. A steady-state tick with an unchanged roster is a pure in-memory no-op. Wrapped in try/catch so a disk/permission failure can never propagate into the alarm loop.
+- `syncAlertOnsets(activeIds, nowMs, { prune })` — **the single per-cycle hook.** Each active id not yet recorded is stamped `nowMs` (`changed = true`).
+  - **Deleting and saving:** Each recorded id no longer active is deleted (`changed = true`) unless `prune` withholds it: `prune: false` keeps every absent id, and a predicate (v1.186.0) prunes only the ids it returns true for. It persists **only if `changed`**.
+  - **When an absent id is pruned:** `alertMonitor` prunes an absent id once its absence is evidence: the analytics-worker feed that owns it has delivered since boot, or, for a live-snapshot id, the store has hydrated. As a fallback bound, it also prunes once `LEARNED_RESOLVE_GRACE_MS` (10 min) has passed, counted from hydration for a device-derived id (v1.186.3) and from boot for any other.
+  - **Error-code alerts:** The onset of an error code's alert (`dpu-err-`, `dpu-pvh-err-`, `dpu-pvl-err-`, `shp2-src-err-`) is therefore pruned at every start: its 3-minute debounce begins again with the process, so it is absent for at least that long although the fault stands.
+  - **Quiet ticks and disk failures:** A steady-state tick with an unchanged roster is a pure in-memory no-op. Wrapped in try/catch so a disk/permission failure can never propagate into the alarm loop.
 - `getAlertOnset(id)` — look up first-seen ms; `undefined` if never recorded, pruned, or the sidecar failed to load.
 
 #### The clear-then-rise semantics
@@ -295,7 +316,11 @@ Pruning an id once it has left the active set and its absence is evidence (above
 
 #### What + why
 
-The staleness alarm (`alerts.ts`) and the recorder gap detector (`recorder.ts`) both key off the **time since the last message**. A device can defeat *both* by still sending *something*. The live audit caught the SHP2 crawling at **~0.24 msg/min for ~13 h** (150× below its ~30 msg/min norm): its ~5-min heartbeat kept `lastUpdated` under the 180 s stale threshold *and* under the 15-min recorder-gap threshold, so neither fired while the device was effectively not reporting. The SHP2 is the single-point-critical alarm **data source** (floor / SoC / runway), so a silent rate-collapse is a real blind spot — the inputs look live while being effectively stale. Since v1.3.0 the panel's own messages no longer move `lastUpdated` (but for a `/status` notice that it went on or offline): that clock and every panel figure come with the REST poll, and a body the cloud replays there is the shadow latch's to catch ([chapter 2](02-1-cloud-protocol-and-snapshot.md)).
+The staleness alarm (`alerts.ts`) and the recorder gap detector (`recorder.ts`) both key off the **time since the last message**. A device can defeat *both* by still sending *something*.
+
+- **What the live audit caught:** The live audit caught the SHP2 crawling at **~0.24 msg/min for ~13 h** (150× below its ~30 msg/min norm): its ~5-min heartbeat kept `lastUpdated` under the 180 s stale threshold *and* under the 15-min recorder-gap threshold, so neither fired while the device was effectively not reporting.
+- **Why the SHP2 matters:** The SHP2 is the single-point-critical alarm **data source** (floor / SoC / runway), so a silent rate-collapse is a real blind spot — the inputs look live while being effectively stale.
+- **Since v1.3.0** the panel's own messages no longer move `lastUpdated` (but for a `/status` notice that it went on or offline): that clock and every panel figure come with the REST poll, and a body the cloud replays there is the shadow latch's to catch ([chapter 2](02-1-cloud-protocol-and-snapshot.md)).
 
 `RateFloorTracker` watches each device's incoming message **rate** against its own learned baseline and flags a sustained collapse even while `lastUpdated` stays fresh.
 
@@ -355,7 +380,10 @@ Per SN it holds `{lastCount, lastMs, baseline, peak, hourly[24], hourlyN[24], co
 v0.92.0 only `app.log.warn`-ed a collapse — invisible to the operator. v0.93.0 promotes it to a push alert. The 60 s tick publishes the currently-collapsing set via `setRateFloorCollapses(...)`; `alertMonitor` turns each into a **warning** Alert through the same notify + `snapshot.alerts` pipeline as offline/stale alerts (it is **not** `annunciate:false`). Its push waits 20 min (`MSG_RATE_PUSH_DEBOUNCE_MS`), and that wait starts over for as long as the collapse is held on a device that has gone electrically idle (`setRateFloorIdleHeld`, v1.158.0); the card stands meanwhile, and the smart panel is never held.
 
 - `rateFloorAlertId(sn) = "msg-rate-floor-<sn>"` — stable per device, so it de-dups across ticks and simply drops from the set on recovery.
-- `rateFloorAlerts(collapses)` — pure builder, one Alert per device: `severity: 'warning'`, `category: 'Connectivity'`, `priority: 'medium'` (explicit ISA P3 — serious but must **not** read as a High protective-limit breach and must **not** break through quiet hours as a full emergency). Facts: live rate + `~<baseline>` msg/min. Detail names the trap explicitly (looks fresh, defeats staleness + gap detectors, floor/SoC/runway effectively stale) and recommends a power-cycle for a clean reconnect. **v1.187.10** — the first surfacing of an episode freezes its onset rate and baseline (`surfacedCollapseEntry`, a `Rate at onset` fact); a card whose live rate is back at or above the floor during the 5-min recovery dwell says it fell to the onset figures and is now recovering, with the recovery bar, instead of "collapsed to 27.0 msg/min, far below its learned ~25" (all 78 closing bodies in the live ledger were at or above the floor). The collapse log line is WARN, or INFO naming the mute for a device the roster mutes (bench spare, off-panel Core: `rateFloorCollapseLine`, `rosterMuteReasonForSn` from the last alert tick).
+- `rateFloorAlerts(collapses)` — pure builder, one Alert per device: `severity: 'warning'`, `category: 'Connectivity'`, `priority: 'medium'` (explicit ISA P3 — serious but must **not** read as a High protective-limit breach and must **not** break through quiet hours as a full emergency).
+  - **Facts and detail:** Facts: live rate + `~<baseline>` msg/min. Detail names the trap explicitly (looks fresh, defeats staleness + gap detectors, floor/SoC/runway effectively stale) and recommends a power-cycle for a clean reconnect. **v1.187.10** — the first surfacing of an episode freezes its onset rate and baseline (`surfacedCollapseEntry`, a `Rate at onset` fact).
+  - **During the recovery dwell:** A card whose live rate is back at or above the floor during the 5-min recovery dwell says it fell to the onset figures and is now recovering, with the recovery bar, instead of "collapsed to 27.0 msg/min, far below its learned ~25" (all 78 closing bodies in the live ledger were at or above the floor).
+  - **The log line:** The collapse log line is WARN, or INFO naming the mute for a device the roster mutes (bench spare, off-panel Core: `rateFloorCollapseLine`, `rosterMuteReasonForSn` from the last alert tick).
 
 #### Trace / wire-in
 
@@ -375,18 +403,23 @@ setRateFloorCollapses(collapses)
 ```
 
 **v1.131.0 — sample the roster, not the observation map.** The tick used to
-iterate `store.mqttMsgCountBySn` directly. That map gains an entry only inside the
-MQTT ingest path, so a device that has produced **zero** messages since process
-start is simply absent from it and was never sampled at all: the detector was
-armed for a 0.2 msg/min collapse and blind to a 0.0 msg/min one — and a restart is
-precisely what converts the first into the second. The blind spot landed on the
-one device the section above calls "the single-point-critical alarm data source".
-`rateFloorSampleSet(rosterSns, counts)` (`messageRateFloor.ts`) drives from the
-device roster with `counts.get(sn) ?? 0`, so silence enters the existing dwell and
-eligibility logic as the rate-0 sample it is; serials present in the counter map
-but absent from the roster are still sampled, so a mid-run roster change cannot
-silently drop a device out of monitoring. Mutation-proven load-bearing
-(`scripts/mutate-detector-honesty.mjs`, mutants xiv–xv).
+iterate `store.mqttMsgCountBySn` directly.
+
+- **The blind spot**
+  - That map gains an entry only inside the MQTT ingest path, so a device that has
+    produced **zero** messages since process start is simply absent from it and
+    was never sampled at all.
+  - The detector was armed for a 0.2 msg/min collapse and blind to a 0.0 msg/min
+    one, and a restart is precisely what converts the first into the second. The
+    blind spot landed on the one device the section above calls "the
+    single-point-critical alarm data source".
+- **Sampling from the roster:** `rateFloorSampleSet(rosterSns, counts)`
+  (`messageRateFloor.ts`) drives from the device roster with `counts.get(sn) ??
+  0`, so silence enters the existing dwell and eligibility logic as the rate-0
+  sample it is; serials present in the counter map but absent from the roster are
+  still sampled, so a mid-run roster change cannot silently drop a device out of
+  monitoring. Mutation-proven load-bearing (`scripts/mutate-detector-honesty.mjs`,
+  mutants xiv–xv).
 
 Errors in the tick are caught and logged at DEBUG (`tick skipped`). The tick raises only its own `msg-rate-floor-*` alerts, but its output acts elsewhere in two ways:
 - The published collapse set freezes learned `baseline-*` anomalies for a starved Core (`applyStarvedFeedFilter` / `starvedFeedSns` in `alertMonitor`, v1.79.0/v1.184.0). While the feed is starved they are neither raised nor resolved.

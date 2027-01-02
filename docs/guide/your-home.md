@@ -42,13 +42,17 @@ supported: Power's hourly figures assume a local hour starts on a UTC hour.
 ## Location
 
 Set `FORECAST_LAT` and `FORECAST_LON` to your site, in decimal degrees, north and east positive.
-The defaults are a placeholder (a city centre in Arizona). Every solar forecast is fetched for
-these coordinates, so the runway and the night-charge plan rest on them, and they decide where
-day is told from night. Read them off a map at your roof; two decimal places are enough. A
-notice and a repair issue appear when Home Assistant's home location is more than 50 km from
-them. To use Home Assistant's home location instead, turn on `SITE_LOCATION_FROM_HA`: Power reads
-it in the background after a start, saves it and uses it from the next start, so the coordinates
-never change while it runs. A repair issue asks for that restart.
+The defaults are a placeholder (a city centre in Arizona).
+
+- **What they decide:** Every solar forecast is fetched for these coordinates, so the runway and
+  the night-charge plan rest on them, and they decide where day is told from night.
+- **Finding the values:** Read them off a map at your roof; two decimal places are enough. A
+  notice and a repair issue appear when Home Assistant's home location is more than 50 km from
+  them.
+- **To use Home Assistant's home location** instead, turn on
+  `SITE_LOCATION_FROM_HA`: Power reads it in the background after a start, saves it and uses it
+  from the next start, so the coordinates never change while it runs. A repair issue asks for
+  that restart.
 
 ## Tariff
 
@@ -65,15 +69,15 @@ Take the periods and the seasons from your utility's rate sheet, and the rates f
 bill: the effective price per kWh, with every per-kWh adjustor, rider and tax included, not the
 base rate the sheet prints. Then:
 
-- **Periods** (`custom`). Write each period with its hours in site time, its days and its
-  season, and flag the on-peak period `onpeak` and the period the night charge should buy in
-  `cheap`, whatever its name. For example `on_peak 16-21 mon-fri all onpeak; night 00-06 mon-fri all cheap`.
-  Hours are end-exclusive, and a start above the end runs past midnight; days are `all`, a day,
-  a range such as `mon-fri` or a comma list; the season is `all`, `summer` or `winter`; where two
-  periods overlap, the one listed first applies. Every hour no period covers is `off_peak`. The
-  nightly job then runs before the cheap period opens: set `NIGHT_CHARGE_NOTIFY_HOUR` early
-  enough to leave time to cancel a charge. An hour at or after the open is moved to the hour
-  before it (22 at the latest), and a repair issue says so.
+- **Periods** (`custom`). Write each period with its hours in site time, its days and its season, and flag
+  the on-peak period `onpeak` and the period the night charge should buy in `cheap`, whatever its name. For
+  example `on_peak 16-21 mon-fri all onpeak; night 00-06 mon-fri all cheap`.
+  - **Hours, days and seasons:** Hours are end-exclusive, and a start above the end runs past midnight; days
+    are `all`, a day, a range such as `mon-fri` or a comma list; the season is `all`, `summer` or `winter`;
+    where two periods overlap, the one listed first applies. Every hour no period covers is `off_peak`.
+  - **Hour of the nightly job:** The nightly job then runs before the cheap period opens: set
+    `NIGHT_CHARGE_NOTIFY_HOUR` early enough to leave time to cancel a charge. An hour at or after the open
+    is moved to the hour before it (22 at the latest), and a repair issue says so.
 - **Rates** (`custom`). The ¢/kWh of each period, summer then winter, or one figure for both;
   `-` where a season has no rate; `off_peak` needs a rate too:
   `on_peak=34/29; off_peak=15/14; night=9`.
@@ -107,14 +111,15 @@ you describe yours:
   without it the model keeps the reference 16.8 kWp, and the log says so.
 - `PV_TILT_DEG`: the roof or rack pitch from horizontal.
 - `PV_AZIMUTH_DEG`: the direction the panels face, clockwise from north (180 is south, 90 east).
-- `PV_STRINGS`: the panels on each Core's high-voltage and low-voltage solar inputs, for the
-  **Solar** page, for example `hv=10x400,lv=4x400` (`hv=0` is no string). The energy bridge also
-  uses it for a Core whose own reporting has stopped: a window in which that Core's charge reading
-  rises by more than its strings can make (1.25 × their watts, plus one percent of the battery) is
-  not counted from the charge reading; a trusted panel solar figure is used as read. When one Core's strings
-  differ, add its layout after a semicolon, keyed by its panel slot or its Core name:
-  `hv=10x400,lv=4x400; slot2=hv=8x450`. A layout that does not parse leaves the default
-  (10 + 4 panels of 400 W on every Core) and raises a repair issue.
+- `PV_STRINGS`: the panels on each Core's high-voltage and low-voltage solar inputs, for the **Solar** page,
+  for example `hv=10x400,lv=4x400` (`hv=0` is no string).
+  - **A Core without readings:** The energy bridge also uses it for a Core whose own reporting has stopped:
+    a window in which that Core's charge reading rises by more than its strings can make (1.25 × their
+    watts, plus one percent of the battery) is not counted from the charge reading; a trusted panel solar
+    figure is used as read.
+  - **Different or unreadable layouts:** When one Core's strings differ, add its layout after a semicolon,
+    keyed by its panel slot or its Core name: `hv=10x400,lv=4x400; slot2=hv=8x450`. A layout that does not
+    parse leaves the default (10 + 4 panels of 400 W on every Core) and raises a repair issue.
 
 Once any `PV_*` key is set, the physics also takes the site's coordinates (above) and the
 weather forecast's hourly temperature in place of a fixed 30 °C.
@@ -133,14 +138,18 @@ Power recognises an EV charging session as a long, steady draw on a panel circui
 
 ## Devices
 
-**Bench spares.** A Core kept off the panel, on a shelf or for service, would otherwise stand among
-the alerts as an offline device. List its serial in `BENCH_SPARE_SNS` (comma-separated), or write
-`none` when you have no spare. The list replaces the built-in one; it does not add to it. A serial
-that matches no device on the account raises a repair issue. Power never decides a Core is a spare because it
-is missing: a Core that leaves the panel's backup pool raises an alert of its own, after 10 to 15
-minutes. Once the panel has not listed a Core as connected for about a minute, that Core's own alerts
-stay on the dashboard without a push or speech, except a critical temperature, a cell at its
-over-voltage limit and a confirmed defective pack.
+**Bench spares.** A Core kept off the panel, on a shelf or for service, would otherwise stand among the
+alerts as an offline device.
+
+- **Listing a spare:** List its serial in `BENCH_SPARE_SNS` (comma-separated), or write `none` when you have
+  no spare. The list replaces the built-in one; it does not add to it. A serial that matches no device on the
+  account raises a repair issue.
+- **Cores that leave the panel**
+  - Power never decides a Core is a spare because it is missing: a Core that leaves the panel's backup pool
+    raises an alert of its own, after 10 to 15 minutes.
+  - Once the panel has not listed a Core as connected for about a minute, that Core's own alerts stay on the
+    dashboard without a push or speech, except a critical temperature, a cell at its over-voltage limit and a
+    confirmed defective pack.
 
 **Names.** Power names a Core after its EcoFlow device name. Rename each Core "Core 1",
 "Core 2" and so on in the EcoFlow app: its number comes from that name, and a device whose name
@@ -165,45 +174,52 @@ gets no forecast and no night charge.
   in kW (5.5 when unset). Read it from the Core's battery charge power during a force charge with
   the house drawing little, or take about 0.93 × its AC input power: the AC input is the grid
   side, before the charge losses.
-- `ARB_OUTAGE_CUSHION_HOURS`: how long the panel's circuits must run on the batteries in an outage
-  that starts as the charge window closes, before you can act. The panel holds the pool one point
-  under a reserve it charges up to, so the reserve is written one point above the line. When the
-  reserve plus that cushion comes to more than 49 % of the pool, the panel cannot hold it as a
-  reserve. In `supervised` or
-  `auto` mode the night's force-charge (the EcoFlow app's Charge Now) then carries the pool toward the
-  line and the add-on leaves it on until the window closes, on a resilience setup as well as a cost
-  one. In an emulation over the year's test nights (not a measurement) a battery slot reads Charge
-  Now on for about 74 minutes on average, about two and a half hours for a line of 70-90 %, and
-  longer on a night with a predicted EV, when the force-charge starts earlier. The panel switches a
-  slot off by itself at its force-charge ceiling; if the pool then falls back under its start target
-  (at least 5 points above the line, or 95 % on a line within 10 points of full) before the close,
-  the add-on switches it on again, at most twice a night. A line within 10 points of full, or a night
-  the plan expects to close under its line, is still force-charged and the plan says so. If the pool keeps falling toward the line, or sits flat at it, and the add-on cannot
-  act itself, a push names the slots to switch Charge Now on for in the EcoFlow app, at least 20
-  minutes before the close. A load that only slows the charge is not pushed, and on a night whose
-  cost force-charge already stops above the line, nothing is pushed after that stop. How a
-  battery slot with Charge Now on behaves when the grid fails has not been tested on any plant.
-  Before a home with a line above 49 % runs in a write mode, test it once while someone is present:
-  switch Charge Now on for one slot in the EcoFlow app, open the main breaker, and check that the
-  backed-up circuits stay powered and the pool discharges. `NIGHT_CHARGE_MODE` `advisory` or
-  the per-night cancel keeps Charge Now off on those nights; so does a cushion whose line is at or
-  under 49 %, unless `ARB_OBJECTIVE` is `cost` with `ARB_COST_MAX_SOC_PCT` above 50, when the cost
-  charge still switches it on. A reserve already at 50 % gets no write and no restore: Charge Now
-  rides it, reading ON
-  about two to three hours a night in the same emulation. That ride ends for the night if the
-  reserve reads another 10–50 % setting for five minutes, or if the add-on reads the grid as not
-  present in the window with its other checks clear; a grid that comes back does not restart it.
+- `ARB_OUTAGE_CUSHION_HOURS`: how long the panel's circuits must run on the batteries in an outage that starts as the
+  charge window closes, before you can act.
+  - **Reserve and line:** The panel holds the pool one point under a reserve it charges up to, so the reserve is written
+    one point above the line. When the reserve plus that cushion comes to more than 49 % of the pool, the panel cannot
+    hold it as a reserve.
+  - **Charge Now during the night**
+    - In `supervised` or `auto` mode the night's force-charge (the EcoFlow app's Charge Now) then carries the pool
+      toward the line and the add-on leaves it on until the window closes, on a resilience setup as well as a cost one.
+    - In an emulation over the year's test nights (not a measurement) a battery slot reads Charge Now on for about 74
+      minutes on average, about two and a half hours for a line of 70-90 %, and longer on a night with a predicted EV,
+      when the force-charge starts earlier.
+  - **Switched off at the ceiling:** The panel switches a slot off by itself at its force-charge ceiling; if the pool
+    then falls back under its start target (at least 5 points above the line, or 95 % on a line within 10 points of
+    full) before the close, the add-on switches it on again, at most twice a night.
+  - **Lines hard to reach:** A line within 10 points of full, or a night the plan expects to close under its line, is
+    still force-charged and the plan says so.
+  - **Push to switch it on:** If the pool keeps falling toward the line, or sits flat at it, and the add-on cannot act
+    itself, a push names the slots to switch Charge Now on for in the EcoFlow app, at least 20 minutes before the close.
+    A load that only slows the charge is not pushed, and on a night whose cost force-charge already stops above the
+    line, nothing is pushed after that stop.
+  - **Testing a grid failure:** How a battery slot with Charge Now on behaves when the grid fails has not been tested on
+    any plant. Before a home with a line above 49 % runs in a write mode, test it once while someone is present: switch
+    Charge Now on for one slot in the EcoFlow app, open the main breaker, and check that the backed-up circuits stay
+    powered and the pool discharges.
+  - **Keeping Charge Now off:** `NIGHT_CHARGE_MODE` `advisory` or the per-night cancel keeps Charge Now off on those
+    nights; so does a cushion whose line is at or under 49 %, unless `ARB_OBJECTIVE` is `cost` with
+    `ARB_COST_MAX_SOC_PCT` above 50, when the cost charge still switches it on.
+  - **Reserve already at the maximum**
+    - A reserve already at 50 % gets no write and no restore: Charge Now rides it, reading ON about two to three hours a
+      night in the same emulation.
+    - That ride ends for the night if the reserve reads another 10–50 % setting for five minutes, or if the add-on reads
+      the grid as not present in the window with its other checks clear; a grid that comes back does not restart it.
 
 ## Runway
 
 The runway charges the pool for the standby power the Cores and the panel draw: the larger of a
 floor, `RUNWAY_POOL_OVERHEAD_FLOOR_W` (270 W, fitted on three Cores), and `RUNWAY_CORE_OVERHEAD_W`
-(90 W) for each connected Core. With one or two Cores, lower the floor to about 90 W per
-connected Core; with more than three, the per-Core figure already sets it. To measure yours,
-compare the pool's discharge power with the panel's load ÷ 0.94 (the discharge loss) on a quiet night
-with the house on the batteries: the difference is the overhead. The night charge counts the same
-figure, in its plan and in the outage cushion, so either option also moves the outage line and the
-planned charge.
+(90 W) for each connected Core.
+
+- **Floor for other Core counts:** With one or two Cores, lower the floor to about 90 W per connected
+  Core; with more than three, the per-Core figure already sets it.
+- **To measure yours**, compare the pool's discharge power with the panel's load ÷ 0.94
+  (the discharge loss) on a quiet night with the house on the batteries: the difference is the
+  overhead.
+- **Effect on the night charge:** The night charge counts the same figure, in its plan and in the
+  outage cushion, so either option also moves the outage line and the planned charge.
 
 Solar beyond what the house draws is counted into the pool at the charge efficiency, about 93 %,
 because charging the packs loses energy. A runway across a sunny day therefore reads a little

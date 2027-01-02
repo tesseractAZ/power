@@ -223,8 +223,10 @@ test('★★ THE GUARANTEE\'S LIMIT — it holds on the capacity the scale state
   assert.ok(((36 - 10) / 100) * 92.16 * 0.8 >= 18.85);
   // Chapter 15 part 1 states the limit with these figures, not a guarantee on every basis.
   const ch = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../docs/reference/15-1-night-charge-planning.md'), 'utf8');
-  const bullet = ch.split('\n').find((x) => x.startsWith('- **The guarantee and its limit.**'));
-  assert.ok(bullet, 'chapter 15 part 1\'s guarantee bullet');
+  // The bullet with its sub-bullets: everything up to the next bullet of its own level.
+  const from = ch.indexOf('\n- **The guarantee and its limit.**') + 1;
+  assert.ok(from > 0, 'chapter 15 part 1\'s guarantee bullet');
+  const bullet = ch.slice(from, ch.indexOf('\n- ', from));
   assert.doesNotMatch(bullet, /conservatively/, 'a held or lowest-known ratio is not conservative');
   assert.match(bullet, /exact on a `measured` basis at or above `CAPACITY_SCALE_MIN`/);
   assert.match(bullet, /22% × 84\.11 = 18\.50 kWh/);

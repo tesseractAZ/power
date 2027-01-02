@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * mutate-v1188-0.mjs — v1.188.0: the documentation is held to its size and structure by
- * scripts/check-docs.mjs (rules D1–D11, on the fence-aware scanner scripts/lib/markdownScan.mjs),
+ * scripts/check-docs.mjs (rules D1–D12, on the fence-aware scanner scripts/lib/markdownScan.mjs),
  * and the printable is assembled from the manifest by scripts/build-docs-docx.py. Each mutant
  * disarms one of those guards; the docs tests must notice.
  *
@@ -18,6 +18,8 @@
  *       zero-width joiners, a fence-blind scanner, a short fence closer; an unclosed fence, an
  *       unlisted, missing, doubly listed or out-of-order manifest entry, a wrong chapter opening,
  *       a part out of sequence, an incomplete chapter or appendix set
+ *   R   length (D12): the limit off or ten times as high, only first lines counted, table cells or
+ *       changelogs not read, a row with more cells than its header passing
  *   C   content rules (D7–D11): an option default, schema or row unchecked; a ratchet that does
  *       not demand lowering or lets a count rise; a release heading allowed; the history hash,
  *       banner or pin unchecked; a stale pointer or a dead docs/ mention allowed, extension-less
@@ -1133,6 +1135,48 @@ const MUTANTS = [
     find: 'build-docs-docx.py\'s TOC_DEPTH.\nTOC_DEPTH = 2',
     to: 'build-docs-docx.py\'s TOC_DEPTH.\nTOC_DEPTH = 3  # MUTANT',
     why: 'Every .docx the builder writes fails before LibreOffice starts.',
+  },
+  {
+    id: 'R-i. ★★★ a paragraph of any length passes',
+    file: CD,
+    find: '        if (b.words > BLOCK_LIMIT_WORDS) fail(',
+    to: '        if (false) fail( /* MUTANT */',
+    why: 'Paragraphs of hundreds of words come back, one release note at a time.',
+  },
+  {
+    id: 'R-ii. ★★ the limit is ten times as high',
+    file: CD,
+    find: 'export const BLOCK_LIMIT_WORDS = 100;',
+    to: 'export const BLOCK_LIMIT_WORDS = 1000; /* MUTANT */',
+    why: 'A wall of 900 words counts as readable.',
+  },
+  {
+    id: 'R-iii. ★★★ only the first line of a paragraph is counted',
+    file: CD,
+    find: "n < end && scan.lineKinds[n - 1] === 'para'; n++) words +=",
+    to: "n < p.line + 1 && scan.lineKinds[n - 1] === 'para'; n++) /* MUTANT */ words +=",
+    why: 'Every document with wrapped lines (the README, the guide) passes whatever its paragraphs hold.',
+  },
+  {
+    id: 'R-iv. ★★ table cells are not counted',
+    file: CD,
+    find: "for (const r of t.rows) for (const c of r.cells) out.push({ line: r.line, words: countWords(c), what: 'table cell' });",
+    to: '/* MUTANT */',
+    why: 'The longest texts of the option table and of the announcement chapter stood in cells.',
+  },
+  {
+    id: 'R-v. ★★ the changelogs are not read',
+    file: CD,
+    find: "mdFiles.includes(f) || (isChangelog(f) && extOf(f) === '.md')",
+    to: 'mdFiles.includes(f) /* MUTANT */',
+    why: 'The release notes on GitHub are the sections of the CHANGELOG.',
+  },
+  {
+    id: 'R-vi. ★★ a row with more cells than its header passes',
+    file: CD,
+    find: '          if (r.cells.length > t.header.length) fail(',
+    to: '          if (false) fail( /* MUTANT */',
+    why: 'A | inside code ends the cell, and GitHub shows nothing of what follows it.',
   },
 ];
 

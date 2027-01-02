@@ -172,7 +172,7 @@ test('★★ a span restored by SQL (architecture 4.4): the next boot returns th
   // run the documented generation statement. Before, this test ran the source's own bump, so the
   // documented statement was never executed and nothing pinned the step.
   const arch = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../docs/reference/01-architecture.md'), 'utf8');
-  const restoring = arch.slice(arch.indexOf('**Restoring.**'), arch.indexOf('#### 4.5'));
+  const restoring = arch.slice(arch.indexOf('**Restoring.**'), arch.indexOf('#### 4.5')).replace(/\s+/g, ' ');
   assert.ok(restoring.startsWith('**Restoring.**'), 'architecture 4.4 has its Restoring paragraph');
   const rowsWhere = /copy the span's rows \(`([^`]+)`\) from `held_samples` to `samples`/.exec(restoring)?.[1];
   assert.equal(rowsWhere, 'sn = ? AND ts > start_ts AND ts <= end_ts', 'the documented row condition');

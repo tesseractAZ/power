@@ -1,5 +1,5 @@
 /**
- * v1.188.0 — the documentation layout is held by scripts/check-docs.mjs (rules D1–D11) and its
+ * v1.188.0 — the documentation layout is held by scripts/check-docs.mjs (rules D1–D12) and its
  * fence-aware scanner scripts/lib/markdownScan.mjs. This file:
  *
  *   - builds a complete, valid fixture tree (guide, add-on card, options and entity pages,
@@ -396,7 +396,7 @@ test('D1: each other budget holds at its boundary', () => {
     [P.options, 65_536],
     [P.entities, 65_536],
     [P.index, 16_384],
-    [P.ref1, 131_072],
+    [P.ref1, 147_456],
     [P.hist, 131_072],
     [P.security, 131_072],
     [P.readme, 131_072],
@@ -673,6 +673,29 @@ test('D11: the write table has a bold row label for every WRITERS phrase', () =>
   expectFail('D11', (f) => { replace(f, P.guide, row(last), '| Something |'); append(f, P.guide, `\n## Later\n\n| Writer | When |\n|---|---|\n| **${last}** | later |\n`); }, named(last));
   // the label may carry more text around the bold phrase
   expectPass((f) => replace(f, P.guide, row(last), `| The **${last}** (debugging) |`));
+});
+
+/* ── D12 length ─────────────────────────────────────────────────────────── */
+
+test('D12: no paragraph, list item or table cell over 100 words, and no table row GitHub cuts off', () => {
+  const w = (k: number) => Array.from({ length: k }, (_, i) => `word${i}`).join(' ');
+  const table = (row: string) => `\n| A | B |\n|---|---|\n${row}\n`;
+  // at the limit, each of them passes; a dash or a list marker is no word, and code is no prose
+  expectPass((f) => append(f, P.ref22, `\n${w(100)}\n\n- ${w(100)}\n\n${w(99)} — last —\n${table(`| ${w(100)} | b |`)}\n\`\`\`\n${w(150)}\n\`\`\`\n`));
+  expectFail('D12', (f) => append(f, P.ref22, `\n${w(101)}\n`), /02-2-.*a paragraph or list item of 101 words \(limit 100\)/);
+  expectFail('D12', (f) => append(f, P.ref22, table(`| a | ${w(101)} |`)), /a table cell of 101 words \(limit 100\)/);
+  // wrapped lines count together: in a paragraph, a list item, a quote
+  for (const [first, next] of [['', ''], ['- ', '  '], ['1. ', '   '], ['> ', '> ']]) {
+    expectFail('D12', (f) => append(f, P.ref22, `\n${first}${w(60)}\n${next}${w(41)}\n`), /a paragraph or list item of 101 words/);
+  }
+  // paragraphs, and an item and its sub-items, count one by one
+  expectPass((f) => append(f, P.ref22, `\n${w(60)}\n\n${w(60)}\n\n- ${w(60)}\n  - ${w(60)}\n  - ${w(60)}\n`));
+  // every document, the changelogs and the frozen history too
+  for (const rel of [P.guide, P.changelog, P.hist]) expectFail('D12', (f) => append(f, rel, `\n${w(101)}\n`), /of 101 words/);
+  // a | that is not escaped opens a cell the header does not have, and GitHub drops what follows
+  expectFail('D12', (f) => append(f, P.ref22, table('| a | `x || y` and the rest |')), /a table row of 4 cells under a header of 2/);
+  expectFail('D12', (f) => append(f, P.changelog, table('| a | b | c |')), /a table row of 3 cells under a header of 2/);
+  expectPass((f) => append(f, P.ref22, table('| a | `x \\|\\| y` and the rest |\n| a |')));
 });
 
 test('WRITERS names exactly the writers exported from server/src/ecoflow/commands.ts', () => {

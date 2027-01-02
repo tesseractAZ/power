@@ -15,7 +15,7 @@
  * with only a sentence to keep it small and grew back to 330 KB. This script is the mechanism.
  *
  *   node scripts/check-docs.mjs --check [--root <dir>] [--only D1,D5]
- *       Rules D1–D11 below; exit 1 on any violation. server/test/docsLayout.test.ts runs it in
+ *       Rules D1–D12 below; exit 1 on any violation. server/test/docsLayout.test.ts runs it in
  *       the required Server tests job, on the tree and on fixtures.
  *   node scripts/check-docs.mjs --inventory <old.md> -- <new.md…> [--json]
  *       Section-by-section byte accounting for a move: every section of <old> (keyed by heading
@@ -48,6 +48,9 @@
  *   D11 the guide's write table has a row for every writer phrase in WRITERS: the phrase, in
  *       bold, in the first cell of a row of a table inside the write section (a sentence that
  *       mentions a writer in passing does not stand in for its row)
+ *   D12 no paragraph, list item or table cell of more than BLOCK_LIMIT_WORDS words, and no table
+ *       row with more cells than its header (GitHub drops them), in any document, the changelogs
+ *       and the history included
  *
  * File access follows the CodeQL rules for this repository: each file is read once and its
  * size taken from the buffer; a missing file is a caught ENOENT, never a stat or an existence
@@ -87,9 +90,12 @@ export const GUIDE_FLOOR_BYTES = 8 * 1024;
 export const ADDON_README_LIMIT_BYTES = 4 * 1024;
 export const GUIDE_PAGE_LIMIT_BYTES = 64 * 1024;
 export const REFERENCE_INDEX_LIMIT_BYTES = 16 * 1024;
-/** GitHub's render cutoff starts around 250 KB and is not monotonic: files start at ≤ 96 KiB. */
+/**
+ * GitHub's render cutoff starts around 250 KB and is not monotonic: files start at ≤ 96 KiB. The limit was 128 KiB
+ * until the long paragraphs were cut into short ones (D12): the same words take about 6 % more bytes as bullets.
+ */
 export const REFERENCE_TARGET_BYTES = 96 * 1024;
-export const REFERENCE_LIMIT_BYTES = 128 * 1024;
+export const REFERENCE_LIMIT_BYTES = 144 * 1024;
 export const HISTORY_LIMIT_BYTES = 128 * 1024;
 export const OTHER_DOC_LIMIT_BYTES = 128 * 1024;
 
@@ -358,6 +364,25 @@ export function ratchetCounts(text, scan = scanMarkdown(text)) {
   return { releaseParagraphs, fileLineCitations, sectionSigns };
 }
 export const RATCHETS = ['releaseParagraphs', 'fileLineCitations', 'sectionSigns'];
+
+/** The longest paragraph, list item or table cell (D12): about six lines on GitHub. */
+export const BLOCK_LIMIT_WORDS = 100;
+const countWords = (s) => s.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+
+/** Every paragraph, list item and table cell of a scanned document with its number of words. */
+export function textBlocks(scan) {
+  const out = [];
+  scan.paragraphs.forEach((p, i) => {
+    const end = scan.paragraphs[i + 1]?.line ?? scan.lines.length + 1;
+    let words = 0;
+    for (let n = p.line; n < end && scan.lineKinds[n - 1] === 'para'; n++) words += countWords(n === p.line ? p.text : scan.lines[n - 1]);
+    out.push({ line: p.line, words, what: 'paragraph or list item' });
+  });
+  for (const t of readTables(scan)) {
+    for (const r of t.rows) for (const c of r.cells) out.push({ line: r.line, words: countWords(c), what: 'table cell' });
+  }
+  return out;
+}
 
 const lineOfIndex = (text, idx) => {
   let n = 1;
@@ -840,6 +865,22 @@ export function runChecks(root = REPO, { only = null } = {}) {
     }
   }
 
+  /* D12 — nothing too long to read, nothing a table drops */
+  if (want('D12')) {
+    for (const rel of tree.files.filter((f) => mdFiles.includes(f) || (isChangelog(f) && extOf(f) === '.md'))) {
+      const d = loadDoc(rel);
+      if (!d) continue;
+      for (const b of textBlocks(d.scan)) {
+        if (b.words > BLOCK_LIMIT_WORDS) fail('D12', rel, b.line, `a ${b.what} of ${b.words} words (limit ${BLOCK_LIMIT_WORDS}): cut it into short ones, or into bullets that begin with what they are about`);
+      }
+      for (const t of readTables(d.scan)) {
+        for (const r of t.rows) {
+          if (r.cells.length > t.header.length) fail('D12', rel, r.line, `a table row of ${r.cells.length} cells under a header of ${t.header.length}: GitHub drops the rest (a | inside a cell is written \\|)`);
+        }
+      }
+    }
+  }
+
   return { violations, notes, checked: mdFiles.length };
 }
 
@@ -987,7 +1028,7 @@ function main(argv) {
       console.error(`check-docs: ${violations.length} violation(s) across ${checked} Markdown file(s).`);
       process.exit(1);
     }
-    console.log(`check-docs: ${checked} Markdown file(s), rules ${only ? only.join(',') : 'D1–D11'}: no violations.`);
+    console.log(`check-docs: ${checked} Markdown file(s), rules ${only ? only.join(',') : 'D1–D12'}: no violations.`);
     return;
   }
   console.error('usage: node scripts/check-docs.mjs --check [--root <dir>] [--only D1,D5] | --inventory <old> -- <new…> [--json] | --slugs <file>');

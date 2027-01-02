@@ -89,7 +89,11 @@ test('★ the buy_err_kwh notes name the surplus-hour LOAD miss; the round-trip 
   const ch152 = readFileSync(resolve(here, '../../docs/reference/15-2-night-charge-writes.md'), 'utf8');
   const row = ch152.split('\n').find((l) => l.startsWith('| `buy_err_kwh` basis |'));
   assert.ok(row, 'chapter 15-2\'s buy_err_kwh basis row');
-  for (const [where, text] of [['nightChargeGate.ts', note], ['chapter 15-2', row]] as const) {
+  // The row's detail stands in a list of its own below the table.
+  const below = ch152.indexOf('**More on `buy_err_kwh` basis:**');
+  assert.ok(below > 0, 'chapter 15-2\'s detail on the buy_err_kwh basis');
+  const detail = ch152.slice(below, ch152.indexOf('\n**More on ', below));
+  for (const [where, text] of [['nightChargeGate.ts', note], ['chapter 15-2', `${row}\n${detail}`]] as const) {
     assert.doesNotMatch(text, /load misses convert as before/, `${where}: a surplus-hour load miss does not convert as before`);
     assert.match(text, /solar or load/, `${where}: both kinds of surplus-hour miss named`);
     assert.match(text, /1\.4 %/, `${where}: the surplus-hour load miss's figure`);

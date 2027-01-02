@@ -649,14 +649,16 @@ DAYLIGHT_GHI     = 20 W/m²          // shared night gate
 
 #### TRACE
 
-- **In:** recorder PV history (`pv_total` per home DPU, 60-day query) + GHI from the
-  live weather cache only (`getWeather()`, `past_days=7`; the recorder's GHI series is not
-  read), so the posterior, recomputed from the prior on each build, folds in at most the
-  ~7 past days the cache covers. A Core that is not reporting has no PV rows: with every home
-  Core dark for longer than those days, or none read since the add-on started, `hourly` is
-  empty, `totalSamples` 0 and the curtailment report has no expected PV; the panel's own solar
-  readings are not used here. While only some of them report, an hour is the sum of those that
-  did (no full-coverage gate, unlike the forecast's fit), so μ reads low.
+- **In:** recorder PV history (`pv_total` per home DPU, 60-day query) + GHI from the live
+  weather cache only (`getWeather()`, `past_days=7`; the recorder's GHI series is not read),
+  so the posterior, recomputed from the prior on each build, folds in at most the ~7 past days
+  the cache covers.
+  - **With every Core dark:** A Core that is not reporting has no PV rows: with every home
+    Core dark for longer than those days, or none read since the add-on started, `hourly` is
+    empty, `totalSamples` 0 and the curtailment report has no expected PV; the panel's own
+    solar readings are not used here.
+  - **With some Cores reporting:** While only some of them report, an hour is the sum of those
+    that did (no full-coverage gate, unlike the forecast's fit), so μ reads low.
 - **Compute:** `computeBayesianSolarModel` (registered as the `bayesianSolar`
   report in `reports.ts`: `bayesianSolar: (ctx) => computeBayesianSolarModel(...)`).
 - **Out:** `GET /api/forecast/bayesian` → `analytics.report('bayesianSolar')`,

@@ -5,15 +5,19 @@ add-on computes and publishes so that *Home-Assistant-side* automations can make
 home's lighting (and, in an aspirational Phase-2 sense, its HVAC) behave according to how
 much stored/harvested energy is actually available overnight.
 
-> **Read this first — the division of labor.** The add-on is a *sensor*, not an
-> *actuator*, in this layer. It computes one runway-driven enum (**Lighting Posture**) and
-> a set of **PV-curtailment / surplus** signals, and publishes them as MQTT sensors. It
-> **never toggles a light, never sets a thermostat, never calls a dimmer**. All of the
-> actuation the design narrative describes — heartbeat pulses, exterior-light policy,
-> "dimmer ceilings", pre-cool — lives in **Home Assistant automations** that the operator
-> writes and that are gated behind `input_boolean.lighting_postures_enabled`. Where the
-> code is explicit that a consumer is HA-side or a feature is dormant, this document says
-> so plainly rather than describing behavior that does not exist in the repo.
+> **Read this first — the division of labor.** The add-on is a *sensor*, not an *actuator*,
+> in this layer.
+>
+> - **What it publishes:** It computes one runway-driven enum (**Lighting Posture**) and a
+>   set of **PV-curtailment / surplus** signals, and publishes them as MQTT sensors. It **never
+>   toggles a light, never sets a thermostat, never calls a dimmer**.
+> - **What Home Assistant does:** All of the actuation the design narrative describes —
+>   heartbeat pulses, exterior-light policy, "dimmer ceilings", pre-cool — lives in **Home
+>   Assistant automations** that the operator writes and that are gated behind
+>   `input_boolean.lighting_postures_enabled`.
+> - **Dormant or HA-side features:** Where the code is explicit that a consumer is HA-side
+>   or a feature is dormant, this document says so plainly rather than describing behavior
+>   that does not exist in the repo.
 
 The two concrete engines that live in the add-on are:
 
@@ -385,13 +389,17 @@ curtailment fields are also folded into the big `/api/ha-state` payload
 #### 2.5 CONFIG knobs
 
 The opportunistic-load catalog below is the built-in default, sized for the reference plant's
-home. The add-on option `OPPORTUNISTIC_LOADS` replaces it (`<id>:<watts>:<category>[:<label>]`,
-comma-separated, the category one of pool, ev, water, hvac or other, an unknown or missing one
-reading as other, the label defaulting to the id; `none` empties it; `parseOpportunisticLoads`,
-limits.ts). An entry that does not parse is skipped and a repeated id keeps its first entry;
-while the option is unset, or no entry parses, the list below applies unchanged. A configured
-entry carries no description. The curtail constants above are compile-time, and
-there is no knob for the surplus thresholds.
+home.
+
+- **Replacing the catalog:** The add-on option `OPPORTUNISTIC_LOADS` replaces it
+  (`<id>:<watts>:<category>[:<label>]`, comma-separated, the category one of pool, ev, water,
+  hvac or other, an unknown or missing one reading as other, the label defaulting to the id;
+  `none` empties it; `parseOpportunisticLoads`, limits.ts).
+- **Entries that do not parse:** An entry that does not parse is skipped and a repeated id
+  keeps its first entry; while the option is unset, or no entry parses, the list below applies
+  unchanged. A configured entry carries no description.
+- **Fixed constants:** The curtail constants above are compile-time, and there is no knob for
+  the surplus thresholds.
 
 ---
 
