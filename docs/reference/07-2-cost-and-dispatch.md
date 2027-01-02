@@ -28,7 +28,7 @@ equivMilesNotDriven = round(totalKg / 0.404)
 ```
 
 **Lifetime carbon** derives from the lifetime PV counter (unaffected by the grid
-gate): `lifetimeKg = (fleet_pv_wh_live / 1000) · intensity` (lifetime PV ≈ grid
+gate): `lifetimeKg = (fleet_pv_wh / 1000) · intensity` (lifetime PV ≈ grid
 kWh avoided).
 
 #### 3.3 Guards
@@ -37,7 +37,8 @@ kWh avoided).
   fields are **null** during the `grid_home_w` ramp (mirrors the solar-fraction
   gate) rather than overstating ~1.7×. Lifetime fields stay populated.
 - Cache (`CARBON_TTL_MS = 15 min`) only latched when the fleet is **complete**
-  (≥1 DPU *and* an SHP2), else the uncached zero is returned (v0.15.13). With no DPU
+  (≥1 DPU *and* an SHP2), else the figure is returned uncached (v0.15.13; a zero while
+  the panel is missing) and `carbon_kg_avoided_7d` publishes null (section 9). With no DPU
   projected it is rebuilt per read on a cached self-consumption (known dark, v1.191.3).
 
 #### 3.4 Outputs — `GET /api/carbon?days=<1..30>` (default 7, cached 60 s)
@@ -98,7 +99,7 @@ figures, the dispatch planner and the MPC share since v1.191.0.
 Before v1.52.0 the cost engine and the dispatch planner each closed over their own
 module constants, so a confirmed utility rate table configured for the night-charge
 work priced correctly there and nowhere else. `resolveTariffCents` is the single
-exported resolver both now call; it returns `{ onPeakCents, offPeakCents, basis }`
+exported resolver both now call; it returns `{ onPeak, offPeak, basis }` (cents)
 and picks the first tier that applies:
 
 > **Superseded in part by v1.136.0.** `resolveTariffCents` returns TWO tiers, and
@@ -126,8 +127,9 @@ about what a kWh costs.
 summer table applies to usage in April through September, the winter table to
 October through March — the APS billing-cycle seasons, which `TARIFF_SUMMER_MONTHS` replaces
 when set (v1.187.10; it was a separate
-calendar May–October test). A plan generated in one season for a window that opens
-in the next resolves at *generation* time.
+calendar May–October test). For a plan generated in one season and a window that opens
+in the next, this pair resolves at *generation* time; a confirmed table prices each hour in
+that hour's own season (`hourlyRateCents`).
 
 ★ **Edge worth knowing:** a half-set legacy override — one side configured, the
 other not — does not make tier 1. Where tier 2 applies it is ignored; otherwise
@@ -212,9 +214,9 @@ writes.
 
 #### 5.2 Round-trip efficiency (v1.27.0)
 
-Unlike the discharge-only runway sims (which use `RUNWAY_DISCHARGE_EFFICIENCY`
-0.94), this planner both charges and discharges, so a **round-trip** loss
-applies, split **symmetrically** across the two legs:
+The runway sims draw the load at their own measured leg (`RUNWAY_DISCHARGE_EFFICIENCY`
+0.94) plus the Cores' fixed overhead (v1.187.19); this planner counts no overhead, and
+charges and discharges on one **round-trip** loss, split **symmetrically** across the two legs:
 
 ```
 DISPATCH_ROUND_TRIP_EFFICIENCY = clamp[0.80, 1.0]( env DISPATCH_ROUND_TRIP_EFFICIENCY ?? 0.86 )
@@ -236,10 +238,14 @@ own charge leg (surplus × `legEff` into the pack) is unchanged.
 #### 5.3 Inputs & state
 
 From the SHP2 projection: `backupFullCapWh` → `fullKwh`, `backupRemainWh` →
-`socKwh`, `backupReserveSoc` → `reservePct` (default 15). Returns `empty()` if
+`socKwh`, `backupReserveSoc` → `reservePct` (default 15; `ownerFloorOr`, v1.227.0: the
+owner's floor, not the raise of the add-on's own charge). Returns `empty()` if
 either capacity or remaining is null. `reserveKwh = fullKwh·reservePct/100`;
 `targetPrePeakSocPct = 80` → `targetPrePeakKwh`. PV/load come from the day-ahead
-`forecast.hours` (`forecastPvW`, `forecastLoadW`).
+`forecast.hours` (`forecastPvW`, `forecastLoadW`). That solar is the projected Cores' own: with
+every home Core dark since a restart it is 0 W in every hour, and neither this plan nor the
+recommender in section 6 counts the solar the runway then reads from the panel (v1.220.0,
+[chapter 3](03-solar-forecast.md)).
 
 #### 5.4 Per-hour greedy branches
 
@@ -382,9 +388,11 @@ curtailment, the opposite — batteries full.)
 | `DAYLIGHT_GHI` | `20` W/m² |
 | `CLIPPING_TTL_MS` | `5 min` |
 
-Scope = SHP2-connected home cores **plus** cloud-wedged connected SNs (v0.78.0
+Scope = SHP2-connected home cores **plus** the connected SNs with no projection (absent from
+the device map, or dark since a restart; v0.78.0
 display-basis restore), read straight from each SN's own recorded `pv_total`
-(anti-fabrication).
+(anti-fabrication). A dark Core records nothing, so its hours are missing from `observedW`
+while `arrayPeakW` stays the whole array's, and clipping in them goes unseen.
 
 #### 7.3 Per-hour calculation
 
@@ -407,7 +415,8 @@ forecast / no DPUs / `arrayPeakW ≤ 0` / no weather.
 `arrayPeakW`, `hoursAtPeak`. → `/api/ha-state`: `pv_clipped_kwh_today`
 (=`todayKwh`). MQTT: `ecoflow_pv_clipped_kwh_today` (kWh with no device class,
 `state_class: total` with `last_reset` — v1.187.10; see the curtailment figure below for
-both), `ecoflow_pv_array_peak_watts` (diagnostic).
+both), `ecoflow_pv_array_peak_watts` (diagnostic). They publish null while `arrayPeakW` is 0
+(`publishReadiness`): on every `empty()` above, and so with no Core projected.
 
 ---
 
@@ -435,7 +444,7 @@ the current hour, **all** hold:
 | daylight | `CURTAIL_MIN_GHI_WM2 = 100` |
 | posterior support | `CURTAIL_MIN_BAYES_SAMPLES = 3` |
 | PV matched to load (not bulk-charge) | PV ≤ load·`CURTAIL_PV_MATCH_LOAD_FACTOR(2.0)` |
-| load measured (v1.188.1) | the hour has a `panel_load` sample |
+| load measured (v1.188.1; the hour walks, not the live state) | the hour has a `panel_load` sample |
 
 **A missing load is unknown, not 0 W (v1.188.1).** `sampleCurtailmentHour` does not count an hour
 with no `panel_load` sample. Since the freshness gate (architecture chapter, section 4.3) a panel the
@@ -454,6 +463,16 @@ so an hour of a full pool and a held panel was counted as curtailed and could be
 `no-daylight` | `no-model` | `small-gap` | `pv-exceeds-load` | `no-shp2` |
 `no-home-dpus`.
 
+**With the Cores dark.** SoC, PV and the charge limit are the Cores' own readings; the panel's
+slot readings do not stand in for them. With no home Core projected (every one dark since a
+restart) the report is the empty one (`no-home-dpus`, `basisComplete` false) and its HA figures
+read unknown. A Core that goes dark while the add-on runs keeps its last SoC and PV in the live
+state; the hour walks find no rows for it, and do not count an hour in which fewer than half of
+the home Cores recorded PV. In an hour they do count, that Core's missing solar reads as surplus.
+While no Core reports, the dashboard's card withholds the live state and marks the totals as
+recorded hours only (v1.216.7, [chapter 11](11-user-interfaces.md)); on the empty report it
+withholds both.
+
 #### 8.3 History & outputs — `GET /api/curtailment` (cached 60 s route; `CURTAIL_TTL_MS = 5 min` engine)
 
 `today` walks past hours with weather and is always live; `recent7d`
@@ -469,8 +488,11 @@ walked only until it *settles*: the weather in hand was fetched at least
 `CURTAIL_SETTLE_LAG_MS` (12 h) after the day ended, so none of its hours is a forecast value
 and the provider's past-hour revisions are done (past hours are stitched from each model run's
 first hours; the slowest listed model is ingested ~7.2 h after initialisation); every hour of
-the day is in that cache with a value the provider sent (no `radiationMissing`); and a posterior
-exists. The walk that first finds a day settled freezes its kWh and curtailed hours (hour of day,
+the day is in that cache with a value the provider sent (no `radiationMissing`); a posterior
+exists; and the home roster is sound for that day (v1.186.2, `curtailmentMembershipSound`: the
+same all day and now, every Core on it projected at the walk and recorded at least once that day,
+so a day a home Core was dark throughout stays live). The walk that first finds a day settled
+freezes its kWh and curtailed hours (hour of day,
 surplus W); from then on `recent7dKwh`, `recent7dHoursCount` and `hourlyHistogram` read the
 frozen record, whatever the posterior or the weather cache later says. A stale cache (every
 fetch failing) keeps its old `fetchedAt`, so the days after it stay live. Frozen days persist in
@@ -577,9 +599,13 @@ on-peak window — energy the overnight charge window buys at a fraction of the 
 gridToBatteryW = max(0, gridImportW - max(0, panelLoadW - pvW))
 ```
 
-Inputs come from `aggregateFleetFlow(devices)` (`acIn`, `panelLoad`, `fleetPv`) — the
-same aggregation the dashboard renders — and SoC/reserve from `findShp2().projection`
-(`backupBatPercent`, `strategy.backupReserveSoc`).
+Inputs come from `aggregateFleetFlow(devices)` (`acIn`, `panelLoad`, `fleetPv`), and SoC/reserve
+from `findShp2().projection` (`backupBatPercent`, `strategy.backupReserveSoc`). `acIn` and
+`fleetPv` are sums over the Cores online in the EcoFlow cloud, without the panel-slot figures that
+the dashboard and the HA power sensors add for a dark Core (v1.188.1). The charging of a dark Core is therefore not seen: with
+every home Core dark the residual is 0, and neither this notice nor the Charge Now responder
+([chapter 12](12-configuration-deployment-security.md)) acts. The idle-pool notice (10.1) reads the
+panel alone and is not affected.
 
 > **Basis caveat (documented, not incidental).** This subtracts an SHP2-measured house
 > load from a DPU-measured grid import. Those are different meters, and this codebase
@@ -613,16 +639,18 @@ on-peak, so this detector and the idle-pool one below stay `off-peak`.
 > committed harness for exactly that reason.
 
 **Against the owner's floor while a night-charge restore has not taken (heldByChargeWrite).**
-The guard protects the owner's floor. A night-charge restore that did not take leaves the
-night's target (50%) as the panel's reserve, and a pool refilling to it at the on-peak rate
+The guard protects the owner's floor. A night-charge restore that did not take, or a daytime
+charge's (v1.228.0), leaves the charge's target (at most 50%) as the panel's reserve, and a pool
+refilling to it at the on-peak rate
 then reads "near the reserve". While a write of ours is past its restore with the restore not
-read back (`chargeWriteHold`, published by the actuator) and the panel still reads exactly its
-target, `moneyDetectorReservePct` hands this detector and the idle-pool detector below the
+read back (`chargeWriteHold`, published by the actuator) and the panel still reads its
+target (on a partly granted night, any value within what was asked for),
+`moneyDetectorReservePct` hands this detector and the idle-pool detector below the
 prior floor, and each alert names the reserve the panel reads and the one to restore
 (`heldByChargeWriteText`). It applies only once the restore has had its readback grace
-(`heldFromMs`: 5 minutes after the restore was accepted, or after it fell due while none has
-been), so a restore that goes to plan, whose panel echoes the old value for a minute after
-05:00, never engages it. It does not reach the runway alarms, which read the owner's floor until a
+(`heldFromMs`: 5 minutes after the restore fell due, or after it was accepted when that came
+within those 5 minutes), so a restore that goes to plan, whose panel echoes the old value for a minute after
+the window's close, never engages it. It does not reach the runway alarms, which read the owner's floor until a
 restore has been accepted, and for five minutes after that, and then the live value; nor the below-reserve card,
 which keeps the live value but for one state (v1.226.0, [chapter 12](12-configuration-deployment-security.md)).
 

@@ -38,7 +38,7 @@ The loop has four stages, each in its own file:
   shadow model to champion. The shadow file is *preferred* by inference the
   moment it exists, but "promotion" in the sense of blessing the shadow as the
   new frozen baseline happens only when a human re-runs the batch trainer
-  (`scripts/train-pack-risk.ts`), which overwrites the baseline file via
+  (`server/scripts/train-pack-risk.ts`), which overwrites the baseline file via
   `saveModel`. Nothing in the request path calls `saveModel`. Likewise, "bulk
   retraining from accumulated outcomes" is referenced in comments but the online
   step is the only thing that consumes outcomes at runtime.
@@ -60,7 +60,8 @@ regression over `FEATURE_NAMES` (`server/src/ml.ts:56`):
 | `fadePctPerYear` | SoH erosion rate | `clamp01((raw − 1) / 5)` → 6 %/yr = max |
 
 Every feature is normalized to `[0,1]` where 1 = high risk; a null/non-finite raw
-value maps to the neutral `0`. The in-code champion (`DEFAULT_MODEL`, ml.ts:250)
+value maps to the neutral `0`. The two fade features count as null until the pack's
+degradation fit is mature (`status: 'projecting'`, v0.15.12). The in-code champion (`DEFAULT_MODEL`, ml.ts:250)
 is heuristic-distilled:
 
 ```
@@ -94,18 +95,18 @@ actually saw*, the feature vector is frozen **at fire time**, keyed by `alertId`
 
 #### What is captured
 
-`captureSnapshot` (featureSnapshot.ts:155) writes a `SnapshotRecord` carrying two
+`captureSnapshot` (featureSnapshot.ts:156) writes a `SnapshotRecord` carrying two
 distinct payloads:
 
 1. **`features`** — a category-specific generic vector (diagnostics + pre-v0.9.59
-   fallback). Extractors per category (`extractFeatures`, ts:210):
-   - **Thermal** → `pack_temp_c`, `min/max_cell_temp_c`, `board_temp_c`, `pack_soc`, `mppt_hv/lv_temp_c`
+   fallback). Extractors per category (`extractFeatures`, ts:211):
+   - **Thermal** → `pack_temp_c`, `min/max_cell_temp_c`, `board_temp_c`, `pack_soc`, `mppt_hv/lv_temp_c`; for a battery temperature read from the panel's slot (v1.219.0) only `panel_slot_temp_c` and `panel_slot`, never the dark Core's own last figures
    - **Battery** → `device_soc`, `p_in_w`, `p_out_w`, `bat_v_mv`, `bat_a_ma`, `pack_soc`, `pack_soh`, `pack_cycles`, `pack_vol_diff_mv`
    - **SHP2** → `pool_soc`, `reserve_soc`, `panel_load_w`
    - **Solar** → `pv_total_w`, `pv_hv/lv_w`, `pv_hv/lv_v`, `pv_hv/lv_a`
    - **Grid/Connectivity** → `device_online`, `snapshot_age_ms`
 2. **`lrFeatures`** — the **real normalized 6-dim LR vector** (v0.9.59), produced
-   by `captureLrFeatures` (ts:326) which calls the *same* `extractFeatures` /
+   by `captureLrFeatures` (ts:336) which calls the *same* `extractFeatures` /
    `normalize` path (`ml.ts`) that `computePackRiskV2` uses for inference. This is
    the training-inference-parity fix: the model trains on exactly the inputs it
    predicted from, not a proxy reconstructed later. It is populated **only for
@@ -114,7 +115,7 @@ distinct payloads:
 
 `captureLrFeatures` pulls the four analytics reports (`degradation`,
 `thermalEvents`, `internalResistance`, `chargeCurve`) from the analytics worker
-(each internally TTL-cached ~60 s), runs `extractMlFeatures`, and returns
+(each cached there for 30 minutes, the charge curve for 60), runs `extractMlFeatures`, and returns
 `fv.normalized`. Any error → `null` (SGD step is simply skipped). v1.186.0: it runs
 detached, after the tick's dispatches, so its four worker reports never delay a push or an
 announcement (before, the rising-edge loop awaited it).
@@ -154,6 +155,9 @@ The operator's response is the ground-truth label (`AlertOutcome`):
 | `failed` | "this preceded an actual failure" | strong TP → label **1.0**, sample weight **2×** |
 | `resolved` | "system cleared it itself" | ambiguous → **skipped** (no label) |
 
+The **Acknowledge** of the red box over the page (v1.230.0, `POST /api/criticals/ack`) is none of these
+verdicts: it ends the reminders of an equipment fault, writes no outcome and trains nothing.
+
 #### The record and its endpoint
 
 `POST /api/alerts/outcome` (index.ts; write-auth since v1.187.16) validates the verdict against
@@ -182,9 +186,9 @@ is preserved: `undefined` = pre-v0.9.59 row (key omitted), `null` = "no LR vecto
 
 `computeFamilyStats` (ts:282) groups outcomes by **family** — `familyOf` (ts:241)
 strips the device serial by splitting `alertId` on `-` and stopping at the first
-token containing an uppercase letter (families are all-lowercase like `pack-hot`,
-`cell-imbalance`; serials are uppercase), then drops a trailing all-digits pack
-number so `pack-hot-3` and `pack-hot-7` roll up under `pack-hot`. Per family:
+token containing an uppercase letter (families are all-lowercase like `vdiff-crit`,
+`temp-cell`; serials are uppercase), then drops a trailing all-digits token, a slot
+number, so `shp2-src-hw-1` and `shp2-src-hw-3` roll up under `shp2-src-hw`. Per family:
 
 ```
 precision = (ack + failed) / (ack + failed + dismiss)      // null unless ≥1 dismiss and ≥3 decided (familyPrecision, v1.123.0)
@@ -433,7 +437,7 @@ There is **no runtime promotion path.** Concretely:
 
 - `updateFromOutcome` writes **only** `SHADOW_PATH`. It never calls `saveModel`.
 - `saveModel` (ml.ts:364, overwrites `MODEL_PATH`) is called **only** by the
-  offline batch trainer `scripts/train-pack-risk.ts` — a human-run tool.
+  offline batch trainer `server/scripts/train-pack-risk.ts` — a human-run tool.
 - Inference (`loadModel`) *prefers* the shadow the instant it exists, so in
   practice the online shadow **is** the served model without any explicit
   blessing — but that model is exactly what the samples/drift/precision gate
@@ -447,7 +451,9 @@ There is **no runtime promotion path.** Concretely:
 So the honest summary of the loop's autonomy: **it learns continuously and serves
 its learning immediately, but it is fenced by a conservative gate rather than
 promoted by a champion-challenger evaluation.** The gate — not a promotion
-decision — is what protects the life-safety alarm from a mis-trained shadow.
+decision — is what keeps a mis-trained shadow out of the pack-risk composite. That
+composite is served by `/api/pack-risk/v2` alone: no alarm, announcement or Home
+Assistant entity reads it.
 
 ---
 
@@ -457,6 +463,9 @@ decision — is what protects the life-safety alarm from a mis-trained shadow.
 - **Non-pack alerts** (SHP2/EVSE/system) capture `lrFeatures = null`; their
   outcomes persist for audit but the all-zero proxy is refused by the
   degenerate-feature guard, so they cannot walk the pack-risk bias.
+- **Cores offline in the vendor cloud** — a pack-level alert needs the Core's own readings,
+  so a dark Core gives the loop no example. Its packs keep a pack-risk score made from their
+  recorded history once the Core has been read since the add-on started, and have none before.
 - **NaN/Inf features** → step refused (`reason:'degenerate-features'`).
 - **One-sided label streams** — bias clamp (±1.0 of baseline) bounds intercept
   walk; precision gate ignored until a dismissal exists.

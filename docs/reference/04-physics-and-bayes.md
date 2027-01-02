@@ -16,11 +16,14 @@ read-only endpoint:
 | Clear-sky PV ceiling | `server/src/physics/clearSky.ts` | `/api/physics/pv-pmax` | Theoretical max PV for the site + time; realized/ideal score |
 | LFP OCV → SoC | `server/src/physics/lfpOcv.ts` + `physics/restTracker.ts` | `/api/physics/lfp-soc` | Physics SoC from rested pack voltage vs BMS-reported SoC |
 | Hierarchical pack SoH | `server/src/models/hierarchicalBayes.ts` | `/api/models/hierarchical-pack-soh` | Partial-pooled per-pack SoH + 2σ outlier flags |
-| Recursive Bayesian solar | `computeBayesianSolarModel` in `server/src/analytics.ts` | `/api/forecast/bayesian` | Bayesian GHI→PV response posterior, cross-checked vs OLS |
+| Recursive Bayesian solar | `computeBayesianSolarModel` in `server/src/analytics.ts` | `/api/forecast/bayesian` | Bayesian GHI→PV response posterior, beside an OLS refit of the same pairs |
 
 All four are **honest-null** by design: they emit `null` / empty rather than a
 fabricated number whenever their preconditions aren't met (sun below horizon,
-pack not rested, no observations, no weather).
+pack not rested, no observations, no weather). The first three read only the Cores
+listed online in the vendor cloud: with none online both pack endpoints answer an empty
+`packs`, and some figures are 0, not `null`: the clear-sky endpoint's `realizedW`, which
+makes its daytime `score` 0, and the SoH fit's `fleetMean` and both of its σ's.
 
 ---
 
@@ -45,7 +48,8 @@ realized physics fraction, the forecast is mis-tuned.
 - `ts` — the instant (epoch ms), taken as `Date.now()` at the endpoint.
 - `ambientC` — ambient air temperature (°C), `physicsAmbientC` in site.ts. With the built-in site
   the endpoint passes a **placeholder constant `30`**; with a configured site, the weather cache's
-  `temperature_2m` for the hour holding `ts` (still 30 when the cache has no reading for it).
+  `temperature_2m` for the hour holding `ts` (still 30 when the cache does not hold that hour; an
+  hour it holds without a temperature reads 0).
 - `site: SiteParams` — `pvSite()`: the configured array, else `PHOENIX_SITE` (the reference plant's).
 - `realizedW` — summed live `pvTotalWatts` across online DPUs (endpoint side).
 
@@ -170,13 +174,13 @@ clamp(realizedW / theoreticalW, 0, 1)   otherwise
 ```jsonc
 {
   "ts": 1752607200000,
-  "pMaxW": 14210.5,          // theoretical clear-sky ceiling
-  "poaIrradiance": 905.2,    // W/m²
-  "ghi": 870.1,              // W/m² Haurwitz
-  "cellTempC": 51.3,
-  "solarElevation": 71.2,    // degrees
+  "pMaxW": 12539.9,          // theoretical clear-sky ceiling
+  "poaIrradiance": 1006.6,   // W/m²
+  "ghi": 1012.5,             // W/m² Haurwitz
+  "cellTempC": 61.5,
+  "solarElevation": 77.8,    // degrees
   "notes": "clear-sky",      // 'night' | 'sun-not-on-panel' | 'clear-sky'
-  "realizedW": 12800,        // summed live fleet PV
+  "realizedW": 11290,        // summed PV of the Cores online
   "score": 0.90              // realized / theoretical (null at night)
 }
 ```
@@ -196,6 +200,8 @@ The same site sets the Bayesian noise scale (part 4) and the curtailment heurist
 - **Night / sun below horizon** → `cosZenith = 0` → `ghi = 0` → `poa = 0` →
   `pMaxW = 0`, `notes = 'night'`, and `physicsScore` returns **`null`** (no
   ceiling to score against).
+- **Cores offline** → their PV is missing from `realizedW`, so by day the score is low by
+  their share, and 0 with none online: it then says nothing about the array.
 - **Sun behind the panel plane** (`cosθ ≤ 0`) → `poa = 0`, `notes = 'sun-not-on-panel'`.
 - **Horizon clipping** (`cosZ < 0.05`) → POA forced to 0 to avoid the
   `cosθ/cosZ` singularity near sunrise/sunset.
@@ -339,8 +345,9 @@ supplies that timestamp:
 - **`packRestKey(dpuSn, pack)`** — keys on the pack hardware serial
   (`pack:<packSn>`), falling back to `slot:<dpuSn>:<num>`, so rest history
   survives pack renumbering / DPU reordering.
-- **`retainPacks(keys)`** — drops packs no longer present so a removed / re-serialled
-  pack cannot pin memory.
+- **`retainPacks(keys)`** — drops every pack not on a Core listed online at this tick, so a
+  removed / re-serialled pack cannot pin memory. A Core that goes offline loses its packs'
+  rest history too: on its return each pack is seeded anew (below).
 
 **The seeding rule (deliberately conservative).** On first sight the tracker
 does *not* know how long the pack has already been idle — rest may have begun
@@ -374,7 +381,7 @@ applies everywhere.
         "reportedSoCPct": 61,
         "socDriftPct": 1.5,        // + = BMS under-reports
         "isResting": true,
-        "packVoltageMv": 104425,
+        "packVoltageMv": 106240,   // 32 × 3.32 V, the 60-65 % plateau
         "cellSpreadMv": 18,
         "cellDeviationsMv": [ -3, 2, ... ],
         "confidence": 1.0,
@@ -461,7 +468,9 @@ posterior_mean = (prior_mean · prior_precision + y · obs_precision)
    which then *suppresses* the very shrinkage that should catch it. The in-code
    example: one 25-point outlier in 25 obs → naïve σ ≈ 4.5 → shrinkage ≈ 4%
    (outlier ignored); winsorized σ ≈ 2.2 → shrinkage ≈ 16% (outlier meaningfully
-   pulled toward its DPU mean).
+   pulled toward its DPU mean). It needs more than ten packs: with ten or fewer (two
+   five-pack Cores online, say) the capping value is the largest one itself, so nothing is
+   capped and one outlier inflates σ in full.
 
 3. **DPU raw means** (simple average) and **between-DPU σ**:
 
@@ -543,7 +552,7 @@ winsorization fraction are compile-time.
 
 #### EDGE CASES / guards / honest-null
 
-- **No observations** → empty fit (`packs: []`, `fleetMean: 0`, σ's 0).
+- **No observations** (no Core online, for one) → empty fit (`packs: []`, `fleetMean: 0`, σ's 0).
 - **No DPU with ≥2 packs** → `σ_withinDpu` falls back to `1`; **a single DPU** →
   `σ_withinFleet` falls back to `1` (a spread cannot be estimated from one point). A
   single-pack DPU alongside multi-pack DPUs simply contributes no squared deviation to
@@ -562,8 +571,8 @@ A **recursive Bayesian** estimate of the array's GHI→PV response coefficient �
 (watts of PV per W/m² of irradiance), maintained **per hour-of-day** (site hour). It answers
 the same question as the learned OLS solar-response model, but with a full
 posterior (mean + variance + 95% CI) instead of a point slope — and it
-explicitly reports how often it **agrees with OLS**, so a divergence between the
-two is a visible signal that one of them is mis-fit.
+reports the share of hours in which an OLS refit of its own pairs lies within
+1σ of it (`agreementWithOls`, step 6).
 
 #### The prior and the observation model
 
@@ -577,20 +586,20 @@ BAYES_PRIOR_TAU2 = 1000     // huge prior variance → first obs dominates
 
 Each daylight hour contributes one observation: measured PV `p` at irradiance
 `g` (GHI). The observation model is `p ≈ β·g` with Gaussian noise σ². The
-observation noise is pinned to the **signal scale** (10% of nameplate), which is
-the whole reason the filter behaves like a filter:
+observation noise is pinned to the **signal scale** (10% of nameplate), which sets
+how wide the posterior is:
 
 ```
 BAYES_OBS_SIGMA2 = (0.10 · pvSite().pNamplate)²
                  = (0.10 · 16 800)² = 1 680² ≈ 2.82e6      (σ ≈ 1 680 W, the reference plant's array)
 ```
 
-The in-code note (v0.9.59) explains why: the original placeholder σ² = 50 (σ ≈ 7 W)
-made every single observation's information weight `g²/σ²` swamp the prior in one
-update — e.g. at GHI 500, `500²/50 = 5000` — collapsing the posterior onto the
-latest sample and defeating the point of a recursive filter. At σ² ≈ 2.82e6 the
-same update contributes precision `500²/2.82e6 ≈ 0.089`, so the prior
-(`1/1000 = 0.001`) is overwritten over *dozens* of observations, not one.
+The value does not change how the samples are weighed against one another: the posterior mean is
+`Σ(g·p) / (σ²/τ² + Σg²)`, a `g²`-weighted mean of every sample, whatever σ² is. The original
+placeholder σ² = 50 (σ ≈ 7 W, before v0.9.59) gave a stdev near 0.005 W per W/m² after seven
+samples at GHI 500, a confidence the data cannot carry; σ² ≈ 2.82e6 gives about 1.3. With
+either value the vague prior (precision `1/1000 = 0.001`) is outweighed by the first bright
+observation (`500²/2.82e6 ≈ 0.089`, about 99 % of the weight).
 
 #### THE CALCULATION
 
@@ -618,13 +627,17 @@ more informative about the *slope* β than a low-irradiance one.)
    would bias the prior away from what the connected arrays actually produce (v0.9.76).
 3. Initialize 24 hour-of-day slots at the prior `(μ=0, τ²=1000)`.
 4. Walk observations in **time order**; for each, skip if no weather or
-   `GHI < DAYLIGHT_GHI` (20 W/m²); else fold in with `bayesUpdate` into that
+   `GHI < DAYLIGHT_GHI` (20 W/m²), or (v1.189.0) if a super off-peak daytime charge of the
+   add-on held the pool in that hour, since the arrays back off beside it
+   (`middayChargeHoursFromLedger`); else fold in with `bayesUpdate` into that
    slot, incrementing `samples`.
 5. For each hour with `samples ≥ 2`, emit the posterior: `stdev = sqrt(τ²)`,
    `ci95 = μ ± 1.96·stdev`.
 6. **Cross-check vs OLS**: build the OLS response over the same history
    (`buildSolarResponse`) and count a slot as "agreeing" when
-   `|olsCoeff − μ| ≤ stdev`; report the fraction.
+   `|olsCoeff − μ| ≤ stdev`; report the fraction. The refit reads this report's own pairs,
+   not the forecast's model, so the two differ only by the prior's pull (and by the hours
+   step 4 drops for a daytime charge), and the fraction stays at or near 1.
 
 #### THE CALCULATION — history + cache constants
 
@@ -639,7 +652,11 @@ DAYLIGHT_GHI     = 20 W/m²          // shared night gate
 - **In:** recorder PV history (`pv_total` per home DPU, 60-day query) + GHI from the
   live weather cache only (`getWeather()`, `past_days=7`; the recorder's GHI series is not
   read), so the posterior, recomputed from the prior on each build, folds in at most the
-  ~7 past days the cache covers.
+  ~7 past days the cache covers. A Core that is not reporting has no PV rows: with every home
+  Core dark for longer than those days, or none read since the add-on started, `hourly` is
+  empty, `totalSamples` 0 and the curtailment report has no expected PV; the panel's own solar
+  readings are not used here. While only some of them report, an hour is the sum of those that
+  did (no full-coverage gate, unlike the forecast's fit), so μ reads low.
 - **Compute:** `computeBayesianSolarModel` (registered as the `bayesianSolar`
   report in `reports.ts`: `bayesianSolar: (ctx) => computeBayesianSolarModel(...)`).
 - **Out:** `GET /api/forecast/bayesian` → `analytics.report('bayesianSolar')`,
@@ -657,16 +674,16 @@ DAYLIGHT_GHI     = 20 W/m²          // shared night gate
   "hourly": [
     {
       "hour": 12,
-      "posteriorMean": 26.4,     // μ — W of PV per W/m² of GHI
-      "posteriorStdev": 3.1,     // sqrt(τ²)
-      "ci95Low": 20.3,           // μ − 1.96τ
-      "ci95High": 32.5,          // μ + 1.96τ
-      "samples": 47
+      "posteriorMean": 9.4,      // μ — W of PV per W/m² of GHI
+      "posteriorStdev": 0.79,    // sqrt(τ²)
+      "ci95Low": 7.84,           // μ − 1.96τ
+      "ci95High": 10.96,         // μ + 1.96τ
+      "samples": 7
     }
   ],
-  "totalSamples": 512,
-  "medianStdev": 3.4,
-  "agreementWithOls": 0.83       // fraction of hours within 1σ of OLS coeff
+  "totalSamples": 78,
+  "medianStdev": 1.2,
+  "agreementWithOls": 1          // fraction of hours within 1σ of the OLS refit
 }
 ```
 
@@ -692,17 +709,19 @@ when it is set, else the reference plant's 16.8 kWp.
 ### 5. How the physics/Bayesian tier cross-checks the learned engines
 
 The physics tier is not a replacement for the learned engines — it is their
-**referee**. The relationships:
+**referee**, for a reader who holds the one against the other: no code makes the
+comparisons below (`agreementWithOls` and `socDriftPct` apart), and the three physics and pack endpoints feed no
+alert, no sensor and no page of the web UI. The relationships:
 
 | Physics / Bayesian model | Learned counterpart | Cross-check |
 | --- | --- | --- |
 | Clear-sky `physicsScore` (realized / clear-sky max) | Cloud-aware / probabilistic PV **forecast** | The forecast's predicted PV fraction *should* track the realized physics fraction; a persistent gap means the forecast is mis-tuned (as documented in `clearSky.ts`). |
-| Bayesian GHI→PV posterior (`bayesianSolar`) | **OLS** solar-response (`buildSolarResponse`, through-origin `Σ(pv·ghi)/Σ(ghi²)`) | `agreementWithOls` = fraction of hours whose OLS slope lies within 1σ of the Bayesian μ. Low agreement flags a modeling problem in one of them; the Bayesian version adds calibrated uncertainty the OLS point slope lacks. |
+| Bayesian GHI→PV posterior (`bayesianSolar`) | **OLS** solar-response (`buildSolarResponse`, through-origin `Σ(pv·ghi)/Σ(ghi²)`) | `agreementWithOls` = fraction of hours whose OLS slope, refitted on the same pairs, lies within 1σ of the Bayesian μ. It is no test of the forecast's own fit (30 days of recorder irradiance, full-coverage hours); the Bayesian version adds the uncertainty the OLS point slope lacks. |
 | LFP OCV physics SoC (`socDriftPct`) | **BMS-reported SoC** / Kalman SoH filter | A rested physics SoC that persistently disagrees with reported SoC (`socDriftPct ≠ 0`) points at BMS SoH miscalibration — the same fade the Kalman filter (`kalmanFilterSoh`, 2-state constant-velocity, `R = 0.05`) tracks from a different angle (reported-SoH time series). |
 | Hierarchical Bayes pack SoH (partial pooling + 2σ outliers) | **Kalman per-pack SoH** and heuristic PackRiskScore | The hierarchical fit is a *cross-sectional* (fleet-at-one-instant) view that flags a pack anomalous **relative to its siblings**; the Kalman filter is a *longitudinal* (single-pack-over-time) view of the same SoH. Agreement between "outlier now" and "declining over time" is strong corroboration; disagreement warrants a look. |
 
 The unifying design rule across the whole tier — stated repeatedly in the source
-(`restTracker.ts`, `lfpOcv.ts` plateau fix, `hierarchicalBayes.ts` null-skip,
+(`restTracker.ts`, `lfpOcv.ts` plateau fix, the pack-SoH route's null-SoH skip,
 `computeBayesianSolarModel` empty-return) — is **emit `null` / omit rather than
 fabricate**: a physics estimate is only published when its physical
 preconditions (sun up, pack rested, ≥2 samples, non-null SoH) are actually met.

@@ -88,13 +88,14 @@ base rate the sheet prints. Then:
   statistics, which Home Assistant then asks you to repair.
 - **Confirm.** Turn on `TARIFF_RATES_CONFIRMED` once the rates are off a bill; while it is
   unset, `TARIFF_APS_RATES_CONFIRMED` decides. Until then the cost and savings figures use the
-  flat rate, except on a `two_tier` plan: its two rates price its on-peak window and every other
-  hour, in the cost figures and the dispatch planner alike.
+  flat rate, or `TARIFF_ON_PEAK_CENTS` and `TARIFF_OFF_PEAK_CENTS` where they are set: a
+  `two_tier` plan's two rates price its on-peak window and every other hour, in the cost figures
+  and the dispatch planner alike.
 
 A tariff setting that cannot be read (a plan that does not parse, a missing rate, or
 `TARIFF_PERIODS` without `TARIFF_PLAN` `custom`) is never replaced by the APS preset: every
-price reads unknown, the cost figures fall back to the flat rate, a repair issue names the
-option, and the night-charge planner holds until it is fixed.
+price reads unknown, the cost figures are priced as with unconfirmed rates, a repair issue names
+the option, and the night-charge planner holds until it is fixed.
 
 ## Solar array
 
@@ -132,11 +133,14 @@ Power recognises an EV charging session as a long, steady draw on a panel circui
 
 ## Devices
 
-**Bench spares.** A Core kept off the panel, on a shelf or for service, would otherwise raise
-offline alarms. List its serial in `BENCH_SPARE_SNS` (comma-separated), or write `none` when you
-have no spare. The list replaces the built-in one; it does not add to it. A serial that matches
-no device on the account raises a repair issue. Power never decides a Core is a spare because it
-is missing: a Core that drops off the panel through a fault still alarms.
+**Bench spares.** A Core kept off the panel, on a shelf or for service, would otherwise stand among
+the alerts as an offline device. List its serial in `BENCH_SPARE_SNS` (comma-separated), or write
+`none` when you have no spare. The list replaces the built-in one; it does not add to it. A serial
+that matches no device on the account raises a repair issue. Power never decides a Core is a spare because it
+is missing: a Core that leaves the panel's backup pool raises an alert of its own, after 10 to 15
+minutes. Once the panel has not listed a Core as connected for about a minute, that Core's own alerts
+stay on the dashboard without a push or speech, except a critical temperature, a cell at its
+over-voltage limit and a confirmed defective pack.
 
 **Names.** Power names a Core after its EcoFlow device name. Rename each Core "Core 1",
 "Core 2" and so on in the EcoFlow app: its number comes from that name, and a device whose name
@@ -148,7 +152,9 @@ only, set `DEVICE_ALIASES` to a JSON object of names by serial, for example
 **Panels.** Power supports one Smart Home Panel 2 fully. With a second panel, the house panel is
 the one that stood alone on the account when Power first saw it; with two panels and none
 pinned, the dashboard asks you to pin one, and the night-charge writes wait until you do. The
-second panel gets its own charge-level ladder and runway, and nothing else.
+second panel gets its own charge-level ladder, its own reserve, slot, circuit, battery-temperature
+and pool alerts, and a runway at its current drain, which needs every Core on it to be reporting. It
+gets no forecast and no night charge.
 
 ## Grid connection and the night charge
 
@@ -179,9 +185,11 @@ second panel gets its own charge-level ladder and runway, and nothing else.
   battery slot with Charge Now on behaves when the grid fails has not been tested on any plant.
   Before a home with a line above 49 % runs in a write mode, test it once while someone is present:
   switch Charge Now on for one slot in the EcoFlow app, open the main breaker, and check that the
-  backed-up circuits stay powered and the pool discharges. `NIGHT_CHARGE_MODE` `advisory`, the
-  per-night cancel, or a cushion whose line is at or under 49 % keeps Charge Now off on those
-  nights. A reserve already at 50 % gets no write and no restore: Charge Now rides it, reading ON
+  backed-up circuits stay powered and the pool discharges. `NIGHT_CHARGE_MODE` `advisory` or
+  the per-night cancel keeps Charge Now off on those nights; so does a cushion whose line is at or
+  under 49 %, unless `ARB_OBJECTIVE` is `cost` with `ARB_COST_MAX_SOC_PCT` above 50, when the cost
+  charge still switches it on. A reserve already at 50 % gets no write and no restore: Charge Now
+  rides it, reading ON
   about two to three hours a night in the same emulation. That ride ends for the night if the
   reserve reads another 10–50 % setting for five minutes, or if the add-on reads the grid as not
   present in the window with its other checks clear; a grid that comes back does not restart it.
@@ -192,8 +200,10 @@ The runway charges the pool for the standby power the Cores and the panel draw: 
 floor, `RUNWAY_POOL_OVERHEAD_FLOOR_W` (270 W, fitted on three Cores), and `RUNWAY_CORE_OVERHEAD_W`
 (90 W) for each connected Core. With one or two Cores, lower the floor to about 90 W per
 connected Core; with more than three, the per-Core figure already sets it. To measure yours,
-compare the pool's discharge power with the panel's load on a quiet night with the house on the
-batteries: the difference is the overhead.
+compare the pool's discharge power with the panel's load ÷ 0.94 (the discharge loss) on a quiet night
+with the house on the batteries: the difference is the overhead. The night charge counts the same
+figure, in its plan and in the outage cushion, so either option also moves the outage line and the
+planned charge.
 
 Solar beyond what the house draws is counted into the pool at the charge efficiency, about 93 %,
 because charging the packs loses energy. A runway across a sunny day therefore reads a little

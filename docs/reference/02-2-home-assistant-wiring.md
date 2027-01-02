@@ -1,8 +1,8 @@
 ### Home Assistant service layer (`haService.ts`)
 
 When running under HA Supervisor, `SUPERVISOR_TOKEN` grants access to Core's REST API at
-`http://supervisor/core/api`. `isSupervised()` gates every call; outside Supervisor
-each returns `{ ok:false, error }` (no crash).
+`http://supervisor/core/api`. Every helper needs that token; outside Supervisor
+a service call returns `{ ok:false, error }` and a state read `null` (no crash).
 
 Key helpers:
 
@@ -13,8 +13,8 @@ Key helpers:
   Assistant `play_announcement` falls back to **75 s headers / 120 s body** and everything
   else to **5 s / 10 s**.
 - `getEntityState(entityId, opts?)` — GET `/states/<encoded id>` (id is
-  `encodeURIComponent`-encoded; operator-supplied). This is how the main loop reads the
-  ping/grid-presence sensors each cycle.
+  `encodeURIComponent`-encoded; operator-supplied). This is how the reachability poll reads the
+  ping sensors every 30 s; the grid-presence entity is read through `getAllStates()`.
 - `getServiceCatalog()` / `hasService()` / `probeService()` — the last is 3-state
   (`present`/`absent`/`unknown`) so a boot-time catalog-fetch failure isn't read as
   "service genuinely absent".
@@ -50,13 +50,15 @@ Off by default.
 <prefix>/sensor/<unique_id>/config          (retained entity definition)
 <prefix>/binary_sensor/<unique_id>/config   (retained)
 <prefix>/switch/<unique_id>/config          (retained; alarm-priority toggles)
+<prefix>/button/<unique_id>/config          (retained; End All Maintenance)
 ecoflow_panel/state                         (one big retained JSON state payload)
 ecoflow_panel/availability                  (online/offline; LWT = offline)
 ```
 
 `prefix` = `MQTT_DISCOVERY_PREFIX` (default `homeassistant`). Every sensor's
 `value_template` extracts its field from the single `ecoflow_panel/state` payload, so
-**one state publish refreshes every entity at once**. State is published every
+**one state publish refreshes every sensor at once** (the alarm-priority switches have state
+topics of their own, below). State is published every
 `PUBLISH_INTERVAL_MS = 30 s`. Connection defaults: port `MQTT_DISCOVERY_PORT` (1883),
 `MQTT_DISCOVERY_USER`/`PASS`, `protocolVersion: 5`, `reconnectPeriod: 5 s` (v1.148.0; it was 30 s, which left every entity unavailable ~20 s longer than needed after a broker restart), LWT retains
 `offline`.
@@ -65,7 +67,7 @@ ecoflow_panel/availability                  (online/offline; LWT = offline)
 
 - `AVAILABILITY_TOPIC` is republished `online` on **every** state cycle and first on
   every broker **reconnect** (v1.14.1) — a broker-side LWT `offline` must be overwritten on
-  reconnect or HA holds every entity (about 126 on a 12-circuit panel) unavailable until an add-on restart.
+  reconnect or HA holds every entity (133 on a 12-circuit panel) unavailable until an add-on restart.
 - **v1.187.10 — the process's first connect** (every restart) does not publish `online`
   ahead of the state: the state cycle (`publishStateCycle`) publishes the per-circuit
   configs, then the fresh state payload, then `online`, and asserts `online` also when the
@@ -108,24 +110,31 @@ Maintenance button (v1.197.0) and two dynamic sensors per SHP2 circuit (energy a
   `max(0, −chW)`; Fleet Total In also the slot's PV on the night, measured or unchecked basis). Before,
   every Core frozen online mid grid-charge kept AC Import at their held 15 kW while the slots
   read 0 W. They are null while a Core is inside its dwell or a dark slot on an online panel has
-  no fresh meter (Fleet Total In also while its PV is unknown).
+  no fresh meter (Fleet Total In also while its PV is unknown), and, through the `flow` readiness
+  flag, while no connected Core is listed online with a projection: with every Core cloud-offline
+  all three read unknown, the slots metered or not.
 - **Backup pool:** `backup_pool` (%), `backup_remaining_kwh`, `backup_full_capacity_kwh`
   (both `energy_storage`).
-- **Forecast/degradation/runway/RTE/clipping/curtailment/self-consumption** — one sensor
-  each, mostly `measurement` (no `device_class energy` on rolling kWh that can go down).
+- **Forecast/degradation/runway/RTE/clipping/curtailment/self-consumption** — one or a few
+  sensors each, mostly `measurement`; PV Clipped Today and PV Curtailed Today are `total` with a
+  daily `last_reset` (no `device_class energy` on kWh that can go down).
 - **Alert counts** — `alert_critical_count`, `alert_warning_count`,
   `learned_warning_count`, plus per-ISA-priority `alert_{high,medium,low}_count`. They
   count every alert on screen, including alerts with `annunciate: false` (roster-muted
   bench spares and off-panel Cores, the top-of-charge cell-spread mutes, a remediate-first
-  hold, a Core's maintenance window), the same set the web dashboard's badges count. A non-zero count is therefore not
+  hold, a Core's maintenance window), the same set the web dashboard's badges count. One alert is in none of
+  these six: a severe-weather alert (source `learned`) at critical severity, for which
+  `/api/ha-state` has a count of its own (`learned_critical_count`). A non-zero count is therefore not
   a statement that anything was spoken or pushed; an automation that should follow the
   audible condition cannot key on these counts alone.
 - **Night charge and the mid-day charge:** the `night_charge_*` figures (target and arrival
-  SoC, worst-case and expected buy, readiness, the window start and end) and
-  `night_charge_role` (`cost`, or `backup` ahead of a mid-day charge), and the seven
+  SoC, worst-case and expected buy, readiness, the window start and end; the target SoC carries the
+  attributes `pv_basis`, the solar readings the plan stands on (`cores`, `panel`, `mixed` or `none`),
+  and `pv_basis_refused_by`, v1.204.0) and
+  `night_charge_role` (`cost`; neither publisher passes a role, so `backup` is never published), and the seven
   `midday_charge_*` figures (target SoC, reserve hold, expected and worst-case buy, the window
   start and end as `timestamp` sensors, the morning refresh), each with a `basis` attribute
-  that reads `shadow` while the mid-day charge is computed in shadow. All carry the ~25 h
+  that reads `live` on a daytime charge the evening armed (v1.228.0) and `shadow` otherwise. All carry the ~25 h
   `NIGHT_CHARGE_EXPIRE_AFTER_S`. Home Assistant's MQTT sensor reads an empty value as unknown,
   for a timestamp sensor too.
 - **Diagnostics** (`entity_category: 'diagnostic'`): `ecoflow_cloud_wedge_count`, `poll_health`,
@@ -138,7 +147,8 @@ Maintenance button (v1.197.0) and two dynamic sensors per SHP2 circuit (energy a
   `solar_backup_reserve_percent`, `backup_reserve_enabled`, and the raw SHP2 mode-code
   sensors (`smart_backup_mode_code` / `backup_mode_code` / `overload_mode_code` — exposed
   as **honest integers**, no fabricated labels).
-- **Binary sensors:** `off_grid`, `shp2_grid_connected`,
+- **Binary sensors:** `off_grid`, `shp2_grid_connected`, `pool_core_out` (v1.208.0),
+  `maintenance_active`, `energy_settings_problem` (diagnostic),
   `runway_projection_islanded_only`, `projected_low_soc_islanded_only`,
   `pv_curtailment_active`, `load_shed_recommended`, `night_charge_recommended`,
   `night_charge_write_ready` (diagnostic), `midday_charge_recommended` (always off while the
@@ -164,7 +174,9 @@ the sensor for Energy → Electricity grid → a grid connection's "Energy impor
 `battery_discharge_lifetime_kwh`, and the battery's charge by source,
 `battery_from_grid_lifetime_kwh` and `battery_from_solar_lifetime_kwh` (v1.216.0: null until the
 recorder creates their rows, then from 0 at that instant; the meters and formulas are in
-[the energy reference](07-1-energy-accounting.md#22b-battery-energy-from-grid-and-from-solar-v12160)). The two lifetime CO2 counters (`carbon_lifetime_kg`,
+[the energy reference](07-1-energy-accounting.md#22b-battery-energy-from-grid-and-from-solar-v12160)). While a home Core is
+dark, the energy bridge feeds its share of the PV, grid-to-battery and battery counters from the
+panel's slot meter ([chapter 7, path (c)](07-1-energy-accounting.md#22-the-two-accumulation-paths)). The two lifetime CO2 counters (`carbon_lifetime_kg`,
 `carbon_lifetime_miles`) are also `total_increasing`. The tariff readouts are `measurement`
 (waived USD readouts; see Table invariants), and the per-circuit lifetime counters are
 described below.
@@ -216,7 +228,8 @@ total on the primary would make that entity mean two things at once.
 **Operator step, HA-side:** give each circuit's `device_consumption` entry in the energy
 prefs a `"stat_rate"` naming that channel's power entity. Take the entity_id from HA's
 entity registry (unique_id `ecoflow_circuit_<ch>_watts`): HA mints it from the device and
-circuit name, e.g. `sensor.ecoflow_panel_kitchen_l1_power`, never
+circuit name, e.g. `sensor.power_kitchen_l1_power` (`sensor.ecoflow_panel_kitchen_l1_power` where it was
+first discovered under the device's older name, EcoFlow Panel), never
 `sensor.ecoflow_circuit_<ch>_power`. `stat_consumption` is untouched and the Energy tab is
 unaffected. A circuit whose current transformer reads nothing publishes a steady 0 W; pair
 sums are not published, so such a circuit stays visible. (The reference plant's own wiring
@@ -345,7 +358,7 @@ is no older than `STATE_REPORT_LAST_GOOD_MAX_AGE_MS` (= `EXPIRE_AFTER_S`, 120 s)
 A slow or failed report therefore nulls only its own fields, and the snapshot, alarm and
 readiness fields publish on the 30 s cadence regardless. The payload is assembled from
 `aggregateFleetFlow(devices)` + the analytics worker's cached reports
-(`forecast`, `degradation`, `runway`, `roundTripEfficiency`, `clipping`,
+(`alarmForecast` (the forecast as the runway counts it, v1.220.0), `degradation`, `runway`, `roundTripEfficiency`, `clipping`,
 `selfConsumption`, `carbon`, `tariff`, `curtailment`), `recorder.getLifetimeTotals()`,
 lighting posture, `liveGridBackstop`, `countCloudWedges`, `systemOutageFields`, and
 broadcast health. It is **byte-aligned with `/api/ha-state`** for the shared fields
@@ -439,7 +452,9 @@ audit-logged under action `night-charge-reserve`, and paced by a 5-minute
 per-SN cooldown. It has two callers. One is the night-charge actuator
 (§15.8b). The other is the owner reserve-floor endpoint `POST /api/reserve-floor?pct=N`,
 which needs write-auth and is refused outside the same envelope and while a night-charge
-write holds the reserve raised (§12h). No surface writes an arbitrary reserve value.
+write, overnight or daytime, holds the reserve raised (§12h). One surface is outside the envelope: the debug
+`POST /api/device/send-command` (below; off unless `WRITE_DEBUG_TOKEN` is set) checks the shape of its
+`params`, not their values.
 
 #### `setChannelForceCharge` / `setForceChargeCeiling` — the force-charge writes
 
@@ -451,13 +466,14 @@ per slot and SN. An OFF is limited only by earlier OFFs, never by a preceding ON
 documented [80, 100]; anything else is refused with `ceiling-out-of-range`. It is audit-logged
 as `force-charge-ceiling` and has a 5-min cooldown. Both use the same `PD303_APP_SET` shape and
 the audited `runCommand` path. Callers: the Charge Now responder (OFF only) and the night
-force-charge path.
+force-charge path, which the daytime cost charge uses as well (v1.228.0).
 
 #### `refreshShp2CloudPresence` — the documented no-op write
 
 A documented **no-op**: re-send the current `backupReserveSoc` back to the SHP2
-(`{ cmdCode: 'PD303_APP_SET', params: { backupReserveSoc } }`). No state changes, but the
-round-trip forces EcoFlow's cloud to refresh the device's presence — the actual fix for
+(`{ cmdCode: 'PD303_APP_SET', params: { backupReserveSoc } }`). No state changes while that value is
+still the panel's: it is the last one read, whatever its age, and a reserve changed since then is set
+back to it. The round-trip forces EcoFlow's cloud to refresh the device's presence — the actual fix for
 the "cloud says offline, LAN says online" wedge.
 
 - **Rate limit:** `REFRESH_COOLDOWN_MS = 30 s` per (action, sn); returns
@@ -510,14 +526,14 @@ first); surfaced at **`GET /api/writes/log`**.
 | `/api/debug/pool-out` | GET | none | the pool-out tracker per panel, by role and never by serial (the reference, the four verdicts on the newest body with their inputs, the streak, the episode, the reader's view of that body) and the event capture files by index; it takes no parameter (v1.208.0) |
 | `/api/debug/mqtt-summary` | GET | none | per-SN msg counts + cmdIds seen |
 | `/api/version` | GET | none | `{ version, builtAt, ref }` (build-time env) |
-| `/api/device/refresh-cloud/:sn` | POST | write | no-op cloud-presence refresh |
+| `/api/device/refresh-cloud/:sn` | POST | write | cloud-presence refresh: re-sends the last reserve read to the panel |
 | `/api/device/refresh-cloud-cooldown?sn=` | GET | none | cooldown state |
 | `/api/device/send-command` | POST | write + debug token | arbitrary allow-listed command |
 | `/api/writes/log?limit=` | GET | write | tail of the audit log (default 50, max 500 entries); write-auth because rows carry source IPs and attempted command shapes |
 | `/api/maintenance` | GET | none (120 a minute) | the maintenance windows in force and those ended in the last 24 h (the alert monitor's API summary) |
 | `/api/maintenance` | POST | write (10 a minute) | `{ sn, minutes, note?, source? }` starts or extends one Core's window; audited as `maintenance-start` / `maintenance-extend` |
 | `/api/maintenance/end` | POST | write (10 a minute) | `{ sn }` or `{ all: true }`; audited as `maintenance-end` |
-| `/api/criticals/ack` | POST | write (20 a minute) | `{ key }` or `{ all: true }`: somebody has seen this critical alarm; audited as `critical-ack` |
+| `/api/criticals/ack` | POST | write (20 a minute) | `{ key }` or `{ all: true }`: somebody has seen this critical alarm or equipment fault, which ends the fault's reminders and nothing else (v1.230.0); audited as `critical-ack` |
 | `/api/energy-settings-check` | GET | none | the Energy settings check's last result: the sensor's fields, every finding (code, fingerprint, text), every placement it could not judge, the placements judged, the last attempt, the next run, open problems and cards |
 | `/api/energy-settings-check/run` | POST | write (6 an hour) | runs the check now (sharing one in flight) and returns the same; it may create or dismiss the check's notification |
 
@@ -534,11 +550,13 @@ online but its content has not changed for `SHP2_READBACK_STALE_MS`) and the pan
 `readbackFresh` (`shp2ReadbackFresh`). The Energy flow card has no clock and keys on both.
 v1.188.1 (review) — each connected source also carries the energy bridge's verdicts, from the
 computation the two power sensors publish (`slotVerdicts`): `ownReading` (the sensors count its
-Core at its own reading) and `pvMeasuredW` (its PV where the bridge reads the panel's PV field as
-measured, else null).
+Core at its own reading) and `pvMeasuredW` (its PV where the sensors read the panel's PV field,
+trusted or not yet checked, else null).
 v1.197.0 — the frame also carries `maintenance`: each Core whose maintenance window is in force,
 with its label, number, start, end, time left, held and held-critical counts, source and note
 (the card's strip reads it).
+v1.230.0 — and `criticals`: each critical alarm and equipment fault that stands without `annunciate: false`, with its
+text, since when it stands and when it was acknowledged (the page's red box reads it).
 
 #### `/api/ha-state` (selected fields)
 
@@ -573,7 +591,8 @@ Then forecast, degradation, alert counts (split by engine source × severity), t
 keys (`maintenance_active`, `maintenance_count`, `maintenance_summary`; v1.197.0), the Energy
 settings check's five `energy_settings_*` keys, runway,
 RTE, clipping, curtailment, and self-consumption blocks. Internally the analytics reports
-are cached (~30 min) on the worker.
+are cached on the worker: the runway 60 s, clipping and curtailment 5 min, round trip,
+self-consumption, carbon and tariff 15 min, forecast and degradation 30 min.
 
 ---
 
@@ -656,7 +675,7 @@ are cached (~30 min) on the worker.
 ### Edge cases & honest-null summary
 
 - **No LAN protocol.** Everything is cloud-sourced; resilience = LAN-ping
-  wedge-vs-outage classification + a no-op cloud-presence refresh + a bounded rebuild of
+  wedge-vs-outage classification + a manual cloud-presence refresh + a bounded rebuild of
   the add-on's own MQTT session (§2.15, §2.16), never a reflexive device reboot.
 - **SHP2 is never MQTT-translated** → its freshness clock is protected by *not* bumping
   `lastUpdated` on untranslatable messages; a frozen SHP2 with a failing REST poll will
@@ -669,7 +688,7 @@ are cached (~30 min) on the worker.
 - **Spares** are resolved from the SHP2's live connected-source roster, then the persisted
   last-known roster, with the bench-spare list only as a floor (a DPU it does not name is never
   a spare): `BENCH_SPARE_SNS` when set, else the `SPARE_DPU_SNS` literal. A literal goes stale
-  when a plant is rewired, so it is never consulted alone.
+  when a plant is rewired, so it decides alone only as the last resort, while neither roster is known.
 - **Energy settings check:** OFF only on a fresh check that left nothing unjudged among the
   placements it judges; prices, capacity, the solar forecast, the Upstream device each device
   names (beyond finding a circuit outside Home Consumption), the `stat_rate` mirror beside a
@@ -691,8 +710,10 @@ are cached (~30 min) on the worker.
   bridge meters a dark home slot, and while any connected home Core on an online panel is
   counted by neither (inside its dwell, or its slot unbridgeable); `panel_load_watts` until
   the panel reports a channel; the nine
-  alarm counts until the monitor has evaluated once; `audible_usable_speakers` until the
-  first speaker probe; the forecast PV pair while `pvForecastUnavailable` (no PV history on
+  alarm counts until the monitor's alert set is complete (v1.186.0: every alert feed delivered on a
+  hydrated store, or 90 s after the start, 5 min while a feed waits for the panel's solar basis);
+  `audible_usable_speakers` until the first speaker probe; the six degradation fields while their
+  report is missing or was built on a device map still filling (v1.187.18); the forecast PV pair while `pvForecastUnavailable` (no PV history on
   the published display basis, which re-adds connected-but-unprojected Cores' own records; v1.220.0: while the
   alarm basis counts the panel's readings the pair publishes them, and while the checks refuse them it stays withheld,
   though the forecast cards may show the panel display basis);
@@ -700,7 +721,9 @@ are cached (~30 min) on the worker.
   three while their report's `basisComplete` is false (curtailment: home Cores, the panel,
   weather and a solar posterior — the analytics worker's weather cache is empty after every
   restart until the first Open-Meteo fetch succeeds; tariff: a DPU-only install with no
-  panel listed at all is complete, a panel listed but not yet projected is not). The one
+  panel listed at all is complete, a panel listed but not yet projected is not). These four reports
+  also need a Core with a projection, and a Core listed offline is not polled: after a restart with
+  every Core cloud-offline their fields stay null for as long as the Cores are dark. The one
   binary sensor governed, `pv_curtailment_active`, renders null as `"None"` (unknown) rather
   than `"OFF"`, so a restart draws no on→off edge. `pv_curtailment_charge_ceiling_pct` is
   not governed: it is the Cores' live `chgMaxSoc`, null when unknown, never a model-less 0.
@@ -712,7 +735,7 @@ are cached (~30 min) on the worker.
   projection alone does not make a fleet sum real, and a panel listed but not yet projected
   leaves membership unknown.
   The first state publish runs on broker connect, ~0.8 s before the first poll, and the
-  next one ~75 s later, so each of these used to publish X → 0 → X at every restart; on
+  next one then came ~75 s later (30 s since v1.186.0), so each of these used to publish X → 0 → X at every restart; on
   the then-`total_increasing` `pv_curtailment_kwh_today` the dip read as a meter reset and
   Home Assistant counted the day's curtailment again. Lifetime counters come from the
   recorder's persisted accumulators and are not governed.
@@ -731,7 +754,7 @@ are cached (~30 min) on the worker.
   timer. The lifetime counters (per-circuit too), the battery net, the capacity, the reserve
   settings and the frozen-for diagnostic are not governed by this group (the battery net is
   null while a dark home slot's panel reading is not fresh, through `flowBridged`). Freshness is first proven by a
-  quota (`lastQuotaAtMs`, REST or MQTT), so these fields are also null after a restart
+  quota (`lastQuotaAtMs`, which for the panel only the REST poll writes), so these fields are also null after a restart
   until the panel's first quota lands. (2) `projected_low_soc_percent` / `_at` join the forecast PV group, and a new
   `runwayBasis` group governs `runway_to_reserve_hours`, `runway_to_empty_hours`,
   `runway_recent_load_watts` and `runway_forecast_pv_used_kwh`: both are null while the
@@ -776,8 +799,8 @@ latency, not skew; sanity bound 24 h — an absurd header is a broken proxy, not
 skewed host) and `signingNowMs()` applies it **to signing only**. Recorder
 timestamps, alert onsets and night-charge windows always use the system clock.
 Recovery is within one poll cycle instead of waiting on NTP. Committed harness:
-`scripts/mutate-telemetry-blind.mjs` (its starred mutant is "learn only from
-successful responses", which silently restores the 22-minute outage).
+`scripts/mutate-telemetry-blind.mjs` (its starred mutant makes signing
+ignore the learned offset, which silently restores the 22-minute outage).
 
 **v1.109.0 — the deadband must yield to a rejection.** On 2026-08-25 02:46 a
 marginal −2.1 s adoption crossed the vendor's (evidently tight) timestamp
@@ -812,7 +835,8 @@ from when the body stopped changing. Two limits: a single new body during a free
 count runs on from the first one; and after a restart during a freeze it starts at the first poll after the start.
 `classifyPollError` splits `auth` (8521 / "signature is wrong" — on this
 hardware, clock skew, not credentials) from `network` from `other`; sustained
-auth-shaped failure recommends a client rebuild, cooldown-limited.
+auth-shaped failure sets `shouldSelfHeal` on the verdict, cooldown-limited, which nothing reads: the
+rebuilds of a blind episode are the ones described next.
 **Remediate first (v1.166.0, `blindRemediation.ts`).** When the alert first goes active, the
 MQTT session rebuild fires at once. The alert is held non-annunciating (on screen and in
 `/api/health`, but no voice or push) for at most `BLIND_REMEDIATION_VERIFY_MS` (5 min). If
@@ -831,8 +855,8 @@ through one stall every rebuild that is made without the retries is made with th
 same minute. It does count in the 15 min: the readings it brought back did not last either, so an
 episode that begins sooner after it is not held for a rebuild but alarms at once. Before, such an
 episode waited for the self-heal's 60-min cooldown.
-`/api/health` returns `ok:false` **and HTTP 503** while blind, so the HA
-watchdog and any uptime probe see it.
+`/api/health` returns `ok:false` **and HTTP 503** while blind, so an
+uptime probe that polls it sees it (the add-on declares no Supervisor `watchdog` address).
 `/api/health`'s `pollErrorKind` is that class only while a failure is current (blind, or a failed
 poll not yet followed by a success) and `null` otherwise (`healthPollErrorKind`, v1.187.10 — it
 read `"other"` on a healthy add-on, the classifier's fallback for no error).
@@ -901,10 +925,10 @@ three healthy packs. The rate-floor tick publishes `selfHealQuorum`'s own `idleE
 alert's device is in it, so the dwell is re-earned once the device is ACTIVE and still
 starved. The CARD is unchanged (same episode, same on-screen alert), the alarm-path panel is
 never held (identity), and a collapse that never idles pages at 20 minutes exactly as before.
-★ Deliberately UNCHANGED: `analytics.ts`'s `starvedSnsForBaseline` still reads the raw
-collapse set, so a held-idle collapse also suppresses the learned-baseline alert family for
-the life of the hold (9 h 30 m on 2026-09-13/14). Filtering it would resume raises on a pack
-whose feed genuinely is low-cadence; that needs evidence those raises are meaningful there.
+★ Left unchanged then, and changed since: a held-idle collapse also suppressed the
+learned-baseline alert family for the life of the hold (9 h 30 m on 2026-09-13/14). Since v1.184.0
+`applyStarvedFeedFilter` (`analytics.ts`) drops those alerts only for a collapse that is not held
+idle (`starvedFeedSns`), so an idle pack keeps its learned-baseline alerts.
 Harness: `scripts/mutate-push-dwell.mjs`.
 
 When the quorum of devices sits in a surfaced message-rate collapse that

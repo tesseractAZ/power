@@ -13,11 +13,13 @@ entity, may show a different entity_id: find the entity by its unique_id under
 **Settings → Devices & services → Entities**. Renaming an entity in Power changes only its
 friendly name.
 
-**How values arrive.** One state message on `ecoflow_panel/state` refreshes every entity every
-30 seconds. A reading Power does not have reads unknown, never a made-up 0. Live sensors turn
-unavailable 120 seconds after their last update, so a stopped add-on shows as unavailable
-rather than as frozen values. The lifetime energy counters never expire, and the night-charge
-entities expire after 25 hours.
+**How values arrive.** One state message on `ecoflow_panel/state` refreshes every sensor and
+binary sensor every 30 seconds; each alarm-priority switch has its own state, sent when it
+changes. A reading Power does not have reads unknown, never a made-up 0. Every entity reads
+unavailable while the add-on is stopped or has lost the broker. Live sensors also turn
+unavailable 120 seconds after their last update, so a stalled add-on does not show as frozen
+values. The lifetime counters and the two daily estimates (PV Clipped Today, PV Curtailed
+Today) never expire, and the night-charge and mid-day entities expire after 25 hours.
 
 ## Power flow
 
@@ -29,7 +31,7 @@ While a Core connected to the panel has no reading of its own, Fleet PV and Batt
 |---|---|---|---|
 | `sensor.power_fleet_pv` | `ecoflow_fleet_pv_watts` | Solar power into the Cores (MPPT input, DC); a Core with no reading of its own counts from the panel | W |
 | `sensor.power_panel_load` | `ecoflow_panel_load_watts` | Load on the panel's circuits, summed | W |
-| `sensor.power_ac_import` | `ecoflow_ac_import_watts` | AC power into the Cores' inputs (grid charging); a Core with no reading of its own counts from the AC its panel slot takes in, never its last reading | W |
+| `sensor.power_ac_import` | `ecoflow_ac_import_watts` | AC power into the Cores' inputs (grid charging); a Core with no reading of its own counts from the AC its panel slot takes in, never its last reading. Unknown while no Core connected to the panel is online in the EcoFlow cloud, even while the panel charges them: Battery Net and Grid Power (Home) go on | W |
 | `sensor.power_battery_net` | `ecoflow_fleet_battery_net_watts` | Net battery power across the packs; positive is discharging; a Core with no reading of its own counts from its panel slot | W |
 | `sensor.power_grid_power_home` | `ecoflow_grid_home_watts` | Whole-home grid power at the panel's main | W |
 
@@ -43,7 +45,7 @@ The pool is the backup pool the panel reports. The reserve is the panel's own ba
 | `sensor.power_backup_remaining` | `ecoflow_backup_remaining_kwh` | Energy in the backup pool as the panel reports it: its pool % × the Cores' nameplate capacity, so it reads high when the packs hold less than nameplate (the Off-grid runway uses their measured capacity where one is known) | kWh |
 | `sensor.power_backup_capacity` | `ecoflow_backup_full_capacity_kwh` | Full capacity the panel reports for the pool (the packs' nameplate sum) | kWh |
 | `binary_sensor.power_core_out_of_backup_pool` | `ecoflow_pool_core_out` | On while the panel's pool capacity is one Core or more short of the sum of its source slots (the "Core out of the backup pool" alarm stands). Off only on a capacity reading at most 15 minutes old; unknown before the first usable reading, while the panel's reading is stale, after a restart with no reading, while the capacity reads short with no whole reading in the 15 minutes before it, and, after a start at which the alarm's saved state could not be restored, while a slot of the panel is outside what its capacity is counted against. Unknown is not off | on / off |
-| `sensor.power_backup_reserve_floor` | `ecoflow_backup_reserve_percent` | The panel's backup-reserve setting, read live; while a night-charge write holds the reserve up it shows the raised value. A setting, not a charge level and not a state of charge, so it carries no battery device class (diagnostic) | % |
+| `sensor.power_backup_reserve_floor` | `ecoflow_backup_reserve_percent` | The panel's backup-reserve setting, read live; while an overnight or daytime charge of Power's holds the reserve up it shows the raised value. A setting, not a charge level and not a state of charge, so it carries no battery device class (diagnostic) | % |
 | `sensor.power_solar_backup_reserve` | `ecoflow_solar_backup_reserve_percent` | The panel's solar backup reserve setting (diagnostic) | % |
 | `sensor.power_backup_reserve_enabled` | `ecoflow_backup_reserve_enabled` | Whether the panel's backup reserve is on; unknown while the panel's settings are unavailable (diagnostic) | on / off |
 | `sensor.power_smart_backup_mode_code` | `ecoflow_smart_backup_mode_code` | The panel's smart-backup mode, as its raw code (diagnostic) | code |
@@ -57,7 +59,7 @@ Grid presence comes from one resolver shared with the alarms: the panel's own gr
 | entity_id (fresh install) | unique_id | Meaning | Unit |
 |---|---|---|---|
 | `binary_sensor.power_off_grid` | `ecoflow_off_grid` | On when the grid is not present | on / off |
-| `binary_sensor.power_shp2_grid_connected` | `ecoflow_shp2_grid_connected` | The panel's own grid-line flag; unknown while the panel is offline | on / off |
+| `binary_sensor.power_shp2_grid_connected` | `ecoflow_shp2_grid_connected` | The panel's own grid-line flag; unknown while the panel is offline or its reading is not fresh | on / off |
 | `sensor.power_shp2_grid_status` | `ecoflow_shp2_grid_sta` | The panel's grid-status code, in words (diagnostic) | text |
 
 ## Runway and forecast
@@ -66,7 +68,7 @@ The runway is an hour-by-hour projection of the pool with the house islanded. Wh
 
 | entity_id (fresh install) | unique_id | Meaning | Unit |
 |---|---|---|---|
-| `sensor.power_runway_to_reserve` | `ecoflow_runway_to_reserve_hours` | Hours until the pool reaches its reserve; 999 when no crossing is projected | h |
+| `sensor.power_runway_to_reserve` | `ecoflow_runway_to_reserve_hours` | Hours until the pool reaches its reserve (the level before the raise, while a charge of Power's holds the reserve up); 999 when no crossing is projected. With the pool already at or under the reserve it does not read 0: it gives the next crossing after a projected recharge, or 999, so read Backup Pool and Runway to Empty then | h |
 | `sensor.power_runway_to_empty` | `ecoflow_runway_to_empty_hours` | Hours until the pool is empty; 999 when no crossing is projected | h |
 | `binary_sensor.power_runway_projection_islanded_only` | `ecoflow_runway_projection_islanded_only` | On while the grid is carrying the house, so the runway is an outage projection | on / off |
 | `sensor.power_forecast_pv_next_24h` | `ecoflow_forecast_pv_next_24h_kwh` | Forecast solar energy for the next 24 hours; from the panel's own solar readings while the runway counts them | kWh |
@@ -75,6 +77,8 @@ The runway is an hour-by-hour projection of the pool with the house islanded. Wh
 | `binary_sensor.power_forecast_basis_incomplete` | `ecoflow_forecast_basis_incomplete` | On when the forecast is missing part of its basis (diagnostic) | on / off |
 
 ## Solar, curtailment and efficiency
+
+All of these but Solar Fraction of Load, which comes from the panel's meters, and Self-Consumption Coverage Partial, which is on while a Core is offline, need the Cores' own readings; the panel's solar readings do not stand in for them. While no Core has been read since the add-on started (every Core offline in the EcoFlow cloud), the clipping, curtailment, charge ceiling, soiling and round-trip efficiency entities read unknown, and PV Direct Use Ratio does once the last 7 days hold no solar recorded by a Core.
 
 | entity_id (fresh install) | unique_id | Meaning | Unit |
 |---|---|---|---|
@@ -93,7 +97,7 @@ The runway is an hour-by-hour projection of the pool with the house islanded. Wh
 
 ## Energy counters
 
-Lifetime counters (`total_increasing`) for the Energy Dashboard. They never expire, so a stopped add-on leaves a flat line rather than a gap. A counter reads unknown, never 0, until its total exists.
+Lifetime counters (`total_increasing`) for the Energy Dashboard. They carry no expiry, so a pause in the updates leaves the last value standing; while the add-on is stopped they read unavailable, like every entity. A counter reads unknown, never 0, until its total exists.
 
 Every counter only rises. Home Assistant reads a value below 90 % of the previous one as a meter reset and counts the whole new value again, and counts any rise as energy, so a counter never steps down or jumps up when what it measures changes. When a Core leaves the panel or joins it, Battery Energy In and Out continue from where they were once the change has held for about 15 minutes; a Core that joins counts from then, so its battery energy in those 15 minutes, and anything it charged or discharged off the panel, is not counted. A drop of up to 5 kWh between updates is held at the last value until the reading passes it again (never counted twice), and a larger drop with no known cause continues from the last value and is logged as a warning naming the counter; if the reading climbs back within a day, in one update, up to the amount of the drop is not counted again. Between updates every counter except Battery Energy In and Out counts up to the newest reading behind it (the panel's, or each Core's for PV Production and Grid to Battery Charge), so it trails that reading by up to one reading interval (up to 5 minutes for a steady load); the energy arrives late, never lost. Once a counter has continued across such a change (`shiftWh` in `/api/lifetime-energy`), going back to a release that does not carry it steps the counter by that amount.
 
@@ -116,7 +120,7 @@ Going back to a release without these two counters leaves both entities on their
 
 ## Cost and carbon
 
-Money figures use the rates of the tariff `TARIFF_PLAN` names (the APS R-EV preset while it is unset) once `TARIFF_RATES_CONFIRMED` is on; while that key is unset, `TARIFF_APS_RATES_CONFIRMED` decides for every plan. Until the rates are confirmed they use the flat rate, `TARIFF_FLAT_CENTS_PER_KWH` (17 ¢/kWh when unset), or `TARIFF_ON_PEAK_CENTS` and `TARIFF_OFF_PEAK_CENTS` when both are set (a `two_tier` plan's own rates), and Grid Rate Now reads unknown. A tariff setting that cannot be read is treated the same way and raises a repair issue; the APS preset never stands in for it. The unit is `TARIFF_CURRENCY`: USD when unset, or EUR, GBP, CAD or AUD (any other code keeps USD and raises a repair issue); a cent is a hundredth of it. Changing the currency on a running install changes the unit of a long-term statistic, which Home Assistant then asks you to repair. CO2 avoided is the grid energy displaced times `GRID_CO2_INTENSITY_LB_PER_MWH` (when unset, 1100 lb/MWh, an Arizona grid average): enter your grid's figure. The miles figure is a fixed conversion of that mass.
+Money figures use the rates of the tariff `TARIFF_PLAN` names (the APS R-EV preset while it is unset) once `TARIFF_RATES_CONFIRMED` is on; while that key is unset, `TARIFF_APS_RATES_CONFIRMED` decides for every plan. Until the rates are confirmed they use the flat rate, `TARIFF_FLAT_CENTS_PER_KWH` (17 ¢/kWh when unset), or `TARIFF_ON_PEAK_CENTS` and `TARIFF_OFF_PEAK_CENTS` where they are set (a `two_tier` plan's own rates; one set alone replaces the flat rate for its own hours), and Grid Rate Now reads unknown. A tariff setting that cannot be read is treated the same way and raises a repair issue; the APS preset never stands in for it. The unit is `TARIFF_CURRENCY`: USD when unset, or EUR, GBP, CAD or AUD (any other code keeps USD and raises a repair issue); a cent is a hundredth of it. Changing the currency on a running install changes the unit of a long-term statistic, which Home Assistant then asks you to repair. CO2 avoided is the grid energy displaced times `GRID_CO2_INTENSITY_LB_PER_MWH` (when unset, 1100 lb/MWh, an Arizona grid average): enter your grid's figure. The miles figure is a fixed conversion of that mass. Grid Cost Today, Solar Value Today, Net Savings (7d) and CO2 Avoided (7d) read unknown while no Core has been read since the add-on started (every Core offline in the EcoFlow cloud), although the panel still meters the grid import.
 
 | entity_id (fresh install) | unique_id | Meaning | Unit |
 |---|---|---|---|
@@ -132,18 +136,18 @@ Money figures use the rates of the tariff `TARIFF_PLAN` names (the APS R-EV pres
 
 | entity_id (fresh install) | unique_id | Meaning | Unit |
 |---|---|---|---|
-| `sensor.power_soonest_pack_eol` | `ecoflow_degradation_soonest_eol_years` | Years until the first pack is projected to reach end of life | yr |
-| `sensor.power_peer_outlier_packs` | `ecoflow_degradation_peer_outliers` | Packs whose fade stands out from their peers | count |
+| `sensor.power_soonest_pack_eol` | `ecoflow_degradation_soonest_eol_years` | Years until the first pack is projected to reach end of life; unknown while no pack shows a fade to project, as with no Core read since the add-on started | yr |
+| `sensor.power_peer_outlier_packs` | `ecoflow_degradation_peer_outliers` | Packs whose fade stands out from their peers; 0 also while no pack can be compared, as with every Core offline since the add-on started | count |
 
 ## Alarms and system health
 
-Counts are of alerts active now.
+Counts are of alerts active now. A severe-weather alert at critical severity is in none of them; at warning severity it counts under Learned Warnings and Medium. While a Core is offline in the EcoFlow cloud, the alarms on its own readings (its error code, packs, cells and solar inputs) cannot be judged, so a count of 0 says nothing about those; the alarms on the panel's reading of its slot still count.
 
 | entity_id (fresh install) | unique_id | Meaning | Unit |
 |---|---|---|---|
 | `sensor.power_critical_alerts` | `ecoflow_alert_critical_count` | Active threshold alerts at critical severity | count |
 | `sensor.power_warning_alerts` | `ecoflow_alert_warning_count` | Active threshold alerts at warning severity | count |
-| `sensor.power_learned_warnings` | `ecoflow_learned_warning_count` | Active learned warnings (peer comparison, self-baseline and forecast) | count |
+| `sensor.power_learned_warnings` | `ecoflow_learned_warning_count` | Active learned warnings (peer comparison, self-baseline, forecast, solar soiling and severe weather) | count |
 | `sensor.power_high_priority_alarms_p2` | `ecoflow_alert_high_count` | Active alarms at High priority (P2) | count |
 | `sensor.power_medium_priority_alarms_p3` | `ecoflow_alert_medium_count` | Active alarms at Medium priority (P3) | count |
 | `sensor.power_low_priority_alarms_p4` | `ecoflow_alert_low_count` | Active alarms at Low priority (P4) | count |
@@ -153,7 +157,7 @@ Counts are of alerts active now.
 | `sensor.power_fleet_devices_online` | `ecoflow_fleet_devices_online` | EcoFlow devices online | count |
 | `sensor.power_cloud_wedged_devices` | `ecoflow_cloud_wedge_count` | Devices the cloud reports offline but the LAN can reach; 0 unless `ECOFLOW_DEVICE_REACHABILITY` is set (diagnostic) | count |
 | `sensor.power_poll_health` | `ecoflow_poll_health` | `ok`, or why the last poll could not observe the alarm path (diagnostic) | text |
-| `binary_sensor.power_energy_settings_problem` | `ecoflow_energy_settings_problem` | On while Power's entities are in the wrong place or counted twice in Home Assistant's Energy settings ([settings check](#energy-dashboard-wiring)); unknown before the first check, when Home Assistant cannot be read or a placement cannot be judged, and outside the add-on. Attributes `reason`, `problems` (at most 25, each a `code` and a `text`), `problem_count`, `checked_at`; while unknown, `problems` and `problem_count` are the problems not yet verified fixed, as last found, or null (diagnostic) | on / off |
+| `binary_sensor.power_energy_settings_problem` | `ecoflow_energy_settings_problem` | On while Power's entities are in the wrong place or counted twice in Home Assistant's Energy settings ([settings check](#energy-dashboard-wiring)); unknown before the first check, when Home Assistant cannot be read or is older than 2026.3, when a placement cannot be judged, and outside the add-on. Attributes `reason`, `problems` (at most 25, each a `code` and a `text`), `problem_count`, `checked_at`; while unknown, `problems` and `problem_count` are the problems not yet verified fixed, as last found, or null (diagnostic) | on / off |
 | `sensor.power_shp2_payload_frozen` | `ecoflow_shp2_content_frozen_s` | Seconds the panel's reading has been a repeated one or older than one before it; 0 while it is live, and until that has lasted four minutes (diagnostic) | s |
 | `sensor.power_system_outage_24h` | `ecoflow_system_outage_24h` | On if any data gap or outage occurred in the last 24 hours (diagnostic) | on / off |
 | `sensor.power_system_outages_24h` | `ecoflow_system_outage_count_24h` | Data gaps and outages in the last 24 hours, all causes (diagnostic) | count |
@@ -178,11 +182,11 @@ The machine Power runs on, read from the kernel; each reads unknown where it can
 
 ## Night charge
 
-Refreshed from the latest plan, recomputed every 30 minutes. These carry a 25-hour expiry: a stopped planner turns them unavailable instead of leaving a stale "charge tonight". A plan older than 12 hours, or one built on an incomplete basis, publishes no figures and "charge tonight" off. In `supervised` or `auto` mode a plan made while the solar basis is refused is sized on the outage cushion at the window close (and, with `ARB_OBJECTIVE` `cost` before a gap of more than a day after its window, the long-gap fill) and publishes its figures like any other; they credit no solar.
+Refreshed from the latest plan, recomputed every 30 minutes. These carry a 25-hour expiry, which acts only when the state messages stop altogether. Against a planner that has stopped while the add-on still publishes there is a second rule: a plan older than 12 hours, or one built on an incomplete basis, publishes no figures and "charge tonight" off. In `supervised` or `auto` mode a plan made while the solar basis is refused is sized on the outage cushion at the window close (and, with `ARB_OBJECTIVE` `cost` before a gap of more than a day after its window, the long-gap fill) and publishes its figures like any other; they credit no solar.
 
 | entity_id (fresh install) | unique_id | Meaning | Unit |
 |---|---|---|---|
-| `binary_sensor.power_night_charge_recommended` | `ecoflow_night_charge_recommended` | Charge tonight: the flag your automation gates on | on / off |
+| `binary_sensor.power_night_charge_recommended` | `ecoflow_night_charge_recommended` | Charge in the overnight window of the current plan, which the two window rows below name and which can open a day or more away: the flag your automation gates on | on / off |
 | `sensor.power_night_charge_target_soc` | `ecoflow_night_charge_target_soc` | The reserve SETPOINT to write, clamped to the panel's 10–50 range; not a prediction of where the pool ends. Attributes: `pv_basis` (`cores`, `panel`, `mixed` or `none`: the solar the plan was sized on) and `pv_basis_refused_by` (why the panel's own readings were not used) | % |
 | `sensor.power_night_charge_arrival_soc_worst_case` | `ecoflow_night_charge_expected_soc` | Arrival SoC (Worst Case): the pool level at the window close projected on the islanded worst case the plan is sized on, not the charge the write is expected to make | % |
 | `sensor.power_night_charge_buy_worst_case` | `ecoflow_night_charge_buy_kwh` | Buy (Worst Case): the grid energy the plan is sized on, assuming the islanded worst case | kWh |
@@ -190,12 +194,12 @@ Refreshed from the latest plan, recomputed every 30 minutes. These carry a 25-ho
 | `sensor.power_night_charge_window_start` | `ecoflow_night_charge_window_start` | Charge window start, in site time (`23:00`, or `Mon 00:00` when a day or more away) | text |
 | `sensor.power_night_charge_window_end` | `ecoflow_night_charge_window_end` | Charge window end, same format | text |
 | `sensor.power_night_charge_readiness` | `ecoflow_night_charge_readiness` | `LEARNING`, `READY_TO_CONSIDER_WRITES` or `BLOCKED`: the write-readiness gate (diagnostic) | text |
-| `binary_sensor.power_night_charge_write_ready` | `ecoflow_night_charge_write_ready` | On when the readiness gate has graduated; off when it has not or is unknown (diagnostic). Graduating takes at least 21 scored nights on which Power itself raised the reserve (`supervised` or `auto`), so it stays off in an install that only advises | on / off |
-| `sensor.power_night_charge_role` | `ecoflow_night_charge_role` | What tonight's overnight window is for: `cost` (it carries the charge) or `backup` (an outage backup ahead of a winter mid-day charge, which no release arms yet). The entities above always describe the overnight window; unknown with no current plan, and on a night left without a charge because the next day's daytime one is armed in its place (Charge Tonight is then off and the figures unknown) | text |
+| `binary_sensor.power_night_charge_write_ready` | `ecoflow_night_charge_write_ready` | On when the readiness gate has graduated; off when it has not or is unknown (diagnostic). Graduating takes at least 21 scored nights on which Power itself raised the reserve (`supervised` or `auto`), so it stays off in an install that only advises. A night sized on the outage cushion alone is never scored, and one planned on the panel's own solar readings is not counted: nights with every Core offline add nothing to the 21 | on / off |
+| `sensor.power_night_charge_role` | `ecoflow_night_charge_role` | What tonight's overnight window is for: `cost` (it carries the charge) or `backup` (an outage backup ahead of a winter mid-day charge; Power never arms one, so this value is not published). The entities above always describe the overnight window; unknown with no current plan, and on a night left without a charge because the next day's daytime one is armed in its place (Night-Charge Recommended is then off and the figures unknown) | text |
 
 ## Mid-day charge
 
-On the APS R-EV preset, the lowest winter rate runs from 10 AM to 3 PM on weekdays (super off-peak; a `custom` plan gets the same treatment for a period named `super_off_peak`). With the cost objective (`ARB_OBJECTIVE` `cost` and `ARB_COST_MAX_SOC_PCT` above 50), on the evening before each winter weekday Power works out the charge it would make in that window: an outage backup overnight, then a daytime charge, and a morning re-check against the latest solar forecast. **Unless `ARB_COST_WINDOW` is `super_off_peak` this runs in shadow:** Power computes and records it, and writes, arms and announces nothing for it. The charge itself runs overnight only, and the card shows the mid-day plan in a read-only section. With the option on, the evening arms that daytime charge in place of tonight's where [its conditions](../reference/15-6-night-charge-daytime-cycle.md#the-daytime-charge-in-place-of-tonights) hold; there is no morning re-check of it. These entities carry the same 25-hour expiry as the night-charge ones. They are unknown when there is no daytime charge to plan: with the `resilience` objective (the default), on a weekend or in summer, or after the window closes. Every mid-day sensor below carries a `basis` attribute, `live` for a charge that is armed and `shadow` for one that is computed only; check it before you build a dashboard or an automation on these figures.
+On the APS R-EV preset, the lowest winter rate runs from 10 AM to 3 PM on weekdays (super off-peak; a `custom` plan gets the same treatment for a period named `super_off_peak`). With the cost objective (`ARB_OBJECTIVE` `cost` and `ARB_COST_MAX_SOC_PCT` above 50), on the evening before each winter weekday Power works out the charge it would make in that window: an outage backup overnight, then a daytime charge, and a morning re-check against the latest solar forecast. **Unless `ARB_COST_WINDOW` is `super_off_peak` this runs in shadow:** Power computes and records it, and writes, arms and announces nothing for it. The charge itself runs overnight only, and the card shows the mid-day plan in a read-only section. With the option on, the evening arms that daytime charge in place of tonight's where [its conditions](../reference/15-6-night-charge-daytime-cycle.md#the-daytime-charge-in-place-of-tonights) hold; there is no morning re-check of it. These entities carry the same 25-hour expiry as the night-charge ones. They are unknown when there is no daytime charge to plan: with the `resilience` objective (the default) or `ARB_COST_MAX_SOC_PCT` at 50, before a weekend day or a holiday, in summer and in the first week of the winter rates, where confirmed rates do not make the window cheaper than the night, and after the window closes. The level, reserve and energy figures are also unknown, with the window still shown, while the plan's solar basis is refused and after the charge is cancelled. Every mid-day sensor below carries a `basis` attribute, `live` for a charge that is armed and `shadow` for one that is computed only; check it before you build a dashboard or an automation on these figures.
 
 | entity_id (fresh install) | unique_id | Meaning | Unit |
 |---|---|---|---|
@@ -210,14 +214,14 @@ On the APS R-EV preset, the lowest winter rate runs from 10 AM to 3 PM on weekda
 
 ## Load shedding and lighting
 
-Advice only: Power never switches these loads. Your automations decide.
+Advice only: Power never switches these loads. Your automations decide. Shedding is advised only for the loads you list in `LOAD_SHEDDING_SHED_ENTITIES`; while that list is empty, as shipped, the flag stays off and the count and the watts stay 0, not unknown.
 
 | entity_id (fresh install) | unique_id | Meaning | Unit |
 |---|---|---|---|
 | `binary_sensor.power_load_shed_recommended` | `ecoflow_load_shed_recommended` | On when shedding is recommended | on / off |
 | `sensor.power_load_shed_recommended_count` | `ecoflow_load_shed_recommended_count` | Loads recommended for shedding | count |
 | `sensor.power_load_shed_recommended_watts` | `ecoflow_load_shed_recommended_watts` | Power those loads draw | W |
-| `sensor.power_runway_to_reserve_if_shed` | `ecoflow_runway_to_reserve_if_shed_hours` | Runway to the reserve if they were shed | h |
+| `sensor.power_runway_to_reserve_if_shed` | `ecoflow_runway_to_reserve_if_shed_hours` | Runway to the reserve if they were shed; unknown, not 999, when no crossing is projected | h |
 | `sensor.power_lighting_posture` | `ecoflow_lighting_posture` | Lighting posture: `surplus`, `normal`, `conserve`, `amber`, `red` or `critical` | text |
 | `sensor.power_lighting_posture_reason` | `ecoflow_lighting_posture_reason` | Why the posture is what it is (diagnostic) | text |
 
@@ -344,8 +348,8 @@ Power computes and advises; these are the entities an automation of yours can ac
 | To do this | Gate on | Notes |
 |---|---|---|
 | Charge overnight yourself (advisory mode) | `ecoflow_night_charge_recommended` on, inside `ecoflow_night_charge_window_start` to `ecoflow_night_charge_window_end` | Write `ecoflow_night_charge_target_soc` to the panel's backup reserve, and restore it after the window. Do not require `ecoflow_night_charge_write_ready`: it turns on only after 21 scored nights on which Power itself raised the reserve, so in an install that only advises it never does. Once Power has run `supervised`, it is an optional extra gate |
-| Shed loads when the runway is short | `ecoflow_load_shed_recommended` | `ecoflow_runway_to_reserve_if_shed_hours` says what shedding buys |
+| Shed loads when the runway is short | `ecoflow_load_shed_recommended` | Needs `LOAD_SHEDDING_SHED_ENTITIES`: with no load listed the flag never turns on. `ecoflow_runway_to_reserve_if_shed_hours` says what shedding buys |
 | Dim or limit lighting | `ecoflow_lighting_posture` | Escalates at once; steps back down only after the calmer posture has held 15 minutes |
 | React to a grid loss | `ecoflow_off_grid` | Reads not present when the signal is missing |
-| React to any critical alarm | `ecoflow_alert_critical_count` above 0 | Counts active threshold criticals |
+| React to any critical alarm | `ecoflow_alert_critical_count` above 0 | Counts active threshold criticals, so not a severe-weather alert at critical severity |
 | Mute a priority on a schedule | the four alarm-priority switches, unique_ids `ecoflow_alerts_critical` to `ecoflow_alerts_low` (entity_ids `switch.power_alarms_*` on a fresh install) | Muting hides nothing from the dashboard |

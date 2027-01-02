@@ -69,7 +69,8 @@ outside that boundary needs to reach it.
   Home Assistant Ingress, which carries Home Assistant's own authentication.
 - **The console is display-only.** The SSH TUI and the browser console at
   `/console` show the same screens and issue no commands. The browser console
-  rejects cross-origin WebSocket upgrades, caps concurrent sessions at 16 and
+  refuses a WebSocket upgrade from an `Origin` outside the CORS list below (a
+  request without an `Origin` passes), caps concurrent sessions at 16 and
   closes idle sessions after 5 minutes; the SSH server caps connections at 16 (4 per
   address), closes a connection that receives nothing for 5 minutes, ends one
   that has not logged in within 2 minutes, holds the terminal size a client
@@ -92,7 +93,8 @@ outside that boundary needs to reach it.
   vendor-history backfill routes, the last two without the gate, carry it, and
   `server/test/writeRoutesGated.test.ts` fails the build if a write route in any
   server module is registered with neither the write gate nor the loopback gate. The chime, broadcast-configuration, database-export,
-  statistics-export, reserve-floor and defective-pack routes are also
+  statistics-export, reserve-floor, defective-pack, alarm-acknowledgement,
+  maintenance and Energy settings check routes are also
   rate-limited.
 - **The two backup-window hook routes are loopback-only** (v1.187.20).
   `POST /api/internal/backup-window/pre` and `/post` are what the Supervisor's
@@ -109,24 +111,25 @@ Do not forward ports 8787 or 2323 to the internet.
 ### Device writes are off by default, bounded, and audited
 
 With the shipped defaults (`NIGHT_CHARGE_MODE: advisory`,
-`CHARGE_NOW_RESPONSE: advisory`, `WRITE_DEBUG_TOKEN` empty) the add-on never changes
-a device setting. The write paths, and what enables each:
+`CHARGE_NOW_RESPONSE: advisory`, `WRITE_DEBUG_TOKEN` empty) the add-on changes no
+device setting on its own; the reserve floor and the cloud-presence refresh below need
+only a request with write authorization. The write paths, and what enables each:
 
 | Write | Enabled by | Bounds |
 |-------|-----------|--------|
-| Night-charge **reserve raise** (`backupReserveSoc`) | `NIGHT_CHARGE_MODE: supervised` or `auto` (`auto` behaves as `supervised` until the readiness gate graduates) | One write per charge night, validated into the panel's [10, 50] % range before any network call. Armed only after an announcement channel confirms delivery; cancellable until the window opens; readback-verified on apply and on revert; restored at the window close, or at once on a cancel or a grid loss. |
-| Night **force-charge** (per-channel force-charge and its ceiling, `foceChargeHight`) | The above, plus `ARB_OBJECTIVE: cost` and `ARB_COST_MAX_SOC_PCT` above 50 for the cost force-charge (set it to 50 to disable that one), or an outage line above the 50 % reserve for the line force-charge, whatever those two say. `ARB_COST_MAX_SOC_PCT` 50 does not stop the line force-charge; `NIGHT_CHARGE_MODE` `advisory` or the night's cancel does | Runs on a night whose reserve write has read back, or on a line night whose reserve already read the target behind the same guards, with no reserve write to prove the path first. Timed to reach its target by the window close, so a line night can start early in the window; ceiling validated into [80, 100]. Switching it off is unconditional (a cost target reached, window end, cancel, revert, grid loss, a 7-hour backstop), readback-verified, re-issued while it still reads on, and escalated aloud. |
+| Night-charge **reserve raise** (`backupReserveSoc`) | `NIGHT_CHARGE_MODE: supervised` or `auto` (`auto` behaves exactly as `supervised`) | One raise per charge night (with `ARB_COST_WINDOW: super_off_peak` a charge in the next day's super-off-peak window can take the night's place), re-sent at most twice while it does not read back, validated into the panel's [10, 50] % range before any network call. Armed only after an announcement channel confirms delivery; cancellable until it is restored; readback-verified on apply and on revert; restored at the window close, or at once on a cancel or a grid loss, and a restore that does not read back is sent again, every quarter of an hour for up to a day. |
+| Night **force-charge** (per-channel force-charge and its ceiling, `foceChargeHight`) | The above, plus `ARB_OBJECTIVE: cost` and `ARB_COST_MAX_SOC_PCT` above 50 for the cost force-charge (set it to 50 to disable that one), or an outage line above 49 % (what the panel holds under a 50 % reserve) for the line force-charge, whatever those two say. `ARB_COST_MAX_SOC_PCT` 50 does not stop the line force-charge; `NIGHT_CHARGE_MODE` `advisory` or the night's cancel does | Runs on a night whose reserve write has read back, or on a line night whose reserve already read the target behind the same guards, with no reserve write to prove the path first. Timed to reach its target by the window close, so a line night can start early in the window; ceiling validated into [80, 100]. Switching it off is unconditional (a cost target reached, window end, cancel, revert, grid loss, a backstop of 7 hours, or of the cheap window plus one hour where that is longer), readback-verified, re-issued while it still reads on, and escalated aloud. |
 | **Charge Now responder** | `CHARGE_NOW_RESPONSE: supervised` | Only ever switches the app's force-charge **off**, during on-peak grid buying. |
 | **Reserve floor** set by the owner | `POST /api/reserve-floor` with write authorization | [10, 50] %; refused while a night-charge write holds the reserve up. |
-| Cloud-presence refresh | `POST /api/device/refresh-cloud/:sn` with write authorization | Re-sends the reserve value the panel already holds; 30 s per-device cooldown. |
+| Cloud-presence refresh | `POST /api/device/refresh-cloud/:sn` with write authorization | Re-sends the last reserve value read from the panel; 30 s per-device cooldown. |
 | Raw command (debug) | `WRITE_DEBUG_TOKEN` set, plus write authorization, plus that token on the request | Command-set allow-list, parameter shape limits, 30 s per-device cooldown. |
 
 Every device write goes through one audited helper and is appended to
 `/data/writes.log` with its source, outcome and duration; the log is readable only
 with write authorization. Writes carry per-device cooldowns. With two Smart Home
-Panels on the account, writes go only to the recorded house panel, and new
-night-charge writes wait while that panel is missing or unconfirmed (a restore is
-never blocked).
+Panels on the account, the first four writes of the table go only to the recorded house
+panel, and no new one is made while that panel is missing or unconfirmed (a restore is
+never blocked); the last two go to the device named in the request.
 
 ### Container confinement
 
@@ -174,7 +177,8 @@ never blocked).
 - **Least-privilege Home Assistant access.** `hassio_role: homeassistant` (not
   `manager`): the only Supervisor call is a read-only add-on listing.
   `homeassistant_api` is used for notifications and announcements, entity state,
-  the statistics export, the Energy settings check (two websocket reads,
+  Home Assistant's time zone and home location (read after a start), the statistics
+  export, the Energy settings check (two websocket reads,
   `energy/get_prefs` and `config/entity_registry/get_entries`; the client sends no
   other command) and, on request, setting up the Piper (Wyoming) integration.
 - Storage: `/data` (private to the add-on, and the home of the SSH host key and the
@@ -189,9 +193,11 @@ never blocked).
   panel reports only whether a credential is present. The heartbeat URL is treated
   as a credential and is never logged.
 - Phone pushes shorten device serial numbers to their last six characters.
-- CI runs `scripts/check-no-secrets.py` on every push and pull request. It fails
-  on private LAN addresses outside the example subnets, email addresses outside
-  the documentation and placeholder domains, phone numbers outside the fictional
+- CI runs `scripts/check-no-secrets.py` on every push to `main` and every pull
+  request into it. It fails
+  on `192.168.x` addresses outside the example subnets `192.168.0.x` and
+  `192.168.1.x` (the other private ranges are not checked), email addresses outside
+  the documentation, placeholder, GitHub and Home Assistant domains, phone numbers outside the fictional
   555-01xx range, VoIP credential shapes and any token shaped like an EcoFlow
   serial number that is not a placeholder. Every rule is shape-based and lists
   no real value; three runtime files that still hold a serial are pinned to an
@@ -221,11 +227,11 @@ never blocked).
   identically in `build.yaml`, `.github/workflows/ci.yml` and
   `.github/workflows/images.yml`; a base update is a deliberate edit to all three.
 - **Dependabot** (`.github/dependabot.yml`) proposes weekly updates for the
-  server and web npm trees, GitHub Actions, and the Dockerfile's build stages,
-  grouped production/development. Major versions are not proposed; they are
+  server and web npm trees (grouped production/development), GitHub Actions, and
+  the Dockerfile's build stages. Major versions are not proposed; they are
   migrated by hand.
-- **Dependency-advisory gate.** `scripts/check-npm-audit.mjs` runs on every push
-  and pull request. It fails on a **high or critical advisory in the production
+- **Dependency-advisory gate.** `scripts/check-npm-audit.mjs` runs on every push to
+  `main` and every pull request into it. It fails on a **high or critical advisory in the production
   dependency tree** of `server/` or `web/` and reports everything else. A waiver
   in `scripts/npm-audit-allowlist.json` needs a reason and an expiry date, an
   expired waiver fails the build, and a waiver whose advisory is gone is reported
@@ -233,12 +239,12 @@ never blocked).
   own policy before auditing. The allowlist holds no waiver.
 - **CodeQL** (`.github/workflows/codeql.yml`) analyses the workflows, the
   JavaScript/TypeScript and the Python scripts with the `security-extended`
-  queries on every push and pull request and weekly. Results go to the Security
+  queries on every push to `main`, every pull request into it and weekly. Results go to the Security
   tab, and `.github/scripts/check-sarif.mjs` fails the build on any error-level
   result or any rule with security severity 7.0 or higher. Accepted findings are
   listed in `.github/codeql-baseline.json` by rule **and** exact path, so the same
   rule in another file still fails.
-- CI runs on every push and pull request: the three type-checks, the test suite
+- CI runs on every push to `main` and every pull request into it: the three type-checks, the test suite
   (and the README-claim check), the mutation-anchor check, the secrets scan, the
   advisory gate, the add-on config validator, the release-PR version check (pull
   requests, `release-pr.yml`), the Docker smoke build, the documentation build and

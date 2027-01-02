@@ -8,9 +8,9 @@
 > every step as untried.
 >
 > Two things settled it. First, the recurring "cloud-offline" pain that prompted it turned out to
-> be an EcoFlow cloud **session** wedge rather than radio loss, and the fix that shipped is the
-> cloud-wedge-vs-real-outage classification plus LAN reachability per DPU — see the closing
-> section. Second, the decision gates below were never going to be passed by a source with BLE's
+> be an EcoFlow cloud **session** wedge rather than radio loss, and what shipped is a label that
+> tells the two apart (the cloud-wedge-vs-real-outage classification, on LAN reachability per
+> DPU), then rebuilds of the add-on's own cloud session — see the closing section. Second, the decision gates below were never going to be passed by a source with BLE's
 > range, decode fragility and per-firmware breakage: it can never be an alarm authority here, and
 > the *only* role left for it was a nice-to-have cross-check nobody needed once the real cause was
 > understood.
@@ -91,12 +91,16 @@ per-circuit channels, **not** the `backupIncreInfo` aggregate the floor/SoC/runw
 - The cloud source remains the validated alarm authority throughout.
 
 ## Relationship to the resilience track (shipped separately)
-The *actual* fix for the recurring "cloud-offline" pain is **not** BLE — it's the cloud-wedge-vs-
-real-outage classification (LAN reachability via HA ping sensors) shipped in the add-on, because the
-documented root cause is an EcoFlow cloud *session* wedge, not radio loss. BLE here only adds an
+What shipped for the recurring "cloud-offline" pain is **not** BLE, because the documented root
+cause is an EcoFlow cloud *session* wedge, not radio loss. The cloud-wedge-vs-real-outage
+classification (LAN reachability via HA ping sensors) labels a device's offline alert, and only
+while `ECOFLOW_DEVICE_REACHABILITY` maps that device to a ping sensor; it restores nothing. BLE here only adds an
 optional, cloud-independent **cross-check** for the DPUs if you want one. See
 [Cloud-wedge vs. real-outage classification](reference/02-1-cloud-protocol-and-snapshot.md#cloud-wedge-vs-real-outage-classification-devicelinkts) in the engineering reference.
-Two later releases address the same cause directly: the cloud-session self-heal (v1.76.0,
+Later releases address the same cause directly: the cloud-session self-heal (v1.76.0,
 `sessionSelfHeal.ts`) rebuilds the add-on's own MQTT session when message rates collapse, and
 since v1.166.0 a telemetry-blind episode is remediated first (`blindRemediation.ts`) and alarms
-only if the remedy fails within a hard deadline.
+only if the remedy fails within a hard deadline, or at once when no rebuild is available; since
+v1.230.1 up to three more rebuilds a day are tried beside that alarm. While a Core stays offline
+in the cloud, what the panel reads of its slot (the pool, its solar, one temperature, its error
+code) stands in for it; its cells are not read.

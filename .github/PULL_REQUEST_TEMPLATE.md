@@ -15,7 +15,7 @@ CI runs all of the following; the boxes are for what you checked *before* pushin
 - [ ] `python3 scripts/check-no-secrets.py` — no home IPs, DIDs, VoIP credentials, personal email or device serials in tracked files
 - [ ] If `config.yaml` options/schema changed: `python3 scripts/validate-addon-config.py` — **every schema key needs `en` AND `es`** entries; a new key is schema-only and optional (schema ending `?`, no `options:` default), exported by the run script only under `bashio::config.has_value`, with a row in the `OPTIONS` table of `server/src/config.ts` and in `docs/guide/options.md` (the server tests and `check-docs.mjs` hold all three), and in `server/.env.example`, which lists every option
 - [ ] `node scripts/check-mutant-anchors.mjs` — all mutation-harness anchors still resolve
-- [ ] `node scripts/check-docs.mjs --check` — documentation sizes, links and completeness (D1–D11); the operator guide `ecoflow_panel/DOCS.md` stays at or under 32 KiB (Home Assistant renders all of it on every open of the Documentation tab)
+- [ ] `node scripts/check-docs.mjs --check` — documentation sizes, links and completeness (D1–D11); the operator guide `ecoflow_panel/DOCS.md` stays at or under 48 KiB, 32 KiB being the target (Home Assistant renders all of it on every open of the Documentation tab)
 - [ ] `node scripts/check-npm-audit.mjs` — no high/critical advisories in the production dependency tree, no expired waivers
 - [ ] If this adds or removes tests, harnesses or workflows, changes the length of the engineering reference in `docs/reference/` by more than 3%, or adds or removes a reference file: the README sentence is updated and `node scripts/check-doc-claims.mjs --tests <N>` passes
 - [ ] CI green: type-check matrix · server-test type-check · server tests + README claims · mutant anchors · no personal data · dependency advisories · add-on config · release-PR version (`release-pr.yml`) · Docker smoke build · docs build · CodeQL
@@ -45,8 +45,8 @@ CI runs all of the following; the boxes are for what you checked *before* pushin
 
 ## Release notes
 <!-- Optional. If this should appear in the next CHANGELOG entry, write the
-     user-facing line here. Leave empty to let the release workflow use the
-     commit subject. -->
+     user-facing line here. Leave empty otherwise: the GitHub Release takes its
+     notes from the version's CHANGELOG section. -->
 
 ## Screenshots / notes
 <!-- Optional. -->

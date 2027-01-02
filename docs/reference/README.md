@@ -2,7 +2,7 @@
 
 This is the technical reference for the **ecoflow-panel** Home Assistant add-on: a forecasting, time-of-use arbitrage planning, battery-health and life-safety depletion-alarm system for an EcoFlow Smart Home Panel 2 and its Delta Pro Ultra battery/inverter Cores. A figure labelled **reference plant** comes from the reference deployment (a grid-tied home in Phoenix, AZ with a 42-panel array and an EVSE) and is a built-in value that a home's own options replace; see [setting Power up for your home](../guide/your-home.md). It documents **every** feature and engine — what each does, its inputs, the exact algorithm and math it computes, how data traces through the pipeline to it and where its output goes, the endpoints and sensors it produces, the configuration knobs that tune it, and its edge-case guards.
 
-The add-on is a Node/TypeScript server (`server/`) that ingests EcoFlow cloud telemetry (signed REST polling plus MQTT), persists a SQLite time-series, runs more than 40 engines, and exposes the results over an HTTP API (`:8787`), Home Assistant MQTT-discovery sensors (when `MQTT_DISCOVERY_ENABLED` is on), a React web dashboard, and a control-room console served in the browser at `/console` and, when enabled, over SSH (`:2323`, off by default). With `BROADCAST_ENABLED` on, it also drives an **audible** alarm (chimes + text-to-speech over Home Assistant media players and an optional announce-capable SIP phone) when the battery is projected to deplete. The engines fall into six groups (forecasting, battery and PV health, energy economics and arbitrage, alarms and safety, learning and anomaly detection, and telemetry integrity); most of those that scan recorder history, the runway simulator included, run in an analytics worker; threshold alarm evaluation, the night-charge stack and the telemetry-integrity detectors run on the main thread. The [engine index](A-feature-inventory.md#a13-engine-index) lists each one with its method, status, thread and code anchor.
+The add-on is a Node/TypeScript server (`server/`) that ingests EcoFlow cloud telemetry (signed REST polling plus MQTT), persists a SQLite time-series, runs more than 40 engines, and exposes the results over an HTTP API (`:8787`), Home Assistant MQTT-discovery sensors (when `MQTT_DISCOVERY_ENABLED` is on), a React web dashboard, and a control-room console served in the browser at `/console` and, when enabled, over SSH (`:2323`, off by default). With `BROADCAST_ENABLED` on, it also drives an **audible** alarm (chimes + text-to-speech over Home Assistant media players and an optional announce-capable SIP phone) when the battery is projected to deplete, its charge falls to an alarm level or an alert turns critical; an equipment fault is repeated until over or acknowledged. The engines fall into six groups (forecasting, battery and PV health, energy economics and arbitrage, alarms and safety, learning and anomaly detection, and telemetry integrity); most of those that scan recorder history, the runway simulator included, run in an analytics worker; threshold alarm evaluation, the night-charge stack and the telemetry-integrity detectors run on the main thread. The [engine index](A-feature-inventory.md#a13-engine-index) lists each one with its method, status, thread and code anchor.
 
 > Every constant, formula, endpoint path, and config key below was written from the source; how far each chapter has been checked against the code since is stated under **How this reference is organised**. Where a value is a tunable default, that is noted. For install steps and a high-level tour, see `README.md`; for the full option list, see [the option reference](../guide/options.md); for the options→env bridge and the security posture, see chapter 12, **Configuration, Deployment, Security & Operations**.
 
@@ -29,7 +29,8 @@ it stood in the single-file manual.
 Section numbers are chapter-local. A `§N` or `§N.M` inside a chapter means that chapter's own numbered
 heading unless it names another chapter (`§15.8b` is section 8b of chapter 15). Chapters 2, 7, 8 and 15
 are split into parts, and their section numbers run on across the parts, except that chapter 15's part 3
-(§6–7) prints after part 2 (§8–8b) and before part 4 (§9–13).
+(§6–7) prints after part 2 (§8–8b) and before part 4 (§9–13), and its parts 5 and 6 (sections
+5 and 8b, continued) have no number.
 
 ## Chapters
 
@@ -124,6 +125,7 @@ Frozen, unedited and not part of the printable manual:
   [performance record](../PERFORMANCE.md), the analytics path's first runtime measurement (2026-09-11).
 - [performance-record-2.md](../history/performance-record-2.md): section 4a of the
   [performance record](../PERFORMANCE.md), the runway replay backtest (2026-10-11) and its live check (2026-10-15).
+- [performance-record-3.md](../history/performance-record-3.md): the record's sections 1–3 (2026-10-15).
 - [reference-plant-notes.md](../history/reference-plant-notes.md): the reference plant's own Core roster and
   its circuit 1 wiring note, from chapter 2 (a circuit name replaced by an example).
 

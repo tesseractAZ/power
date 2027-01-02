@@ -99,9 +99,10 @@ conditioned slope could otherwise win, and below any productive mid-morning
 slot. `peakGateMinGhiWm2` is published in the model so frontend mirrors gate on
 the same threshold rather than hardcoding 300.
 
-> **No Bayesian recursive update.** The natural question is whether one exists — it does
-> not. The model is a plain batched OLS refit over the trailing 30-day window on
-> each forecast build. There is no per-observation Kalman/Bayes state.
+> **No Bayesian recursive update in this model.** It is a plain batched OLS refit over the
+> trailing 30-day window on each forecast build, with no per-observation Kalman/Bayes state.
+> A separate recursive posterior of the same response exists (`/api/forecast/bayesian`,
+> [chapter 4](04-physics-and-bayes.md)): the curtailment report reads it, the forecast does not.
 
 #### Output shape (`SolarResponseModel`)
 
@@ -162,7 +163,8 @@ the alarm.
 #### What it does + why
 
 Builds the 24-hour ahead per-hour series of PV watts, load watts, and projected
-battery SoC%. This is the object every downstream forecast/alarm consumer reads.
+battery SoC%. Every downstream forecast and alarm consumer starts from this object; which of
+them read it as built and which with the panel's solar counted is under *Who reads which* below.
 `getDayForecast` is the cached + single-flighted entry point;
 `computeDayForecastUncached` does the work.
 
@@ -196,16 +198,16 @@ battery SoC%. This is the object every downstream forecast/alarm consumer reads.
   (`maxWeatherAgeMs`, the `forecast` and `probabilisticForecast` reports' argument): the 2 h
   weather cache is re-fetched when older (`getWeather`'s `maxAgeMs`), and a cached or in-flight
   forecast built on other weather is rebuilt; a failed fetch leaves the stale weather, and the
-  forecast says so. Only the live morning refresh of an armed mid-day charge asks, and it is inert
-  while the mid-day charge is a preview (chapter 15 part 6, "The morning refresh"); every other
-  caller is served as before.
+  forecast says so. Only the live morning refresh of an armed mid-day charge asks, and that is
+  switched off (`LIVE_MORNING_REFRESH`, v1.228.0; chapter 15 part 6, "The morning refresh"); every
+  other caller is served as before.
 
 #### Inputs
 
 | Input | Source |
 |---|---|
-| Home DPU `pv_total` / `pv_high` / `pv_low` | recorder, 30-day window, home-connected DPUs only (`shp2ConnectedDpuSns`) |
-| SHP2 `panel_load` | recorder, weekday/weekend split via `hourCurveByWeekday` |
+| DPU `pv_total` / `pv_high` / `pv_low` | recorder, 30-day window; the fleet model and the typical curve sum home-connected DPUs only (`shp2ConnectedDpuSns`), the per-DPU `deviceModels[]` cover bench spares too |
+| SHP2 `panel_load` | recorder, weekday/weekend split via `hourCurveByWeekday`, newer samples weighing more (v1.9.0: half-life `FORECAST_LOAD_HALF_LIFE_DAYS`, 7 days) |
 | GHI / cloud | `getWeather()` (live) + recorder backfill: GHI realized-first (`ghi_wm2_realized`, else first-write `ghi_wm2`, v1.173.0); `cloud_pct` is still the first-write forecast |
 | Backup pool | `shp2.projection.backupFullCapWh` / `backupRemainWh` / `backupReserveSoc` |
 | EV load | `computeEvWindowPrediction` → `evLoadByHour` (expected-value watts): each session capped at `EV_MAX_LOAD_W` (11 520 W unset) × its recurrence probability; overlapping sessions take the MAX with one charger (`EV_CHARGER_COUNT` unset), the SUM capped at count × `EV_MAX_LOAD_W` with 2–4 chargers; with 0 no circuit is classed as EV |
@@ -266,7 +268,7 @@ load = baseLoad + evLoad
   3. `isSameNightTrimWindow(anchorClock, clock, k)` — the generation-time
      anchor may only trim hours of THIS night (anchor & target in night band,
      `0 ≤ hoursAhead ≤ 9`), so a 04:00 idle anchor can't gut tomorrow evening's AC.
-  Trim formula: `max(rawBase·(1−blend), rawBase·(1−maxTrim), min(rawBase, recentLoadW))`
+  Trim formula, where `rawBase > ratio·recentLoadW`: `max(rawBase·(1−blend) + recentLoadW·blend, rawBase·(1−maxTrim), min(rawBase, recentLoadW))`
   with `blend = FORECAST_NIGHT_BLEND (0.6)`, `maxTrim = FORECAST_NIGHT_MAX_TRIM (0.5)`,
   ratio `FORECAST_NIGHT_OVERPREDICT_RATIO (1.5)`.
 - **Near-term anchor** (`anchorNearTermLoad`) pulls the first
@@ -350,9 +352,11 @@ detail card's source badge: with every Core dark the alarm model has no Core to 
 fallback in every hour. `restoredCoreCount` is the number of connected home Cores not reporting live
 whose own recorded PV the display basis adds; an offline Core with no PV history in the window (more
 than one reading, the test `pvForecastUnavailable` applies) adds nothing and is not counted, so 0
-means nothing was restored and the cards show the alarm basis. With every home Core dark
-the alarm series is 0 W in every hour and its walk drains toward 0%; the dashboard's forecast cards
-show this restored series instead, labelled, with the alarm-basis figures beside it ([chapter 11](11-user-interfaces.md), ForecastCard).
+means nothing was restored and the cards show the alarm basis. With every home Core dark since the
+add-on started, the Cores' own series is 0 W in every hour and its walk drains toward 0%; where the
+alarm basis below does not count the panel's readings in its place, the dashboard's forecast cards
+show this restored series, labelled, with the alarm-basis figures beside it, as long as the Cores'
+own rows are in the 30-day window ([chapter 11](11-user-interfaces.md), ForecastCard).
 The four fields sit outside `hours[]`, so `hours[].forecastPvW` stays the one alarm series: none of
 `computeRunway`, `computeForecastAlerts`, `forecastDayAlerts`, the multi-day and probabilistic
 forecasts, the dispatch plan or the night-charge planner reads them, and Home Assistant's
@@ -396,7 +400,11 @@ throws is not tried again for 2 minutes.
 *Who reads which.* `alarmForecast`: the alert monitor, `/api/ha-state`, MQTT, the calendar and the console (which keeps no
 pending forecast over a judged one and asks again after 30 s); `runway`,
 `forecastAlerts` and `forecastCards` are built on it. `forecast`, the Cores' own series: the night-charge planner, the dispatch
-plan, MPC, the archive, the skill report, the backtest, clipping, the probabilistic and multi-day forecasts. The object
+plan, MPC, the archive, the skill report, the backtest, clipping, the probabilistic and multi-day forecasts. Where the band of that
+series fails its gate or does not cover every connected slot, as with the Cores dark, the night-charge planner in a write mode
+(supervised or auto) takes its solar from the same hours walked on the panel's readings (`planningForecast`, v1.204.0,
+[chapter 15.5](15-5-night-charge-panel-solar-basis.md)), or counts none where those do not pass their own checks; in advisory mode
+it makes no plan. The object
 `forecast` returns is never changed (`planningGoldenIdentity.test.ts`), and no device write reads the overlay.
 `alarmSolarBasis.test.ts` drives each rule; `alarmSolarText.test.ts` the cards' words.
 
@@ -475,13 +483,13 @@ negative-cache TTL.
 | `minProjectedSocDisplay` / `minProjectedSocTsDisplay` | v1.195.0: the restored walk's low; null when `pvForecastUnavailable` or with no SoC basis |
 | `restoredCoreCount` | v1.195.0: connected home Cores not reporting live whose own recorded PV history the display basis adds (one with none is not counted); 0 ⇒ the cards show the alarm basis |
 | `homeDpusConnected/Reporting/CoveragePartial` | coverage caveat |
-| `structurallyIncomplete` | basis incomplete (gate below); selects the short negative-cache TTL |
+| `structurallyIncomplete` | basis incomplete (gate above); selects the short negative-cache TTL |
 | `homeBasisPending` | v1.187.10: built while a connected home Core's first reading was pending; publishers send the PV pair and Projected Low SoC as null while it is set |
 | `pvForecastUnavailable` | v1.178.0: the display basis has no PV history at all (`restoredPvSpan === 0`); publishers send null (HA "unknown") instead of a model-less 0 |
 | `alarmSolar` | v1.220.0: whose solar the alarm-facing fields count and why the panel's readings are not counted (the alarm basis, above); absent on the `forecast` report |
 | `solarModelSns` | v1.186.5: sorted SNs of the home Cores the solar model was fitted on; gates cache reuse and forecast-skill scoring |
 | `poolFullWh` | v1.187.18: the backup pool's full capacity (Wh) the SoC trajectory was integrated against; null with no SHP2 or an untrusted pool; read by the probabilistic band. v1.187.19: `backupFullCapWh × poolCapacityScale`, the packs' measured capacity (was the nameplate sum) |
-| `poolCapacityScale` / `poolCapacityBasis` / `poolOverheadW` | v1.187.19 — the measured basis and the drain overhead the trajectory used (§5.1.3a); the probabilistic band reads `poolOverheadW` |
+| `poolCapacityScale` / `poolCapacityBasis` / `poolOverheadW` | v1.187.19 — the measured basis and the drain overhead the trajectory used (§5.1.3a); a Core that is not reporting counts at its last ratio for 30 days, then at the lowest ratio known, and `poolCapacityBasis` says which (`measured`, `held`, `min-known`, `nameplate`); the probabilistic band reads `poolOverheadW` |
 | `weatherFetchedAtMs` | v1.189.0: when the weather the forecast was built on was fetched (null without weather); the `maxWeatherAgeMs` test above reads it |
 
 #### Endpoint
@@ -510,9 +518,10 @@ of the day's daylight hours):
 
 **One coverage rule for both consumers.** `coreCoverageByDay` holds every Core a
 day is measured on to the same bar: a Core with no readings on a day is a gap that
-day, whatever the reason. The pv-bias factor measures each day on every current
-home Core, so a wholly dark Core fails every day and the factor degrades to its
-neutral 1.0 no-op. The forecast skill (section 4) measures each day on the Cores
+day, whatever the reason. The pv-bias factor measures each day on every home Core
+read since the add-on started, so one of them that goes dark fails every day it is
+dark and, with fewer than 3 days left, the factor is its neutral 1.0 no-op; a Core not
+read since then is in neither the model nor the measure. The forecast skill (section 4) measures each day on the Cores
 the membership record says were in the pool that day (`coresOn`, from
 `skillRosterByDay`). Before v1.196.0 the skill path exempted a Core until its
 first in-window sample (`skipBeforeJoin`, v1.93.0, made per-day in v1.94.0: "had
@@ -523,6 +532,11 @@ forecast miss: +50% a day with one of three Cores dark, +200% with two. The days
 2026-08-11..08-19, scored on the current Cores with the dark and not-yet-pooled
 ones exempted, read as 184–258% misses until they left the window around 09-19;
 PV band coverage fell to 72% < 78% and the basis gate closed anyway.
+
+**The hours of a daytime charge (v1.189.0).** The arrays back off beside a grid charge, so the hours
+in which a super off-peak charge of the add-on held the pool (from the window's open to an hour past
+its close) are taken out of the Cores' PV before the factor is measured. Such a day then misses the
+80% bar and is left out; with fewer than 3 days left the factor is 1.0.
 
 ```
 predWh = Σ_h  resp[hod].coeff · ghi(h)          // where coeff != null
@@ -607,8 +621,8 @@ biasFactor = totalActual / totalPredicted  (Σactual/Σpredicted; null if totalP
 
 > `biasFactor` is the **multiplier convention**: >1 = model UNDER-produces (alarm
 > scales PV up). This is the same quantity `computePvBiasCorrection` clamps.
-> Note `/api/degradation`'s forecast bias (in `reports.ts`) is `mean(pred−actual)
-> Wh/h` — the opposite-signed *additive* convention for the SAME error.
+> Note the bias of `/api/backtest/forecast` (the `backtest` report in `reports.ts`) is
+> `mean(pred−actual) Wh/h` — the opposite-signed *additive* convention for the SAME error.
 
 Actuals are scoped to **SHP2-connected home DPUs only** (v0.21.0), matching the
 predictor's training set: the current home Cores, or on a day before a
@@ -619,7 +633,11 @@ like-for-like swap loses the day of the swap and any unconfirmed day before it. 
 `${windowDays}:${ghiBasis}` and valid only for the forecast it was scored against
 (`forecastTs === forecast.generatedAt`, v1.186.5); a structurally incomplete forecast, or
 one whose model was fitted on other home Cores than the current map's
-(`DayForecast.solarModelSns`), is never scored (empty, uncached).
+(`DayForecast.solarModelSns`), is never scored (empty, uncached). Nor is anything scored while no
+home Core has been read since the add-on started (empty), and a Core that went dark later makes each
+of its dark days a coverage gap: with the Cores dark the report loses its scored days,
+`/api/confidence` its `forecastDayR2`, and the band below its calibration. The planning layer has its
+own skill on the panel's readings ([chapter 15.5](15-5-night-charge-panel-solar-basis.md)).
 
 Each report built on the forecast (skill, band, multi-day, runway, clipping, forecast alerts)
 reads the forecast before its own cache. Since v1.191.2 that read is a cache hit, about
@@ -651,7 +669,7 @@ default-basis call can never be served a realized-basis score, or the reverse. O
 realized-first, falling back to `ghi_wm2` hour by hour where no realized row exists:
 solar-model training, the soiling decomposition and the alarm-model backtest.
 Realized capture began with v1.156.0 (on the reference plant, 2026-09-06 17:00 MST), and `past_days=7` cannot backfill
-earlier hours. Windows longer than about 15 days therefore mix the two bases until
+earlier hours. A window that reaches back before the first capture therefore mixes the two bases until
 the older hours age out. `cloud_pct` remains first-write. Every reader goes through
 `queryRealizedGhi`, and a parser-based test pins the exact set of its callers.
 
@@ -770,7 +788,7 @@ the calibrator is `shrunk` or `floor-pinned`. When realized error meets or excee
 produced half-width, the calibrator is `saturated`: the band is too narrow and the
 calibrator cannot widen it, so coverage can fall below 80%. `bandSigmaCalBasis` (v1.149.0)
 publishes which of the five states (`operator-override` / `shrunk` / `floor-pinned` /
-`saturated` / `uncalibrated`) produced `bandSigmaCal`. Known gaps the floor is insurance for (v1.31.0 review): the calibrator's errors come from a *current-model hindcast against stored irradiance*, so they (a) are rewritten when the model re-learns, (b) since v1.173.1 score against realized-first irradiance (`ghi_wm2_realized`, falling back hour by hour to first-write `ghi_wm2`): they carry none of the weather-forecast error that a day-ahead band's real error contains, except on fallback hours, which still carry a ~3–4-day-lead forecast component (see §3.4, Irradiance basis, and §3.8), (c) apply `pvBiasFactor` as
+`saturated` / `uncalibrated`) produced `bandSigmaCal`. Known gaps the floor is insurance for (v1.31.0 review): the calibrator's errors come from a *current-model hindcast against stored irradiance*, so they (a) are rewritten when the model re-learns, (b) since v1.173.1 score against realized-first irradiance (`ghi_wm2_realized`, falling back hour by hour to the live weather cache, then to first-write `ghi_wm2`): they carry none of the weather-forecast error that a day-ahead band's real error contains, except on hours that fall back to first-write, which still carry a ~3–4-day-lead forecast component (see §3.4, Irradiance basis, and §3.8), (c) apply `pvBiasFactor` as
 a plain daily multiply while publication re-clamps per-hour at the physical
 ceiling — under an *under-prediction* regime (`pvBiasFactor > 1`, ceiling
 pinned) the calibrator's basis sits above the published series and its errors
@@ -781,23 +799,28 @@ days (errorPct null) and `adjPred ≤ 0.5` days drop rather than scoring as
 edge can carry a phantom error (conservative direction: it inflates q80). All
 four are resolved properly by archive-based out-of-sample scoring, not by
 patching the hindcast basis further. The recorder's `forecast/pv_next24_wh`
-archive series (v1.31.0, written by the main process's GHI-persistence tick)
-accumulates the *issued* forecasts so a future release can score genuinely
+archive series (v1.31.0, written by the main process's GHI-persistence tick; since v1.191.4 only on a
+complete basis, so nothing is written while a home Core is restored from its records or none is read,
+`forecastArchivable`) accumulates the *issued* forecasts so a future release can score genuinely
 out-of-sample; the published `calScoredDays` + `bandRealizedCoveragePct`
 diagnostics make the coverage claim continuously measurable — a reading
 trending toward 80% is the signal to revisit the floor, below it is a
 regression. **NOT an alarm input** (verified by exhaustive consumer census, v1.30.0 audit; wiring any
 field into mqttDiscovery/alerts/runwayAlarm requires re-auditing the calibration).
-Consumers: the display, the recommend-only MPC planner, and the night-charge advisor
+Consumers: the route below (no card draws the band), the recommend-only MPC planner, and the night-charge advisor
 (§15), which sizes a charge from the per-hour P10 PV, `realizedDailyErrHalfFrac`
 (multi-day widening) and `bandCoveredDays` / `calScoredDays` (basis gate; the rounded
-`bandRealizedCoveragePct` until v1.216.6). Below 14 scored
+`bandRealizedCoveragePct` until v1.216.6). The advisor takes this band only where it passes that gate
+and covers the Core of every connected slot; otherwise, as with the Cores dark, it makes no plan in
+advisory mode, and in a write mode takes the same figures from the band built on the panel's readings
+(`planningProbabilisticForecast`, v1.204.0, [chapter 15.5](15-5-night-charge-panel-solar-basis.md))
+where its checks pass, or makes the cushion-only plan, in which no solar is counted (chapter 15 part 1). Below 14 scored
 days the band published here stays the raw one (`uncalibrated`) and
 `realizedDailyErrHalfFrac` is null; from 4 scored days the night-charge advisor
 nevertheless plans, on a widened copy of this band's P10 that it keeps to itself —
 the provisional band ([chapter 15 part 1](15-1-night-charge-planning.md)). Nothing
-published here moves: the display, the alarms and the night ledger read the band as
-it is, and the advisor's coverage gate reads `bandCoveredDays / calScoredDays` on it.
+published here moves: the route serves the band as it is, the night ledger records the
+band the plan took unwidened, and the advisor's coverage gate reads `bandCoveredDays / calScoredDays` on it.
 
 #### PV band per hour
 
@@ -819,7 +842,7 @@ monotone in z and the z=∓1.282 paths are exact P10/P90 trajectories.
 
 **Full capacity** (`fullKwh`) — v1.187.18: a production forecast carries the capacity its
 trajectory was integrated against (`DayForecast.poolFullWh`; since v1.187.19 the packs' measured
-capacity, `backupFullCapWh × poolCapacityScale`), and that value is used directly. The back-out
+capacity, `backupFullCapWh × poolCapacityScale`, on held ratios while a Core is not reporting), and that value is used directly. The back-out
 below applies only to a forecast without it (hand-built ones): it is inverted from the forecast's
 own SoC trajectory with the drain that built it — `runwayDrainW(load, poolOverheadW ?? 0)`
 (v1.187.19; `netKwh` in the code), so a forecast with no overhead is read with the
@@ -894,6 +917,7 @@ A non-finite PV/load hour sets `windowUnscored` and nulls the min/max summaries
   uncertaintyKwhStdev, bandSigmaCal?, bandSigmaCalBasis?,   // v1.149.0: which of five states produced bandSigmaCal
   realizedDailyErrHalfFrac?, calScoredDays?, bandRealizedCoveragePct?,   // v1.31.0 coverage diagnostics
   bandCoveredDays?,                                                       // v1.216.6 the count the gate reads
+  weatherFetchedAtMs?,   // v1.189.0: when the weather of the forecast it was built on was fetched
   solarModelSns? }   // v1.187.0: Cores the day forecast's solar model was fitted on (null = unknown)
 ForecastBand = { ts, p10W, p50W, p90W, p10SocPct|null, p50SocPct|null, p90SocPct|null }
 ```
@@ -913,7 +937,8 @@ for a pessimistic P10 PV envelope, and by the night-charge advisor (§15).
 Extends the 24 h horizon to `horizonDays` (default 3, clamped 1–7 at route) with
 per-day rollups over site calendar days (`date` is the site date). Cached `MULTI_DAY_TTL_MS = 30 min`, keyed by `horizonDays` (v1.33.0:
 otherwise a `days=3` UI call answered the night-charge planner's `days=4` request and
-truncated its weekend lookahead).
+truncated its weekend lookahead), and since v1.187.18 reused only for the day forecast it was built on
+(`forecastTs`); one built on a structurally incomplete forecast is not cached.
 
 #### Calculation
 
@@ -942,7 +967,9 @@ SoC integrated with the same DC-bus balance as the day forecast — on the measu
 (`backupFullCapWh`/`backupRemainWh × capacityScale`) with `socWh + (pv − runwayDrainW(load,
 overheadW))` since v1.187.19, a surplus stored at `η_c` (`chargeLegStep`) since v1.194.0 —
 clamped `[0, fullWh]`. Report-only, never an alarm gate. The
-night-charge planner reads only each hour's `pvW`/`loadW` from this report, never `socPct`.
+night-charge planner reads only each hour's `pvW`/`loadW` from this report, never `socPct`; on a night
+planned on the panel's readings (v1.204.0) it reads them from the same rollup made on the planning layer
+(`basis: 'planning'`), which the route does not serve.
 
 #### Output (`MultiDayForecast`)
 
@@ -1041,8 +1068,8 @@ it always holds its default; only a standalone run can set it.
 | `PEAK_RESPONSE_MIN_GHI_WM2` | env-only | 300 | brightness floor for `peakCoeff` headline |
 | `RUNWAY_DISCHARGE_EFFICIENCY` | env-only | 0.94 (clamp 0.80–1.0) | η in DC-bus SoC balance `load/η` |
 | `DISPATCH_ROUND_TRIP_EFFICIENCY` | env-only | 0.86 (clamp 0.80–1.0) | v1.194.0 — its square root (0.927) is the charge leg `η_c` a surplus hour is stored at, in the day and multi-day SoC walks and the band (and the runway) |
-| `RUNWAY_POOL_OVERHEAD_FLOOR_W` | add-on (optional) | 270 (clamp 0–1500) | v1.187.19 — the pool overhead added to `load/η` never falls below this while the panel reports a pool (§5.1.3a); the reference plant's figure, fitted on three Cores |
-| `RUNWAY_CORE_OVERHEAD_W` | add-on (optional) | 90 (clamp 0–500) | v1.187.19 — × connected Cores; raises the overhead above the floor for a pool of more than three Cores (§5.1.3a) |
+| `RUNWAY_POOL_OVERHEAD_FLOOR_W` | add-on (optional) | 270 (clamp 0–1500) | v1.187.19 — the pool overhead added to `load/η` never falls below this while the panel reports a pool (§5.1.3a); the reference plant's figure, fitted on three Cores. The night charge counts the same figure in its outage cushion (v1.201.0) and its walks (v1.202.0) |
+| `RUNWAY_CORE_OVERHEAD_W` | add-on (optional) | 90 (clamp 0–500) | v1.187.19 — × connected Cores; raises the overhead above the floor for a pool of more than three Cores (§5.1.3a), the night charge's figure included |
 | `RUNWAY_DRAIN_MARGINAL_EFFICIENCY` | env-only | 0.94 (clamp 0.80–1.0) | v1.187.19 — η_m in `overheadW + load/η_m`; the `max()` keeps the drain ≥ `load/η` |
 | `INCOMPLETE_FORECAST_TTL_MS` | env-only | 150000 | negative-cache TTL for incomplete forecast |
 | `FORECAST_RECENT_LOAD_WINDOW_MS` | env-only | 3 h | recent-load trailing window |
@@ -1051,6 +1078,7 @@ it always holds its default; only a standalone run can set it.
 | `FORECAST_NIGHT_OVERPREDICT_RATIO` | env-only | 1.5 | night-trim trigger ratio |
 | `FORECAST_NIGHT_BLEND` | env-only | 0.6 | night-trim blend weight |
 | `FORECAST_NIGHT_MAX_TRIM` | env-only | 0.5 | night-trim floor cap |
+| `FORECAST_LOAD_HALF_LIFE_DAYS` | env-only | 7 | recency half-life of the load curves, in days; 0 or less = plain mean |
 | `PROB_LOAD_SIGMA_FRAC` | env-only | 0.15 | load-side 1σ fraction in the ensemble |
 | `PV_BAND_SIGMA_CAL` | env-only | (auto) | manual band-cal override, clamp 0.1–2 |
 | `NWS_ENABLED` | add-on | off | enable NWS cloud ensemble |
@@ -1097,8 +1125,8 @@ Hard-coded (non-env) constants: `DAYLIGHT_GHI=20`, `MIN_RESPONSE_PAIRS=2`,
   the physical ceiling.
 - **Structural incompleteness** is surfaced (`structurallyIncomplete`) and
   short-negative-cached; the SoC/floor alarms read the live snapshot's
-  `backupBatPercent`, not the forecast, so caching an incomplete forecast is
-  alarm-neutral.
+  `backupBatPercent` (or the Cores' percent in its place, v1.221.0, chapter 5), not
+  the forecast, so caching an incomplete forecast is alarm-neutral.
 - **Empty/cold load curve is never cached long** (v0.15.21 / v0.57.0 / v0.73.0
   gate on input spans, never output values — a real zero-PV night still caches).
 - **P90 clamped to the physical array ceiling** (`pvCeilingW`); P10 floored at 0.
