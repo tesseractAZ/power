@@ -64,7 +64,7 @@ There are **two distinct grid metrics** and they are not interchangeable:
 | **Grid import to battery** | DPU `ac_in` | `ac_in` (per DPU) | grid that AC-**charged the DPUs** — a *subset* of home grid | `fleet_grid_import_wh` |
 | **Whole-home grid import** | SHP2 `wattInfo.gridWatt` | `grid_home_w` (SHP2) | grid metered at the SHP2 main that serves **home loads directly through the panel** — the term that closes the *load* balance | `fleet_grid_home_wh` |
 
-On an SHP2 home the DPU `ac_in` reads **~0** while real grid flows through the
+On an SHP2 home the DPU `ac_in` reads **~0** outside a grid charge while real grid flows through the
 SHP2 main. Therefore **`grid_home_w` is the authoritative grid term** for the
 solar-fraction, carbon, and tariff KPIs. But `grid_home_w` was only instrumented
 in v0.34.0 with **no historical back-fill**, so for ~7 days after that update it
@@ -112,11 +112,12 @@ physically impossible `solarFractionOfLoadPct = 127%`.
    ~0.011 %). Cache retains ~10 days, pruned at 256 entries. It is cleared, with the
    report caches, when rows leave `samples` (a held-sample move, v1.188.1: the samples
    generation, architecture chapter section 4.4).
-3. **Restore cloud-wedged cores (v0.78.0):** a SHP2-connected SN that's absent
-   from the live device map (cloud-wedged) is added back by enumerating the
+3. **Restore unprojected cores (v0.78.0):** a SHP2-connected SN with no projection
+   (absent from the device map, or dark since a restart: a Core listed offline is
+   not fetched) is added back by enumerating the
    `pack{N}_in/out` metrics that *actually exist* in the recorder via
    `listMetrics(sn)` — anti-fabrication: real recorded metrics only, an SN with
-   no history contributes 0.
+   no history in the window contributes 0.
 4. **Grid coverage gate:**
    ```
    gridHomeCoverageFrac = coverageMs(grid_home_w) / coverageMs(panel_load)   // clamped ≤1
@@ -149,8 +150,11 @@ physically impossible `solarFractionOfLoadPct = 127%`.
 
 #### 1.4 Coverage telemetry (`selfConsumptionCoverage`)
 
-Because each home core's own metrics are integrated, a wired core that goes
-cloud-offline silently deflates the KPIs. `selfConsumptionCoverage(connected,
+Because each home core's own metrics are integrated, the hours a wired core is
+cloud-offline are missing from `pvKwh`, `gridImportKwh` and the battery sums: these read
+low, and the PV split and `directUseRatioPct` built on them are off (the energy bridge of
+2.2 (c) is not read here). `solarFractionOfLoadPct` is not deflated: it is built on the panel's own load and the gated
+grid term. `selfConsumptionCoverage(connected,
 homeDpus, devices, shp2Present)` reports:
 
 - `homeDpusConnected` = `connected.size`
@@ -158,10 +162,12 @@ homeDpus, devices, shp2Present)` reports:
   `devices[sn].online !== false`
 - `coveragePartial` = `shp2Present && (homeDpusConnected===0 || reporting < connected)`
 
-> **Anti-footgun (v0.69.0):** when the SHP2 *itself* is cloud-offline it reports
-> **zero** connectors — the KPI is *least* trustworthy. Deriving the flag naively
+> **Anti-footgun (v0.69.0):** when the SHP2's projection lists
+> **zero** connectors the KPI is *least* trustworthy. Deriving the flag naively
 > as `reporting < connected` would read `N < 0 = false` ("fine") in exactly that
-> window. The explicit `homeDpusConnected===0` clause flags it partial.
+> window. The explicit `homeDpusConnected===0` clause flags it partial. A panel that goes
+> cloud-offline keeps its last connector list, so this clause does not flag it; with no
+> panel projected (offline since a restart) `shp2Present` is false, and the flag with it.
 
 **On the digest card (v1.216.7).** In the Dashboard's Overview digest, the Self-consumption
 (7-day) tiles read these fields (`web/src/cards/insightsText.ts` `selfConsumptionTiles`). PV gen,
@@ -244,7 +250,7 @@ change or the floor-gap re-seed is carried across explicitly (path (b)).
 #### 2.2 The two accumulation paths
 
 **(a) Watt-integrated fleet keys** — `fleet_pv_wh`, `fleet_load_wh`,
-`fleet_grid_import_wh`, `fleet_grid_home_wh`, plus `circuit_<N>` keys.
+`fleet_grid_import_wh`, `fleet_grid_home_wh`, plus `circuit_<N>_wh` keys.
 `rollupLifetime()` runs every **5 min** (`LIFETIME_ROLLUP_INTERVAL_MS`; first run
 ~30 s post-boot). Each tick, for each key it integrates
 `integrateWh(samples, watermark, now)` from `watermark − LIFETIME_ROLLUP_LOOKBACK_MS`
@@ -1275,9 +1281,10 @@ the hours the one-step rule had revoked the field); the sensors cannot carry a q
 published or withheld. The rollup books an unchecked window on the inferred basis. The
 inferred basis has no power figure, so in daylight with no PV field for the slot, or one
 found below today, or while an online panel's reading is not fresh, both sensors publish
-null (unknown) rather than a partial sum: their readiness flag is `flowBridged` (`publishReadiness.ts`), which the Cores'
-own in/out/AC-import sums (`flow`) do not share. A dark slot whose panel is itself
-cloud-offline is left out of both sums instead (`leftOut` in the debug block), as an
+null (unknown) rather than a partial sum: their readiness flag is `flowBridged` (`publishReadiness.ts`), which the fleet's
+in/out/AC-import sums (`flow`) do not share: those count a dark Core from its slot's readings
+(v1.188.1), and are null while a slot reading they need is missing, or while no home Core is online
+with a projection. A dark slot whose panel is itself cloud-offline is left out of all these sums instead (`leftOut` in the debug block), as an
 offline Core always was: nothing of it can be read or bridged until that panel returns,
 and on a two-panel plant a garage panel that drops off the cloud with its Core must not
 blank the house's Fleet PV and Battery Net for the whole outage. Before the bridge both were withheld

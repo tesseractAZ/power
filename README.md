@@ -31,7 +31,7 @@ time-of-use tariff (APS R-EV built in; another described by `TARIFF_PLAN`) to th
 next one, up to four days ahead, on P10 solar, P90 load and any predicted EV session at its P90
 energy. It solves the grid buy by bisection so the pool holds its reserve floor plus an outage
 cushion: by default, the energy to run the panel's backup circuits at 1.25 × their measured 7-day
-mean load through a 4-hour outage. A `cost` objective fills further toward a solar-headroom or
+mean load, plus the Cores' own standby, through a 4-hour outage. A `cost` objective fills further toward a solar-headroom or
 state-of-charge ceiling; it does not price. Every recompute is published, and each evening's plan
 of record is frozen in a never-pruned ledger and scored against metered PV, load, grid import and
 the energy delivered into the packs; bounded calibrations learn from that record, and a
@@ -45,14 +45,18 @@ super-off-peak charge can take the night's place (`ARB_COST_WINDOW`; unset, it i
 dynamic-programming dispatch planner publish recommendations on the HTTP API that are never
 applied.
 
-When the pool is projected to reach its reserve floor — or a battery, cell, grid or telemetry
+When the pool is projected to reach its reserve floor — or a battery, cell, equipment or telemetry
 condition turns critical — Power raises an alarm on the dashboard and, once `BROADCAST_ENABLED`
 is on, an **audible alarm** on the speakers the owner configures: a chime and a spoken
 description (English, with an optional Spanish second pass) over Music Assistant and an optional
-announce-capable SIP phone, retried when delivery cannot be confirmed. The runway behind it is
+announce-capable SIP phone, retried when playback fails. The runway behind it is
 an islanded simulation, hours to reserve and to empty if the grid dropped now, on a pool
 capacity scaled by the packs' own measured full-charge capacity where one is known (nameplate
-until then).
+until then). The depletion alarm stands on the panel's readings, so it goes on while a Core is
+offline in the EcoFlow cloud; the checks inside a pack wait until that Core reports again. A fault
+in the equipment (an error code, a Core out of the backup pool, an overheating battery, a failing
+cell) is repeated by day, on the speakers and the phone that are set up, until it is over or
+somebody presses **Acknowledge** in the red box at the top of the page.
 
 It ingests EcoFlow IoT-Open telemetry (HMAC-SHA256-signed REST polled every 60 s, plus live MQTT)
 and checks it before trusting it: a panel payload the cloud keeps replaying and a frozen reading
@@ -64,7 +68,7 @@ learners read the recorder there) and the telemetry-integrity detectors run on t
 Results are served four ways: a **web dashboard** (React + Tailwind CSS 4, also in the Home
 Assistant sidebar through Ingress), a **control-room TUI** (in the browser, and over SSH once
 `SSH_ENABLED` is on), opt-in **Home Assistant MQTT-discovery entities**
-(`MQTT_DISCOVERY_ENABLED`; about 100 sensors, binary sensors and alarm-priority switches, plus a
+(`MQTT_DISCOVERY_ENABLED`; more than 100 sensors, binary sensors and alarm-priority switches, plus a
 power and an energy sensor for every Smart Home Panel 2 circuit; the energy counters feed the
 Energy Dashboard), and opt-in **Home Assistant notifications** with companion-app push.
 
@@ -92,13 +96,14 @@ reports the site clock, coordinates, currency and PV array in force.
 > and what to do, what Power writes to your devices, options by goal, and troubleshooting.
 > Every option is in [`docs/guide/options.md`](docs/guide/options.md) and every Home
 > Assistant entity in [`docs/guide/entities.md`](docs/guide/entities.md). The
-> [engineering reference](docs/reference/README.md) (~15,500 lines in 24 reference files)
+> [engineering reference](docs/reference/README.md) (~15,800 lines in 24 reference files)
 > documents **every** feature and engine — what each does, the exact algorithm and math it
 > computes, how data traces through the pipeline, its endpoints/sensors, config knobs, and
 > edge-case guards. This README is the tour; the reference is the manual.
 >
-> 🖨️ **Offline / printable:** a single-file **`.docx` and `.pdf`** build is attached to every
-> [GitHub Release](https://github.com/tesseractAZ/power/releases). It holds this README, the
+> 🖨️ **Offline / printable:** a single-file **`.docx` and `.pdf`** build is attached to each
+> [GitHub Release](https://github.com/tesseractAZ/power/releases) whose documentation build
+> succeeds. It holds this README, the
 > operator guide with its setup, option and entity pages, `SECURITY.md` and the whole engineering
 > reference, and a link between them jumps within the document. Nothing in the frozen
 > [`docs/history/`](docs/history/) is printed. The table of contents lists every level-1 and
@@ -174,18 +179,22 @@ text or an OCR read of the image holds a device name ending in a hyphen and four
   connected slot).
 - **One or two Smart Home Panels.** The panel on the account at first start is
   recorded as the house panel; a panel added later never takes over, and the role
-  never moves by itself. Every alarm, sensor and night-charge write resolves to the
-  house panel.
+  never moves by itself. The sensors, the house-pool alarms and every night-charge write
+  resolve to the house panel; a second panel raises alarms of its own on its charge levels,
+  reserve, runway, battery slots and circuits.
 - **The cloud is not taken at its word.** A 200 OK that replays a stale copy of the
   last reading is detected and published as stale, a frozen panel reading reads
-  `unknown` in Home Assistant rather than as live values, and a cloud "offline" flag
-  on a Core whose own data is still arriving is held for at most 3 minutes before it
-  is announced. A device's readings are recorded only while they are fresh, so a Core
+  `unknown` in Home Assistant rather than as live values, and a Core the cloud lists as
+  offline is shown on the Alerts tab, not announced, unless the panel reads its slot as
+  not connected. A device's readings are recorded only while they are fresh, so a Core
   left offline in the cloud leaves a gap in its history, not its last reading repeated.
 - SQLite time-series (adaptive interval + value-epsilon dedup; retention set by
   `RECORDER_RETENTION_DAYS`, default 30 days, 7–3,650 accepted) and monotonic
-  lifetime-energy accumulators wired into the HA Energy Dashboard. The night-charge
-  ledger and lifetime totals are never pruned.
+  lifetime-energy accumulators wired into the HA Energy Dashboard; two more counters, which
+  go in no Energy setting, split the batteries' charge by source (from the grid, from solar).
+  A check of Home Assistant's Energy settings names a Power entity that is in the wrong
+  place or counted twice, and changes nothing. The night-charge ledger and lifetime totals
+  are never pruned.
 
 **Forecasting**
 - Per-hour-of-day **GHI→PV response model** (OLS, brightness/sample-gated) fed by
@@ -193,6 +202,9 @@ text or an OCR read of the image holds a device name ending in a hyphen and four
 - Day-ahead PV + load + **projected state-of-charge** curve, a self-calibrating
   **P10/P90 probability band**, a multi-day horizon (3 days by default, up to 7),
   and a **forecast-skill** backtest (predicted-vs-actual daily kWh: MAE, bias, r²).
+- For a Core the add-on has not read since it started, the forecast cards and the runway
+  count the solar the panel measures on its slot, while those readings pass their checks
+  (among them a 7-day energy balance).
 - A **first-principles clear-sky** PV ceiling and a realized ÷ theoretical score (API); nothing
   compares it with the learned model automatically.
 
@@ -210,6 +222,8 @@ text or an OCR read of the image holds a device name ending in a hyphen and four
   normalized **PV soiling** decomposition.
 - A **confirmed-defective-pack** latch that follows the pack's serial, not its
   slot, and a **warranty evidence export**.
+- The per-pack engines read the Core's own telemetry: while a Core is offline in the
+  EcoFlow cloud, nothing new is learned about its packs.
 
 **Energy economics & time-of-use arbitrage**
 
@@ -217,11 +231,14 @@ The night-charge pipeline chains the forecasting engines into a sized, guarded a
 Every 30 minutes:
 
 1. **Inputs are shaped to the worst case.** P10 solar comes from the calibrated probability
-   band; P90 load is the day-ahead load curve scaled by a band factor learned from the ledger.
+   band, or, in a write mode where that band is refused or leaves out a connected Core, from one
+   fitted on the panel's own solar reading of each slot once its checks pass; P90 load is the
+   day-ahead load curve scaled by a band factor learned from the ledger.
    Past 24 hours both are widened by the band's realized daily error × √(days ahead), and a
    predicted EV session is laid down at its P90 energy.
 2. **The pool is simulated hour by hour** on its DC bus (pack + PV − load ÷ discharge
-   efficiency, clamped to empty and full) from now, through the coming cheap window, to the
+   efficiency − the Cores' standby, a surplus stored at the charge efficiency, clamped to empty
+   and full) from now, through the coming cheap window, to the
    start of the next one, up to four days ahead, so the hours after the window closes, and a
    weekend or holiday gap, are planned as one stretch. Each charging hour is capped by
    the Cores' charge rate and, where a grid-input limit is set, by that limit less the house
@@ -234,9 +251,12 @@ Every 30 minutes:
    flags any shortfall against the cushion.
 4. **Two figures are disclosed:** the worst-case buy the plan is sized on, and the median-case
    energy the night is expected to draw.
-5. **Basis gates hold a thin plan.** No buy is sized on a missing or climatology-only forecast,
-   with fewer than 14 scored calibration days, or with band coverage under 78%; a start-up data
-   gap defers the evening decision instead of cancelling it.
+5. **Basis gates hold a thin plan.** No solar is credited on a climatology-only forecast, with
+   fewer than 4 scored calibration days (4 to 13 size the plan on a widened band), or with band
+   coverage under 78%. In `advisory` mode such a night has no plan; in a write mode, with a fresh
+   reading of the panel, it is sized on the outage cushion alone (with the `cost` objective,
+   before a gap of more than a day, also toward `ARB_COST_MAX_SOC_PCT`). With no forecast at all
+   there is no plan. A start-up data gap defers the evening decision instead of cancelling it.
 6. **Every night is scored** once its window, the hours after it and the on-peak it governed
    have been metered; the ledger feeds the calibrations and the readiness gate.
 
@@ -271,13 +291,15 @@ objectives, the ledger, and the planners that only advise.
     or at once on a cancel or a grid loss, and audit-logged. Nothing is raised
     within an hour of on-peak or while the add-on's own host is under critical
     pressure (a restore still runs); a restore the panel does not confirm is paged
-    as critical, and no later night is armed while the panel still reads the
+    as critical and sent again, every quarter of an hour for up to a day, and no later
+    night is armed while the panel still reads the
     raised reserve. With the `cost` objective and `ARB_COST_MAX_SOC_PCT` above 50,
     the panel's own per-channel force-charge then carries the pack past the reserve
     ceiling toward the night's target: it switches on just in time, in the last
     stretch of a night whose reserve write has read back, or whose reserve already
     read the target, and off — verified off — at the target or the window close. A
-    night whose outage-cushion line is above 50% is force-charged toward it in the
+    night whose outage-cushion line is above 49% (what the panel holds under a 50%
+    reserve) is force-charged toward it in the
     same modes, whatever the objective, until the window closes.
   - **`auto`** — behaves exactly as `supervised`. Any behaviour of its own must
     branch on a fail-closed readiness gate that graduates only on actuated-night
@@ -286,8 +308,8 @@ objectives, the ledger, and the planners that only advise.
 
   Each night is sized worst-case (P10 solar / P90 load) so the pack holds
   `reserve + outage cushion`, where the **outage cushion is the energy to carry
-  the *islanded* load** — the Smart Home Panel's backup circuits — for a bounded
-  outage (`ARB_OUTAGE_CUSHION_HOURS`, default 4; 0 disables it, and the plan says
+  the *islanded* load** — the Smart Home Panel's backup circuits and the Cores'
+  own standby — for a bounded outage (`ARB_OUTAGE_CUSHION_HOURS`, default 4; 0 disables it, and the plan says
   so; a daytime charge then waits for no outage margin). A never-pruned ledger freezes each night's plan of record, scores it
   against metered solar, load, grid import and the energy delivered into the
   batteries, and prices the night's metered import (energy only, not a bill)
@@ -299,16 +321,19 @@ objectives, the ledger, and the planners that only advise.
   [`docs/NIGHT_CHARGE_ARBITRAGE_DESIGN.md`](docs/NIGHT_CHARGE_ARBITRAGE_DESIGN.md).
 - A **winter mid-day charge**: with the `cost` objective
   (`ARB_COST_MAX_SOC_PCT` above 50) and a tariff with a `super_off_peak` period
-  (the APS R-EV preset's 10:00–15:00 in winter), on the evening before each winter
-  weekday the planner also sizes the charge it would make in the next day's
+  (the APS R-EV preset's 10:00–15:00 in winter), on the evening before a winter
+  weekday (not a holiday, not in the first seven days of the winter season, and not
+  while the confirmed rates make that window no cheaper than overnight)
+  the planner also sizes the charge it would make in the next day's
   super-off-peak window, behind an overnight
   outage backup, and re-checks it on the morning forecast. It is published
   (Midday-Charge entities, a read-only section of the night-charge card, the log)
   and stored on the night's ledger row to be scored against the day; nothing is
   armed, written, pushed or spoken for it unless `ARB_COST_WINDOW` is
-  `super_off_peak`. Then an evening on which the pool needs no outage backup
-  arms that charge in place of the night's, announced the evening before and
-  cancellable.
+  `super_off_peak`. Then, in a write mode, an evening on which the pool needs no outage
+  backup arms that charge in place of the night's when every check passes (among them
+  confirmed rates, two sound plans and a charge of 9 kWh or more measured in the last
+  21 days), announced the evening before and cancellable.
 - A **Charge Now responder** notices the app's force-charge buying grid power
   on-peak and advises (default) or, when set to `supervised`, switches it off.
 - Two advisory round-trip-aware dispatch planners (greedy + a model-predictive
@@ -325,10 +350,19 @@ objectives, the ledger, and the planners that only advise.
   naturally — with a 150 mV ceiling that sounds at any charge level. Mutes for an
   actively balancing pack or a top-of-charge knee are bounded in time and fail
   loud. A warning is never spoken and pushes only below 85% charge; a critical is
-  pushed and announced at any level.
+  pushed and announced at any level. They read the Core's own telemetry: while that
+  Core is offline in the EcoFlow cloud, its packs are not checked.
+- **What the panel reads of each slot stands in for an offline Core:** an alarm for a
+  Core that has dropped out of the backup pool (pushed at any hour), one for a battery
+  that reads warm, hot or overheating (90, 99 and 117 °F), and one for a slot's error code.
+- **Equipment faults are repeated.** A new critical alarm (a warning too, with
+  `BROADCAST_MIN_SEVERITY: warning`) is said once, in its own words; a fault in the equipment
+  is then repeated after an hour (by day) and at 9:00 and 18:00, on the speakers and the
+  phone, until it is over or acknowledged in the red box at the top of the page.
 - **The add-on watches its own sight.** When telemetry stops, it first rebuilds its
   EcoFlow cloud session and only alarms if that remedy fails within a hard
-  deadline, and tries again beside the alarm; a budgeted self-heal also rebuilds a session whose message rate has
+  deadline, or at once when none is available (the last rebuild under 15 minutes ago, or
+  the day's budget spent), and tries again beside the alarm; a budgeted self-heal also rebuilds a session whose message rate has
   collapsed. Host thermal and vitals self-monitoring, and an optional out-of-band
   dead-man heartbeat, cover the case where the host itself fails.
 - Threshold + four families of **learned** alerts (peer-comparison, self-baseline,
@@ -339,25 +373,31 @@ objectives, the ledger, and the planners that only advise.
   on the HTTP API only).
 - **Notifications are Home-Assistant-native** and opt-in: with `NOTIFY_CHANNEL: ha`
   (the shipped default, `none`, sends no alert; the Energy settings check's one-time
-  card, which is not an alert, is created either way) every alert becomes a card in the HA
+  card, which is not an alert, is created either way) an alert at or above
+  `NOTIFY_MIN_SEVERITY` becomes a card in the HA
   notification drawer (dedupe + morning digest, dismissed when the condition clears)
   and, for each service named in `NOTIFY_HA_PUSH_TARGETS`, a real push to the
   companion app, with device serials shortened to their last six characters.
   **Critical alerts — and only critical ones — carry the companion app's
-  documented critical payload**, so a genuine battery, reserve-floor or grid-loss
+  documented critical payload**, so a genuine battery or reserve-floor
   emergency sounds through Do Not Disturb and the silent switch; warnings arrive as
-  ordinary pushes that respect the phone's settings.
+  ordinary pushes that respect the phone's settings. In quiet hours (22:00–06:00 as
+  shipped) no alarm is spoken and pushes wait for the morning digest, critical ones
+  included, unless `CRITICAL_BREAKS_QUIET_HOURS` is on; only the alarm for a Core out of
+  the backup pool and the add-on's own notices (of the night charge, the Charge Now
+  responder, a maintenance window, and a Core back after a day offline) are pushed at
+  any hour. A grid loss by itself is shown, not pushed.
 
 **Delivery surfaces**
 - Audible **broadcast** pipeline: a chime followed by speech rendered locally by
-  Piper over Wyoming (no cloud TTS) — English, then Spanish once a Spanish voice is
-  set — played as
+  Piper over Wyoming (no cloud TTS) — English, then Spanish with `BROADCAST_BILINGUAL`
+  on and a Spanish voice set — played as
   Music Assistant announcements with per-target volume pinning, plus an optional
   **SIP** side-channel to an announce-capable phone. A built-in tone library (+ uploads,
-  per-level assignment). An announcement whose delivery cannot be verified is
-  retried at 30 s, 90 s and 3 min, and a retry re-checks which alarm it names
-  before it plays; a failed speech render still plays the chime, and the words
-  follow 90 s later.
+  per-level assignment). An announcement that fails, or ends too fast to have been
+  heard, is retried at 30 s, 90 s and 3 min (not where the speakers' answer timed out: it may
+  have played), and a retry re-checks which alarm it names before it plays; a failed speech
+  render still plays the chime, and the words are tried once more 90 s later.
 - **Web dashboard** (Dashboard · Solar · Battery · Strategy · Alerts — the
   predictive sections live on their home pages, and the Alert Console is a
   sub-view of Alerts), built with React and Tailwind CSS 4, served on the LAN and
@@ -450,7 +490,7 @@ want to do, and the add-on's Configuration tab shows each one's help text.
 | `rootfs/` | s6 service runner (`etc/services.d/ecoflow-panel/run`) — the options→env bridge that turns the add-on Configuration into the server's environment |
 | `Dockerfile`, `build.yaml`, `repository.yaml` | Container build, digest-pinned per-arch base images, add-on repository manifest |
 | `scripts/` | Docs builder (`build-docs-docx.py`, and `build-docs-pdf.py` for its PDF) and CHANGELOG roller (`roll-changelog.mjs`); CI gates (`check-docs.mjs`, `check-doc-claims.mjs`, `check-mutant-anchors.mjs`, `check-npm-audit.mjs`, `check-no-secrets.py`, `check-release-pr.py`, `validate-addon-config.py`); the golden-capture tool for the frozen characterisation goldens in `server/test/golden/` (`golden-capture.mts`); the README screenshot fixture, replay server and capture tool (`screenshots/`); the mutation harnesses (`mutate-*.mjs`); device probes |
-| `docs/` | `guide/` (the setup checklist for another home, every option and every Home Assistant entity), `reference/` (the engineering reference: an index and one file per chapter or part), `history/` (the engineering release log, the operations audits, the reference plant's notes and an early section of the performance record, frozen), `PERFORMANCE.md` (measured-accuracy record), `NIGHT_CHARGE_ARBITRAGE_DESIGN.md` (binding design of record for the device-write path), `ble-probe-runbook.md` |
+| `docs/` | `guide/` (the setup checklist for another home, every option and every Home Assistant entity), `reference/` (the engineering reference: an index and one file per chapter or part), `history/` (the engineering release log, the operations audits, the reference plant's notes and earlier sections of the performance record, frozen), `PERFORMANCE.md` (measured-accuracy record), `NIGHT_CHARGE_ARBITRAGE_DESIGN.md` (binding design of record for the device-write path), `ble-probe-runbook.md` |
 | `.github/workflows/` | `ci.yml` (type-checks ×3, server tests + README-claim check, mutant-anchor check, personal-data scan, dependency advisories, add-on config/translation validation, Dockerfile smoke, docs `.docx`+`.pdf`) · `release-pr.yml` (release-PR version check, re-run on a title edit) · `tag-release.yml` (on every push to `main`: tags the version the add-on manifest declares, or fails when it cannot be published) · `images.yml` (tests, multi-arch GHCR publish, GitHub Release) · `release.yml` (manual dispatch) · `codeql.yml` (CodeQL analysis). Every job runs on a pinned runner image (`ubuntu-26.04`; `ubuntu-26.04-arm` for the aarch64 image build and for CodeQL). |
 
 ## Development
@@ -475,7 +515,7 @@ can reach the alarm path. Home Assistant offers whatever version `config.yaml` d
 `main` (a lower one too, as a downgrade), so `tag-release.yml` runs on **every** push to `main`:
 when that version is new and above every `vX.Y.Z` tag it creates the tag and dispatches
 `images.yml` — that workflow runs the test suite, builds the multi-arch GHCR image and cuts a
-GitHub Release (with the docs attached); the add-on then updates in place. Full runbook in
+GitHub Release (with the docs attached, when their build succeeds); the add-on then updates in place. Full runbook in
 [reference chapter 12](docs/reference/12-configuration-deployment-security.md#release--publish-pipeline).
 
 The release-PR check (`release-pr.yml`, `scripts/check-release-pr.py`, the required check *"Release
@@ -495,8 +535,8 @@ This is a life-safety system and is held to that bar. The measured record lives 
 [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md). Engines are cross-validated
 against **independent** ground truth — Open-Meteo GHI, first-principles array
 physics, energy conservation, and the system's own forecast backtest — with
-concrete results tracked over time (daily PV matches independent expectation to
-~0–1%; the round-trip efficiency reconciles the conversion losses it should).
+concrete results tracked over time (daily PV matched Open-Meteo to 0–1% at the
+v1.26.0 review; the round-trip efficiency reconciles the conversion losses it should).
 The pool capacity the panel reports is the packs' nameplate sum, not a
 measurement; each pack's battery-management system measures a full-charge
 capacity below nameplate, which [`docs/PERFORMANCE.md`](docs/PERFORMANCE.md) §4
@@ -507,9 +547,9 @@ ships through green tests **plus** an adversarial multi-agent review that
 actively tries to break it. That review earns its keep — e.g. the night-charge
 advisor's review caught safety-direction sizing bugs (an under-buy on charging
 nights, a truncated weekend horizon) *before* they shipped. New actuation defaults
-to advisory; enabling the supervised write is an explicit owner action, and
-unattended (auto) operation is earned only through the learning ledger's
-actuated-night evidence.
+to advisory; enabling the supervised write is an explicit owner action, `auto`
+behaves as `supervised`, and any behaviour of its own is earned only through the
+learning ledger's actuated-night evidence.
 
 Where a guard is subtle enough that a plausible refactor could silently disarm
 it, a **committed mutation harness** proves the tests would catch that exact
@@ -545,9 +585,9 @@ reason **and an expiry date**, and an expired waiver fails the build.
 *This paragraph used to justify the script by saying GitHub's own alerting was
 unavailable — that `/dependabot/alerts` and `/code-scanning/alerts` both returned empty
 on a private personal repository. That was true when it was written and is **false now**:
-the repository is public, and both endpoints return real data (Dependabot has raised and
-closed 33 advisories; CodeQL has 75 alerts, all dismissed or fixed; as of v1.149.0 every
-one of the three alert surfaces is at zero open). Nothing failed when it stopped being
+the repository is public, and both endpoints return real data (as of v1.149.0 Dependabot had
+raised and closed 33 advisories, CodeQL had 75 alerts, all dismissed or fixed, and every
+one of the three alert surfaces was at zero open). Nothing failed when it stopped being
 true, because a claim in prose about an external system has no mechanism holding it
 honest — the same shape as the defects catalogued below. The script's real justification
 was never the outage and survives it: **GitHub alerts notify, they do not block a merge.**
@@ -568,7 +608,7 @@ inert or unreachable, so a quiet reading is not mistaken for a healthy one.
 
 See [`SECURITY.md`](SECURITY.md) for the vulnerability-reporting policy and the
 security posture: an AppArmor profile narrowed to two capabilities and the socket
-types in use; device writes off by default (`NIGHT_CHARGE_MODE: advisory`) and,
+types in use; automatic device writes off by default (`NIGHT_CHARGE_MODE: advisory`) and,
 when enabled, bounded, announced and audit-logged; every write endpoint behind
 Ingress, same-origin or token authorization; the SSH TUI off by default and
 refusing every login until a `TUI_PASSWORD` is set (the same read-only console is

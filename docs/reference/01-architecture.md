@@ -22,7 +22,7 @@ hub for every downstream consumer.
                           EcoFlow Cloud (IoT-Open OpenAPI)
                           │                        │
               REST /device/list + /quota/all      MQTT /open/{user}/{sn}/quota,/status
-              (poll, POLL_INTERVAL_MS=60s)         (push, ~1–9 msg/min per device)
+              (poll, POLL_INTERVAL_MS=60s)         (push, ~5–60 msg/min per device)
                           │                        │
                 snapshot.ts refreshAll()     ecoflow/mqtt.ts on('message')
                 store.setDeviceList()        → translateDpuMqtt() (DPU only)
@@ -69,7 +69,7 @@ freshness clock (see §1.7, *The `lastUpdated` freshness contract*, below).
 
 | Module | Thread | Responsibility |
 |---|---|---|
-| `config.ts` | both | The option table (`OPTIONS`, read through `option(name)`): every add-on option, environment knob and deployment constant with the parse rule its reader applies; the `config` object; lazy-throwing getters for EcoFlow secrets |
+| `config.ts` | both | The option table (`OPTIONS`, read through `option(name)`): every add-on option, and the environment knobs and deployment constants moved to it, each with the parse rule its reader applies; the `config` object; lazy-throwing getters for EcoFlow secrets |
 | `siteTime.ts` | both | The site clock: one IANA zone resolved at module load, and every local date, hour and clock-text helper (section 12) |
 | `siteTimeHa.ts` | main | The site zone's boot log line and the background comparison with Home Assistant's zone |
 | `site.ts` | both | Site location, the PV array the physics uses (`pvSite`), the PV strings and the `GET /api/site` payload |
@@ -83,13 +83,13 @@ freshness clock (see §1.7, *The `lastUpdated` freshness contract*, below).
 | `heldSamples.ts` | main (the worker reads the samples generation) | The recorder's freshness gate, the held-span log and the scan that moves held rows to `held_samples` (4.3, 4.4) |
 | `energyBridge.ts` | main (the worker reads `bridge_ledger`) | Battery and solar energy of a dark home Core metered at its panel slot, and the per-window rows the Today card reads |
 | `readRecorder.ts` | worker (read) | Read-only twin of recorder's read path; parity maintained by convention (§6.1), its own read semantics pinned by `test/worker-offload.test.ts` |
-| `aggregator.ts` | worker | Trapezoidal Wh integration (`integrateWh`, `computeTotals`, `circuitHistoryByDay`) |
+| `aggregator.ts` | both (on main, `integrateWh` for the lifetime rollup and the energy bridge) | Trapezoidal Wh integration (`integrateWh`, `computeTotals`, `circuitHistoryByDay`) |
 | `analyticsWorker.ts` | worker | Worker entry: owns read recorder, runs `buildReport`, self-warms caches |
 | `analyticsWorkerBootstrap.mjs` | worker | `.mjs` shim that registers tsx's loader then imports the `.ts` worker |
 | `analyticsClient.ts` | main | Main-thread proxy: spawn/respawn worker, id-correlate, coalesce + TTL-cache |
 | `reports.ts` | worker | The **report registry** (`BUILDERS`), dependency chains, `WARM_REPORTS` |
-| `analytics.ts` | worker | The ~560 KB compute engine (forecast, runway, degradation, …) |
-| `index.ts` | main | Fastify bootstrap, all HTTP routes, `/ws`, wiring of every subsystem |
+| `analytics.ts` | worker (its pure assemblers also run on main) | The ~700 KB compute engine (forecast, runway, degradation, …) |
+| `index.ts` | main | Fastify bootstrap, the HTTP routes (the backup-window hooks are in `backupWindow.ts`, the browser console's in `console/wsConsole.ts`), `/ws`, wiring of every subsystem |
 | `mqttDiscovery.ts` | main | HA MQTT discovery config + 30s state publish |
 | `console/server.ts` | main | SSH control-room TUI (`startSshServer`, port 2323; the directory was `telnet/` until v1.191.6) |
 | `alertMonitor.ts` / `alerts.ts` | main | Alarm engine (life-safety path) |
@@ -170,14 +170,22 @@ projecting, the store hides phantom packs (`hidePhantomPacks`), annotates stream
   kept only while that string is producing, so the `dpu-pvh-err` / `dpu-pvl-err` warnings
   need the code to stand rather than ride a sunrise-ramp standby code.
 
+The two Core trackers read the Core's own telemetry. While a Core is offline in the EcoFlow cloud
+its inverter and string errors cannot be evaluated (`isDpuEvaluable`, `alerts.ts`); what is left
+is the error code the panel reads at that Core's slot (`trackShp2SrcErrOnsets`). Each REST body of
+a panel is also folded, as received, into the pool-out tracker (`poolOut.ts`, v1.208.0), the alarm
+for a Core that has left the panel's backup pool: it reads the panel alone, so it works while the
+Cores are offline too ([chapter 8](08-1-alerts.md#22-alerts-emitted-id--condition--severity)).
+
 #### 3.4 The `change` event and frame sequencing
 
 Every mutating store method ends with `this.emit('change', this.snap, sn?)`.
 `SnapshotStore.emit` is overridden to bump a monotonic `frameSeq` on each
 `'change'`. Because `snap` is mutated in place (stable reference), consumers key
 on `frameSeq` — not `generatedAt`, which can collide within a millisecond under
-sub-second MQTT bursts. This lets `index.ts` serialize the WS snapshot frame
-**once per emit** (`snapshotFrame()`), reusing the same bytes across all clients.
+sub-second MQTT bursts. This lets `index.ts` serialize the body of the WS snapshot frame
+**once per emit** (`snapshotFrame()`) and reuse it across all clients; each send adds its own
+`serverNowMs`.
 Since v1.217.0 the frame is also rebuilt, with no emit, once it is 30 s old
 (`wsFrameCache.ts`; see "WebSocket `/ws`" below).
 
@@ -303,7 +311,8 @@ Core per hour with no value changing for 20 h. The key is content, not `online` 
 MQTT while listed offline keeps recording, and a device absent from the list keeps its last flag),
 not `lastUpdated` (a bare `/status` flip bumps it) and not `lastQuotaAtMs` (REST only). A device's
 own content arrival emits `change`, so it is recorded at age 0 and the poll cadence and dedupe are
-unchanged; the gate bites only on rows written on another device's event. A latched panel shadow
+unchanged; the 3-min window bites only on rows written on another device's event (the content tests
+hold a device on its own arrival too: a Core whose body is replayed, a panel on its frozen body). A latched panel shadow
 releases with hysteresis (two distinct new bodies), but a body that arrives new is a reading at
 once, so the first moving reading after a replay is recorded while the latch still holds; its own
 replay, the frozen body again, or a cloud alternating between cached bodies is not. (Keyed on the
@@ -551,7 +560,8 @@ Two kinds of lifetime keys:
    the pinned floor (measured ~904 kWh after the 2026-08-20 reconfiguration), so
    both counters read FLAT — silently, for an estimated ~35 days — until the new
    pool climbs back over the old mark. The floors now RE-SEED from the live sum
-   whenever the source set changes, keyed on a fingerprint persisted to
+   when the source set changes (since v1.188.1 once the change has held for
+   `BMS_MEMBERSHIP_SUSTAINED_ROLLUPS`, 3, rollups), keyed on a fingerprint persisted to
    `/data/bms-membership.json` (v0.9.74 established this shape as a one-time
    marker; a fingerprint generalises it, since membership can change again). A
    stable roster still ratchets monotonically, so a transiently-offline device
@@ -565,7 +575,7 @@ Two kinds of lifetime keys:
    2026-09-07), and a step up as energy. A Core joining counts from the re-seed, whose
    negative shift absorbs its packs' history ([chapter 7, path (b)](07-1-energy-accounting.md#22-the-two-accumulation-paths)).
 
-   **v1.98.0 — the gap invariant.** Keying the repair on a fingerprint CHANGE was insufficient: v1.96.0 wrote the fingerprint on first observation without repairing, so on every later boot the fingerprint matched and the branch (with v1.97.0's first-run repair inside it) was unreachable — the freeze survived both releases. The floor/live gap is therefore now checked DIRECTLY: when the floor sits more than `BMS_RESEED_MIN_GAP_WH` (50 kWh) above the live sum for `BMS_RESEED_SUSTAINED_ROLLUPS` (2, ~10 min) consecutive rollups, it is re-seeded, at most once per process. Requiring persistence is what makes it safe — a genuinely-offline device cannot open that gap, because held-carry keeps its last-known Wh in the live sum for exactly that reason. The fingerprint path is kept for explicit membership changes, where it repairs immediately instead of waiting out the dwell. v1.193.0 — this re-seed too carries the published counters by a basis shift, so Home Assistant sees no step.
+   **v1.98.0 — the gap invariant.** Keying the repair on a fingerprint CHANGE was insufficient: v1.96.0 wrote the fingerprint on first observation without repairing, so on every later boot the fingerprint matched and the branch (with v1.97.0's first-run repair inside it) was unreachable — the freeze survived both releases. The floor/live gap is therefore now checked DIRECTLY: when the floor sits more than `BMS_RESEED_MIN_GAP_WH` (50 kWh) above the live sum for `BMS_RESEED_SUSTAINED_ROLLUPS` (2, ~10 min) consecutive rollups, it is re-seeded, at most once per process. Requiring persistence is what makes it safe — a genuinely-offline device cannot open that gap, because held-carry keeps its last-known Wh in the live sum for exactly that reason. The fingerprint path is kept for explicit membership changes, where it re-seeds whatever the size of the gap, since v1.188.1 once the changed source set has held for `BMS_MEMBERSHIP_SUSTAINED_ROLLUPS` (3) consecutive rollups. v1.193.0 — this re-seed too carries the published counters by a basis shift, so Home Assistant sees no step.
 
    **v1.103.0 — membership history (`membershipHistory.ts`).** Pool membership was resolved once from the live snapshot and applied across historical windows, so a query spanning a reconfiguration attributed one fleet's energy under another's roster — and `computeLocalPackRte` accumulated 77,218 Wh in against 92,676 Wh out (a round-trip ratio of 1.20, impossible) because the two legs of a day were measured over different batteries. A timestamped record of the connected-DPU set is now appended on EVERY rollup (`recordMembership` is idempotent; recording the STATE rather than the EVENT is what makes the first entry appear on a stable plant). `membershipVerdict(from,to)` returns `stable` / `changed` / **`unknown`** — a window predating the record is REFUSED, never assumed clean — and an empty fingerprint (panel unreadable) is never recorded. The pack-DC RTE excludes non-`stable` days and reports `excludedDays`; `computeTotals` declares its `membershipBasis`. Honest limit: history cannot be reconstructed backwards, so windows before this release report `unknown`. Since v1.196.0 each entry also carries the panel slot each Core held (`slots`, `<panel SN>:<slot>` → Core, from `connectedSlotMap`): the same Cores in other slots update the newest entry in place (no membership change), and an entry from before v1.196.0 gains its slot map on the first rollup after the update. A fresh reading of every panel (`shp2ReadbackFresh`) stamps the newest entry `confirmedMs`, at most once an hour: a cloud-offline panel keeps its last projection, so the record cannot vouch for the stretch between an entry's last stamp and the next entry. The forecast-skill hindcast reads it to measure each past day on that day's Cores ([chapter 3](03-solar-forecast.md)).
 
@@ -622,7 +632,9 @@ resume after a silence, persists a durable marker (not synthetic samples) to
   on every home write records a gap for any SN silent past
   `PER_DEVICE_GAP_THRESHOLD_MS` (6 h), once per blackout (`perDeviceGapOpen`),
   logged as `DEVICE TELEMETRY GAP`. The per-SN clocks are seeded at boot so a
-  blackout spanning a restart is still seen. The seed is an exact index skip-scan
+  blackout spanning a restart is still seen while the device's newest row is inside the
+  retention (4.5); a device dark for longer has no row left to seed from and is not
+  considered again until it writes. The seed is an exact index skip-scan
   (distinct SN → distinct metric → `MAX(ts)`, every statement an index SEARCH) that
   skips only the synthetic SNs; bench spares are filtered at sweep time against the
   live roster. Where the held-sample scan runs (4.4), a record is filed or extended from a
@@ -801,10 +813,12 @@ segment is recoverable, then integrate the exact window.
 
 Heavy multi-second history scans (7-day forecasts, degradation, etc.) used to run
 on the main event loop, intermittently starving the HTTP port and tripping the
-Supervisor watchdog into a restart every ~40 min. Since v0.10.0 all
-recorder-backed analytics run on **one worker thread** with its own read-only
-WAL connection; the main thread keeps the sole write connection and never blocks
-on a SQLite scan.
+Supervisor watchdog into a restart every ~40 min. Since v0.10.0 the
+recorder-backed reports are built on **one worker thread** with its own read-only
+WAL connection; the main thread keeps the sole write connection and runs none of
+those scans. It still reads SQLite itself in bounded pieces, such as the seeds and the
+restart probe at boot (4.7), the lifetime rollup, the steps of the held-sample scan (4.4)
+and the windows the night ledger is scored on.
 
 - WAL allows one writer + many concurrent readers across connections, so the
   worker's read connection sees the writer's committed rows with no locking.
@@ -828,7 +842,7 @@ The worker holds the latest `FleetSnapshot` and builds reports against
 #### 6.3 Self-warm
 
 The worker keeps report TTL caches hot: `WARM_INTERVAL_MS = 4 min` loop (plus a
-500 ms first-warm poll once devices exist) recomputes every report in
+500 ms poll that starts the first pass once a device carries a projection) recomputes every report in
 `WARM_REPORTS` (all no-arg reports the dashboard/HA hit each poll). Recomputes
 happen on the worker, never on main — so an endpoint request returns the cached
 value over a ~1 ms IPC hop.
@@ -861,11 +875,12 @@ bootstrap, correlates request/response by incrementing `id`, and:
   that `alertMonitor` mutates `a.annunciate` on alert objects inside report
   results, so no two consumers share a mutable ref.
   - Default TTL `ANALYTICS_REPORT_TTL_MS = 20_000`.
-  - Overrides: `forecast`/`runway` = 5 s; `curtailmentAlerts`/`baselineAlerts`/
+  - Overrides: `forecast`/`alarmForecast`/`runway` = 5 s; `curtailmentAlerts`/`baselineAlerts`/
     `forecastAlerts` = 3 s (alarm path — coalescing does the heavy lifting, TTL
     staleness stays well under one 20 s alert-eval interval); `circuitHistory`/
     `totals`/`backtest` = 0 (parameterised → coalesce only, no unbounded key
-    growth; HTTP-cached at the endpoint).
+    growth; `/api/summary/today` and `/api/backtest/forecast` HTTP-cache their answers,
+    `/api/circuit/history` does not).
   - Cache key: report name + canonicalised args (sorted keys; numeric args
     `Math.trunc`'d so fractional `{days:7.1}` can't grow the map).
   - `query()`/`listMetrics()` are **not** cached (unbounded `untilMs≈now` args;
@@ -940,7 +955,12 @@ for `FORECAST_DAY_TTL_MS` (30 min) and a structurally incomplete one for
 `INCOMPLETE_FORECAST_TTL_MS` (150 s, env-overridable). An entry is written while at least one
 Core is projected or the house panel is: a process started while every home Core is dark in
 the EcoFlow cloud builds a complete forecast on the panel's load and each connected Core's
-own recorded PV, and caches it (v1.191.2; before, every report that read it rebuilt it). A
+own recorded PV of the last 30 days, and caches it (v1.191.2; before, every report that read it
+rebuilt it). Once that window holds no PV reading of any home Core the entry says so
+(`pvForecastUnavailable`), and `forecastCards` adds the panel's own per-slot solar (v1.218.0).
+`alarmForecast` counts that solar, where its checks accept it, already while a connected Core has
+not been read since the start or has fewer PV hours on record than its slot (v1.220.0;
+[chapter 3](03-solar-forecast.md)). A
 fleet with no projection at all caches nothing. The entry records the dark-Core basis it was
 built on: the connected home Cores with no projection whose recorded PV it re-adds
 (`homeRestoredSns`) and whether a home Core's first reading was pending
@@ -962,8 +982,10 @@ each hour's own samples (`windowIntegrator`). The energy chapter has the rules.
 it depends on." Each entry is a named async builder `(ctx, args) => result`.
 Dependency chains are explicit — e.g. `runway`, `clipping`, `forecastAlerts`,
 `multiDayForecast`, and `probabilisticForecast` each first `await
-getDayForecast(...)` (internally cached, so the repeat calls are free). Report
-names map 1:1 to `analytics.report('<name>')` calls in `index.ts`.
+getDayForecast(...)` (internally cached, so the repeat calls are free). A caller
+passes the name to `analytics.report('<name>')`: most do in `index.ts`, and the three alert
+reports (`curtailmentAlerts`, `baselineAlerts`, `forecastAlerts`) are read by `alertMonitor.ts`
+alone.
 
 `{days}`-parameterised reports (`roundTripEfficiency`, `selfConsumption`,
 `carbon`, `tariff`, `forecastSkill`, `multiDayForecast`) default to 7 or 3 days;
@@ -989,9 +1011,9 @@ macOS resolves `.local` to IPv6). Notable endpoints:
 | `/api/version`, `/api/panel-info` | trivial (`{version, builtAt, ref}`; write-auth hints) | none |
 | `/api/history?sn&metric&since&until&bucket` | `analytics.query()` | 15 s |
 | `/api/summary/today` | `analytics.report('totals', { …, bridged: true })` (a dark home Core counts what the energy bridge booked for it) plus `dayEndMs` and `siteTimeZone`; the default `since` is the site's midnight | 30 s |
-| `/api/site` | `siteResponse()` (`site.ts`): site zone and its source, coordinates and their source, currency, PV strings (global and per Core), the PV array, the web's solar assumptions, mains voltages; per Core a `benchSpare` flag only while `BENCH_SPARE_SNS` is set | 60 s |
+| `/api/site` | `siteResponse()` (`site.ts`): site zone and its source, coordinates and their source, currency, PV strings (global, and per Core with a projection: a Core dark since before the last restart has no entry), the PV array, the web's solar assumptions, mains voltages; per Core a `benchSpare` flag only while `BENCH_SPARE_SNS` is set | 60 s |
 | `/api/calendar.ics` | forecast + EV windows + active NWS alerts | `public, max-age=300` (5 min; honoured by HA's ics calendar) — a subscribable iCal feed; point a calendar client at it |
-| `/api/circuit/history?sn&(ch\|pair)&days` | `analytics.report('circuitHistory')` | none (worker-cached) |
+| `/api/circuit/history?sn&(ch\|pair)&days` | `analytics.report('circuitHistory')` | none at any layer (identical calls in flight share one computation) |
 | `/api/metrics?sn` | `analytics.listMetrics(sn)` | none |
 | `/api/runway`, `/api/degradation`, … | `analytics.report(name)` | 60 s (runway 30 s) |
 | `/api/forecast` | `analytics.report('forecastCards')`: the `alarmForecast` report plus `panelSolar`, as traced above; the route adds `siteTimeZone`, the zone its hours were computed in | 60 s |
@@ -1058,10 +1080,11 @@ proxies `/api` + `/ws` back to this process.
 ### 10. Configuration reference (`config.ts` + env)
 
 `config.ts` holds the option table, `OPTIONS` (v1.191.0): a row for every `config.yaml` option
-(83 with a default and 39 schema-only, 122 in all), every environment knob and every
-deployment constant, each with the parse rule its reader applies (four truthiness conventions,
+(83 with a default and 40 schema-only, 123 in all) and for the environment knobs and
+deployment constants moved to it, each with the parse rule its reader applies (four truthiness conventions,
 the blank and `null` rules and the clamps are kept per key). `option(name)` reads a value
-through its row. A schema-only key has no default and the run script exports it only when it
+through its row; a knob with no row (`POLL_INTERVAL_MS`, `ANALYTICS_REPORT_TTL_MS`) is read by the
+module that uses it. A schema-only key has no default and the run script exports it only when it
 is set, so an unset key leaves the variable absent and the code takes the path it took before
 the key existed. The full option list is in [the option reference](../guide/options.md); the
 table below lists the `config` object's fields and the knobs this chapter uses.
@@ -1108,7 +1131,8 @@ scripts that never call the EcoFlow API can import `config.ts` safely.
   head-hold guard prevents fabricating held-power Wh across boundary-chopped
   gaps; the read worker reports persisted lifetime only (no phantom `pendingWh`).
 - **Two grid quantities** are distinct series: `fleet_grid_import_wh` (DPU
-  `ac_in`, grid charging DPUs) vs `fleet_grid_home_wh` (SHP2 `grid_home_w`, grid
+  `ac_in`, grid charging DPUs; for a dark home Core the AC input the panel meters at its
+  slot) vs `fleet_grid_home_wh` (SHP2 `grid_home_w`, grid
   serving home loads directly). Not interchangeable.
 - **Spare-Core exclusion**: fleet rollups (`computeTotals`, `buildContributors`)
   count only SHP2-connected DPUs; spares are recorded per-device but never dilute

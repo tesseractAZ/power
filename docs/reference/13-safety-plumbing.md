@@ -43,13 +43,13 @@ restart when the add-on held it at most 10 minutes before. The 2026-10-10 22:33 
 
 ### 13.0c Out-of-band dead-man heartbeat (v1.43.0)
 
-In-band self-monitoring fails with the host, so the final layer lives outside the failure domain: `heartbeat.ts` sends an HTTPS GET to an operator-configured external heartbeat receiver (`HEARTBEAT_URL`, healthchecks.io-style) every `HEARTBEAT_INTERVAL_S` (60–3600 s, default 300, ±10 % jitter), starting at boot. When the pings stop — host dead, container OOM-killed, kernel wedged, power lost — the external service notifies the operator from outside the house. Properties: fully inert when no URL is configured; https-only; the URL is treated as a capability token and never logged (only its host, once, on rejection); state-transition-only logging; a send failure is local information only (internet-down ≠ host-down — the external service's own grace period makes the dead-man decision), so the module raises no alerts and only reports `heartbeatStatus()` on `/api/health`. Recommended external configuration: check period = the configured interval, grace ≈ 2 intervals.
+In-band self-monitoring fails with the host, so the final layer lives outside the failure domain: `heartbeat.ts` sends an HTTPS GET to an operator-configured external heartbeat receiver (`HEARTBEAT_URL`, healthchecks.io-style) every `HEARTBEAT_INTERVAL_S` (60–3600 s, default 300, ±10 % jitter), starting at boot. When the pings stop — host dead, container OOM-killed, kernel wedged, power lost — the external service notifies the operator from outside the house. Properties: fully inert when no URL is configured; https-only; the URL is treated as a capability token and never logged (only its host, in the line at start that says the heartbeat is enabled, or that the URL is not https); state-transition-only logging; a send failure is local information only (internet-down ≠ host-down — the external service's own grace period makes the dead-man decision), so the module raises no alerts and only reports `heartbeatStatus()` on `/api/health`. Recommended external configuration: check period = the configured interval, grace ≈ 2 intervals.
 
 *Process guard, host-power self-monitor, HA state cache, onset persistence, message-rate floor, and log/format hygiene — the reliability layer that keeps a life-safety monitor alive and honest.*
 
 This cluster is not a feature the operator sees on a screen. It is the connective tissue that lets every other engine survive the real-world failure modes of a small always-on host, as seen on the reference plant's Raspberry Pi: a daily Supervisor maintenance bounce, a host that loses power almost every day, an EcoFlow cloud session that wedges without going fully silent, and a log stream that floods during outages. Three of these modules (`processGuard`, `hostPower`, `messageRateFloor`) are load-bearing safety components — a bug in them can either kill the alarm or blind it. The rest bound what lands on disk and in the log so a real signal stays greppable and a hostile device name can't hijack the operator's terminal.
 
-All file paths below are relative to `server/src/`. Line numbers cite main at v1.191.2; function and constant names are authoritative where they drift.
+All file paths below are relative to `server/src/`. Line numbers cite v1.230.1; function and constant names are authoritative where they drift.
 
 ---
 
@@ -100,7 +100,7 @@ A match on **either** axis ⇒ transient ⇒ survive. Everything else ⇒ fatal.
 
 #### Trace / wire-in
 
-Installed once near the end of boot in **`index.ts:8121`**:
+Installed once near the end of boot in **`index.ts:10679`**:
 
 ```ts
 installProcessGuards({
@@ -163,8 +163,8 @@ else                                → { configured:true, entityId,
 
 #### Trace / wire-in
 
-- **Cache warm-keeping:** `index.ts:2598` and `:2685` call `haStateCache.refreshIfStale()` whenever `gridPresenceEntityId() || hostPowerEntityId()` is set — the host-power entity rides the same TTL-gated refresh as the grid-presence classifier (ingestion mirrors `gridState.ts`).
-- **Alert emission:** `alerts.ts:1541` calls `liveHostPower()`; when `underVoltage === true` it pushes a **warning** alert `host-power-undervoltage` (category `Connectivity`, device `System`) advising the operator to check the host's supply and circuit before it browns out.
+- **Cache warm-keeping:** `index.ts:2858` and `:2978` call `haStateCache.refreshIfStale()` whenever `gridPresenceEntityId() || hostPowerEntityId()` is set — the host-power entity rides the same TTL-gated refresh as the grid-presence classifier (ingestion mirrors `gridState.ts`).
+- **Alert emission:** `alerts.ts:2301` calls `liveHostPower()`; when `underVoltage === true` it pushes a **warning** alert `host-power-undervoltage` (category `Connectivity`, device `System`) advising the operator to check the host's supply and circuit before it browns out. The verdict last read stands while the entity cannot be read (v1.220.2): the alert ends only when the entity reads OK or is no longer configured, and its text says meanwhile that the sensor cannot be read. After a restart only a reading of under-voltage raises it again.
 
 #### Output shape (the alert)
 
@@ -183,7 +183,7 @@ else                                → { configured:true, entityId,
 
 #### Edge cases / honest-null
 
-- **Best-effort throughout.** An unset entity or a stale cache reads as `null` (unknown), never as a false alarm.
+- **Best-effort throughout.** An unset entity or a stale cache reads as `null` (unknown), never as a false alarm. A stale cache is no OK either: it ends no standing alert (v1.220.2).
 - **Warning, not critical.** This is a *leading* indicator, not a live emergency, so it rides the push/UI channel without breaking through quiet hours.
 
 ---
@@ -232,9 +232,9 @@ Read accessors:
 
 #### Trace / wire-in
 
-- Refreshed at `index.ts:2598/2685` before grid/host reads, and at `:2828` before the load-shed advisor tick (only when shed candidates are configured).
-- `haEntity: (id) => haStateCache.getCachedEntity(id)` supplied to the advisor (`index.ts:2810`).
-- Age surfaced on `/api/load-shedding/status` as `haStateCacheAgeMs` (`index.ts:3201`).
+- Refreshed at `index.ts:2858/2978` before grid/host reads, and at `:3121` before the load-shed advisor tick (only when shed candidates are configured).
+- `haEntity: (id) => haStateCache.getCachedEntity(id)` supplied to the advisor (`index.ts:3103`).
+- Age surfaced on `/api/load-shedding/status` as `haStateCacheAgeMs` (`index.ts:3507`).
 - Consumed by `hostPower.liveHostPower` and the grid classifier.
 
 #### Edge cases
@@ -268,7 +268,7 @@ Entries older than 7 days are dropped at load. Scaled up from the notify-state s
 
 - `loadAlertOnsets(path, nowMs)` — parse the file; keep only entries where `v` is a finite number **and** `v > nowMs - ALERT_ONSET_MAX_AGE_MS`. Corrupt/missing file ⇒ empty map (start fresh, never throw).
 - `saveAlertOnsets(path, state)` — atomic write; on failure, swallow (ALM just falls back to `generatedAt`).
-- `syncAlertOnsets(activeIds, nowMs, { prune })` — **the single per-cycle hook.** Each active id not yet recorded is stamped `nowMs` (`changed = true`). Each recorded id no longer active is deleted (`changed = true`) unless `prune` withholds it: `prune: false` keeps every absent id, and a predicate (v1.186.0) prunes only the ids it returns true for. It persists **only if `changed`**. `alertMonitor` prunes an absent id once its absence is evidence: the analytics-worker feed that owns it has delivered since boot, or, for a live-snapshot id, the store has hydrated. As a fallback bound, it also prunes once `LEARNED_RESOLVE_GRACE_MS` (10 min) has passed, counted from hydration for a device-derived id (v1.186.3) and from boot for any other. A steady-state tick with an unchanged roster is a pure in-memory no-op. Wrapped in try/catch so a disk/permission failure can never propagate into the alarm loop.
+- `syncAlertOnsets(activeIds, nowMs, { prune })` — **the single per-cycle hook.** Each active id not yet recorded is stamped `nowMs` (`changed = true`). Each recorded id no longer active is deleted (`changed = true`) unless `prune` withholds it: `prune: false` keeps every absent id, and a predicate (v1.186.0) prunes only the ids it returns true for. It persists **only if `changed`**. `alertMonitor` prunes an absent id once its absence is evidence: the analytics-worker feed that owns it has delivered since boot, or, for a live-snapshot id, the store has hydrated. As a fallback bound, it also prunes once `LEARNED_RESOLVE_GRACE_MS` (10 min) has passed, counted from hydration for a device-derived id (v1.186.3) and from boot for any other. The onset of an error code's alert (`dpu-err-`, `dpu-pvh-err-`, `dpu-pvl-err-`, `shp2-src-err-`) is therefore pruned at every start: its 3-minute debounce begins again with the process, so it is absent for at least that long although the fault stands. A steady-state tick with an unchanged roster is a pure in-memory no-op. Wrapped in try/catch so a disk/permission failure can never propagate into the alarm loop.
 - `getAlertOnset(id)` — look up first-seen ms; `undefined` if never recorded, pruned, or the sidecar failed to load.
 
 #### The clear-then-rise semantics
@@ -277,10 +277,12 @@ Pruning an id once it has left the active set and its absence is evidence (above
 
 #### Trace / wire-in
 
-- **Write:** `alertMonitor.ts:4203` calls `syncAlertOnsets(new Set(tracked.keys()), now, { prune })` once per evaluate tick, alongside the falling-edge/dwell loop. `alertMonitor.ts:3772` calls `restampAlertOnset(id, now)` (v1.173.0) when the pack residency check finds a new subject under a still-active id.
-- **Read:** `console/plant/alm.ts:205` renders each row's timestamp as `fmtTs(getAlertOnset(a.id) ?? stamp)`: the onset if known, else the pre-existing `generatedAt` fallback, written on the site clock (`fmtTs` = `fmtSiteStamp`). Two other readers:
-  - `alertMonitor`, for a cleared alert's true duration in its history record (`getAlertOnset(id) ?? t.firstSeen`, `:3699`) and for the boot re-track decision (`priorOnsetMs`, `:3809`).
-  - The broadcast pre-filter `speakableAlerts` (`broadcast.ts`), which passes it as `onsetOf` to the cell-imbalance speak hold (`heldForImbalanceConfirm`).
+- **Write:** `alertMonitor.ts:5594` calls `syncAlertOnsets(new Set(tracked.keys()), now, { prune })` once per evaluate tick, alongside the falling-edge/dwell loop. `alertMonitor.ts:4869` calls `restampAlertOnset(id, now)` (v1.173.0) when the pack residency check finds a new subject under a still-active id, and `:4905` does when an alarm stands again after the one on record has ended (a Core out of the backup pool, v1.208.0; a battery temperature read at a panel slot, v1.219.0).
+- **Read:** `console/plant/alm.ts:205` renders each row's timestamp as `fmtTs(getAlertOnset(a.id) ?? stamp)`: the onset if known, else the pre-existing `generatedAt` fallback, written on the site clock (`fmtTs` = `fmtSiteStamp`). Other readers:
+  - `alertMonitor`, for a cleared alert's true duration in its history record (`getAlertOnset(id) ?? t.firstSeen`, `:4778`) and for the boot re-track decision (`priorOnsetMs`, `:4932`).
+  - The broadcast pre-filter `speakableAlerts` (`broadcast.ts`), which takes it through `voiceOnset` (`voiceNews.ts`, v1.229.2: the noted onset, or the time a device was first seen listed offline where that is earlier) as `onsetOf`, for the cell-imbalance speak hold (`heldForImbalanceConfirm`), the first minute of "Device offline" (`offlineUnconfirmed`) and the mark by which the words pass over a warning of more than a day (`isOldNews`).
+  - The critical acknowledgements (`criticalAck.ts`, v1.230.0), for since when a critical stands, and the news of new alarms (`newAlarms.ts`, v1.230.0), for whether one began before the start, both through `voiceOnset` too.
+  - `alerts.ts`, which seeds the knee clock of a standing `vdiff-crit-` alert with it after a restart (`vdiffKneeSeed`).
 
 #### Edge cases / honest-null
 
@@ -293,7 +295,7 @@ Pruning an id once it has left the active set and its absence is evidence (above
 
 #### What + why
 
-The staleness alarm (`alerts.ts`) and the recorder gap detector (`recorder.ts`) both key off the **time since the last message**. A device can defeat *both* by still sending *something*. The live audit caught the SHP2 crawling at **~0.24 msg/min for ~13 h** (150× below its ~30 msg/min norm): its ~5-min heartbeat kept `lastUpdated` under the 180 s stale threshold *and* under the 15-min recorder-gap threshold, so neither fired while the device was effectively not reporting. The SHP2 is the single-point-critical alarm **data source** (floor / SoC / runway), so a silent rate-collapse is a real blind spot — the inputs look live while being effectively stale.
+The staleness alarm (`alerts.ts`) and the recorder gap detector (`recorder.ts`) both key off the **time since the last message**. A device can defeat *both* by still sending *something*. The live audit caught the SHP2 crawling at **~0.24 msg/min for ~13 h** (150× below its ~30 msg/min norm): its ~5-min heartbeat kept `lastUpdated` under the 180 s stale threshold *and* under the 15-min recorder-gap threshold, so neither fired while the device was effectively not reporting. The SHP2 is the single-point-critical alarm **data source** (floor / SoC / runway), so a silent rate-collapse is a real blind spot — the inputs look live while being effectively stale. Since v1.3.0 the panel's own messages no longer move `lastUpdated` (but for a `/status` notice that it went on or offline): that clock and every panel figure come with the REST poll, and a body the cloud replays there is the shadow latch's to catch ([chapter 2](02-1-cloud-protocol-and-snapshot.md)).
 
 `RateFloorTracker` watches each device's incoming message **rate** against its own learned baseline and flags a sustained collapse even while `lastUpdated` stays fresh.
 
@@ -345,19 +347,19 @@ Per SN it holds `{lastCount, lastMs, baseline, peak, hourly[24], hourlyN[24], co
 - **Hour-of-day baselines** — the Cores' 13× diurnal swing (idle ~4.6–6.2 msg/min at 19:00–22:00) is compared against the same hour, not a daily average (v1.66.0).
 - **Asymmetric bucket EWMA** — a sub-floor sample never updates an estimator, and a mature bucket decays 10× slower than it rises.
 - **Persistence windows** — 20 min (4 min for a flat-profile device) before firing; 5 min of genuinely healthy traffic before clearing.
-- **Surfacing gates** (index.ts tick, `decideCollapseSurfacing`) — an offline device is never surfaced; the offline alert owns it. An electrically idle device (< 30 W in + out, v1.108.0), or one whose rate has already rebounded (v1.112.1), does not enter the surfaced set, but neither condition evicts an episode already surfaced.
+- **Surfacing gates** (index.ts tick, `decideCollapseSurfacing`) — an offline device is never surfaced; the offline alert owns it (for a Core on a plant with a smart panel an on-screen advisory since v1.230.0, neither pushed nor spoken, unless the panel reads its slot as not connected). An electrically idle device (< 30 W in + out, v1.108.0), or one whose rate has already rebounded (v1.112.1), does not enter the surfaced set, but neither condition evicts an episode already surfaced.
 - **Edge-triggered** — fires once, then holds `collapsing` until recovery (stable dedup key across ticks).
 
 #### The self-alert (`messageRateFloorAlert.ts`)
 
-v0.92.0 only `app.log.warn`-ed a collapse — invisible to the operator. v0.93.0 promotes it to a push alert. The 60 s tick publishes the currently-collapsing set via `setRateFloorCollapses(...)`; `alertMonitor` turns each into a **warning** Alert through the same notify + `snapshot.alerts` pipeline as offline/stale alerts (it is **not** `annunciate:false`).
+v0.92.0 only `app.log.warn`-ed a collapse — invisible to the operator. v0.93.0 promotes it to a push alert. The 60 s tick publishes the currently-collapsing set via `setRateFloorCollapses(...)`; `alertMonitor` turns each into a **warning** Alert through the same notify + `snapshot.alerts` pipeline as offline/stale alerts (it is **not** `annunciate:false`). Its push waits 20 min (`MSG_RATE_PUSH_DEBOUNCE_MS`), and that wait starts over for as long as the collapse is held on a device that has gone electrically idle (`setRateFloorIdleHeld`, v1.158.0); the card stands meanwhile, and the smart panel is never held.
 
 - `rateFloorAlertId(sn) = "msg-rate-floor-<sn>"` — stable per device, so it de-dups across ticks and simply drops from the set on recovery.
 - `rateFloorAlerts(collapses)` — pure builder, one Alert per device: `severity: 'warning'`, `category: 'Connectivity'`, `priority: 'medium'` (explicit ISA P3 — serious but must **not** read as a High protective-limit breach and must **not** break through quiet hours as a full emergency). Facts: live rate + `~<baseline>` msg/min. Detail names the trap explicitly (looks fresh, defeats staleness + gap detectors, floor/SoC/runway effectively stale) and recommends a power-cycle for a clean reconnect. **v1.187.10** — the first surfacing of an episode freezes its onset rate and baseline (`surfacedCollapseEntry`, a `Rate at onset` fact); a card whose live rate is back at or above the floor during the 5-min recovery dwell says it fell to the onset figures and is now recovering, with the recovery bar, instead of "collapsed to 27.0 msg/min, far below its learned ~25" (all 78 closing bodies in the live ledger were at or above the floor). The collapse log line is WARN, or INFO naming the mute for a device the roster mutes (bench spare, off-panel Core: `rateFloorCollapseLine`, `rosterMuteReasonForSn` from the last alert tick).
 
 #### Trace / wire-in
 
-`index.ts:2851`: `const rateFloor = new RateFloorTracker()`, hydrated from `msg-rate-floor.json` at `:2932–2941`. It is driven by a 60 s `setInterval` (`.unref()`-ed) at `:3025–3194`:
+`index.ts:3146`: `const rateFloor = new RateFloorTracker()`, hydrated from `msg-rate-floor.json` at `:3233–3242`. It is driven by a 60 s `setInterval` (`.unref()`-ed) at `:3332–3500`:
 
 ```
 for {sn, count} of rateFloorSampleSet(Object.keys(devices), store.mqttMsgCountBySn):
@@ -388,7 +390,7 @@ silently drop a device out of monitoring. Mutation-proven load-bearing
 
 Errors in the tick are caught and logged at DEBUG (`tick skipped`). The tick raises only its own `msg-rate-floor-*` alerts, but its output acts elsewhere in two ways:
 - The published collapse set freezes learned `baseline-*` anomalies for a starved Core (`applyStarvedFeedFilter` / `starvedFeedSns` in `alertMonitor`, v1.79.0/v1.184.0). While the feed is starved they are neither raised nor resolved.
-- A sustained collapse quorum triggers the MQTT session self-heal (`rebuildMqttSession`, v1.76.0, with a cooldown and a 24 h budget). The quorum is the smaller of `SELF_HEAL_MIN_DEVICES` (environment-only, 2) and the number of devices on the account (`effectiveQuorum`, v1.191.0), so an account with fewer devices than the setting can still reach it.
+- A sustained collapse quorum triggers the MQTT session self-heal (`rebuildMqttSession`, v1.76.0, with a cooldown and a 24 h budget). The quorum is the smaller of `SELF_HEAL_MIN_DEVICES` (environment-only, 2) and the number of devices on the account (`effectiveQuorum`, v1.191.0), so an account with fewer devices than the setting can still reach it. The smart panel alone meets it (v1.121.0), so the rebuild stays within reach while every Core is offline in the cloud; a collapse held on an electrically idle device does not count toward it (v1.157.0).
 
 It never touches the REST poll, which is the alarm data path.
 
@@ -429,7 +431,7 @@ Shared sanitizers for request/network-derived values that are **intentionally** 
 | `cleanMultilineText(v, max)` | Like `cleanText` but **preserves `\n` and `\t`** (operator-typed multi-line notes). |
 | `finiteNumber(v)` | Finite number or `undefined` (so `JSON.stringify` drops it like an absent field). |
 
-**Wire-in.** `sanitizeDisplayName` guards every cloud/MQTT-sourced display name at the ingest boundary: `snapshot.ts:620` (`deviceName`, max 48, falls back to the SN) and `ecoflow/project.ts:654/667` (device + SHP2 circuit names).
+**Wire-in.** `sanitizeDisplayName` guards every cloud/MQTT-sourced display name at the ingest boundary: `snapshot.ts:858` (`deviceName`, max 48, falls back to the SN) and `ecoflow/project.ts:824/837` (the SHP2's paired and single circuit names).
 
 #### 6.3 `mqttStartClassify.ts` — boot-grace log-level selection
 
@@ -447,7 +449,7 @@ classifyMqttStartFailure(attempt, message, graceAttempts):
 
 A failure recurring **past** the grace window, or **any other** error class at any attempt, logs at ERROR so it stands out instead of being buried under benign boot artifacts. Extracted from `index.ts` specifically so the v0.75.0 boot-grace behaviour is unit-tested (it had zero coverage and no post-deploy boot had hit a DNS race).
 
-**Wire-in.** `index.ts:2477` — `const transientBoot = classifyMqttStartFailure(attempt, msg, MQTT_BOOT_GRACE_ATTEMPTS) === 'warn'`.
+**Wire-in.** `index.ts:2707` — `const transientBoot = classifyMqttStartFailure(attempt, msg, MQTT_BOOT_GRACE_ATTEMPTS) === 'warn'`.
 
 #### 6.4 `haPayloadFmt.ts` — shared HA payload formatting
 
@@ -460,9 +462,9 @@ A failure recurring **past** the grace window, or **any other** error class at a
 | `makeAlertCounter(alerts)` | Returns `(src, sev) =>` count. `src === 'learned'` ⇒ `a.source === 'learned'`; `'threshold'` matches **every non-`learned`** source (`a.source !== 'learned'`) — verbatim. |
 | `soonestProjecting(packs)` | Returns `{ projecting, soonest }`: packs with `status === 'projecting'`, and the fewest-`yearsToEol` pack via a reduce using the `?? 1e9` sentinel so a `null` `yearsToEol` sorts **last** — verbatim. |
 
-A fifth helper, `dailyFigureResetIso(reportGeneratedAtMs)` (v1.187.10), returns, as ISO 8601, the site's midnight (`startOfLocalDayMs` → `siteDayStartOf`, on the site clock since v1.191.0) that starts the day a re-estimated daily figure covers. It takes that day from the report's `generatedAt`, or uses today when there is no report. Its output is published as `pv_clipped_kwh_today_since` and `pv_curtailment_kwh_today_since`.
+A fifth helper, `dailyFigureResetIso(reportGeneratedAtMs)` (v1.187.10), returns, as ISO 8601, the site's midnight (`startOfLocalDayMs` → `siteDayStartOf`, on the site clock since v1.191.0) that starts the day a re-estimated daily figure covers. It takes that day from the report's `generatedAt`, or uses today when there is no report. Its output is published as `pv_clipped_kwh_today_since` and `pv_curtailment_kwh_today_since`. Three more came with v1.193.0: `lifetimeTotalsOrNone` and `lifetimeKeysOrNone` answer with none, not an error, when the recorder's tables cannot be read, so the payload that also carries the alarm sensors is still published; `batteryBaselineDeficitKwh` is the display-only deficit on `/api/lifetime-energy`.
 
-**Wire-in.** `index.ts:36` and `mqttDiscovery.ts:11` import all five. In the `/api/ha-state` handler: `:1672` (`lifetimeKwh`), `:1676` (`soonestProjecting`), `:1688` (`makeAlertCounter`), `:1714–1715` (`kwh1` for `backup_full_capacity_kwh` / `backup_remaining_kwh`), `:1788`/`:1799` (`dailyFigureResetIso`).
+**Wire-in.** `index.ts:42` and `mqttDiscovery.ts:11` import the first five. In the `/api/ha-state` handler: `:1889` (`lifetimeKwh`), `:1893` (`soonestProjecting`), `:1905` (`makeAlertCounter`), `:1931–1932` (`kwh1` for `backup_full_capacity_kwh` / `backup_remaining_kwh`), `:2012`/`:2023` (`dailyFigureResetIso`).
 
 ---
 

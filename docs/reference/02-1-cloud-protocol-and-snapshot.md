@@ -62,13 +62,16 @@ add-on shows originates from EcoFlow's cloud, reached two ways:
    off EcoFlow's broker (URL + credentials handed out by a REST call).
 
 Both feed one in-memory `SnapshotStore`. REST is the authoritative full snapshot;
-MQTT is the low-latency delta stream (and, for the SHP2, the only near-real-time
-signal — see the translation section).
+MQTT is the low-latency delta stream of the Cores. The SHP2's own messages are never
+translated (see the translation section), so every panel figure moves with the REST poll,
+once a minute; while the Cores are offline in the cloud that poll is the only source of
+new readings.
 
 Because the cloud is the sole source, a **wedged cloud session looks identical to a
-dead device** from the API's `online` flag alone. The add-on's whole resilience
-strategy is built around resolving that ambiguity with an *external* LAN reachability
-signal (HA ping sensors), not by reflexively power-cycling — see
+dead device** from the API's `online` flag alone. An optional *external* LAN reachability
+signal (HA ping sensors, `ECOFLOW_DEVICE_REACHABILITY`, empty as shipped) tells the two
+apart in the text of the offline alert, so that a power-cycle is not the reflex; no alarm
+depends on it — see
 [Cloud-wedge vs. real-outage](#cloud-wedge-vs-real-outage-classification-devicelinkts).
 
 #### Inputs / outputs at the protocol boundary
@@ -77,7 +80,7 @@ signal (HA ping sensors), not by reflexively power-cycling — see
 |---|---|---|---|
 | Read device roster | REST GET | `/iot-open/sign/device/list` | `[{ sn, productName, deviceName, online }]` |
 | Read full snapshot | REST GET | `/iot-open/sign/device/quota/all?sn=…` | flat `Record<string, unknown>` (REST schema) |
-| Read specific keys | REST POST | `/iot-open/sign/device/quota` `{ sn, params:{ quotas } }` | subset map (fallback for devices blocking `/quota/all`) |
+| Read specific keys | REST POST | `/iot-open/sign/device/quota` `{ sn, params:{ quotas } }` | subset map (read by the `probe-specific` command-line tool alone; the poll has no fallback to it) |
 | Get MQTT creds | REST GET | `/iot-open/sign/certification` | `{ certificateAccount, certificatePassword, url, port, protocol }` |
 | Telemetry stream | MQTT SUB | `/open/{username}/{sn}/quota` | `{ cmdId, cmdFunc, param:{…} }` (deltas) |
 | Online/offline | MQTT SUB | `/open/{username}/{sn}/status` | `{ params:{ status } }` or `{ status }` |
@@ -175,9 +178,10 @@ EcoFlow's ACL **rejects wildcard subscribes** (`+/quota`), so the client subscri
 It subscribes to every SN currently in the store on `connect`, and subscribes newly
 appearing devices whenever the store emits `change` (while connected). A `subscribed` `Set`
 coalesces bursts and rolls back on subscribe error. The set is never cleared on close, so
-after a reconnect or session rebuild this loop no-ops for every known SN. Re-subscription
+after the client's own reconnect this loop no-ops for every known SN. Re-subscription
 then rests on mqtt.js re-issuing the subscriptions itself, which the client pins with
-`resubscribe: true` (v1.145.0) rather than inheriting the library default.
+`resubscribe: true` (v1.145.0) rather than inheriting the library default. A session
+rebuild starts a new client with an empty set, and the loop subscribes every SN again.
 
 The `/get_reply` request-reply topic is **not** authorized by this API, so **active
 polling of silent devices is impossible over MQTT** — Delta 3 Plus, River 3 Plus,
@@ -256,7 +260,8 @@ The original mapping was inverted (inferred from a charging-only trace); the fix
 violating power conservation by ~4 kW.
 
 **Only DPUs are translated.** In `mqtt.ts`, `translateDpuMqtt` is called only when
-`productName.includes('delta pro ultra')`; for everything else (crucially the SHP2)
+`isDpuProduct(productName)` holds (`topology.ts`: the name, in lower case, includes
+`delta pro ultra`); for everything else (crucially the SHP2)
 `translatedRest` is `null`. This has a safety consequence — see the freshness clock
 below.
 
@@ -268,7 +273,7 @@ below.
 
 | Field | Purpose |
 |---|---|
-| `snap: FleetSnapshot` | `{ generatedAt, devices: Record<sn, DeviceSnapshot>, alerts?, grid?, off_grid? }` — mutated in place (stable ref) |
+| `snap: FleetSnapshot` | `{ generatedAt, devices: Record<sn, DeviceSnapshot>, alerts?, alertsComplete? }` — mutated in place (stable ref). The client copy (`snapshotForClient`) adds `grid`, `off_grid`, `housePanel`, `maintenance` (v1.197.0) and `criticals` (v1.230.0: the critical alarms that stand, each with its acknowledgement) |
 | `rawBySn` | REST-schema raw quota per SN (mutated in place on merge) |
 | `mqttByCmd` | per-SN `Map<cmdId, param>` (for `/api/debug/raw`) |
 | `poolDiagBySn`, `poolOutBySn`, `poolOutLastBySn`, `poolDiagSigBySn`, `poolOutCardBySn` (v1.208.0) | per panel: what `poolDiagFromRaw` read from its newest REST body; the pool-out tracker's state; its verdicts on that body; the last value logged for each field of the change log; the alert id and the panel name a standing alarm was raised under. Side maps beside `rawBySn`, never on the projection |
@@ -276,14 +281,14 @@ below.
 | `lastSourceBySn` | `'rest' \| 'mqtt'` |
 | `lastMqttAtBySn`, `mqttMsgCountBySn` | per-SN MQTT liveness |
 | `lastDeviceListAttemptAt` / `…SuccessAt` | distinguishes "cloud session stale" from "device genuinely offline" |
-| `frameSeq` | monotonic counter bumped on every `change` emit; lets the WS layer serialize the 50–150 KB snapshot frame **once** per emit and reuse the bytes across clients |
+| `frameSeq` | monotonic counter bumped on every `change` emit; lets the WS layer serialize the body of the 50–150 KB snapshot frame **once** per emit and reuse it across clients |
 
 #### `DeviceSnapshot` shape
 
 ```ts
 { sn, deviceName, nameFallback?, productName, online, lastUpdated, lastError?, lastErrorAt?,
   lastQuotaAtMs?, lastTelemetryAtMs?, contentChangedAtMs?, contentStaleSinceMs?, contentNewAtMs?,
-  poolRead?, bodyOlder?, olderBodyPct?, shownBodySinceMs?, gridWordAtMs?, stream?,
+  poolRead?, bodyOlder?, olderBodyPct?, shownBodySinceMs?, gridWordAtMs?, spokeAtMs?, stream?,
   onlineChangedAtMs?, onlineChangedVia?, lastGridReading?, gridVetoClearedAtMs?,
   housePanel?, housePanelMissing?, lastRoster?,
   projection?, raw? /* only if SNAPSHOT_INCLUDE_RAW=1 */, grid?, off_grid?,
@@ -301,7 +306,7 @@ alarm keys on this (`STALE_MS = 3 min` in `alerts.ts`), so several guards protec
   online, projection frozen) would reset the clock every ~60 s and defeat the stale
   safety-net forever.
 - **An untranslatable MQTT message does NOT bump `lastUpdated`** (v1.3.0). Because the
-  SHP2 is never translated, its healthy ~9 msg/min stream would otherwise perpetually
+  SHP2 is never translated, its healthy ~30 msg/min stream would otherwise perpetually
   reset the freshness clock — masking a frozen SHP2 projection if the REST poll began
   failing. Untranslatable messages still update `lastMqttAt`/`source` and emit a
   `change` (so the WS/UI see the new liveness), but the stale clock is untouched.
@@ -331,7 +336,7 @@ alarm keys on this (`STALE_MS = 3 min` in `alerts.ts`), so several guards protec
 
 `refreshAll()` = `markDeviceListAttempt()` → `listDevices()` → `setDeviceList()` →
 `getQuotaAll()` for each **online** device (in parallel; per-device errors captured via
-`setDeviceError`). Routine poll success is reported as a PERIODIC DISTRIBUTION (p50/p95/max per POLL_SUMMARY_EVERY polls, v1.148.0 — it was a line per poll and became 32.5% of all log bytes; demoting it would buy nothing because LOG_LEVEL=debug is standing and the ring captures stdout at every level); only **recovery**
+`setDeviceError`). Routine poll success is reported as a PERIODIC DISTRIBUTION (p50/p95/max per POLL_SUMMARY_EVERY polls, v1.148.0), and only while `LOG_LEVEL` is `debug` or `trace` (the default is `info`). It was a line per poll and became 32.5% of all log bytes on the reference plant; demoting it would buy nothing there, because `LOG_LEVEL=debug` is standing and the ring captures stdout at every level. Only **recovery**
 (failure→ok) and **slow** (`>= SLOW_POLL_MS = 5000`) polls stay at INFO; a failed poll
 logs at **warn**. Every 10 min a **fleet-status** line reports each device by name as
 `ON/<count>msg/<age>s`, `OFF` or `API-online/no-MQTT`. The full line goes out at INFO on a
@@ -420,7 +425,8 @@ only the roll-ups did not.
 
 ##### Log forensics — the ring IS the incident window (v1.145.0)
 
-The add-on log ring reaches roughly **53 hours**. Bytes spent restating unchanged
+The add-on log ring reached roughly **53 hours** when it was measured (v1.145.0), before
+the cuts in the table below. Bytes spent restating unchanged
 state are hours of history not available during an incident, and that is not
 hypothetical: an SHP2 question in this project could not be settled because the
 window had already rolled past it.
@@ -428,7 +434,7 @@ window had already rolled past it.
 | line | was | now |
 |---|---|---|
 | `fleet-status` 10-min dump | 314 lines / 53 h carrying **one distinct body** | INFO on state **change** + one hourly anchor (full line); **v1.187.10** an unchanged tick emits a **compact** line — only the devices on MQTT (counter and age) plus a count for the OFF / API-online/no-MQTT entries. v1.145.0 only demoted the unchanged line to DEBUG, which saves nothing at the standing `LOG_LEVEL=debug`: those lines were 44.7 % of the reviewed journal's bytes |
-| `recorder: N samples in last …` | debug-*gated*, info-*emitted* (v1.143.0) | a real debug channel |
+| `recorder: N samples over M min` | a line a minute, debug-*gated*, info-*emitted*; on a real debug channel since v1.143.0 | one debug line for every 30 one-minute windows: the mean per minute, the peak burst and the minutes with activity (v1.150.0) |
 | `solar-model: fitted on N/M` | 109 lines, 54 exact consecutive repeats | emitted on change |
 | `poll: N device fetch failure(s) persisting` | hourly | daily — it reports a permanent, settled limit |
 | `weather: periodic GHI persistence (264 hours)` | every 45-min tick, byte-identical, whether or not anything was written (54 lines / 40.8 h, 35 on ticks that wrote nothing) | **v1.187.10** removed: the recorder logs every real write; the tick logs "nothing new to store" at most every 6 h, and "no forecast available" / "available again" on the transitions (`createGhiTickLogger`) |
@@ -451,7 +457,9 @@ still looking correct. There is a mutant for exactly that.
 it, once per disappearance. It is deliberately *only* a breadcrumb: marking an
 absent device offline would invert a cloud-side list glitch into a device alarm,
 which is the wrong direction here. Its `online` value stays frozen, and the log
-says so.
+says so. A smart panel absent from `PANEL_ABSENT_LISTS` (3) lists in a row does leave the
+account's census: with another panel still listed, a pinned house panel then reads
+`missing` and supervised writes wait (*Two panels* below).
 
 ##### Absence on the render surface (v1.145.0)
 
@@ -491,10 +499,10 @@ full twelve-channel vector never held identical for even one minute. Staleness
 requires **both** a repeat count and an elapsed duration; an unmeasurable poll
 resets rather than accumulating. Release has hysteresis (v1.154.0): once latched,
 the panel must show `SHP2_SHADOW_CLEAR_DISTINCT` (2) distinct new witnesses before it
-reads live again (`advanceShadowLatch`), so one refreshed body that the cloud then replays stays one latch with its original onset; the frozen body reappearing starts the count over. The recorder does not wait for the release (v1.188.1): `contentNewAtMs` stamps the arrival of a body not seen since the content froze (`advanceBodySeen`) nor served before (v1.225.0), and the freshness gate writes that body as a reading (`latchedBodyNew`), while the alarm path still reads the latch. The memory of bodies seen starts from the witness the process before it saved (v1.220.3), so the body of before a restart, replayed, is not stamped as new. `computeHomeGridWatts` and
+reads live again (`advanceShadowLatch`), so one refreshed body that the cloud then replays stays one latch with its original onset; the frozen body reappearing starts the count over. A body with nothing to compare (no circuit watts) releases the latch at once. The recorder does not wait for the release (v1.188.1): `contentNewAtMs` stamps the arrival of a body not seen since the content froze (`advanceBodySeen`) nor served before (v1.225.0), and the freshness gate writes that body as a reading (`latchedBodyNew`), while the alarm path still reads the latch. The memory of bodies seen starts from the witness the process before it saved (v1.220.3), so the body of before a restart, replayed, is not stamped as new. `computeHomeGridWatts` and
 `computeShp2GridConnected` then treat a shadowed panel exactly as v0.88.0 already
-treats an offline one. `sensor.ecoflow_panel_shp2_payload_frozen` publishes the
-held duration.
+treats an offline one. `sensor.power_shp2_payload_frozen` (unique_id
+`ecoflow_shp2_content_frozen_s`) publishes the held duration.
 
 A cloud can also go back and forth between old bodies. The latch compares each body with the one
 before it, so two bodies of an hour ago served in turn never set it, and each was shown as it came:
@@ -708,16 +716,19 @@ Two properties are load-bearing and easy to lose:
   record cannot produce a false all-clear, and holding those would stop the sweep
   collecting for exactly the noisiest families it exists to clean up.
 
-`sensor.ecoflow_panel_poll_health` publishes the poll verdict (`ok`, or
+`sensor.power_poll_health` (unique_id `ecoflow_poll_health`) publishes the poll verdict (`ok`, or
 `shp2-fetch-failed` / `shp2-not-polled` / `shp2-content-frozen`). The three are
 ordered by how hard the evidence is — a failed fetch is the plainest fact, a
 never-asked device the next, and a frozen payload the weakest inference — so the
 verdict always names the strongest evidence available and `shp2-content-frozen`
-(v1.148.0) is reported only when the panel answered, answered `200 OK`, and
-returned a body byte-identical to the last one for longer than the shadow
-witness tolerates. It exists because the SHP2 half of this
+(v1.148.0) is reported only when the panel answered `200 OK` and counts as replayed
+(`contentStaleSinceMs`: the shadow latch above or, since v1.225.0, no new body for 4 min while
+the cloud answers with older ones). It exists because the SHP2 half of this
 had to be argued from code reading: the value was computed every 60 s and stored
 nowhere, so no amount of history could show whether it had ever manifested.
+A poll that throws before any quota is asked for (the device list itself fails) records no
+verdict: the sensor keeps its last one, `ok` included, and reads `ok` from a start to the
+first completed poll. That outage is the telemetry-blind alert's to report.
 
 Proven by `scripts/mutate-absence-evidence.mjs` (18/18 killed), including four
 mutants that leave every pure function correct while reverting a live call site.
@@ -759,6 +770,10 @@ Top-level: `soc`, `packCount` (`bpNum`), PV high/low (watts/volts/amps/errcodes)
 (`wattsInSum`/`wattsOutSum`), split-phase legs (`outAcL{11,12,14,21,22}Pwr`),
 `sysErrCode`, EMS limits, `chgMaxSoc`/`dsgMinSoc`.
 
+All of it is the Core's own telemetry. A Core the cloud lists offline is not asked for its quota:
+unless messages of its own still arrive, its last projection stays as it was, and after a restart
+it has none. What the panel reads at its slot (below) is then the only current reading of that battery.
+
 **`deriveWholeUnitBatAmp`** (v0.33.0): the raw `batAmp` register under-reads by ~4–7×,
 so whole-unit DC current is derived from per-pack power:
 `batAmp = (Σ inputWatts − Σ outputWatts) / batVol` (charging positive), falling back to
@@ -795,10 +810,13 @@ and `outputWatts` (`outputPower`, the magnitude of the slot's `backupInfo.chWatt
 Core supplies the panel), each null when omitted. They are REST-only (`pd303_mc.*`, the ~60 s
 poll) and recorded per slot as `src<n>_pv_w` (the PV figure the energy bridge integrates:
 the two MPPT fields when either is reported, else `pvChargeWatts`), `src<n>_pv_hv_w`,
-`src<n>_pv_lv_w` and `src<n>_in_w`. The PV fields read 0 at night on 2026-10-16; whether they
-populate in daylight had not been observed, so the bridge reads them only for a slot whose
-field has passed its check against the inferred lower bound ([chapter 7, path
-(c)](07-1-energy-accounting.md#22-the-two-accumulation-paths)). `sourceWatts[k]` (`backupInfo.chWatt`) pairs with
+`src<n>_pv_lv_w` and `src<n>_in_w`. The bridge books energy from the PV fields only for a slot
+whose field has passed its check against the inferred lower bound ([chapter 7, path
+(c)](07-1-energy-accounting.md#22-the-two-accumulation-paths)); the Fleet PV and Battery Net power
+sensors also read a field that is present in daylight and not checked yet (v1.190.1). The night
+plan (v1.204.0), the forecast cards (v1.218.0) and the runway (v1.220.0) read `src<n>_pv_w` under
+checks of their own (`panelPvBasis.ts`). `emsBatTemp` feeds the temperature alarm of a battery
+whose own cell temperatures are not current (`panelSlotTemp.ts`, v1.219.0). `sourceWatts[k]` (`backupInfo.chWatt`) pairs with
 `Energy{k+1}Info`, checked live against `outputPower`.
 
 **The pool reader (v1.208.0).** `ecoflow/poolDiag.ts` `poolDiagFromRaw(raw)` reads, from one REST body and for the pool-out tracker, the recorder and the change log ([chapter 8](08-1-alerts.md#22-alerts-emitted-id--condition--severity)): the raw pool trio with its coherence verdict and the `pd303_mc` copy of the capacity; per slot `isConnect`, `hwConnect`, `isAcOpen`, `isEnable`, `isPowerOutput`, `isGridCharge`, `isMpptCharge`, `emsChgFlag`, `chargeLimit`, `multPackNum`, `errorCodeNum`, `devInfo.fullCap`, `devInfo.ratePower`, `devInfo.type`, `outputPower`, `lcdInputWatts`, the slot's `backupInfo.chWatt` and `ch<n>EnableSet`; per channel `ctrlSta`, `backupIsReady`, `forceChargeSta`, `wakeUpChargeSta` and the two backup relay counts when sent; and for the panel the three error lists (backup, master, hall), `masterRlyErrFlg`, `ntcOverTempErr`, `powerSta`, the two stop reasons, `sysCurRunningState`, `gridSta`, the four relay states and the four master relay counts. A missing key is null. An error-list entry is accepted as base64, a byte array, hex or a number, and printed as spaced hex bytes with its index; its element form is not established, and one that cannot be decoded is reported as unrecognised. At most 64 non-empty entries of a list are kept (the panel sends lists of 20), and all of them are counted.
@@ -841,9 +859,10 @@ the per-pack `fullCapMah` (94.4 % of nameplate across the home packs on that dat
 The percent itself is a fraction of that measured capacity (each source's `batteryPercentage`
 follows its packs' `remainCapMah / fullCapMah`), so the nameplate energies read high by the
 packs' capacity ratio. Since v1.187.19 the runway and the forecast SoC trajectories multiply both
-energies by the measured ratio (`poolEnergyBasis.ts`, §5.1.3a); the published Backup Capacity /
-Backup Remaining sensors, the percent, the floor alarm and the night-charge planner keep the
-panel's own figures unchanged.
+energies by the measured ratio (`poolEnergyBasis.ts`, §5.1.3a), and since v1.202.0 so does the
+night-charge planner (`plannerPoolKwh`). For a Core that is not reporting, the ratio is the last one
+it reported, for 30 days, then the lowest known for any Core. The published Backup Capacity /
+Backup Remaining sensors, the percent and the floor alarm keep the panel's own figures unchanged.
 
 The trio is gated for coherence before publish:
 
@@ -967,7 +986,8 @@ since v1.225.0 — debounces the "Inverter error code" CRITICAL through 20–160
 HV/LV MPPT string-error onset, whose clock runs only while the code is non-zero AND the string
 is producing). Since v1.187.4 the pool-unknown onset is persisted (`pool-unknown.json`,
 `POOL_UNKNOWN_PATH`), so a restart inside a blind window carries the onset instead of
-restarting the reserve-blind clock. Since v1.195.0 an episode of up to a year is believed (a panel
+restarting the reserve-blind clock, when the add-on was down for an hour at most
+(`POOL_UNKNOWN_CARRY_MAX_GAP_MS`). Since v1.195.0 an episode of up to a year is believed (a panel
 dark for weeks keeps its onset), and a file found in a directory this process cannot write
 (`poolUnknownDirWritable`, a read-only `/data`) is not carried and never written back: its
 panels stay pending (`poolUnknownCarryPending`) with no carried onset (`poolUnknownCarried`), so a
@@ -1045,7 +1065,8 @@ exclude spares. (The reference plant's own roster is recorded in
   `sources[]` filtered on `isConnected && sn`. Empty when no SHP2 is present.
 - **`isShp2Connected(sn, connected)`** → **fallback semantics**: when `connected` is
   empty (no SHP2 observed / DPU-only setup) returns **true for every SN** (so a
-  no-SHP2 user's tiles aren't zeroed). Otherwise membership is exact.
+  no-SHP2 user's tiles aren't zeroed), except for a unit `BENCH_SPARE_SNS` names, where that is
+  set, unless the last-known roster lists it (v1.191.0). Otherwise membership is exact.
 - **`SPARE_DPU_SNS`** = the static allowlist of bench-spare serials written in the source.
   `BENCH_SPARE_SNS`, when set, replaces it at every site that reads it (`none` empties it);
   the literal itself is never edited. It is a **floor, not the answer**: a DPU it does not name
@@ -1084,17 +1105,25 @@ exclude spares. (The reference plant's own roster is recorded in
   house panel, then the lower serial. A Core listed connected by two panels (one panel's
   source list stale) is read there by the energy bridge and the backup timers' bound alike.
 - **`BridgeVerdicts`** (v1.188.1, `energyBridge.slotVerdicts`): the Cores the two power sensors
-  count at their own reading (`own`) and each dark slot's PV where the bridge reads the panel's
-  PV field as measured (`measuredPvW`). `poolNetUpperBound` / `backupTimerGate` and
+  count at their own reading (`own`) and each dark slot's PV where those sensors read the panel's
+  PV field, checked or not checked yet (`measuredPvW`). `poolNetUpperBound` / `backupTimerGate` and
   `panelForClient` take them, so the timers and the card count each Core as Fleet PV and
   Battery Net do; `panelForClient` puts them on each connected slot as `ownReading` and
   `pvMeasuredW`.
-- **`isHomePoolDpu(sn, connectedOrDevices)`** — v1.92.0; is this DPU wired into the backup pool right now (SHP2 roster, the bench-spare floor only as the unknown-roster fallback).
+- **`isHomePoolDpu(sn, connectedOrDevices, lastKnownRoster?)`** — v1.92.0; is this DPU wired into the backup pool right now (the SHP2 roster; while that is empty, the last-known roster where one is passed, v1.117.0; the bench-spare floor only when neither is known).
 - **`homeFleetMeanSoc(devices)`** — reserve-alarm SHP2-blind fallback: mean SoC of home
   cores still reporting (spares + offline cores excluded). Used when the panel's
   `backupBatPercent` is null (a panel listed offline keeps its last figure; what the ladder
   reads beside that one: [chapter 5](05-runway-and-soc-alarms.md)), so the audible reserve ladder keeps firing on
-  the right side of a real depletion. Null when no home core reports.
+  the right side of a real depletion. Null when no home core reports: with every Core offline in
+  the cloud the ladder has the panel's percent alone, and the `reserve-alarm-blind` alert says when
+  that is not read.
+- **`coreFeedIsAdvisory(devices)`** (v1.230.0) — whether a Core's own connection to the cloud is a
+  convenience. With a panel on the plant it is: the panel reads each slot's charge, power,
+  temperature and error code itself, so that Core's offline, stale and data-gap alerts are
+  advisories, on the card, neither pushed nor spoken. They stay warnings for a Core whose slot the
+  panel reads as not connected, and on a plant without a panel
+  ([chapter 8](08-1-alerts.md#22-alerts-emitted-id--condition--severity)).
 - **`aggregateFleetFlow(devices)`** — the shared power-flow aggregate consumed by both
   `/api/ha-state` and MQTT `buildState` (previously two byte-identical loops). Sums
   `pvTotalWatts/totalInWatts/totalOutWatts/acInWatts` and per-pack net
@@ -1142,8 +1171,10 @@ A second SHP2 is supported. Its model:
 - **Writes.** `multiPanelWriteBlock` refuses supervised apply writes while the pin is missing (any
   panel count) or two panels stand with none flagged; every write targets `findShp2`.
   `POST /api/house-panel {sn}` (write-auth) pins a panel on the account and refuses to MOVE an
-  existing pin while the arbitrage reserve is raised, a reserve apply is unconfirmed, the
-  force-charge ceiling is not yet restored, a night-charge write is in flight, a Charge Now write
+  existing pin while the arbitrage reserve is raised, a night-charge force-charge is in flight or
+  rides a reserve that already stood (v1.200.1), a reserve apply is unconfirmed, the
+  force-charge ceiling is not yet restored, an earlier leg's force-charge off is not confirmed
+  (v1.189.0), a night-charge write is in flight, a Charge Now write
   awaits readback, or a house slot is force-charging. The `shp2-multi-panel` alert and the
   dashboard's `HousePanelPin` prompt stand while ambiguous or missing.
 - **Grid verdict per pool.** `livePoolGridBackstop(devices, sn)` = the resolver over
@@ -1154,8 +1185,11 @@ A second SHP2 is supported. Its model:
   verdict (`liveGridBackstop`) backstops only when every pool is backstopped.
 - **Alarms per panel.** `alerts.secondaryPanelAlerts` gives each secondary panel the house
   panel's reserve pair, source and circuit faults, reserve-blind and SoC band, with ids suffixed
-  `-<serial>` (`familyOf` stops at the serial, so every family rule applies) and titles led by
-  the panel's name; no arbitrage posture (night charge never writes it). `resolveHandoffOwner`
+  `-<serial>` (`familyOf` stops at the serial, so every family rule applies). The panel's name
+  leads the titles of the reserve pair, reserve-blind and the SoC band, and the detail of the source
+  and circuit faults; no arbitrage posture (night charge never writes it). The pool-out alarm
+  (v1.208.0) and the battery temperature alarm from a slot reading (v1.219.0) are raised for every
+  panel by their own producers. `resolveHandoffOwner`
   hands `backup-soc-<pct>-<serial>` to that panel's own pair. `socLadders.ts` runs a SoC ladder
   per secondary panel (`battery-soc-alarm-<serial>.json`, `socAlarmMessage(t, poolName)`), and
   index.ts a runway alarm per panel (`runway-alarm-<serial>.json`, `RunwayWording { poolName, basis: 'drain' }`).
@@ -1163,7 +1197,8 @@ A second SHP2 is supported. Its model:
   the net pack flow of the panel's connected Cores (`panelPoolNetWatts`, null unless EVERY one
   reports), sampled each 2-min runway tick (before, and independent of, the analytics worker's
   report), averaged over 30 min once the window spans 10 min; a null reading clears the window.
-  Unavailable on a stale panel reading — and an unavailable figure is not fed to the alarm, which
+  Unavailable on a stale panel reading and while any of those Cores is offline in the cloud (this
+  pool's SoC ladder and reserve alerts stand without them) — and an unavailable figure is not fed to the alarm, which
   holds its state instead of re-arming; no depletion under 50 W or beyond 24 h; a pool at or under
   its reserve reads at the floor whatever the drain.
 - **Fallback SoC.** `housePoolFallbackSoc` = `homeFleetMeanSoc` with one panel; with more, only
@@ -1227,10 +1262,12 @@ classifyDeviceLink(cloudOnline, reachable):
 The broader root-cause context: "WiFi loss" is usually **not** radio — it's cloud
 session/MQTT wedge + DNS `EAI_AGAIN` from router power-cycling; the fix is LAN ping per
 DPU, not reflexive reboots. The add-on has two remediation levers, and neither is a reboot. One is the
-operator-triggered `refreshShp2CloudPresence` no-op write (below). The other is an automatic
-rebuild of the add-on's own MQTT session, which runs on a sustained multi-device
-message-rate collapse (§2.16) or immediately when the telemetry-blind alert goes active
-(§2.15, v1.166.0).
+operator-triggered [`refreshShp2CloudPresence`](02-2-home-assistant-wiring.md#refreshshp2cloudpresence--the-documented-no-op-write) no-op write. The other is an automatic
+rebuild of the add-on's own MQTT session, which runs on a sustained message-rate collapse of
+several devices, or of the smart panel alone (v1.121.0) (§2.16), and at once when the
+telemetry-blind alert goes active (§2.15, v1.166.0), in both cases only while the 24-hour budget
+they share allows it. While that alarm stands and the cloud still answers, up to three further
+rebuilds are tried in 24 h (v1.230.1).
 
 ---
 

@@ -46,7 +46,7 @@ The published enum is a six-level escalating ladder:
 
 | Posture | Meaning (from header) | Severity rank |
 |---|---|---|
-| `surplus` | PV curtailment active — energy is going unharvested; lighting (and everything) may run freely. Only entered from normal. | 0 |
+| `surplus` | PV curtailment active — energy is going unharvested; lighting (and everything) may run freely. Entered from normal after a 10-min dwell, or when a sterner posture relaxes. | 0 |
 | `normal` | Projected dawn minimum comfortably above reserve. | 0 |
 | `conserve` | Projected dawn minimum getting thin (`< CONSERVE_DAWN_PCT`). | 1 |
 | `amber` | A reserve crossing is projected within the horizon. | 2 |
@@ -62,7 +62,8 @@ const POSTURE_RANK: Record<LightingPosture, number> = {
 ```
 
 Note `surplus` and `normal` **share rank 0** — `surplus` is *not* a warning tier, it is
-"normal with headroom", so the two swap freely without tripping the hysteresis.
+"normal with headroom", so a swap between the two skips the 15-min hold and waits out a 10-min
+dwell of its own (section 1.3.2).
 
 #### 1.2 INPUTS
 
@@ -73,8 +74,8 @@ The classifier takes a `PostureInputs` object (assembled fresh on every MQTT pub
 |---|---|---|---|
 | `belowReserveFloor` | `boolean` | `belowReserveFloor(runway)` — the runway report | Pool currently at/below its reserve floor. |
 | `hoursToReserve` | `number \| null` | `runway.hoursToReserve` | Projected hours until the pool crosses reserve; `null` = no crossing in horizon. |
-| `dawnMinSocPct` | `number \| null` | `forecast.minProjectedSoc` | Forecast's projected minimum SoC % over the horizon (the "dawn minimum"). |
-| `reservePct` | `number \| null` | `shp2.projection.backupReserveSoc` | The SHP2's configured reserve %, used for the amber margin. |
+| `dawnMinSocPct` | `number \| null` | `alarmForecast.minProjectedSoc` | The projected minimum SoC % over the horizon (the "dawn minimum"), from the forecast as the runway counts it (v1.220.0). |
+| `reservePct` | `number \| null` | `ownerFloorOr(shp2.projection.backupReserveSoc, null)` | The reserve kept for an outage, used for the amber margin: the SHP2's setting, or the level before the raise while a charge of the add-on's holds it up (v1.227.0). |
 | `curtailmentActive` | `boolean` | `curtailment.active` (`computeCurtailment`) | PV curtailment currently active (energy going unharvested). |
 | `gridBackstopping` | `boolean?` (v0.87.0) | `liveGridBackstop(snap.devices).backstopping` | The utility grid is genuinely carrying/able to carry the home right now. |
 | `gridImportLive` | `boolean?` (v1.186.3) | `liveGridBackstop(snap.devices).importLive` | Measured grid import is flowing. Selects only the wording of the grid-backstop reason ("grid supplying the house" vs "grid available as backup"). |
@@ -165,8 +166,8 @@ The classifier is deliberately re-evaluated every publish; only the *hold* is as
 ##### 1.3.3 Restart persistence (v0.15.20)
 
 The tracker was process-local, so an add-on restart mid-event flapped the published
-posture (observed live Jun 11 19:28 local: `amber → normal → amber` within minutes),
-firing a spurious "restore-then-reclamp" heartbeat at the family. The tracker now
+posture (observed live: `amber → normal → amber` within minutes),
+firing a spurious "restore-then-reclamp" heartbeat in the house. The tracker now
 persists `{posture, reason, changedAtMs, calmerSinceMs, swapSinceMs, savedAtMs}` to disk (`swapSinceMs`, v1.63.0, is absent from older files and read as null, so the dwell restarts):
 
 - **Write policy (SD-card diet):** persist only on posture changes and hold-window
@@ -221,14 +222,14 @@ endpoints; see §2 for curtailment.)
 **Upstream (inputs):** In `mqttDiscovery.ts` `buildState`, the code settles each analytics
 report on its own with `settleStateReports` (v1.186.0). A report's value is its answer within
 `STATE_REPORT_WAIT_MS` (5 s), otherwise its last good answer if that is no older than the live
-sensors' `expire_after`, otherwise null. The reports are `forecast`, `degradation`, `runway`, `roundTripEfficiency`,
+sensors' `expire_after`, otherwise null. The reports are `alarmForecast`, `degradation`, `runway`, `roundTripEfficiency`,
 `clipping`, `selfConsumption`, `carbon`, `tariff`, `curtailment` — then calls
 `lightingPostureTracker.update({...})` with:
 
 ```
 belowReserveFloor : belowReserveFloor(runway)
 hoursToReserve    : runway.hoursToReserve
-dawnMinSocPct     : forecast.minProjectedSoc
+dawnMinSocPct     : alarmForecast.minProjectedSoc   # v1.220.0
 reservePct        : ownerFloorOr(shp2.projection.backupReserveSoc, null)   # v1.227.0
 curtailmentActive : !!curtailment.active
 gridBackstopping  : liveGridBackstop(snap.devices).backstopping
@@ -273,7 +274,7 @@ the posture ladder; changing it requires a code change.
   depletion escalations (`red`/`amber`/`conserve`) are suppressed — only `surplus`/`normal`
   can publish. Absent/false grid signal → full ladder (the islanding-safe default).
 - **Missing reports publish no posture (v1.186.0, v1.187.10).** The tracker is advanced only
-  when the `runway`, `forecast` and `curtailment` reports all settled. It is also not advanced
+  when the `runway`, `alarmForecast` and `curtailment` reports all settled. It is also not advanced
   when the forecast (`homeBasisPending`) or the runway (`basisPending`) was built while a home
   Core's first reading was pending. Otherwise `lighting_posture` and `lighting_posture_reason`
   publish null ("unknown" in HA) and the held posture is left untouched, so no posture is
@@ -281,7 +282,9 @@ the posture ladder; changing it requires a code change.
 - **Missing forecast/runway inputs** are `null`-tolerant: with `hoursToReserve == null` and
   `dawnMinSocPct == null`, none of the amber/conserve branches fire and the result is
   `normal` ("no depletion projected") — an honest "no data → no alarm" rather than a
-  fabricated warning.
+  fabricated warning. An unavailable runway (the panel not read) is such an input: a sterner
+  posture then relaxes after its 15-min hold unless the dawn minimum, or a last pool reading at or
+  under the floor, keeps it. The posture is no alarm.
 - **`reservePct` fallback** is `15` when the SHP2 reserve is unknown.
 - **Same-rank `surplus↔normal`** swaps do not trip the 15-min de-escalation hold (both rank 0), but they must dwell `SURPLUS_DWELL_MS` (10 min) before they publish (v1.63.0). A restart mid-dwell resumes the countdown because `swapSinceMs` is persisted.
 - **Persistence is best-effort:** save failures are swallowed (`catch {}`) — the only cost
@@ -312,7 +315,10 @@ Two things flow out of it into the automation layer:
 #### 2.2 INPUTS
 
 - Live home-DPU SoC, PV actual (W), and load (W) from the device snapshots
-  (`homeConnectedDpus`, the SHP2 device).
+  (`homeConnectedDpus`, the SHP2 device). The panel's readings do not stand in for a Core's: with
+  no Core read since the start (every Core cloud-offline) the report is inactive and its
+  `basisComplete` false, so `surplus` is not entered and the sensors below read unknown. A Core
+  that goes offline later stays in the judgement with its last readings.
 - Per-DPU charge ceiling `projection.chgMaxSoc` → `homeChargeCeilingPct()` (mean across
   home DPUs).
 - Weather GHI (`radiationWm2`) for the current hour from the weather cache.
@@ -365,7 +371,7 @@ curtailment fields are also folded into the big `/api/ha-state` payload
 
 | unique_id | key | notes |
 |---|---|---|
-| `ecoflow_pv_curtailment_active` | `pv_curtailment_active` | binary ON/OFF; the `surplus`-posture trigger. |
+| `ecoflow_pv_curtailment_active` | `pv_curtailment_active` | binary ON/OFF, unknown while the report's basis is incomplete; the `surplus`-posture trigger. |
 | `ecoflow_pv_curtailment_surplus_watts` | `pv_curtailment_surplus_watts` | power (W). |
 | `ecoflow_pv_curtailment_kwh_today` | `pv_curtailment_kwh_today` | kWh with no device class (an estimate, not a meter), `total` with `last_reset` from `pv_curtailment_kwh_today_since` (v1.187.10). |
 | `ecoflow_pv_curtailment_kwh_7d` | `pv_curtailment_kwh_7d` | 7-day kWh. |
@@ -433,9 +439,9 @@ of the computation.
   `haServiceHint: null // Phase 2 — wire to HA service.call here.` The intended automatic
   actuation (have the add-on itself call an HA service to start the pre-cool) is an
   explicitly-deferred Phase-2 feature that is not implemented.
-- **`haService.ts` snapshot/restore is unrelated.** The `sonos.snapshot` / `sonos.restore`
-  helpers in `haService.ts` exist to avoid clobbering music during audible announcements —
-  they are **not** an HVAC/lighting "snapshot & restore" mechanism. Likewise the "gauge"
+- **The `sonos.snapshot` / `sonos.restore` services are unrelated.** Only comments name them
+  (`haService.ts`, `index.ts`); no code calls them (Music Assistant's `play_announcement` resumes
+  the music), and they are **not** an HVAC/lighting "snapshot & restore" mechanism. Likewise the "gauge"
   references in the codebase are the SHP2 backup-pool gauge and self-consumption gauge
   *icons*, not a "capacity-gauge ceiling" engine.
 

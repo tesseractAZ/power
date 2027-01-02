@@ -191,6 +191,12 @@ It is also applied on the admin GETs `/api/writes/log`, `/api/admin/addons` and 
 
 Otherwise returns `401 {"error":"write-auth-required", "hint":"set X-Panel-Write-Token header or use HA ingress"}`.
 
+**The MQTT command topics are outside this gate.** With `MQTT_DISCOVERY_ENABLED` on, Home
+Assistant's four alarm-priority switches and its End All Maintenance button are messages on the
+broker: whoever can publish there can switch off the push, the speech and the chime of a priority,
+or end every maintenance window. An ended window leaves an audit row, a switched priority does not.
+No MQTT command starts a window or writes to a device.
+
 #### Write token bootstrap (`loadOrCreateWriteToken`)
 
 - Reads `PANEL_WRITE_TOKEN` from env if present and ≥16 chars.
@@ -234,12 +240,12 @@ gated by **five** layers (`server/src/index.ts`, `server/src/ecoflow/commands.ts
    (env, default `30000` ms) returning `429` while cooling down.
 
 The non-debug device writes all use the documented `PD303_APP_SET` shape and the audit log:
-- `POST /api/device/refresh-cloud/:sn`: a true no-op cloud-presence refresh that re-sends the current `backupReserveSoc`. Cooldown `REFRESH_COOLDOWN_MS = 30_000` per SN.
+- `POST /api/device/refresh-cloud/:sn`: a cloud-presence refresh that re-sends the last `backupReserveSoc` read, a no-op while that is still the panel's value. Cooldown `REFRESH_COOLDOWN_MS = 30_000` per SN.
 - `setBackupReserveSoc` (audit action `night-charge-reserve`, 5-min per-SN cooldown, integer within the reserve write envelope). Used by the supervised night-charge reserve write (v1.50.0, §15.8b) and, since v1.114.0, by the owner reserve floor `POST /api/reserve-floor`. That route requires write-auth, shares a 10/h limit, and is refused with 409 while a night-charge write holds the reserve up (§12h).
 - `setChannelForceCharge` (audit action `charge-now-ch{n}`, slot 1–3, 5-min cooldown; since v1.186.0 an OFF is limited only by earlier OFFs). Used by the Charge Now responder's OFF (`CHARGE_NOW_RESPONSE: supervised`, v1.84.0, §12c) and by the night force-charge ON/OFF (v1.165.0).
 - `setForceChargeCeiling` (audit action `force-charge-ceiling`, `foceChargeHight` 80–100, 5-min cooldown). Used by the night force-charge ceiling sync (v1.165.0).
 
-`POST /api/night-charge/cancel` (write-auth) disarms or reverts tonight's supervised write: the cost leg by default, or the leg an optional `{ leg: 'cost' | 'backup' }` body names (400 for any other value).
+`POST /api/night-charge/cancel` (write-auth) disarms or reverts a supervised charge, tonight's or an armed daytime one: the cost leg wherever it stands, else the active leg, or the leg an optional `{ leg: 'cost' | 'backup' }` body names (400 for any other value; 409 when nothing is armed, the write is already reverted, or the reserve has been set outside the add-on since).
 
 #### Audit log (`server/src/writeLog.ts`)
 
@@ -254,7 +260,8 @@ fields only, finite-coerced numbers, control-stripped/length-bounded strings (Co
 command shapes. v1.197.0 — a maintenance window writes nothing to a device, but each start, extension and
 end is a row too (`maintenance-start`, `maintenance-extend`, `maintenance-end`; `sn` the Core,
 `params` its start and end, and for an end the reason and the held, held-critical, still-active
-and settings-changed counts).
+and settings-changed counts). An acknowledged alarm is a row as well (`critical-ack`; `params` its
+title, its error code and whether it came from the page or the API).
 
 #### In-process rate limiting
 
@@ -263,6 +270,7 @@ when exceeded. `chimeWriteRateLimit = makeRateLimiter(30, 60_000)` guards the ch
 upload/delete/config write routes (bounds CPU for WAV normalization + disk churn; addresses
 CodeQL `js/missing-rate-limiting`). Each limiter is one shared bucket per route group, not per client:
 - `exportHaRateLimit` 6/h: `POST /api/energy-history/export-ha`.
+- `energySettingsRunRateLimit` 6/h: `POST /api/energy-settings-check/run`.
 - `dbExportRateLimit` 6/h: `POST /api/db-export`.
 - `latchWriteRateLimit` 10/h: `POST /api/reserve-floor` and `POST /api/defective-packs/clear`.
 - `latchReadRateLimit` 60/min: `GET /api/defective-packs` and `GET /api/db-export`.
@@ -450,8 +458,8 @@ no allow rule covers, is recorded. That is why the v1.187.15 review loaded the n
 CodeNotary (`vcn`) image signing was set up in v0.9.45–47 then **removed** in v0.9.48: the OSS
 `vcn` project is dead (repo 404, amd64-only image SIGSEGVs under QEMU, native binaries gone),
 and HA's own addons repo dropped it too. Net: the security-rating ceiling for this add-on is
-**~7** (with the v0.9.44 AppArmor profile), not 8. `CN_USER`/`CN_PASSWORD` repo secrets are
-unreferenced and harmless.
+**~7** (with the v0.9.44 AppArmor profile), not 8. The `CN_USER`/`CN_PASSWORD` repo secrets have
+been deleted.
 
 ---
 
@@ -518,10 +526,15 @@ other than `ubuntu-26.04-arm`.
 
 The release is driven by a **`version:` bump in `config.yaml`** landing on `main`. The `main`
 branch is governed by the `BranchAuth` ruleset (PR + verified signatures + CodeQL), so no
-workflow pushes to `main` directly — everything goes through an auto-merging PR whose
-squash-commit is GitHub-web-flow-signed.
+workflow pushes to `main` directly — everything goes through a PR whose squash-commit is
+GitHub-web-flow-signed.
 
 #### Step 1 — `release.yml` (manual dispatch)
+
+Releases are made by hand, not by this workflow: a PR titled `Release vX.Y.Z …` that carries the
+bump and the CHANGELOG section, on which every check of Step 2 runs. GitHub starts no workflow on a
+PR opened with `GITHUB_TOKEN`, so on one that this workflow opens the required checks never report,
+auto-merge cannot fire, and it takes an admin merge.
 
 Trigger from **Actions → Release → Run workflow**. Inputs: `bump` (patch/minor/major, default
 patch), `version` (explicit override), `notes` (markdown; auto-generated from the commit log
@@ -734,7 +747,7 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
 - `site-location.json` — Home Assistant's home location, saved by `SITE_LOCATION_FROM_HA` and applied from the next start.
 - `device-aliases.json` — optional display names by serial; `DEVICE_ALIASES` is merged over it, and it over the image's own file.
 - `writes.log` — JSONL audit log.
-- `critical-ack.json` — the critical alarms that stand, when each began, who acknowledged it and its last reminder (v1.230.0; atomic; an unreadable file counts every one as not acknowledged).
+- `critical-ack.json` — the critical alarms and the faults in the equipment that stand, when each began, who acknowledged it and its last reminder (v1.230.0; atomic; an unreadable file counts every one as not acknowledged).
 - `said-alarms.json` — the criticals and warnings that stand and have been said (v1.230.0; atomic).
 - `maintenance-windows.json` — the Cores' maintenance windows, open and ended within 24 h, longer while a telemetry gap one absorbs stands (v1.197.0; atomic; an unreadable file shelves nothing, and an end that cannot be saved removes the file).
 - `energy-settings-check.json` — the Energy settings check's record of announced problems and their notifications (atomic; an unreadable file is kept as `.bad` and the check starts afresh; closed rows pruned after 30 days).
@@ -849,6 +862,10 @@ null under 100 Wh on either side): vendor home ↔ local `fleet.panelLoadWh`,
 vendor solar ↔ local `fleet.pvWh` (both from the analytics `totals` report
 over the same site-time day). Grid/generator/battery are recorded unscored —
 see the two-grid-quantities note in §7.0.2. No alert is emitted from this engine.
+Local solar is what the Cores themselves reported: on a day with `pvCoverage`
+under 0.95 (a Core was offline in the EcoFlow cloud for part of it, for example)
+the difference is stored as `impliedDarkPvWh`, the output that was not measured,
+and the solar drift says nothing about the meters.
 
 State: `/data/vendor-energy-daily.json` (atomic writes, 120-day cap, corrupt
 file = start fresh). API: `GET /api/energy-history[?day=]` (includes the
@@ -930,7 +947,10 @@ re-adoption). Harness: `scripts/mutate-settings-drift.mjs` (6 mutants).
 
 Consumes the peak-grid-draw observation (verdict + slot-numbered force-charge
 states) published by the alert monitor (`setLastPeakDrawObservation`) — never
-re-derives the economics; a stale observation (>3 min) is no basis to act.
+re-derives the economics; a stale observation (>3 min) is no basis to act. The
+draw is the AC input of the Cores that report (`aggregateFleetFlow`): a Core that is
+offline in the EcoFlow cloud is not in it, so on-peak charging of that Core alone gives
+no verdict, no push and no OFF.
 Modes via `CHARGE_NOW_RESPONSE` (fail-safe to `advisory`): advisory = one
 [Medium] push per episode; supervised = announce + audited
 `setChannelForceCharge` write (PD303_APP_SET, 5-min per-slot cooldown) +
@@ -1012,12 +1032,15 @@ device returned.
 reference plant; else the one latched-defective chassis; else a 400 naming each serial's last
 four characters;
 default format = markdown) renders a paste-ready RMA evidence bundle from the
-live projection plus the persisted `cleared-alerts.json` history: device error
+last reading of that Core (404 while there is none since the start; the bundle does
+not say how old it is, so export it while the Core is online) plus the persisted
+`cleared-alerts.json` history: device error
 code, EMS parallel-voltage window, a per-pack table (pack SN, SoC, SoH, pack
 voltage, cell spread, cycles, remaining capacity, temperature), the full
 per-cell voltage grid (markdown lists or one-row-per-cell CSV), and up to 200
-alert-history rows for the serial (admitted by id-contains-SN **or**
-`sourceSn` — the v1.78.0 SN-less-id lesson). Spread is computed from the real
+alert-history rows for the serial and the packs it holds (admitted by id-contains-SN,
+by `sourceSn` — the v1.78.0 SN-less-id lesson — or by `sourcePackSn`; `packSn=<SN>` narrows
+them to one pack, in whichever Core it was). Spread is computed from the real
 cell grid when present (min/max), falling back to the projected
 `maxVolDiffMv`. Read-only and, like the other reads, open: it carries no write gate.
 
@@ -1076,7 +1099,7 @@ device field is therefore asking "what is the reserve right now", when almost
 every consumer means "what floor did the OWNER set". Four separate defects came
 from that conflation; they are fixed by one shared fact.
 
-**`ownerReserveFloorPct(actuationState, liveReservePct, nowMs)`** (`nightChargeActuator.ts`)
+**`ownerReserveFloorPct(state, liveReservePct, nowMs)`** (`nightChargeActuator.ts`)
 returns `priorReservePct` while our own write is holding the reserve up
 (`isReserveArbitrageRaised` = applied && !reverted, persisted across restarts)
 or — v1.187.10 — while the revert is still settling (`isRevertSettling`: the live
@@ -1189,7 +1212,8 @@ close, or an hour before on-peak if that is sooner (`revertDueMs`); within a
 minute on a cancelled night; or that the restore was due and has not completed.
 Once the cloud has accepted the restore the endpoint is open again; where the panel has
 not carried that restore out, it is still being sent, and the value set here is the one
-sent from then on (v1.228.0). `GET` is not provided — the device value is authoritative and already published.
+sent from then on (v1.228.0). It also answers 409 while two panels stand with none pinned as the
+house panel, or while the pinned one is not on the account. `GET` is not provided — the device value is authoritative and already published.
 
 **Drift disclosure (v1.119.0).** A `backupReserveSoc` change carries its own
 dedupId (`settings_drift_reserve_floor`) and a title naming the consequence, so

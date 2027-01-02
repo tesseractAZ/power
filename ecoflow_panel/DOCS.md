@@ -21,7 +21,7 @@ These are limits of the product, not settings:
   on the account are listed, but only these two have dedicated logic. With two panels, the house
   panel is the one alone on the account when Power first saw it, or the one you pin:
   alarms, sensors and night-charge writes follow it, and the role never moves by itself. The
-  second gets only its own charge levels and runway.
+  second gets only its own charge levels, runway, and pool, slot and circuit alerts.
 - **Connection.** Cloud only, through EcoFlow IoT-Open developer keys. Power polls the cloud
   every minute and follows its MQTT stream. There is no local (LAN) API: when the cloud stops
   answering, Power cannot see the system, and it raises an alarm saying so.
@@ -47,11 +47,11 @@ press a button or make an API request.
 
 | Writer | When it writes | Limits | Off switch |
 |---|---|---|---|
-| **Backup-reserve setpoint** (night charge) | `NIGHT_CHARGE_MODE` is `supervised` or `auto`, and that evening's notice reached you. Once, at the charge window's open (or up to 30 minutes after), it raises the panel's backup reserve to the plan's setpoint. It restores the earlier value at the window close (an hour before on-peak at the latest), or at once on a cancel or a grid loss. A reserve of 10–50 % you set yourself while the night's raise stands is left as you set it once it has read the same for 5 minutes. One set before the raise has read back, in the last 5 minutes before the restore, outside 10–50 %, or (on a night the panel took only part of the raise) within what the night asked for is overwritten by the night's write or its restore. | 10–50 %, whole numbers, and only above the current reserve. Not while the alarm host is under critical pressure, nor within an hour of on-peak. Read back after each write and re-issued up to twice; a restore that does not take, or is not confirmed 30 minutes after the close, is announced as critical, and no later night's write is armed while the panel still reads the raised reserve. | `advisory` (the default). **Cancel tonight** on the night-charge card (**Cancel this write** while the write's window is a day or more away). A cancel withdraws the arm of the evening that made it; an evening run still to come before the same window plans it again. A reserve already raised is still restored. |
-| **Force charge ON/OFF per Core slot** and the panel's **force-charge ceiling** (night charge) | As above, on a night whose reserve write has read back, or on a line night whose reserve already read the target behind the same guards. The cost force charge also needs `ARB_OBJECTIVE` `cost` and `ARB_COST_MAX_SOC_PCT` above 50; the line force charge runs on a night whose outage line is above 49 % (the panel holds a pool it charges to its 50 % reserve at 49 %), whatever those two say. The ceiling is set to the night's target and restored afterwards. Force charge switches on just in time to reach the target, which on a line night can be early in the window, and off at a cost target, the window close, a cancel or a grid loss. | Panel slots 1–3; ceiling 80–100 %. On only with the grid known present and no slot already on. No ON, and so no OFF, for a slot that the alert for a Core out of the backup pool names on a reading at most 15 minutes old that nothing newer contests (see Night charge below). ON and OFF are read back; a slot that does not read ON is sent the ON again up to twice, about 6 and about 15 minutes after it, where the window leaves room (none in its last 20 minutes), and the warning comes after the last re-issue the window allows; a slot that stays on is announced as critical and sent OFF again every 15 minutes. | The cost force charge: `ARB_COST_MAX_SOC_PCT` 50, `ARB_OBJECTIVE` `resilience`, or `advisory`. The line force charge: `advisory`, the per-night cancel, or a line at or under 49. The OFF side keeps running. |
-| **Force charge OFF** (Charge Now responder) | `CHARGE_NOW_RESPONSE` is `supervised`, and a Core's Charge Now has been buying grid power on-peak (800 W or more for 10 minutes) with the pool more than 10 points above the reserve. | OFF only, never ON. Once per episode, at most twice a day, read back with one retry; a push says so where it is not confirmed. Stands down while a storm pre-charge advisory is active. | `advisory` (the default: a notification only) or `off`. |
+| **Backup-reserve setpoint** (night charge) | `NIGHT_CHARGE_MODE` is `supervised` or `auto`, and that evening's notice reached you. Once, at the charge window's open (or up to 30 minutes after), it raises the panel's backup reserve to the plan's setpoint. It restores the earlier value at the window close (an hour before on-peak at the latest), or at once on a cancel or a grid loss. A reserve of 10–50 % you set yourself while the night's raise stands is left as you set it once it has read the same for 5 minutes. One set before the raise has read back, in the last 5 minutes before the restore, outside 10–50 %, or (on a night the panel took only part of the raise) within what the night asked for is overwritten by the night's write or its restore. | 10–50 %, whole numbers, and only above the current reserve. Not while the grid reads as lost or the alarm host is under critical pressure, nor within an hour of on-peak. Read back after each write and re-issued up to twice; a restore that does not take, or is not confirmed 30 minutes after the close, is announced as critical. While the panel still reads the raised reserve it goes on being sent (every 15 minutes, until a day after the close) and no later night's write is armed. | `advisory` (the default). **Cancel tonight** on the night-charge card (**Cancel this write** while the write's window is a day or more away). A cancel withdraws the arm of the evening that made it; an evening run still to come before the same window plans it again. A reserve already raised is still restored. |
+| **Force charge ON/OFF per Core slot** and the panel's **force-charge ceiling** (night charge) | As above, on a night whose reserve write has read back, or on a line night whose reserve already read the target behind the same guards. The cost force charge also needs `ARB_OBJECTIVE` `cost` and `ARB_COST_MAX_SOC_PCT` above 50; the line force charge runs on a night whose outage line is above 49 % (the panel holds a pool it charges to its 50 % reserve at 49 %), whatever those two say. The ceiling is set to the night's target (on a line night at least 10 points above the line) and restored afterwards. Force charge switches on just in time to reach the target, which on a line night can be early in the window, and off at a cost target, the window close, a cancel or a grid loss. | Panel slots 1–3; ceiling 80–100 %. On only with the grid known present and no slot already on. No ON, and so no OFF, for a slot that the alert for a Core out of the backup pool names on a reading at most 15 minutes old that nothing newer contests (see Night charge below). ON and OFF are read back; a slot that does not read ON is sent the ON again up to twice, about 6 and about 15 minutes after it, where the window leaves room (none in its last 20 minutes), and the warning comes after the last re-issue the window allows; a slot that stays on is announced as critical and sent OFF again every 15 minutes. | The cost force charge: `ARB_COST_MAX_SOC_PCT` 50, `ARB_OBJECTIVE` `resilience`, or `advisory`. The line force charge: `advisory`, the per-night cancel, or a line at or under 49. The OFF side keeps running. |
+| **Force charge OFF** (Charge Now responder) | `CHARGE_NOW_RESPONSE` is `supervised`, and a Core's Charge Now has been buying grid power on-peak (800 W or more for 10 minutes, measured by the Cores: an offline one is not seen) with the pool more than 10 points above the reserve. | OFF only, never ON. Once per episode, at most twice a day, read back with one retry; a push says so where it is not confirmed. Stands down while a storm pre-charge advisory is active. | `advisory` (the default: a notification only) or `off`. |
 | **Reserve floor** (your request) | `POST /api/reserve-floor?pct=N`, through the write gate. | 10–50 %, whole numbers. Refused while a night-charge write holds the reserve up; the refusal says when it is restored. At most 10 an hour. | Do not call it. |
-| **Cloud-presence refresh** | The **Refresh cloud** button on the panel's card. | Re-sends the reserve the panel already holds, so nothing changes; refused if that reading is missing or outside 10–50. Once per 30 seconds. | Do not press it. |
+| **Cloud-presence refresh** | The **Refresh cloud** button on the panel's card. | Re-sends the last reserve read; a change made since that reading is undone. Refused if it is missing or outside 10–50. Once per 30 seconds. | Do not press it. |
 | **Raw command** (debugging) | `POST /api/device/send-command` through the write gate, only while `WRITE_DEBUG_TOKEN` is set and the request carries it. | Allow-listed command sets, parameters up to 1 KB, once per 30 seconds per device. | Leave `WRITE_DEBUG_TOKEN` empty (the default). |
 
 With two panels and none pinned as the house panel, Power will not raise the reserve, switch
@@ -119,6 +119,7 @@ battery unit sends them; the alert and its push stay on the panel's last figure.
 | High, "projected to deplete in about N hours … reduce load now" (P2) | Empty within 8 hours on the forecast. | Shed load now. |
 | Critical, "projected empty …" or "at the reserve floor … start the generator" (P1) | Empty within 3 hours, or at the reserve with no grid carrying the house. | Shed load; start a generator; check the panel. |
 | Advisory, "backup pool at 10 / 8 / 4 / 2 percent … no action needed" (Low, P4) | A near-empty level, with the grid carrying the house. | Nothing. |
+| Critical, "alarm system is blind" or "grid presence unknown" or "unconfirmed" (P1) | No current reading of the panel for 5 to 10 minutes. No battery or grid alarm can be relied on until it ends: quiet does not mean safe. | Watch the battery in the EcoFlow app; check the internet, the panel's Wi-Fi and the host's clock. |
 
 These are the built-in charge levels; `BATTERY_SOC_LADDER` replaces them. Each is spoken once
 on the way down and re-arms when the pool recovers; one that was spoken from the batteries' readings
@@ -129,9 +130,10 @@ When the grid is carrying the house, the near-empty levels are spoken as a calm 
 runway alarm stays silent; if the grid then drops while the pool is still low, the true priority
 is announced.
 
-**A fault in the equipment** (an error code, an overheating battery, a battery out of the pool) is
-repeated after an hour and then at 9 AM and 6 PM, on the speakers and the phone, until it is over
-or you press **Acknowledge** in the red box at the top of the page. Every other new alarm is said once.
+**A fault in the equipment** (an error code, an overheating battery, a critical alert for a battery
+out of the pool) is repeated after an hour, if that is between 7 AM and 10 PM, and then at 9 AM and
+6 PM, on the speakers and the phone, until it is over or you press **Acknowledge** in the red box at
+the top of the page. Every other new alarm is said once.
 
 **When speech is slow.** Nothing sounds until the words have been rendered. Each spoken pass
 has 12 seconds to render, a long sentence that no other language waits behind up to 20
@@ -150,13 +152,14 @@ alarm stays visible on the dashboard. Other alarms are spoken only at or above
 speak at every priority.
 
 **Quiet hours.** By default `BROADCAST_QUIET_HOURS` silences every spoken alarm and
-`NOTIFY_QUIET_HOURS` holds every push, critical included (both `22-06`). Silenced speech is not
-played later: a charge level the panel read overnight is not spoken in the morning. A runway alarm that
-still stands speaks at its next repeat, and a night-charge force charge that will not switch off
-is paged again. Held pushes arrive in one morning digest at `NOTIFY_DIGEST_HOUR`. Turn on
-`CRITICAL_BREAKS_QUIET_HOURS` to be woken: then a critical push, any critical spoken alarm and a
-High runway alarm break through; other High alarms stay silent. The nightly night-charge notice
-ignores the push quiet hours.
+`NOTIFY_QUIET_HOURS` holds every push, critical included (both `22-06`), except the alert for a Core
+out of the backup pool and the notices of the night charge, the Charge Now responder, a shelved Core
+and one back after a day offline. A charge level the panel read overnight is not spoken in the
+morning. A new alarm that still stands is spoken once the hours end (a warning from 7 AM), a runway
+alarm at its next repeat, and a night-charge force charge that will not switch off is paged again.
+Held pushes arrive in one morning digest at `NOTIFY_DIGEST_HOUR`. Turn on
+`CRITICAL_BREAKS_QUIET_HOURS` to be woken: then every critical alarm, pushed or spoken, and a High
+runway alarm or charge level break through.
 
 **The audible channel.** Power probes its speakers. When none can play, "Audible alarm channel
 unreachable" is pushed; when some cannot, "Audible alarm channel degraded" names them. Both are
@@ -169,7 +172,7 @@ the speakers and Music Assistant.
   read from the kernel (lines tuned for a Raspberry Pi). Improve airflow or move the host.
 - **Pressure.** "Alarm host under pressure" when event-loop delay, free memory, free data disk
   or load average crosses its line, usually because another add-on is consuming the host. It is
-  spoken only after 5 minutes, and becomes critical after 3 minutes at the critical line, when
+  spoken only after 5 minutes, and becomes critical after 3 minutes at the critical line, where
   Power pauses its optional analytics to protect the alarm path.
 - **Power.** "Alarm host power — under-voltage" when the `binary_sensor` named in
   `HOST_POWER_ENTITY` reports it. Check the power supply before the host browns out.
@@ -192,20 +195,21 @@ The alert families you are most likely to see:
 | Below or near the reserve floor | The pool is at or approaching the panel's backup reserve. | Shed load unless the grid carries the house. |
 | A Core out of the backup pool | The panel counts one Core less (or more) in its backup capacity than its source slots hold. Pushed at once, at night too, with the slot, its percent and any code the panel reports; critical when the grid is down or more than half the pool is gone. | Check that Core and its cable at the panel. The alert ends by itself once the capacity has read whole again, and a notice says so. A Core you removed on purpose keeps it standing. |
 | Running off-grid | No grid is present; the house runs on solar and batteries. Shown on the dashboard, not pushed. | Watch the runway: the battery alarms are now graded with no grid. |
-| Error code (energy source, inverter, battery protection) | A battery unit reports a fault of its own; the alert gives EcoFlow's meaning where its public list has one. | Write the code down and contact EcoFlow support. |
-| Device offline, cloud session stale, reserve alarm blind | The panel stopped reporting, or the EcoFlow session went stale, so an alarm cannot see. Blind while off-grid is critical. A Core offline is only shown: the panel reads it. | Check the device's Wi-Fi and the EcoFlow app. |
+| Error code (energy source, inverter, battery protection) | A battery unit reports a fault of its own; the alert gives the meaning where EcoFlow's public list has one (for code 63, the app's). | Follow the alert; with no meaning given, look in the EcoFlow app or ask EcoFlow support. |
+| Device offline, cloud session stale, reserve alarm blind | The panel stopped reporting, or the EcoFlow session went stale, so an alarm cannot see. The reserve alarm blind is critical after an hour blind if no grid backs the house. A Core offline is only shown (a warning where the panel reads its slot as not connected): the panel reads its charge, power, temperature and error code. Its cells, own temperatures and pack health are not checked until it reports again. | Check the device's Wi-Fi and the EcoFlow app. |
 | Cell voltage spread | A pack's cells have drifted apart. A warning is pushed, not spoken; a critical is spoken. | Watch it; a critical one needs EcoFlow support. |
 | Temperature | A cell, circuit board or solar charger reads warm or hot, or a pack is too cold to charge at full rate. | Improve ventilation; expect slower charging in the cold. |
 | Battery temperature (panel slot reading) | A battery that sends no current cell temperatures of its own (its Core is offline or silent, or it is not a Delta Pro Ultra) reads warm, hot or overheating on the one temperature its panel slot reports: 90, 99 and 117 °F, 8 °C under the cell lines, since that reading runs cooler than the hottest cell. Warning and critical need two new panel reports in a row. While the panel's report is not current the alarm holds and says why; it ends on a report under the 90 °F line (a report under a higher line lowers it), once the battery's own cells are read again and no panel reading of the last 10 minutes is above them, or when two reports in a row show the slot empty or with another battery in it. A panel whose circuit, grid and pool readings do not move at all for about 4 minutes is taken as a cloud replay: while it is, its slot temperatures raise, change and end no alarm. | Check the battery and its ventilation; bring the Core back online so its own cells are read. |
 | Pack health | State of health is falling, or a pack is confirmed defective. | Export the warranty evidence (below). |
-| Charging from the grid on-peak | The batteries are buying grid power at the on-peak rate, usually a Core's Charge Now. | Turn Charge Now off in the EcoFlow app, or see `CHARGE_NOW_RESPONSE`. |
+| Charging from the grid on-peak | The batteries are buying grid power at the on-peak rate, usually a Core's Charge Now. Measured by the Cores, so not seen while they are offline. | Turn Charge Now off in the EcoFlow app, or see `CHARGE_NOW_RESPONSE`. |
 | Setting changed | A panel or Core setting, such as the reserve, changed outside Power (held through quiet hours). | If you made the change, nothing. |
 | Storm pre-charge recommended | A National Weather Service warning near your coordinates. | Charge the pool before it arrives. |
 
 **Shelve this Core's alarms…** on a Core's card holds its own alerts for 30 minutes to 4 hours:
-shown, not pushed or spoken. Pool, grid and plant alarms, and a hot, over-voltage or defective
-pack, still sound. It ends on time, 15 minutes after the Core is back to normal, or by
-**End now** or Home Assistant's **End All Maintenance**; a push lists what it held.
+shown, not pushed or spoken. Pool, grid and plant alarms, and an overheating, over-voltage or
+defective pack while the Core or the panel reports it, still sound. It ends on time, 15 minutes after
+the Core is back to normal, or by **End now** or Home Assistant's **End All Maintenance**; a push
+lists what it held.
 
 Every alert family, its condition and severity:
 [alerts](https://github.com/tesseractAZ/power/blob/main/docs/reference/08-1-alerts.md) and
@@ -219,7 +223,8 @@ charge the pool from the grid, and sends one notice. With the APS R-EV preset th
 05:00 on Monday to Friday nights; a Friday window ends at midnight, and a Sunday window starts
 at midnight. The plan is sized on a worst case: low solar and high load tomorrow, and the house
 cut off from the grid, so the pack still holds the reserve plus an outage cushion
-(`ARB_OUTAGE_CUSHION_HOURS` of the panel's own load). A flat plan, or a two-tier plan without
+(`ARB_OUTAGE_CUSHION_HOURS` of the panel's measured load × `ARB_ISLANDED_LOAD_SAFETY` and of the
+Cores' standby). A flat plan, or a two-tier plan without
 `NIGHT_CHARGE_CHEAP_PERIOD` `off_peak`, has no cheap window, so the planner holds every night.
 
 While the Cores are dark on the vendor cloud, a `supervised` or `auto` plan takes its solar from the
@@ -247,7 +252,8 @@ such week has passed yet), a `supervised` or `auto` plan is a cushion-only plan:
 solar, sizes the reserve plus the cushion at the window close, and says so in the notice and on the
 card. Before a gap of more than a day after its window (Friday before Monday) it also fills toward
 `ARB_COST_MAX_SOC_PCT` with `ARB_OBJECTIVE` `cost`, and says that too; in resilience mode it holds
-the cushion only. A reserve held at the outage line is written one point above it: the panel holds
+the cushion only. In `advisory` mode neither applies: such a night has no plan, and the notice says
+why. A reserve held at the outage line is written one point above it: the panel holds
 the pool one point under a reserve it charges up to.
 
 The notice states the charge, not the worst case: the level the charge drives the pool to and
@@ -257,35 +263,28 @@ night says why. When the charge window opens a day or more after the notice (a S
 evening's plan for Monday 12 AM, or the Sunday before a Monday holiday), the notice names the
 window in place of "tonight", for example "charging to ~90% Monday 12am–5am (~46.6 kWh)", and
 opens with "No charge is planned for tonight: the charge window opens Monday at 12:00 AM." A
-hold, a refused arm or a missing plan for such a window says that nothing is armed for it. An
-armed notice ends by saying that its figures are that evening's and that a later evening run
-that arms the same window replaces the arm. The worst case appears only on the night-charge card,
-as the basis the target is sized on, and as the "(Worst Case)" sensors. A morning summary says
-what the night did, including the force charge. On a night armed with the cost force charge and
-no outage line, it also states what ended a force charge that ran (its stop, the window close, or
-an earlier switch-off with its time and cause) and gives the pool reading beside the level
+hold, a refused arm or a missing plan for such a window says that nothing is armed for it. The worst
+case appears only on the night-charge card, as the basis the target is sized on, and as the "(Worst
+Case)" sensors. A morning summary says what the night did, including the force charge. On a night
+armed with the cost force charge and no outage line, it also states what ended a force charge that
+ran (its stop, the window close, or an earlier switch-off with its time and cause) and gives the
+pool reading beside the level
 announced the evening before. A reading taken more than 15 minutes after the close is given as
 what the pool reads now, and with no fresh panel reading the summary says that the pool was not
-read. Where the switch-on failed or was never confirmed, the summary gives a stop or an earlier
-switch-off, and says nothing of a force charge left on to the window close. The title of such a
-night says so when the switch-on failed its readback check (on every slot or on some), or was
-never confirmed short of its stop, or when a start the evening notice announced never came and
-the pool did not read at or above that stop at the close. A force charge that ran and was
-switched off early (by the run backstop, for one) stays under "completed", and the text gives the
-switch-off and the pool reading. So does one that reached its stop before its switch-on was
-confirmed or judged failed; the text says that no readback showed every slot on. On such a night
-a slot not switched on because the alert for a Core out of the backup pool named its Core is
-named. A night whose evening notice expected no force charge, and that had none, gets no such
-account, and neither does a night that a cancel or a grid loss ended. The summary says "restored"
-once the panel reports the restored reserve, and otherwise, 5 minutes after the restore was
-accepted, that it was sent and is not yet confirmed.
+read. On a night with no outage line its title says what went wrong: the reserve write never read
+back; the switch-on failed its readback check, or was never confirmed short of its stop; an announced
+start never came and the pool did not close at its stop; or the pool closed more than a point under
+the level announced ("fell short"), unless the notice had said that the window would close first. A
+line night's text says where the pool closed against its line. The summary says "restored" once the
+panel reports the restored reserve, and otherwise, 5 minutes after the restore was accepted, that it
+was sent and is not yet confirmed.
 
-While the alert for a Core out of the backup pool stands (in the table of alerts above; its
-title begins "Core out of the backup pool", or "2 Cores out of the backup pool" with two out),
-the force charge follows it. Its charge rate leaves out every Core the alert names or counts as
-missing (though never all of them), so the charge can start earlier; with `ARB_CHARGE_CAP_KW` at
-0 the plan caps its charge by the same count. Charge Now is not switched on for a slot the alert
-names, and the alert can name the wrong slot. A slot the alert has not named is still switched
+While the alert for a Core out of the backup pool stands (its title begins "Core out of the backup
+pool" or "2 Cores out of the backup pool"), the force charge follows it. Its charge rate leaves out
+every Core the alert names or counts as missing (though never all of them), so the charge can start
+earlier; with `ARB_CHARGE_CAP_KW` at 0 the plan caps its charge by the same count. Charge Now is not
+switched on for a slot the alert names, and the alert can name the wrong slot. A slot the alert has
+not named is still switched
 on, and so is a named one when the alert's newest reading that counts a Core out is more than 15
 minutes old, or while newer readings show the capacity whole again, fewer Cores out, other slots,
 or every slot carrying its share of the load. A slot left out when the force charge switches on
@@ -294,32 +293,22 @@ slots it switched on: a Charge Now you switch on yourself for a slot left out is
 off. A slot the alert comes to name after the switch-on is, under the same conditions, left out
 of the readback check: it is sent no repeats of the switch-on, and its Charge Now reading on
 proves nothing. The switch-on counts as confirmed only when a slot that is not left out in this
-way reads on, and the warning that none did lists a slot left out and says why. A Core that is
-out of the pool and that the alert counts without naming, or names on an older or contested
-reading, is not left out: its slot is still switched on, sent the repeats if it reads off, and
-counted as confirmation when its Charge Now reads on.
+way reads on, and the warning that none did lists a slot left out and says why.
 
-While the start waits, the add-on log gives the count and any slot left out ("an ON is not sent
-to slot(s) 1"); the switch-on line names the slot again; and the morning summary of a cost night
-with no outage line says "slot(s) 1 not switched on (named out of the backup pool by the pool
-alarm)". Neither the evening notice nor the night-charge card says that a Core was counted out.
-A line night's summary names no such slot. If every connected slot is left out, no
-force charge starts: the log says so, and on a line night a notification does too once that has
-lasted 10 minutes. The morning summary gives no cause for it.
+The add-on log names a slot left out, and so does the morning summary of a cost night with no outage
+line; the evening notice, the night-charge card and a line night's summary do not. If every connected
+slot is left out, no force charge starts: the log says so, and on a line night a notification does too
+once that has lasted 10 minutes.
 
-The night-charge ledger (in the database; see Data and backups below) keeps, for each night's
-force charge, the slots it was switched on for, any slot left out, and what became of the
-switch-on: confirmed by the panel's readback, judged not applied, or never judged before the
-force charge ended. A night recorded before the ledger kept this says nothing either way.
-Nothing in Power decides on it: the write-readiness gate described below, for one, takes a
-force charge as on once its switch-on is on record, whether or not it took. The columns and how
-to read them:
+The night-charge ledger (in the database) keeps, for each night's force charge, the slots it was
+switched on for, any slot left out, and what became of the switch-on. Nothing in Power decides on
+these. How to read them:
 [the night-charge ledger](https://github.com/tesseractAZ/power/blob/main/docs/reference/15-3-night-charge-ledger-and-scoring.md).
 
 | Mode (`NIGHT_CHARGE_MODE`) | What happens |
 |---|---|
 | `advisory` (default) | Nothing is written. Use the notice, or automate on the night-charge entities. |
-| `supervised` | On a charge night the notice announces the write and is also spoken; the write is armed only if the notice reached you (a notification or the speakers). The panel's reserve is raised at the window open and restored at the close; in cost mode, a just-in-time force charge carries the pool past 50 %. |
+| `supervised` | On a charge night the notice announces the write and is also spoken; the write is armed only if the notice reached you (a notification or the speakers). The panel's reserve is raised at the window open and restored at the close; in cost mode, or for an outage line above 49 %, a just-in-time force charge carries the pool past 50 %. |
 | `auto` | Runs exactly as `supervised`. |
 
 To stop a night, press **Cancel tonight** (or **Cancel & revert** once the reserve is raised) on
@@ -330,7 +319,7 @@ of a window (for Monday 12 AM, any time before Sunday's 21:30 run, whatever the 
 withdraws that evening's arm only: that run plans the window again and announces what it arms.
 To stop all writes, set `NIGHT_CHARGE_MODE` to
 `advisory`: a reserve already raised is still restored. To stop only the cost force charge, set
-`ARB_COST_MAX_SOC_PCT` to 50. `ARB_COST_MAX_SOC_PCT` 50 does not stop the line force charge;
+`ARB_COST_MAX_SOC_PCT` to 50. That does not stop the line force charge;
 `NIGHT_CHARGE_MODE` `advisory` or the night's **Cancel** does. Turning `NIGHT_CHARGE_ADVISOR_ENABLED` off during a charge
 ends the charge: once the add-on has restarted, its force charge goes off, and the reserve it raised and the panel's own
 Charge Now limit are set back, unless somebody has set another value since. The write-readiness gate
@@ -342,10 +331,11 @@ only and does not hold back `supervised`. Planning in full:
 **Winter daytime charge.** Where the lowest rate is in the daytime (`super_off_peak`: 10am–3pm
 on winter weekdays on APS R-EV), `ARB_COST_WINDOW` `super_off_peak` moves the cost charge there
 (`ARB_OBJECTIVE` `cost`, `ARB_COST_MAX_SOC_PCT` above 50, a charge of 9 kWh or more measured in
-the last 21 days). When the battery would carry an outage until 11pm of the next day uncharged (not asked with
-`ARB_OUTAGE_CUSHION_HOURS` 0),
-the evening notice announces that day's charge in place of tonight's, never both. Otherwise
-tonight's runs as above, and before a day with such a window the notice says why. The writes
+the last 21 days). When the battery would carry an outage until 11pm of the next day uncharged (not
+asked with `ARB_OUTAGE_CUSHION_HOURS` 0), the evening notice announces that day's charge in place of
+tonight's, never both. With those hours at 0 an evening that plans further ahead (a Saturday, for
+Monday) arms nothing and says which evening decides. On any other evening tonight's runs as above, and
+before a day with such a window the notice says why. The writes
 and the card's Cancel are the same. From 10am the reserve stands at up to 50 %, and with the
 battery at or under it the house runs on the grid. To stop the charge, press Cancel, or set the
 reserve back in the EcoFlow app: Power then ends it within about ten minutes. One that fails is
@@ -365,8 +355,9 @@ is advice; while it stands, the Charge Now responder stands down.
 **Pack health.** Power tracks each pack's state of health, internal resistance, cell spread and
 projected end of life, compares packs with their peers, and keeps a confirmed-defective pack
 latched to its serial number. For a warranty claim, open
-`http://<host>:8787/api/warranty-export?sn=<Core serial>`: a Markdown bundle of live per-pack and
-per-cell data with the alert history (`&format=csv` for the cell grid).
+`http://<host>:8787/api/warranty-export?sn=<Core serial>`: a Markdown bundle of the per-pack and
+per-cell data last read, with the alert history (`&format=csv` for the cell grid). It needs a reading
+of that Core since the add-on started.
 
 **Lighting posture.** `ecoflow_lighting_posture` (`surplus`, `normal`, `conserve`, `amber`,
 `red` or `critical`) tells lighting automations how to behave, by whether the pool reaches
@@ -396,8 +387,8 @@ Set them on the **Configuration** tab.
 | Charge Now on-peak; host power | `CHARGE_NOW_RESPONSE`; `HOST_POWER_ENTITY` |
 
 Until the rates are confirmed, the cost and savings figures use the flat rate,
-`TARIFF_FLAT_CENTS_PER_KWH` (17 ¢/kWh when unset), or the `TARIFF_ON_PEAK_CENTS` and
-`TARIFF_OFF_PEAK_CENTS` pair when both are set.
+`TARIFF_FLAT_CENTS_PER_KWH` (17 ¢/kWh when unset), or `TARIFF_ON_PEAK_CENTS` and
+`TARIFF_OFF_PEAK_CENTS`, each for its own hours where it is set.
 
 ## Entities and Energy Dashboard
 
@@ -531,13 +522,13 @@ kept apart, unused for history, learning or scoring.
 | The add-on stops right after starting | An EcoFlow key is empty. | Enter both keys; the log says they must be set. |
 | No devices; the log shows a 401 | The keys belong to another EcoFlow region. | Set `ECOFLOW_API_HOST` to `https://api-e.ecoflow.com` (EU) or `https://api-us.ecoflow.com` (US). |
 | No push on the phone | `NOTIFY_CHANNEL` is `none`, or `NOTIFY_HA_PUSH_TARGETS` is empty. | Set both; check the notify service name under Developer tools. |
-| Nothing is spoken | Broadcast off, no targets, quiet hours, or the speakers cannot reach `BROADCAST_AUDIO_BASE`. | Check those, then play a spoken preview from Alert Settings. |
+| Nothing is spoken | Broadcast off (the option, or its switch in Alert Settings), no targets, quiet hours, or the speakers cannot reach `BROADCAST_AUDIO_BASE`. | Check those, then play a spoken preview from Alert Settings. |
 | Alarms are silent overnight | Quiet hours silence every tier. | Turn on `CRITICAL_BREAKS_QUIET_HOURS`. |
 | Low-battery alarms on a grid-tied home | Power does not know the grid is there. | Set `GRID_AVAILABLE` and `GRID_PRESENCE_ENTITY`. |
 | No Home Assistant entities | MQTT discovery is off or cannot reach the broker. | Set `MQTT_DISCOVERY_ENABLED` and the broker options; check the log. |
 | Entities read unavailable | The add-on is stopped or its state messages stopped. | Check the add-on and broker logs. |
 | Circuit entities missing | They appear after the first poll. | Wait a minute. |
-| History shows a gap for a device | The EcoFlow cloud listed it offline, so Power had no fresh reading and recorded nothing. After 6 hours in which the other devices kept reporting, a "Device telemetry gap" warning is pushed. | Check the device's Wi-Fi and the EcoFlow app; recording resumes with its first reading. |
+| History shows a gap for a device | The EcoFlow cloud listed it offline, so Power had no fresh reading and recorded nothing. After 6 hours in which the other devices kept reporting, a "Device telemetry gap" alert comes: a warning, pushed, but only shown for a Core the panel reads. | Check the device's Wi-Fi and the EcoFlow app; recording resumes with its first reading. |
 | The supervised night charge was not armed | The notice reached no channel, or arming was refused. | Set `NOTIFY_CHANNEL` to `ha`; the card and the notice name the reason. |
 | The night charge holds every night | The tariff has no cheap window, or a setting cannot be read (the log names it). | See Night charge above. |
 | Cost figures look flat | The tariff is not confirmed. | Enter the rates, then `TARIFF_APS_RATES_CONFIRMED` (another plan: `TARIFF_RATES_CONFIRMED`). |
