@@ -78,7 +78,7 @@ test('re-arms on recovery, announces fresh on re-entry', () => {
 });
 
 /* v0.15.22 — tier-boundary flapping must not repeat announcements. Observed
- * live Jun 12: hoursToEmpty hovering around the 3.0 h critical threshold
+ * live: hoursToEmpty hovering around the 3.0 h critical threshold
  * flapped critical↔high, and every re-cross re-announced the same critical
  * message (the household heard it 4+ times in under an hour). The latch now
  * de-escalates only after the calmer tier HOLDS deescalateHoldMs. */

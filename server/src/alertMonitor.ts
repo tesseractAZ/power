@@ -13,13 +13,13 @@ import { resolve as resolvePath } from 'node:path';
 import { assessBlind, telemetryBlindAlerts, blindAlertContext, pollState, TELEMETRY_BLIND_ALERT_ID } from './telemetryBlind.js';
 import { blindRemediationStep } from './blindRemediation.js';
 import { benchSpareSns, isOutsideHomePool, shp2ConnectedDpuSns, isExpectedOfflineSpare,
-  aggregateFleetFlow, findShp2, shp2Panels, allShp2s, shp2AnswerCurrent, coreFeedIsAdvisory } from './shp2Membership.js';
+  aggregateFleetFlow, findShp2, shp2Panels, allShp2s, shp2AnswerCurrent, shp2ReadbackFresh, coreFeedIsAdvisory, dpuContentFresh, connectedSourceListings, isShp2Connected, onlineDpus } from './shp2Membership.js';
 import { poolOutHouseSn } from './shp2Membership.js'; // v1.220.3 — the house panel, also while it has no projection (legacyRecordSourceSn)
 // v1.70.0 — on-peak grid-to-battery detection. Reads the SAME tariff model as
 // index.ts (tariffModelFromEnv, v1.191.0) so the two engines cannot disagree about when
 // on-peak starts, and the SAME fleet flow aggregation the dashboard shows.
 import { tariffModelFromEnv } from './tariff.js';
-import { evaluatePeakDraw, peakGridDrawAlerts, setLastPeakDrawObservation, evaluateIdlePool, peakIdlePoolAlerts, type IdlePoolInputs, PEAK_IDLE_POOL_ALERT_ID, loadIdlePoolFiredDay, restoreIdlePoolFiredDay, idlePoolFiredDay, persistIdlePoolFiredDay } from './peakGridDraw.js';
+import { evaluatePeakDraw, peakGridDrawAlerts, setLastPeakDrawObservation, PEAK_GRID_DRAW_ALERT_ID, type CoreDraw, evaluateIdlePool, peakIdlePoolAlerts, type IdlePoolInputs, PEAK_IDLE_POOL_ALERT_ID, loadIdlePoolFiredDay, restoreIdlePoolFiredDay, idlePoolFiredDay, persistIdlePoolFiredDay } from './peakGridDraw.js';
 import {
   computeLearnedAlerts,
   computeBaselineAlerts,
@@ -2474,6 +2474,43 @@ export function idlePoolInputsFrom(
 }
 
 /**
+ * v1.231.0 — WHO TAKES GRID POWER IN, for the on-peak grid-to-battery check (peakGridDraw.ts). PURE. Each Core once:
+ *   - one that reports, with its own AC input: its reading is one of now (dpuContentFresh). The device list can go on calling a Core online that
+ *     sends nothing any more, and its last figure then stands for as long;
+ *   - a connected one that does not, at its panel slot, whose meter reads what the Core takes in (sourceWatts > 0; below 0 it supplies the
+ *     house). The slots of a panel are held to what that panel's main draws from the grid: what is above it came from another Core. While no body of
+ *     the panel has come for five minutes (shp2ReadbackFresh; a flip of its online flag is none), or it says nothing of the slot or of its main, the
+ *     Core is one of `unreadCores`: nothing is claimed of it, not even that it has ended.
+ * `acInW` and `pvW` are the sums of the Cores that report.
+ * Until v1.230.1 only the Cores' own readings counted: with every Core silent the check read 0 W, whatever was charging. On the reference
+ * plant's record (78 days, every Core silent) no slot took anything in in 10,141 on-peak minutes, and in 2,802 minutes of charging the main
+ * drew at least what the slots took in.
+ */
+export function peakDrawFlows(devices: Record<string, DeviceSnapshot>, nowMs: number): { acInW: number; pvW: number; slotIntakeW: number; unreadCores: string[]; coreDraws: CoreDraw[] } {
+  const connected = shp2ConnectedDpuSns(devices);
+  const listings = connectedSourceListings(devices, nowMs);
+  const own = onlineDpus(devices).filter((d) => isShp2Connected(d.sn, connected) && (dpuContentFresh(d, nowMs) || !listings.some((l) => l.src.sn === d.sn)));
+  const coreDraws: CoreDraw[] = own.map((d) => ({ sn: d.sn, label: d.deviceName ?? d.sn, acInWatts: d.projection.acInWatts ?? 0 }));
+  const slots = new Map<string, { takenW: number; gridW: number }>();
+  const unreadCores: string[] = [];
+  for (const { panel, src, index } of listings) {
+    const sn = src.sn as string;
+    if (own.some((d) => d.sn === sn)) continue;
+    const w = panel.projection.sourceWatts?.[index], main = panel.projection.gridWatt;
+    if (typeof w !== 'number' || typeof main !== 'number' || panel.bodyOlder === true || !shp2ReadbackFresh(panel, nowMs)) { unreadCores.push(sn); continue; }
+    if (w <= 0) continue;
+    coreDraws.push({ sn, label: devices[sn]?.deviceName || `AC${src.slot}`, acInWatts: w });
+    const s = slots.get(panel.sn) ?? { takenW: 0, gridW: Math.max(0, main) };
+    s.takenW += w;
+    slots.set(panel.sn, s);
+  }
+  return {
+    acInW: own.reduce((sum, d) => sum + (d.projection.acInWatts ?? 0), 0), pvW: own.reduce((sum, d) => sum + (d.projection.pvTotalWatts ?? 0), 0),
+    slotIntakeW: [...slots.values()].reduce((sum, s) => sum + Math.min(s.takenW, s.gridW), 0), unreadCores, coreDraws,
+  };
+}
+
+/**
  * v1.208.0 — THE BOOT ORPHAN HOLD of "Core out of the backup pool".
  *
  * The boot sweep resolves a pushed alert that is absent ten minutes after a restart ("cleared while the add-on was
@@ -4416,26 +4453,23 @@ export function startAlertMonitor(
         log('alert-monitor: heldByChargeWrite cleared — the on-peak money detectors measure against the panel\'s reserve again.');
       }
     }
+    const peakCores = peakDrawFlows(snap.devices, Date.now()); // v1.231.0 — a silent Core is read at its panel slot
     const peakDraw = evaluatePeakDraw({
       nowMs: Date.now(),
-      gridImportW: peakFlow.acIn,
+      slotIntakeW: peakCores.slotIntakeW,
+      unreadCores: peakCores.unreadCores,
+      gridImportW: peakCores.acInW,
       panelLoadW: peakFlow.panelLoad,
-      pvW: peakFlow.fleetPv,
+      pvW: peakCores.pvW,
       socPct: peakShp2?.projection.backupBatPercent ?? null,
       reserveSocPct: peakReserve.reservePct,
       heldByChargeWrite: peakReserve.heldByChargeWrite,
       panelReserveSocPct: peakShp2?.projection.strategy?.backupReserveSoc ?? null,
       gridPresent: grid.present,
       // v1.71.0 — Charge Now is a PER-DPU setting, so name the Cores actually
-      // drawing. Same acInWatts field aggregateFleetFlow sums, so parts == total.
-      coreDraws: Object.values(snap.devices)
-        .filter((d: any) => d?.projection?.kind === 'dpu')
-        .map((d: any) => ({
-          // v1.73.0 — the snapshot field is deviceName ("Core 1"), not name.
-          // d.name was always undefined, so v1.71.0 labeled Cores by raw serial.
-          label: d.deviceName ?? d.sn,
-          acInWatts: d.projection.acInWatts ?? 0,
-        })),
+      // drawing. Same acInWatts field the total sums, so parts == total.
+      // v1.231.0 — exactly those (peakDrawFlows): every Core with a projection was listed, so an offline one could be named on a held figure.
+      coreDraws: peakCores.coreDraws,
       // v1.80.0 — ch{n}ForceCharge from the SHP2 quota: name each slot by its
       // Core (via the slot's SN) so the alert can say WHICH unit has Charge Now
       // on, instead of inferring the setting from power flow. (v1.84.0: built
@@ -5651,6 +5685,9 @@ export function startAlertMonitor(
       const hostUnread = (id: string): boolean => hostSelfAlertUnread(id, liveHostTemp(now) != null, liveHostPower(now));
       // v1.220.2 — a source-link issue whose panel answers without listing its slot: the body says nothing of the link.
       const srcHwUnlisted = (id: string): boolean => { const sn = persistedNotified.get(id)?.sourceSn; return sn != null && srcHwSlotUnlisted(id, snap.devices[sn]); };
+      // v1.231.0 — charging at the on-peak rate, pushed before the restart: it goes on and has not stood its ten minutes since the start, or a Core
+      // is not read. "Resolved" went out of it, and a minute later it was pushed as a new one.
+      const peakChargeOpen = peakDraw.onPeak && (peakCores.unreadCores.length > 0 || (peakDraw.suppressed == null && peakDraw.gridToBatteryW > 0));
       // v1.220.3 — a record that names no source device (written before v1.140.0) is judged on the house panel, where its id
       // is the house panel's own (legacyRecordSourceSn). Named on the record itself, so every reader below has it: the
       // evidence gate, the slot gates, the hold's log line and the notices.
@@ -5679,7 +5716,8 @@ export function startAlertMonitor(
         // v1.220.2 — a host temperature or under-voltage alert while its own input cannot be read; a source-link issue
         // whose slot the panel's body does not list; an inverter error code while its Core reports a code not raised yet.
         // v1.225.0 — and "Alarm system is blind" while its panel has said nothing new (telemetryBlindOrphanUnread).
-        unread: (id) => hostUnread(id) || srcHwUnlisted(id) || dpuErrCodeUnraised(id) || telemetryBlindOrphanUnread(id, snap.devices),
+        unread: (id) => hostUnread(id) || srcHwUnlisted(id) || dpuErrCodeUnraised(id) || telemetryBlindOrphanUnread(id, snap.devices)
+          || (id === PEAK_GRID_DRAW_ALERT_ID && peakChargeOpen), // v1.231.0
         // v1.220.3 — "Reserve alarm blind" while its panel has answered only with a body it had already sent: not a reading.
         replayed: blindReplayed,
       });
@@ -5720,7 +5758,7 @@ export function startAlertMonitor(
           log(`notify: orphan resolve HELD — "${r.title ?? id}" (${r.sourceSn} ${snap.devices[r.sourceSn ?? '']?.contentStaleSinceMs != null ? 'answers with a reading the cloud is replaying: its replay latch is set' : snap.devices[r.sourceSn ?? '']?.contentNewAtMs == null ? 'has answered since the restart only with the reading it had sent before it' : 'has answered since the restart with no pool figure of its own that could be taken'}; not a recovery)`);
           continue;
         }
-        log(`notify: orphan resolve HELD — "${r?.title ?? id}" (${hostUnread(id) ? 'the alarm host cannot read its temperature or power sensor now' : coldFeedOwns(id) ? 'alert feeds not yet delivered' : isPanelSlotTempId(id) ? 'the panel-slot temperature alarm holds no end or change of level of this alarm on file since its push' : heldForHydration(id) ? 'no complete poll yet — the device list is empty' : poolOutOrphanHeld(id, r?.sourceSn, (sn) => store.poolOutOrphanReleased(sn, r?.ts)) ? 'the pool-out tracker has neither raised nor seen a full dwell of healthy capacity across every slot since the restart, and holds no end of this alarm on file' : isForecastDipResolveDwellFamily({ id }) && forecastDipUnevaluable(rForecast.value) ? 'the forecast has no pool basis' : srcErrUnread(id, r?.sourceSn, snap.devices, now) ? `${r?.sourceSn ?? 'its panel'} answers without a reading of its slot that shows the fault ended` : srcHwUnlisted(id) && deviceEvidencePositive(snap.devices[r?.sourceSn ?? ''], now) ? `${r?.sourceSn ?? 'its panel'} answers without listing its slot` : dpuErrCodeUnraised(id) && deviceEvidencePositive(snap.devices[r?.sourceSn ?? ''], now) ? 'its Core reports an error code that is not raised yet' : telemetryBlindOrphanUnread(id, snap.devices) ? 'the panel has answered since the restart only with readings it had sent before it' : snap.devices[r?.sourceSn ?? '']?.bodyOlder ? `${r?.sourceSn} has answered since the restart only with readings that were old when they came` : `${r?.sourceSn ?? 'source'} offline/stale`}; not a recovery)`);
+        log(`notify: orphan resolve HELD — "${r?.title ?? id}" (${id === PEAK_GRID_DRAW_ALERT_ID ? 'the charging goes on, or cannot be read now' : hostUnread(id) ? 'the alarm host cannot read its temperature or power sensor now' : coldFeedOwns(id) ? 'alert feeds not yet delivered' : isPanelSlotTempId(id) ? 'the panel-slot temperature alarm holds no end or change of level of this alarm on file since its push' : heldForHydration(id) ? 'no complete poll yet — the device list is empty' : poolOutOrphanHeld(id, r?.sourceSn, (sn) => store.poolOutOrphanReleased(sn, r?.ts)) ? 'the pool-out tracker has neither raised nor seen a full dwell of healthy capacity across every slot since the restart, and holds no end of this alarm on file' : isForecastDipResolveDwellFamily({ id }) && forecastDipUnevaluable(rForecast.value) ? 'the forecast has no pool basis' : srcErrUnread(id, r?.sourceSn, snap.devices, now) ? `${r?.sourceSn ?? 'its panel'} answers without a reading of its slot that shows the fault ended` : srcHwUnlisted(id) && deviceEvidencePositive(snap.devices[r?.sourceSn ?? ''], now) ? `${r?.sourceSn ?? 'its panel'} answers without listing its slot` : dpuErrCodeUnraised(id) && deviceEvidencePositive(snap.devices[r?.sourceSn ?? ''], now) ? 'its Core reports an error code that is not raised yet' : telemetryBlindOrphanUnread(id, snap.devices) ? 'the panel has answered since the restart only with readings it had sent before it' : snap.devices[r?.sourceSn ?? '']?.bodyOlder ? `${r?.sourceSn} has answered since the restart only with readings that were old when they came` : `${r?.sourceSn ?? 'source'} offline/stale`}; not a recovery)`);
       }
       // v1.220.3 — the ones this sweep HELD at an earlier pass and can judge only now: when they cleared is not known.
       const heldThenResolved = new Set(resolve.filter((id) => heldOrphanLogged.has(id)));

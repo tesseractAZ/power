@@ -1,3 +1,33 @@
+## 1.231.0
+
+### Charging at the peak rate is noticed while the battery units are offline
+
+The add-on warns when the batteries have been charged from the grid for ten minutes in the peak hours of the electricity plan. It took the charging power from each battery unit's own readings. With all units offline in EcoFlow's cloud, that came to 0 W, whatever was charging.
+
+- **A unit that is offline is read at its slot on the Smart Home Panel.** So is one that EcoFlow still lists as online and that has sent nothing for five minutes. The notice names the units and their power, as before. What the slots take in counts only as far as the panel draws it from the grid: a unit that is charged by another one is not buying.
+- **If the panel drops out while they charge, the notice stays, and says that it shows the last reading.** It ends when the charging is read as over, or with the peak hours. The add-on's answer to Charge Now waits in the same way.
+- **A restart of the add-on in the middle of it sends no "Resolved"**, and no second notification after that.
+
+### A battery that has left the backup pool is repeated until it is acknowledged
+
+Since 1.230.0 faults in the equipment are repeated until somebody has seen them. One battery out of a pool of three is a warning, and was still announced only once.
+
+- **It is in the red box and is repeated like the others**: after an hour, and then at 9 AM and 6 PM.
+- **Acknowledged as a warning, it is not acknowledged as a critical alarm.** When the grid fails, the same fault becomes critical. It is then repeated again, from an hour later, until it is acknowledged as that. Every outage counts anew, unless the grid was back for half an hour or less.
+
+### No "All clear" over a battery that has stopped reporting
+
+In 1.230.0 an offline battery unit became an advisory. If a unit went offline in the middle of a critical alarm of its own, such as overheated cells, the alarm left the list with it, and some minutes later the speakers said "All clear. All stations report normal." Now they stay silent, also where the add-on is restarted in between, and the all-clear of the next alarm is said as ever. An error code that had not been read as cleared was treated in this way already.
+
+### Corrections
+
+- **Refresh cloud sends the reserve that was set last.** The button sent the panel its backup reserve again as it was last read, and that could be the raised one of a charge: during the charge, or long after it, when the panel had stopped reporting. The batteries would then have charged to it at whatever rate applied. While a charge holds the reserve, nothing is sent now. Otherwise the last known value goes out: what the panel reported last, or what Power ordered after that, such as a reserve set in Power or the one that a charge puts back. Both are remembered over a restart. The dialog names the value, and says that a reserve changed in the EcoFlow app since the panel last reported is set back.
+- **The reminders follow Alert Settings.** An alarm whose priority is switched off there is not repeated either.
+- **A new warning waits for the end of the quiet hours, also where critical alarms may break them.** With Critical Alarms Break Quiet Hours on, one that came in the evening was spoken inside the quiet hours, until midnight.
+- **A reminder is not noted as sent to the phone when no phone is set up.** One that is set up while the reminder is due gets it.
+- **The night-charge card stays on the Strategy tab while the panel is offline.** It was hidden then, and with it the Cancel button of a charge that was armed or under way.
+- **Poll Health shows a failed poll.** When a whole poll of EcoFlow's cloud failed, the sensor and `/api/health` kept the result of the one before, as a rule "ok". They now show `poll-failed`.
+
 ## 1.230.1
 
 ### A fault that only the EcoFlow app explains is explained here too

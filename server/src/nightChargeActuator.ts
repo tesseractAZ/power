@@ -754,6 +754,9 @@ export interface NightActuationState {
    *  apply window, and the last attempt's readback grace, the panel still read the attempt-time
    *  baseline. Nothing of ours holds the reserve then, whatever later readings are missing. */
   attemptUnlandedAtMs: number | null;
+  /** v1.231.0 — the try of the raise (its applyAttemptedAtMs) that EcoFlow's cloud refused or the pause between two writes held back, as it was with every try
+   *  before it: none of them can have reached the panel (raiseNeverWent). Only "Refresh cloud" goes by it. */
+  attemptRefusedAtMs: number | null;
   /** When a live reading proved an ACK'd write never took effect (applyProvedUnlanded): its apply
    *  ladder ended in applyFailed with the panel still reading the attempt-time baseline, the last
    *  attempt's readback grace run. Its restore is a no-op and nothing of ours holds the reserve —
@@ -831,6 +834,7 @@ export function emptyActuationState(): NightActuationState {
     revertDeadlinePagedAtMs: null, revertDeadlineOnPeakPagedAtMs: null,
     revertDeadlinePassedAtMs: null, revertDeadlineOnPeakPassedAtMs: null,
     attemptUnlandedAtMs: null,
+    attemptRefusedAtMs: null,
     applyUnlandedAtMs: null,
     revertDeadlineHeldAtMs: null,
     revertGridLossAbort: false,
@@ -962,6 +966,7 @@ export function coerceActuationState(raw: unknown): NightActuationState {
     revertDeadlinePassedAtMs: num(o.revertDeadlinePassedAtMs),
     revertDeadlineOnPeakPassedAtMs: num(o.revertDeadlineOnPeakPassedAtMs),
     attemptUnlandedAtMs: num(o.attemptUnlandedAtMs),
+    attemptRefusedAtMs: num(o.attemptRefusedAtMs),
     applyUnlandedAtMs: num(o.applyUnlandedAtMs),
     revertDeadlineHeldAtMs: num(o.revertDeadlineHeldAtMs),
     revertGridLossAbort: o.revertGridLossAbort === true,
@@ -1398,7 +1403,7 @@ export type ActuationAction =
 /**
  * v1.227.0 — THE RESTORE WENT OUT, ITS CONFIRMATION WAS LOST, AND THE PANEL READS IT: attemptAdoptable's rule for the way down. Only an answer the
  * panel sent after the first such order counts: one of before the raise shows the same value. The restore was sent again for as long as the cloud's
- * word did not come, and the third time the household was told aloud that the reserve was stuck at the raised value (2026-09-21: the cloud had changed the
+ * word did not come, and the third time the household was told aloud that the reserve was stuck at the raised value (the cloud had changed the
  * form of its answers; 16 orders in 75 minutes, and the first had been carried out). PURE.
  */
 export function restoreTaken(
@@ -2405,4 +2410,68 @@ export function reserveRestoreNote(
   return due > nowMs
     ? { text: `it restores ${prior} ${when}, and would put that back over a floor set now`, atMs: due }
     : { text: `its restore to ${prior} was due ${when} and has not completed yet`, atMs: due };
+}
+
+/** v1.231.0 — as long as the panel takes at most to carry an order out: what it sent sooner after one may be of before it. */
+export const RESERVE_TAKEN_MS = 2 * 60_000;
+
+/** v1.231.0 — an order of a backup reserve that is to STAY: a restore, a floor set through POST /api/reserve-floor, or one that "Refresh cloud" sent again.
+ *  The raise of a charge is none. `atMs`: when it was SENT; an answer that is lost is missed only after minutes. */
+export interface ReserveOrder { pct: number; atMs: number }
+/** v1.231.0 — the last order there is, once the answer to `next` has come: of two, the one sent later. One of later than now is from before the clock was set
+ *  back. PURE. */
+export function laterReserveOrder(known: ReserveOrder | null, next: ReserveOrder, nowMs: number): ReserveOrder {
+  return known != null && known.atMs > next.atMs && known.atMs <= nowMs ? known : next;
+}
+/** v1.231.0 — the last such order of each panel, as it is on file (reserve-orders.json). What is no whole percent of the envelope with a time is left out. PURE. */
+export function reserveOrdersFromFile(raw: unknown): Map<string, ReserveOrder> {
+  const orders = new Map<string, ReserveOrder>();
+  for (const [sn, entry] of Object.entries(raw ?? {})) {
+    const { pct, atMs } = (entry ?? {}) as Partial<Record<keyof ReserveOrder, unknown>>;
+    if (typeof pct === 'number' && clampReserveTarget(pct) === pct && typeof atMs === 'number') orders.set(sn, { pct, atMs });
+  }
+  return orders;
+}
+
+/** v1.231.0 — a raise of which no try can have reached the panel: each was refused, or never went out. Of one whose answer was lost, it may have; and the
+ *  panel's own reading of it (appliedAtMs) outranks a refusal. PURE. */
+export function raiseNeverWent(s: Pick<NightActuationState, 'appliedAtMs' | 'applyAttemptedAtMs' | 'attemptRefusedAtMs'>): boolean {
+  return s.appliedAtMs == null && s.attemptRefusedAtMs != null && s.attemptRefusedAtMs === s.applyAttemptedAtMs;
+}
+
+/**
+ * v1.231.0 — THE BACKUP RESERVE THAT "REFRESH CLOUD" SENDS, or why it sends none. PURE. The button sends the reserve once more for the cloud to hear of the
+ * panel again. That changes nothing only while it is what is set, and the button is there for a panel that has stopped reporting: sent as last read, the raise
+ * of a charge that was long over went out again, and the batteries charged to it at the on-peak rate. So what goes out is THE LAST WORD on the reserve,
+ * whoever gave it: the panel (`read`, the newest answer known of it) or this add-on (`order`).
+ *  - A charge of ours holds the reserve, or may (revertOutstanding), and nothing has been ordered back: nothing goes out. The floor would end the charge.
+ *    A raise that never went out holds nothing (raiseNeverWent): the cloud refuses the orders to a panel that it takes for offline, and then the button is needed.
+ *  - It is over, and still nothing has been ordered back: what its restore puts back, unless the panel has read anything but that and the raise since.
+ *  - The panel has the last word with what it sent more than RESERVE_TAKEN_MS after the order; but never with the raise of a charge, unless it sent that when
+ *    nobody took it back any more (recordInForce: night charging switched off, and a day gone since the close): then it is a reserve like any other.
+ * `legs` are the house panel's: of another panel they say nothing.
+ */
+export function reserveToSendAgain(p: {
+  read: { pct: number; atMs: number } | null;
+  order: ReserveOrder | null;
+  legs: ReadonlyArray<NightActuationState | null>;
+  nightChargeOn: boolean;
+  nowMs: number;
+}): { pct: number } | { none: 'charge' | 'unread' } {
+  const { read, nowMs } = p;
+  const open = p.legs.find((leg) => leg != null && revertOutstanding(leg) && !raiseNeverWent(leg));
+  const order = p.order != null && p.order.atMs <= nowMs ? p.order : null; // one of later than now: the clock was set back
+  let ours = order == null ? null : { pct: order.pct, untilMs: order.atMs + RESERVE_TAKEN_MS }; // …until when the panel's answer is none to it
+  let raised = false; // what the panel reads is the raise
+  if (open != null) {
+    const back = restoreTargetPct(open);
+    const raisedAtMs = Math.max(open.applyAttemptedAtMs ?? 0, open.applyLastAttemptMs ?? 0, open.appliedAtMs ?? 0);
+    if (order == null || order.atMs < raisedAtMs) {
+      if (!open.cancelled && nowMs < (open.revertedAtMs ?? revertDueMs(open) ?? Infinity)) return { none: 'charge' };
+      ours = back == null ? null : { pct: back, untilMs: raisedAtMs };
+    }
+    raised = read != null && readsOwnRaise({ ...open, priorReservePct: back }, read.pct) && revertOutstanding(recordInForce(open, p.nightChargeOn, read.atMs));
+  }
+  if (read != null && !raised && (ours == null || read.atMs > ours.untilMs)) return { pct: read.pct };
+  return ours == null ? { none: 'unread' } : { pct: ours.pct };
 }

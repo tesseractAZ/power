@@ -183,6 +183,8 @@ import { initAnalyticsClient } from './analyticsClient.js';
 import {
   refreshShp2CloudPresence,
   setBackupReserveSoc,
+  orderMayHaveLanded,
+  type CommandResult,
   NIGHT_RESERVE_COOLDOWN_MS,
   debugSendCommand,
   isWriteDebugEnabled,
@@ -203,7 +205,7 @@ import {
   type ChimeAssignment,
 } from './chimeConfig.js';
 import type { AnnouncementLevel } from './audioRenderer.js';
-import { ALARM_PRIORITY_ORDER, ALARM_PRIORITY_META, type AlarmPriority, type AlarmRung } from './alertPriority.js';
+import { ALARM_PRIORITY_ORDER, ALARM_PRIORITY_META, priorityOf, type AlarmPriority, type AlarmRung } from './alertPriority.js';
 // v0.12.0 — backup-pool SoC audible alarm (escalating priority). v1.187.22 — the ladders live in socLadders.ts.
 import { startSocLadders } from './socLadders.js';
 import { createRunwayAlarm, shouldGateRunwayAudible, runwayAlarmStatePathFor } from './runwayAlarm.js';
@@ -333,7 +335,7 @@ import {
   REVERT_MAX_RETRIES,
   type NightActuationState,
   // The on-peak guard, the foreign rule, revertDeadline and heldByChargeWrite.
-  decideRevertDeadline, revertDeadlineSpoken, restoreTargetPct, revertDeadlineMs, reserveRestoreNote,
+  decideRevertDeadline, revertDeadlineSpoken, restoreTargetPct, revertDeadlineMs, reserveRestoreNote, reserveToSendAgain, reserveOrdersFromFile, laterReserveOrder, raiseNeverWent, type ReserveOrder,
   chargeWriteHold, setChargeWriteHold, FOREIGN_RESERVE_SETTLE_MS, reserveUndoDue, undoGivenUp, undoStillOurs, REVERT_PERSIST_EVERY_MS, RESERVE_UNDO_FEATURE_OFF_MS, restoreGoesOn, recordInForce, nightUndone, goesOnAfterSwitch, armOpenItem, revertDueMs, readBeforeWrite,
   attemptProvedUnlanded, applyProvedUnlanded, revertRetryPending, revertRetryText, REVERT_DEADLINE_HOLD_MAX_MS,
   revertResendOnReport, type RevertResendOnReport, isReserveSetting, restoreSummaryDue, type RestoreSummaryKind, restoreSentWords,
@@ -513,7 +515,7 @@ app.addContentTypeParser(
  *   - The React dashboard at port 8787 is same-origin → passes.
  *   - HA Ingress requests carry X-Forwarded-Prefix and/or X-Ingress-Path AND come from the Supervisor itself → pass (auth.ts gate 1).
  *   - Lovelace cards do read-only GETs to /api/snapshot etc. → not gated.
- *   - `/api/alerts/outcome` is intentionally left open (user-feedback).
+ *   - `/api/alerts/outcome` is gated like every other POST.
  */
 
 /**
@@ -1498,39 +1500,36 @@ app.get('/api/alert-telemetry', async (req, reply) =>
  * Cloud-presence refresh for SHP2. Replaces the v0.9.6 reboot button —
  * empirical probing (scripts/probe-shp2-reboot-direct.ts) proved SHP2
  * reboot isn't exposed in the public IoT API. The cheapest documented
- * action that round-trips through EcoFlow's cloud is a no-op write
- * (re-send the current backupReserveSoc), which is enough to un-stick
+ * action that round-trips through EcoFlow's cloud is to send the
+ * backupReserveSoc that is meant to be set once more (reserveToSendAgain), which is enough to un-stick
  * the cloud-offline (online-on-LAN-but-cloud-says-offline) state the reboot was originally meant to address.
  * Every write is rate-limited + audit-logged.
  */
-app.post<{ Params: { sn: string } }>('/api/device/refresh-cloud/:sn', { preHandler: requireWriteAuth }, async (req, reply) => {
+app.post<{ Params: { sn: string }; Querystring: { pct?: string } }>('/api/device/refresh-cloud/:sn', { preHandler: requireWriteAuth }, async (req, reply) => {
   const sn = req.params.sn;
   if (!sn || !store.get().devices[sn]) {
     reply.code(404);
     return { error: 'unknown sn' };
   }
-  // Pull the current backupReserveSoc from the SHP2 projection — we round-trip
-  // this exact value so the write is a true no-op (no state change on the panel).
-  const proj = store.get().devices[sn]?.projection;
-  const currentReserveSoc =
-    proj && proj.kind === 'shp2' ? proj.backupReserveSoc : null;
-  if (currentReserveSoc == null) {
+  const again = refreshCloudReserve(sn);
+  if (!('pct' in again)) {
     reply.code(409);
-    return {
-      ok: false,
-      code: 'no-snapshot',
-      message:
-        'No current backupReserveSoc available for this device. Wait for the next polling cycle and retry.',
-    };
+    return { ok: false, ...again };
+  }
+  // v1.231.0 — what the dialog named is what goes out, or nothing: it may have been open for an hour.
+  if (req.query.pct != null && Number(req.query.pct) !== again.pct) {
+    reply.code(409);
+    return { ok: false, code: 'reserve-changed', message: `Not sent: the reserve to send is ${again.pct}% now. Press the button again.` };
   }
   const result = await refreshShp2CloudPresence({
     sn,
-    currentReserveSoc,
+    currentReserveSoc: again.pct,
     source: {
       ip: req.ip,
       ua: req.headers['user-agent']?.toString(),
     },
   });
+  noteReserveOrder(sn, again.pct, result);
   if (result.outcome !== 'success') reply.code(result.rateLimited ? 429 : 502);
   return {
     ok: result.outcome === 'success',
@@ -1542,7 +1541,7 @@ app.post<{ Params: { sn: string } }>('/api/device/refresh-cloud/:sn', { preHandl
   };
 });
 
-/** Read-only view of write cooldowns so the UI can disable buttons until ready. */
+/** Read-only view of write cooldowns so the UI can disable buttons until ready. v1.231.0 — and of what the button would send now: the dialog names it. */
 app.get<{ Querystring: { sn?: string } }>('/api/device/refresh-cloud-cooldown', async (req) => {
   const sn = req.query.sn;
   if (!sn) return { error: 'sn required' };
@@ -1550,6 +1549,7 @@ app.get<{ Querystring: { sn?: string } }>('/api/device/refresh-cloud-cooldown', 
     sn,
     cooldownMs: REFRESH_COOLDOWN_MS,
     remainingMs: cooldownRemainingMs('refresh-cloud', sn, REFRESH_COOLDOWN_MS),
+    sends: refreshCloudReserve(sn),
   };
 });
 
@@ -2833,8 +2833,10 @@ startStandingAlarms({
   onsetOf: voiceOnset,
   speaks: () => { const c = broadcast.config(); return { criticals: c.enabled, warnings: c.enabled && c.minSeverity === 'warning' }; },
   pushesWarnings: () => loadNotifyConfig().minSeverity === 'warning',
+  canPush: () => isConfigured(loadNotifyConfig()),
+  allowed: (a) => isPriorityEnabled(priorityOf(a)),
   // `selfRetried`: one that was not played is tried again by the caller.
-  announce: (priority, message, messageEs) => broadcast.announce(priority, message, messageEs, { selfRetried: true }),
+  announce: (priority, message, messageEs, breaksQuiet) => broadcast.announce(priority, message, messageEs, { selfRetried: true, quietHeld: !breaksQuiet }),
   push: async (msg) => { const cfg = loadNotifyConfig(); if (isConfigured(cfg)) await sendNotification(cfg, msg); },
   closeCard: async (msg) => { const cfg = loadNotifyConfig(); if (isConfigured(cfg)) await sendDrawerCard(cfg, msg); },
   clock: { ymd: siteYmd, hour: siteHour, at: (ymd, hour) => zonedWallTimeMs(ymd, hour, 0, siteTimeZone()) },
@@ -3323,6 +3325,20 @@ function islandedLoadKwNow(): number | null {
 // losing it costs one spurious drift warn, never a missed real change.
 export const OWNER_FLOOR_WRITE_GRACE_MS = 15 * 60_000;
 let ownerFloorWrite: { pct: number; atMs: number } | null = null;
+/** v1.231.0 — the last order of a reserve that was to STAY, of each panel: "Refresh cloud" goes by it (reserveToSendAgain). On file: after a restart a silent
+ *  panel's last answer is still one of before it. */
+const RESERVE_ORDERS_PATH = resolve(process.cwd(), config.dbPath, '..', 'reserve-orders.json');
+const reserveOrders: Map<string, ReserveOrder> = (() => {
+  try { return reserveOrdersFromFile(JSON.parse(readFileSync(RESERVE_ORDERS_PATH, 'utf8'))); }
+  catch { return new Map(); } // absent or unreadable: what the panel sent last is all there is
+})();
+/** Every write of the reserve but the raise of a charge is noted here, with its answer, as of when it was sent. */
+function noteReserveOrder(sn: string, pct: number, answer: Pick<CommandResult, 'outcome' | 'code' | 'durationMs'>): void {
+  if (!orderMayHaveLanded(answer)) return;
+  const now = Date.now();
+  reserveOrders.set(sn, laterReserveOrder(reserveOrders.get(sn) ?? null, { pct, atMs: now - answer.durationMs }, now));
+  try { atomicWriteFileSync(RESERVE_ORDERS_PATH, JSON.stringify(Object.fromEntries(reserveOrders))); } catch { /* a lost write costs the memory of it at the next restart */ }
+}
 
 function liveReserveSocPct(): number | null {
   const shp2 = findShp2(store.get().devices); // v1.185.0 — the house panel
@@ -3701,6 +3717,18 @@ let nightCycleDeparted: DepartedLeg[] = [];
 /** v1.189.0 — the cycle as one value (the record is the three bindings above). */
 function nightCycleView(): ChargeCycleState {
   return { active: nightActuationMem, pendingLegs: nightCyclePending, trailing: nightCycleTrailing };
+}
+/** v1.231.0 — the reserve that "Refresh cloud" sends the panel now, or why it sends none (reserveToSendAgain). The dialog names it, and the order is given by it. */
+function refreshCloudReserve(sn: string): { pct: number } | { code: string; message: string } {
+  const again = reserveToSendAgain({
+    read: store.reserveWord(sn), order: reserveOrders.get(sn) ?? null,
+    legs: houseSnOf(store.get().devices) === sn ? [nightActuationMem, nightCycleTrailing] : [], // a charge is the house panel's
+    nightChargeOn: nightChargeEnabled, nowMs: Date.now(),
+  });
+  if ('pct' in again) return again;
+  return again.none === 'charge'
+    ? { code: 'reserve-held', message: 'Not sent: a charge holds the backup reserve. Try again when it is over.' }
+    : { code: 'no-snapshot', message: 'Not sent: the backup reserve of this panel is not known. Try again once it has reported.' };
 }
 // v1.113.0 — seed the posture from persisted state so a restart mid-window
 // does not momentarily present an arbitrage-raised reserve as a genuine floor.
@@ -7079,6 +7107,7 @@ async function runChargeNowTick(): Promise<void> {
     const action = decideChargeNowResponse(chargeNowState, {
       mode: CHARGE_NOW_MODE,
       verdictActive: obs.verdict.active,
+      verdictUnread: obs.verdict.unread != null,
       slots: obs.forceChargeSlots,
       slotsReadAtMs: obs.slotsReadAtMs,
       nightCharging: forceChargeInFlight(nightActuationMem),
@@ -8654,6 +8683,8 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
     const r = await setBackupReserveSoc({
       sn: shp2.sn, targetPct: action.targetPct, source: { ua: 'night-charge-supervised' },
     });
+    // v1.231.0 — this try cannot have reached the panel, nor can one before it: "Refresh cloud" does not take it for a charge (raiseNeverWent).
+    if (!orderMayHaveLanded(r) && (state.applyAttemptedAtMs == null || raiseNeverWent(state))) persistNightActuation({ ...nightActuationMem, attemptRefusedAtMs: nowMs });
     if (r.outcome === 'success') {
       persistNightActuation({ ...nightActuationMem, appliedAtMs: nowMs, priorReservePct: currentReservePct, lastError: null });
       stampLegOutcome(state, { actuated: 1, actuation_applied_at_ms: nowMs });
@@ -8821,6 +8852,7 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
     const rv = await setBackupReserveSoc({
       sn: shp2.sn, targetPct: action.restorePct, source: { ua: 'night-charge-supervised-revert-retry' },
     });
+    noteReserveOrder(shp2.sn, action.restorePct, rv);
     if (rv.outcome !== 'success' && !rv.rateLimited) {
       persistNightActuation({ ...nightActuationMem, lastError: rv.message ?? rv.code ?? 'revert retry write failed' });
     }
@@ -8887,6 +8919,7 @@ async function runNightActuationTickInner(opts: { undoOnly?: boolean } = {}): Pr
   const r = await setBackupReserveSoc({
     sn: shp2.sn, targetPct: action.restorePct, source: { ua: 'night-charge-supervised-revert' },
   });
+  noteReserveOrder(shp2.sn, action.restorePct, r);
   if (r.outcome === 'success') {
     // v1.189.0 (review) — a grid-loss abort is kept with the restore: the summary goes after the
     // ACK (restoreSummaryDue) and says what ended the night.
@@ -10281,6 +10314,7 @@ app.post<{ Querystring: { pct?: string } }>(
     if (!shp2) { reply.code(503); return { ok: false, error: 'SHP2 not present in the snapshot' }; }
     const before = (shp2.projection as any)?.backupReserveSoc ?? null;
     const r = await setBackupReserveSoc({ sn: shp2.sn, targetPct, source: { ua: 'owner-reserve-floor' } });
+    noteReserveOrder(shp2.sn, targetPct, r);
     if (r.outcome !== 'success') {
       reply.code(502);
       return { ok: false, error: r.message ?? r.code ?? 'write failed', rateLimited: r.rateLimited === true };

@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SERVER = resolve(REPO, 'server');
 const MOD = resolve(SERVER, 'src/chargeNowResponder.ts');
+const IX = resolve(SERVER, 'src/index.ts'); // v1.231.0
 
 const SUBSET = ['test/chargeNowResponder.test.ts'];
 
@@ -114,6 +115,19 @@ const MUTANTS = [
     find: "state.pendingVerify = { slots: open, off, writtenAtMs",
     to: "state.pendingVerify = { slots: open, off: [], writtenAtMs",
     why: 'The log names one slot of two as switched off.',
+  },
+  {
+    id: "xvi. ★★ slots that are not read end the episode (v1.231.0)",
+    find: "  if (i.verdictUnread === true) return { kind: 'none' };\n",
+    to: "  /* MUTANT */\n",
+    why: "The same charging is advised against a second time.",
+  },
+  {
+    id: "xvii. ★★ …because the tick does not say so",
+    file: IX,
+    find: "      verdictUnread: obs.verdict.unread != null,\n",
+    to: "      /* MUTANT */\n",
+    why: "The rule stands, and is not fed.",
   },
 ];
 

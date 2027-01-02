@@ -67,6 +67,8 @@ export interface ResponderInputs {
   mode: ChargeNowMode;
   /** The peak-grid-draw verdict's active flag (post-dwell, post-guards). */
   verdictActive: boolean;
+  /** v1.231.0 — the slots that showed the charging are not read now: it is not active, and not over. */
+  verdictUnread?: boolean;
   /** Slot-numbered force-charge states from the same observation; null = not reported. */
   slots: { slot: number; label: string; on: boolean }[] | null;
   /** v1.225.0 — when the panel sent the body that gives `slots`; null = nothing that is known to be new. */
@@ -138,6 +140,9 @@ export function decideChargeNowResponse(state: ResponderState, i: ResponderInput
     const retried = pv.retries > 0;
     return stillOn.length > 0 ? { kind: 'verifyFailed', slots: stillOn, retried } : { kind: 'unconfirmed', slots: open, retried };
   }
+
+  // v1.231.0 — nothing is decided on slots that are not read, and the episode is not over: one advice an episode.
+  if (i.verdictUnread === true) return { kind: 'none' };
 
   // ── EPISODE TRACKING. The latch releases only when the condition is gone —
   // verdict inactive, or force-charge no longer ON anywhere. ──

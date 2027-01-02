@@ -347,6 +347,29 @@ test('★★ when what the panel is SET to was read (a write is confirmed by a b
   assert.deepEqual(await now({ pool: 40, ...STILL }), [0]);
 });
 
+test('★★★ v1.231.0 — a panel\'s own last word on its reserve (what "Refresh cloud" goes by): that of the newest body known of it and as old as that is, whatever is on show, and over a restart', async (t) => {
+  const p = plant(t, 'one panel');
+  const word = (): [number, number | null] | null => { const w = p.r.store.reserveWord(p.sn); return w == null ? null : [w.pct, p.ago(w.atMs)]; };
+  const after = async (...answers: PanelAnswer[]): Promise<Array<ReturnType<typeof word>>> => { const out: Array<ReturnType<typeof word>> = []; for (const a of answers) { await p.poll(a); out.push(word()); } return out; };
+  assert.equal(word(), null);
+  assert.deepEqual(await after({ pool: 40, ...STILL, reserve: 30, as: 'A' }, { pool: 40, ...STILL, reserve: 15, as: 'B' }, 'replay', 'fails', { again: 'A' }), [[30, 0], [15, 0], [15, 1], [15, 2], [15, 3]], 'an older body says nothing');
+  for (let i = 0; i < 20; i++) await p.poll('offline');
+  assert.deepEqual(await after({ pool: 29, ...STILL, reserve: 16, uploadedMinAgo: 19, as: 'left' }, 'replay'), [[16, 19], [16, 20]], '★ the one that the cloud was left with is late, and no reading of now: it is the last word all the same');
+  assert.equal(p.r.store.settingsReadAtMs(p.sn), null);
+  p.r.restart();
+  assert.deepEqual(word(), [16, 20], '★★★ before the panel has answered, too');
+  assert.deepEqual(await after('fails', { again: 'A' }, { again: 'left' }, { pool: 29, ...STILL, reserve: 25 }), [[16, 20], [16, 21], [16, 22], [25, 0]], '★★★ and while an older one is all there is');
+});
+
+test('★★ v1.231.0 — …of answers without an upload mark: as old as its figures are, unless the reserve is another', async (t) => {
+  const p = plant(t, 'one panel', { unmarked: true });
+  const out: Array<[number, number | null]> = [];
+  for (const a of [{ pool: 40, ...STILL, reserve: 30 }, 'replay', 'replay', { pool: 39, ...STILL, reserve: 30, as: 'B' }, 'replay', { same: 'B', with: { backupReserveSoc: 15 } }, 'replay'] as PanelAnswer[]) {
+    await p.poll(a); const w = p.r.store.reserveWord(p.sn)!; out.push([w.pct, p.ago(w.atMs)]);
+  }
+  assert.deepEqual(out, [[30, 0], [30, 1], [30, 2], [30, 0], [30, 1], [15, 0], [15, 1]]);
+});
+
 test('★★★ the older body is the LIKELIER one (what is on show is one body that nothing bore out in ten minutes, and it says more): it is shown whole, as it came, and as old as it is', async (t) => {
   const p = plant(t, 'one panel');
   for (const pool of [24, 24, 23]) await p.poll({ pool, ...STILL });

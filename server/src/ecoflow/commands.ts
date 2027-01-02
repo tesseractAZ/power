@@ -95,6 +95,12 @@ async function runCommand(action: string, req: CommandRequest): Promise<CommandR
   }
 }
 
+/** v1.231.0 — may the panel have this order? Not one that never went out (a cooldown, a value out of range), nor one that EcoFlow's cloud refused with a
+ *  code of its own. One whose answer was lost, it may. PURE. */
+export function orderMayHaveLanded(r: Pick<CommandResult, 'outcome' | 'code'>): boolean {
+  return r.outcome === 'success' || r.code === 'local-error';
+}
+
 /* ─── SHP2 cloud-presence refresh ─────────────────────────────────────── */
 
 /**
@@ -111,6 +117,7 @@ async function runCommand(action: string, req: CommandRequest): Promise<CommandR
  * causing it to refresh its presence state for the device. The cheapest
  * such write is re-sending the current `backupReserveSoc` value: no state
  * actually changes, but the device + cloud both acknowledge the message.
+ * v1.231.0 — which value that is, nightChargeActuator.ts reserveToSendAgain says: the one last read may be the raise of a charge that is over.
  *
  * Cooldown is dropped from 5 min (reboot recovery time) to 30 s — this
  * action takes ~200 ms with no service disruption.
@@ -118,7 +125,7 @@ async function runCommand(action: string, req: CommandRequest): Promise<CommandR
 export const REFRESH_COOLDOWN_MS = 30 * 1000;
 
 export interface RefreshCloudRequest extends Omit<CommandRequest, 'body'> {
-  /** Current backupReserveSoc to round-trip back (caller reads it from the snapshot). */
+  /** The backupReserveSoc to round-trip back (index.ts refreshCloudReserve). */
   currentReserveSoc: number;
 }
 

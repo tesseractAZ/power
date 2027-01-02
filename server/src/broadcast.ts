@@ -226,7 +226,7 @@ import {
 } from './alertPriority.js';
 import { isPriorityEnabled } from './alertSettings.js';
 import {
-  CRITICAL_CLEARED_MESSAGE, CRITICAL_CLEARED_MESSAGE_ES, CRITICAL_OUT_OF_SIGHT_MS, criticalNewsFirst, criticalsLeftUnread, isOldNews, offlineUnconfirmed,
+  CRITICAL_CLEARED_MESSAGE, CRITICAL_CLEARED_MESSAGE_ES, CRITICAL_OUT_OF_SIGHT_MS, criticalNewsFirst, criticalsLeftUnread, isOldNews, offlineUnconfirmed, openCriticals, takeUpCriticals,
   saysCriticalCleared, voiceOnset, withCriticalsOutOfSight, type SeenCritical,
 } from './voiceNews.js';
 // v1.64.0 — the identity-aware post-restart RED replay gate. It is a SEPARATE
@@ -1348,7 +1348,8 @@ export interface BroadcastMonitor {
     // retry, no spoken render retry): a replay the caller never hears of would speak words it did not stand behind.
     // v1.213.1 — `replayStale`: why a later replay of it by this layer (from 30 s on) must not be said, or null. Read when a replay
     // runs, never on the first attempt; one that throws drops nothing.
-    opts?: { consentNotice?: boolean; selfRetried?: boolean; replayStale?: () => string | null },
+    // v1.231.0 — `quietHeld`: it waits for the end of the quiet hours whatever its priority, also where critical alarms may break them.
+    opts?: { consentNotice?: boolean; selfRetried?: boolean; quietHeld?: boolean; replayStale?: () => string | null },
     // v1.213.0 — `verified`: the speakers confirmed it. false = a dispatch that timed out (delivery UNKNOWN), which is still ok.
   ) => Promise<{ ok: boolean; verified?: boolean; error?: string }>;
   config: () => BroadcastConfig;
@@ -1950,7 +1951,10 @@ export function startBroadcastMonitor(
   const soundedCritKept = (): Array<[string, number]> => [...soundedCritFps].filter(([f]) => soundedCritPersists(f));
   const soundedCritKeys = (): string => JSON.stringify(soundedCritKept().map(([f]) => f).sort());
   let soundedCritWritten = { keys: '[]', atMs: 0 };
+  let openWritten = '{}'; // v1.231.0
   const persistStatus = () => {
+    const criticalsOpen = openCriticals(criticalsSeen, spokenFor); // v1.231.0
+    openWritten = JSON.stringify(criticalsOpen);
     try {
       writeFileSync(
         STATUS_PATH,
@@ -1961,12 +1965,13 @@ export function startBroadcastMonitor(
           shelvedAllClearOwedAt: shelvedAllClearOwed?.sinceMs ?? null, // v1.197.0 (review) (restoredShelvedAllClear)
           lastSuppressedAt, lastSuppressedLevel, lastSuppressedKind, lastSuppressedReason, // v1.187.0
           soundedCrit: Object.fromEntries(soundedCritKept().map(([f, at]) => [f, soundedCritRestoredAt.get(f) ?? at])), // v1.187.3 (restoreSoundedCriticals)
+          criticalsOpen, // v1.231.0 (takeUpCriticals)
         }),
       );
     } catch { /* best-effort */ }
     soundedCritWritten = { keys: soundedCritKeys(), atMs: Date.now() };
   };
-  let persistedCondition: { conditionLevel?: unknown; conditionSpoken?: unknown; conditionHeldFrom?: unknown; conditionHeldAt?: unknown; shelvedAllClearOwedAt?: unknown } | null = null;
+  let persistedCondition: { conditionLevel?: unknown; conditionSpoken?: unknown; conditionHeldFrom?: unknown; conditionHeldAt?: unknown; shelvedAllClearOwedAt?: unknown; criticalsOpen?: unknown } | null = null;
   let persistedSoundedCrit: unknown = undefined; // v1.187.3 (restoreSoundedCriticals)
   try {
     const s = JSON.parse(readFileSync(STATUS_PATH, 'utf8')) as Partial<{
@@ -1978,6 +1983,7 @@ export function startBroadcastMonitor(
       shelvedAllClearOwedAt: unknown; // v1.197.0 (review) (restoredShelvedAllClear)
       lastSuppressedAt: unknown; lastSuppressedLevel: unknown; lastSuppressedKind: unknown; lastSuppressedReason: unknown;
       soundedCrit: unknown;
+      criticalsOpen: unknown; // v1.231.0 (takeUpCriticals)
     }>;
     lastBroadcastAt = s.lastBroadcastAt ?? null;
     lastLevel = s.lastLevel ?? null;
@@ -2055,6 +2061,18 @@ export function startBroadcastMonitor(
    *  list above. Kept here while that all-clear is held back: said, it would be "All stations report normal" of a Core switched off
    *  inside its window, in fault, or of a code that is no longer sent. One that is no longer held and holds nothing back is forgotten. */
   const heldFaults = new Map<string, string>();
+  /** v1.231.0 — …and what an all-clear speaks for, with or without a code, by id: all that counted since the last green and, while one is held back,
+   *  what a maintenance window holds. */
+  const spokenFor = new Set<string>();
+  /** v1.231.0 — the criticals among them that left the alerts only because their device is not read any more (voiceNews.ts): nobody has read them
+   *  as over. */
+  const lostFromSight = (): string[] => criticalsLeftUnread(criticalsSeen).filter((id) => spokenFor.has(id));
+  /** v1.231.0 — …and one of them is read again just now: the next look says whether it is over (voiceNews.ts LOOKED_AGAIN_MS). Until then, for half a
+   *  minute, an all-clear is neither said nor dropped. */
+  const lostReadAgain = (): boolean => lostFromSight().some((id) => criticalsSeen.get(id)?.backMs != null);
+  // v1.231.0 — and those that nobody had read as over when the add-on stopped, which this process has not seen. Of a battery last read too hot, and
+  // silent since before the restart or from it on, "All stations report normal" was said.
+  for (const id of takeUpCriticals(criticalsSeen, persistedCondition?.criticalsOpen)) spokenFor.add(id);
   /** v1.224.0 — the panels an all-clear waits for (unreadPoolsUntold), by name. `raw`: the store's alerts as the caller has
    *  read them (one read a decision), `speakable`: those of them that may be spoken. None where the store cannot say. */
   const unreadPools = (raw: readonly Alert[], speakable: readonly Alert[]): string[] => {
@@ -2165,6 +2183,7 @@ export function startBroadcastMonitor(
     prevCrit = c;
     prevWarnFps = new Set(ids.warn);
     if (l === 'green') codeAlarms.clear(); // v1.225.0 — the condition they were part of is over
+    if (l === 'green') spokenFor.clear(); // v1.231.0 — likewise: a Core that stays away does not silence every later all-clear
     // v1.187.0 — a commit ends any held de-escalation, and supersedes a storm-gated condition that
     // was waiting to be re-presented: whatever the condition is now, it is decided afresh.
     deescalationHold = null;
@@ -2417,7 +2436,7 @@ export function startBroadcastMonitor(
     (retryTimer as { unref?: () => void }).unref?.();
   };
 
-  // v0.15.22 — alarm-storm gates. The Jun 12 EV-charging-on-33% event fired 5
+  // v0.15.22 — alarm-storm gates. One EV-charging-on-33% event fired 5
   // audible broadcasts in 50 min from THREE independent sources (runway alarm,
   // SoC alarm, alert pipeline); overlapping 30-70 s MA announcements then
   // wedged Music Assistant into HTTP 500s and the household heard the same
@@ -3933,8 +3952,11 @@ export function startBroadcastMonitor(
     const { level, crit, rung, criticalIds, criticalFingerprints, warningFingerprints, counted: namePool } = conditionFromAlerts(alerts);
     opts.onCounted?.(namePool); // v1.230.0
     for (const a of namePool) { const key = errCodeKey(a); if (key != null) codeAlarms.set(a.id, key); } // v1.225.0
+    for (const a of namePool) spokenFor.add(a.id); // v1.231.0
     // v1.225.0 — those a maintenance window holds (heldFaults), on the list the all-clear's gate reads.
     const heldNow = new Set(alerts.filter((a) => a.shelvedUntilMs != null).map((a) => a.id));
+    if (shelvedAllClearOwed != null) for (const id of heldNow) spokenFor.add(id); // v1.231.0
+    if (JSON.stringify(openCriticals(criticalsSeen, spokenFor)) !== openWritten) persistStatus(); // v1.231.0
     for (const a of alerts) { const key = heldNow.has(a.id) ? errCodeKey(a) : null; if (key != null) heldFaults.set(a.id, key); }
     if (shelvedAllClearOwed == null) for (const id of [...heldFaults.keys()]) if (!heldNow.has(id)) heldFaults.delete(id);
     /** The faults of this condition, and those a window held, that no window holds now and that nobody has read as gone. */
@@ -4184,7 +4206,7 @@ export function startBroadcastMonitor(
     // (shelvedAllClearStep). Only under the committed green it was owed for (any commit cancels it), with
     // nothing in flight, and with no storm-gated green waiting to be re-presented (above: it says the
     // all-clear itself, or owes it).
-    if (shelvedAllClearOwed != null && prevLevel === 'green' && !tickInFlight && deferredCondition == null) {
+    if (shelvedAllClearOwed != null && prevLevel === 'green' && !tickInFlight && deferredCondition == null && !lostReadAgain()) {
       const owed = shelvedAllClearOwed;
       const step = shelvedAllClearStep({
         level, blocked: allClearSpeechBlocked(alerts), shelved: shelvedCriticalStands(alerts) || unread.length > 0,
@@ -4198,8 +4220,11 @@ export function startBroadcastMonitor(
         persistStatus();
         // v1.225.0 — nor is it said where a fault the window held is over without having been read as gone (heldFaults).
         const unreadEnd = overUnread();
+        const lost = lostFromSight(); // v1.231.0
+        spokenFor.clear();
         const notNow = step.action === 'drop' ? step.reason
           : unreadEnd.length > 0 ? `${unreadEnd.join(', ')}: over, but not on its error code read as cleared`
+          : lost.length > 0 ? `${lost.join(', ')}: over, but not read as cleared`
           : !cfg.enabled ? 'broadcasts are disabled'
           : inQuiet() ? 'quiet hours' : null;
         if (notNow != null) {
@@ -4528,6 +4553,7 @@ export function startBroadcastMonitor(
       log(`broadcast: ${level} skipped — previous broadcast still in flight (re-presents next tick)`);
       return;
     }
+    if (level === 'green' && lostReadAgain()) return; // v1.231.0 — likewise
     // Snapshot the transition state so a SAME-level re-arrival during the next
     // in-flight window doesn't re-fire (the `transitioned` check above handles it).
     // v1.64.0 — via adoptLevel, so a committed GREEN clears the red-replay
@@ -4539,12 +4565,19 @@ export function startBroadcastMonitor(
     // v1.225.0 — the faults of this condition that are over without having been read as gone. One that a maintenance window holds is
     // not over: what it holds back is owed (below), and said once the fault has been read as gone.
     const notReadAsGone = level !== 'green' ? [] : overUnread();
+    const lost = level !== 'green' ? [] : lostFromSight(); // v1.231.0
     adoptLevel(keepRed ? 'red' : level, keepRed ? prevCrit : crit, ids);
     if (!cfg.enabled) return;
     // v1.225.0 — never over a fault nobody has read as gone (codeAlarms). Dropped, not owed: a Core taken out of its slot is
     // not read again. The next condition's all-clear is said as ever.
     if (notReadAsGone.length > 0) {
       log(`broadcast: green adopted silently — ${notReadAsGone.join(', ')}: over, but not on its error code read as cleared (all-clear speech gated)`);
+      return;
+    }
+    // v1.231.0 — nor over a critical whose Core stopped being read while it stood. Until v1.230.0 the warning "Device offline" kept the condition
+    // yellow there; it is an advisory now.
+    if (lost.length > 0) {
+      log(`broadcast: green adopted silently — ${lost.join(', ')}: over, but not read as cleared (all-clear speech gated)`);
       return;
     }
     // v1.17.0 (engine-review F14 follow-up) — never SPEAK an all-clear while a
@@ -4776,9 +4809,9 @@ export function startBroadcastMonitor(
      * standing condition, so it bypasses the same-level storm gate.
      *
      * THE DEFECT: the evening arm job is pinned at 21:30 and the SoC ladder
-     * routinely chimes in the same minute band (09-01 21:28:29, 09-02 20:09:23).
+     * routinely chimes in the same minute band.
      * SAME_LEVEL_GAP_MS is 2 min and a 'medium' arm notice after a 'medium' SoC
-     * chime is not an escalation, so on 2026-09-01 the arm was dropped 107 s
+     * chime is not an escalation, so the arm was dropped 107 s
      * after the ladder — "supervised announce suppressed (suppressed:
      * same-or-lower level within gap) — arm delivered via HA notify". The whole
      * safety story of the supervised posture is that the owner is TOLD before a
@@ -4790,7 +4823,7 @@ export function startBroadcastMonitor(
       priority: AlarmPriority,
       message: string,
       messageEs: string | null,
-      opts?: { consentNotice?: boolean; selfRetried?: boolean; replayStale?: () => string | null },
+      opts?: { consentNotice?: boolean; selfRetried?: boolean; quietHeld?: boolean; replayStale?: () => string | null },
     ): Promise<{ ok: boolean; verified?: boolean; error?: string }> => {
       try {
         cfg = loadBroadcastConfig();
@@ -4805,7 +4838,8 @@ export function startBroadcastMonitor(
         // push), so a genuine overnight emergency does not wake the household
         // unless they asked it to.
         const tierBreaksThrough =
-          (priority === 'high' || priority === 'critical') && cfg.criticalBreakThrough;
+          (priority === 'high' || priority === 'critical') && cfg.criticalBreakThrough
+          && opts?.quietHeld !== true; // v1.231.0 — the news of a warning (standingAlarms.ts): High is the priority of most warnings
         if (inQuiet() && !tierBreaksThrough) {
           return { ok: false, error: 'suppressed: quiet hours' };
         }

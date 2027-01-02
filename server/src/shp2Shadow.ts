@@ -392,6 +392,14 @@ export function gridWordFromFile(raw: unknown): GridWord | undefined {
   return isOne ? { connected, mark, atMs } : undefined;
 }
 
+/** v1.231.0 — the backup reserve in a panel's newest body, and when the panel SENT that one, as far as known. It is on file with the bodies: after a
+ *  restart the cloud can answer with an older one, and that there had been a newer was all that was known of it. */
+export interface ReserveWord { pct: number; atMs: number }
+export function reserveWordFromFile(raw: unknown): ReserveWord | undefined {
+  const { pct, atMs } = (raw ?? {}) as Partial<ReserveWord>;
+  return typeof pct === 'number' && typeof atMs === 'number' ? { pct, atMs } : undefined;
+}
+
 /** v1.225.0 — the memory of bodies as the witness file carries it, and back. An entry that is not one is left out. Read back they are numbered
  *  anew, 1 for the first that arrived: nothing but that order is asked of the numbers, and one that a damaged file gives as 1e300 has none
  *  after it (one more is the same number), so that every body of the process after it was an old one. That a body was late is not on file:

@@ -94,6 +94,19 @@ export function withCriticalsOutOfSight(p: {
 export const criticalsLeftUnread = (seen: ReadonlyMap<string, SeenCritical>): string[] =>
   [...seen].filter(([, s]) => s.lost === 'unread').map(([id]) => id);
 
+/** v1.231.0 — the criticals an all-clear would speak for (`spokenFor`) that nobody has read as over, by id, each with its device: as they go on record
+ *  for the next start, which would know nothing of them. */
+export const openCriticals = (seen: ReadonlyMap<string, SeenCritical>, spokenFor: ReadonlySet<string>): Record<string, string> =>
+  Object.fromEntries([...seen].filter(([id]) => spokenFor.has(id)).map(([id, s]) => [id, s.alert.sourceSn ?? '']));
+
+/** …and as that start takes them up: out of sight, past their time for the voice. One that is published again is a critical like any other; one whose
+ *  device is read without it is over (withCriticalsOutOfSight). Their ids. */
+export function takeUpCriticals(seen: Map<string, SeenCritical>, onRecord: unknown): string[] {
+  const kept = Object.entries(onRecord != null && typeof onRecord === 'object' ? onRecord : {}).filter((e): e is [string, string] => typeof e[1] === 'string');
+  for (const [id, sourceSn] of kept) seen.set(id, { alert: { id, sourceSn } as Alert, atMs: 0, lost: 'unread', backMs: null });
+  return kept.map(([id]) => id);
+}
+
 /* ───────────────────────────── since when ───────────────────────────── */
 
 /** When an alert began, as far back as it is known. The noted start of one older than a week is lost at a restart

@@ -8,7 +8,7 @@ import { shp2Panels, resolveHousePanel, poolOutHouseSn, RESERVE_BLIND_AFTER_MS }
 import { streamAfterBody, streamAfterMessage, type DeviceStream } from './coreStream.js';
 import { prunePhantomPacks, freshPackSlotHistory, parsePackGhosts, packFrozenPhrase, type PackSlotHistory, type PackGhost } from './packPresence.js';
 import { mpptProducing } from './mppt.js';
-import { shp2ContentWitness, shp2BodyKey, shp2UploadMark, markStandsStill, gridWordAfter, gridWordFromFile, advanceContentFreshness, isContentStale, advanceShadowLatch, advanceBodySeen, advanceBodies, newestBodyNumber, bodiesToFile, bodiesFromFile, placeOnFile, SHP2_SHADOW_CLEAR_DISTINCT, SHP2_SHADOW_MIN_MS, type BodyArrivals, type GridWord, panelSilentSinceMs } from './shp2Shadow.js';
+import { shp2ContentWitness, shp2BodyKey, shp2UploadMark, markStandsStill, gridWordAfter, gridWordFromFile, reserveWordFromFile, advanceContentFreshness, isContentStale, advanceShadowLatch, advanceBodySeen, advanceBodies, newestBodyNumber, bodiesToFile, bodiesFromFile, placeOnFile, SHP2_SHADOW_CLEAR_DISTINCT, SHP2_SHADOW_MIN_MS, type BodyArrivals, type GridWord, type ReserveWord, panelSilentSinceMs } from './shp2Shadow.js';
 import type { Alert } from './alerts.js';
 import { notePollOk, notePollFailed, notePollHealth } from './telemetryBlind.js';
 import { config } from './config.js';
@@ -488,6 +488,8 @@ export class SnapshotStore extends EventEmitter {
   private poolBodies: Map<string, BodyArrivals> = new Map();
   /** v1.226.0 — the grid word of the newest marked body, and its age (shp2Shadow.ts gridWordAfter). On file with the bodies. */
   private gridWords: Map<string, GridWord> = new Map();
+  /** v1.231.0 — the reserve of the newest body (reserveWord). On file with the bodies. */
+  private reserveWords: Map<string, ReserveWord> = new Map();
   /** v1.225.0 — the number of the last body of before this process, per panel (loadContentFreshness): a body with that number
    *  or a lower one, served now, is no reading of this process. */
   private poolBodiesBefore: Map<string, number> = new Map();
@@ -691,6 +693,15 @@ export class SnapshotStore extends EventEmitter {
    *  after it. Null while an older one is all that is known. */
   settingsReadAtMs(sn: string): number | null {
     return this.snap.devices[sn]?.bodyOlder ? null : this.bodyShown.get(sn)?.setAtMs ?? null;
+  }
+
+  /** v1.231.0 — the backup reserve as the newest body known of a panel has it, and when the panel sent that one: also while an older one is on show, and of
+   *  before a restart. Null: none was ever read. */
+  reserveWord(sn: string): ReserveWord | null {
+    if (this.contentFreshnessPath != null) return this.reserveWords.get(sn) ?? null;
+    // No answer since the start (loadContentFreshness waits for the first): the word is asked of the file alone, for what else is on it starts clocks.
+    try { return reserveWordFromFile((JSON.parse(readFileSync(this.contentFreshnessFile(), 'utf8')) as Record<string, { reserveWord?: unknown } | undefined>)[sn]?.reserveWord) ?? null; }
+    catch { return null; }
   }
 
   /** Attach computed alerts to the snapshot (called by the alert monitor). */
@@ -2147,6 +2158,12 @@ export class SnapshotStore extends EventEmitter {
         const word = gridWordAfter(this.gridWords.get(sn), served.bodies, asItCame?.gridConnected ?? null);
         if (word) this.gridWords.set(sn, word);
       }
+      // v1.231.0 — an answer without an upload mark cannot be told from one of before: while the reserve in it is the same, it is as old as its figures.
+      const reservePct = asItCame?.backupReserveSoc;
+      if (reservePct != null && !older) {
+        const before = this.reserveWords.get(sn);
+        this.reserveWords.set(sn, { pct: reservePct, atMs: served?.sentMs ?? (before?.pct === reservePct ? Math.max(before.atMs, body.sinceMs ?? 0) : nowQ) });
+      }
       const dated = this.gridWords.get(sn);
       // v1.228.0 — left out of this answer, the last word stands (lastGridReading), and is as old as it is; after a start, as the newest message on file.
       if (cur.projection.gridConnected != null) cur.gridWordAtMs = dated?.connected === cur.projection.gridConnected ? dated.atMs : undefined;
@@ -2394,13 +2411,17 @@ export class SnapshotStore extends EventEmitter {
     return { sta: r.sta, atMs: r.atMs };
   }
 
+  private contentFreshnessFile(): string {
+    return this.contentFreshnessPath
+      ?? (process.env.SHADOW_WITNESS_PATH ?? resolve(process.cwd(), config.dbPath, '..', 'shadow-witness.json'));
+  }
+
   /** v1.148.0 — load the shadow witness written by the previous process. */
   private loadContentFreshness(nowMs: number): void {
-    const path = this.contentFreshnessPath
-      ?? (process.env.SHADOW_WITNESS_PATH ?? resolve(process.cwd(), config.dbPath, '..', 'shadow-witness.json'));
+    const path = this.contentFreshnessFile();
     this.contentFreshnessPath = path;
     try {
-      const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, { witness?: unknown; bodies?: unknown; poolLastRead?: Partial<PoolReading>; poolHold?: unknown; poolRun?: unknown; gridWord?: unknown }>;
+      const raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, { witness?: unknown; bodies?: unknown; poolLastRead?: Partial<PoolReading>; poolHold?: unknown; poolRun?: unknown; gridWord?: unknown; reserveWord?: unknown }>;
       for (const [sn, v] of Object.entries(raw ?? {})) {
         if (v && typeof v.witness === 'string' && v.witness.length > 0) {
           // Witness only. Clock and count restart — see the note above.
@@ -2426,6 +2447,8 @@ export class SnapshotStore extends EventEmitter {
           if (run) this.poolRuns.set(sn, run);
           const gridWord = gridWordFromFile(v.gridWord);
           if (gridWord) this.gridWords.set(sn, gridWord);
+          const reserveWord = reserveWordFromFile(v.reserveWord);
+          if (reserveWord) this.reserveWords.set(sn, reserveWord);
         }
       }
     } catch { /* absent or corrupt → start cold, which is the pre-v1.148.0 behaviour */ }
@@ -2436,10 +2459,10 @@ export class SnapshotStore extends EventEmitter {
   private saveContentFreshness(): void {
     if (!this.contentFreshnessPath) return;
     try {
-      const out: Record<string, { witness: string; bodies: ReturnType<typeof bodiesToFile>; poolLastRead?: PoolReading; poolHold?: BackupPoolHold | null; poolRun?: PoolRun; gridWord?: GridWord }> = {};
+      const out: Record<string, { witness: string; bodies: ReturnType<typeof bodiesToFile>; poolLastRead?: PoolReading; poolHold?: BackupPoolHold | null; poolRun?: PoolRun; gridWord?: GridWord; reserveWord?: ReserveWord }> = {};
       // v1.225.0 — with the last bodies, the last reading of the pool, and all that the next body is judged by.
       for (const [sn, witness] of this.lastWitness) {
-        out[sn] = { witness, bodies: bodiesToFile(this.poolBodies.get(sn)), poolLastRead: this.poolLastRead.get(sn), poolHold: this.backupPoolHoldBySn.get(sn), poolRun: this.poolRuns.get(sn), gridWord: this.gridWords.get(sn) };
+        out[sn] = { witness, bodies: bodiesToFile(this.poolBodies.get(sn)), poolLastRead: this.poolLastRead.get(sn), poolHold: this.backupPoolHoldBySn.get(sn), poolRun: this.poolRuns.get(sn), gridWord: this.gridWords.get(sn), reserveWord: this.reserveWords.get(sn) };
       }
       atomicWriteFileSync(this.contentFreshnessPath, JSON.stringify(out));
     } catch { /* best effort */ }
@@ -3239,6 +3262,7 @@ export function startPollLoop(
       // v1.69.0 — a failing poll is the alarm system losing its eyes. Record it so
       // telemetryBlind can raise a CRITICAL if it persists; the old code only logged.
       notePollFailed(emsg);
+      notePollHealth(false, 'poll-failed'); // v1.231.0 — the sensor and /api/health kept the last verdict, "ok" through a whole outage of the cloud
     }
     // v1.123.0 — DEADLINE-COMPENSATED. Arming the next tick at the END of this
     // one made the wall-clock period (intervalMs + poll duration): measured

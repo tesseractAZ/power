@@ -38,7 +38,7 @@ function restore(answer: object, cancelled: boolean) {
   const env: Record<string, any> = {
     state: record, nightActuationMem: { ...record }, shp2: { sn: 'X' }, action: { kind: 'revert', restorePct: 16, gridLossAbort: false }, nowMs: 5, opts: {},
     REVERT_ESCALATE_AFTER: 3, app: { log: { info: () => {}, warn: () => {}, error: () => {} } }, stampLegOutcome: () => {},
-    broadcast: { announce: async () => ({ ok: true }) }, sendNotification: async () => {}, loadNotifyConfig: () => ({}),
+    broadcast: { announce: async () => ({ ok: true }) }, noteReserveOrder: () => {}, sendNotification: async () => {}, loadNotifyConfig: () => ({}),
     setBackupReserveSoc: async () => { if (cancelled) env.nightActuationMem = { ...env.nightActuationMem, cancelled: true }; return answer; },
     persistNightActuation: (s: object) => { env.nightActuationMem = { ...s }; },
   };

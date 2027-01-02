@@ -40,6 +40,8 @@ export function StrategyPanel({ devices }: { devices: Record<string, DeviceSnaps
   if (!p) {
     return (
       <div className="space-y-4">
+        {/* v1.231.0 — here too: a charge that is armed or under way is not over because the panel is offline, and its Cancel is on this card. */}
+        <NightChargeCard />
         <div className="card">SHP2 not available — strategy view needs the Smart Home Panel online.</div>
         {predictions}
       </div>

@@ -365,7 +365,7 @@ const srcErr = (a: Alert[]) => a.find((x) => x.id === 'shp2-src-err-1');
 const connWith = (map: Map<string, { count: number; sinceMs: number }>) =>
   ({ lastDeviceListAttemptAt: Date.now(), lastDeviceListSuccessAt: Date.now(), perDevice: new Map(), shp2SrcErrOnsetBySlot: map });
 
-test('shp2-src-err — a fresh device-reported error (< 3 min) is SUPPRESSED (no 05:35 wake-up for a 60-s flap)', () => {
+test('shp2-src-err — a fresh device-reported error (< 3 min) is SUPPRESSED (no wake-up at night for a 60-s flap)', () => {
   const alerts = computeAlerts(shp2With(1), connWith(new Map([['SHP2-1:1', { count: 1, sinceMs: Date.now() - 30_000 }]])));
   assert.equal(srcErr(alerts), undefined);
 });

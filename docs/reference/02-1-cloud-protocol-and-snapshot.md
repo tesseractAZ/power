@@ -717,7 +717,8 @@ Two properties are load-bearing and easy to lose:
   collecting for exactly the noisiest families it exists to clean up.
 
 `sensor.power_poll_health` (unique_id `ecoflow_poll_health`) publishes the poll verdict (`ok`, or
-`shp2-fetch-failed` / `shp2-not-polled` / `shp2-content-frozen`). The three are
+`shp2-fetch-failed` / `shp2-not-polled` / `shp2-content-frozen`; since v1.231.0 `poll-failed` where the
+whole poll of the cloud failed, which up to then left the verdict of the poll before). The three are
 ordered by how hard the evidence is — a failed fetch is the plainest fact, a
 never-asked device the next, and a frozen payload the weakest inference — so the
 verdict always names the strongest evidence available and `shp2-content-frozen`
@@ -1032,7 +1033,8 @@ restart and without it and compares the alarm minute by minute.
 Since v1.225.0 `shadow-witness.json` carries, beside each panel's last witness, the bodies of its last hour
 (the mark of each with a digest, its first arrival, its number and, where it is known, when the panel
 sent it) and the last reading of its pool (`bodiesToFile`, `bodiesFromFile`); since v1.226.0 also what the newest
-marked one said of the grid, with the time of its mark (`gridWordFromFile`). With the arrival alone an
+marked one said of the grid, with the time of its mark (`gridWordFromFile`), and since v1.231.0 the backup
+reserve of the newest one, with the time at which the panel sent it (`reserveWord`). With the arrival alone an
 answer that had come some minutes late and was served again after a restart was one "sent" when it
 came, and confirmed a write of the minutes between (`settingsReadAtMs`); and the next one after it
 counted as sent that much later than it was. A body of before the restart, served again, is known by it, an upload of
@@ -1262,7 +1264,7 @@ classifyDeviceLink(cloudOnline, reachable):
 The broader root-cause context: "WiFi loss" is usually **not** radio — it's cloud
 session/MQTT wedge + DNS `EAI_AGAIN` from router power-cycling; the fix is LAN ping per
 DPU, not reflexive reboots. The add-on has two remediation levers, and neither is a reboot. One is the
-operator-triggered [`refreshShp2CloudPresence`](02-2-home-assistant-wiring.md#refreshshp2cloudpresence--the-documented-no-op-write) no-op write. The other is an automatic
+operator-triggered [`refreshShp2CloudPresence`](02-2-home-assistant-wiring.md#refreshshp2cloudpresence--the-documented-no-op-write) write, the last reserve read sent again. The other is an automatic
 rebuild of the add-on's own MQTT session, which runs on a sustained message-rate collapse of
 several devices, or of the smart panel alone (v1.121.0) (§2.16), and at once when the
 telemetry-blind alert goes active (§2.15, v1.166.0), in both cases only while the 24-hour budget

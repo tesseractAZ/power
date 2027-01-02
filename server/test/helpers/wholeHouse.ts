@@ -43,6 +43,8 @@ export interface NightStep {
   gridSta?: 0 | 1;
   /** v1.223.0 — watts the house takes from the grid (0 unless a step says so). */
   importW?: number;
+  /** v1.231.0 — what the panel meters at its three slots (above 0: the Core takes power in); null: not in the body. */
+  chW?: Array<number | null> | null;
   /** Watts each Core's packs give. */
   outW?: number;
   /** The house's internet line: with it down no poll is answered and no Core streams. */
@@ -54,6 +56,8 @@ export interface NightStep {
   /** v1.225.0 — Core 1 alone: 'dark', listed offline and silent. And its slot in the panel's bodies: 'out', not connected, its share gone from the pool. */
   core1?: 'ok' | 'dark';
   slot1?: 'in' | 'out';
+  /** v1.231.0 — the hottest cell of Core 1's pack (°C), in its bodies. Left out of the night: they say nothing of it. */
+  cell1?: number;
   /** v1.230.0 — the same of slot 3: with it, a silent Core 3 is a warning (a unit in a slot that reads as not connected). */
   slot3?: 'in' | 'out';
   /** The night-charge plan holds the panel's reserve raised over this percent of the owner's (index.ts publishes both); null: it does not. */
@@ -100,9 +104,17 @@ const MIN = 60_000;
 const MARK = 'WORDS:';
 
 /** What the panel, the Cores and the line are doing now. */
-interface World { panel: NonNullable<NightStep['panel']>; cores: 'ok' | 'dark'; pool: number; gridSta: 0 | 1; importW?: number; outW: number; line: 'up' | 'down'; coreCode?: number | 'unread'; slotCode?: number | 'unread'; core1?: 'ok' | 'dark'; slot1?: 'in' | 'out'; slot3?: 'in' | 'out' }
+interface World { panel: NonNullable<NightStep['panel']>; cores: 'ok' | 'dark'; pool: number; gridSta: 0 | 1; importW?: number; chW?: Array<number | null> | null; outW: number; line: 'up' | 'down'; coreCode?: number | 'unread'; slotCode?: number | 'unread'; core1?: 'ok' | 'dark'; slot1?: 'in' | 'out'; slot3?: 'in' | 'out'; cell1?: number }
 /** What outlives the add-on's process: the clock, the world, and the body the cloud last gave of each device. */
 interface Kept { t0: number; now: number; seq: number; world: World; last: Array<[string, Record<string, unknown>]>; codeRead?: { code: number; sinceMs: number } }
+
+/** v1.231.0 — the night of `dir` begins at this instant, and not when the rig's nights do (10 AM on 24 December): for what goes by the hour of a working day.
+ *  Minutes are counted from it. */
+export function beginAt(dir: string, startMs: number): string {
+  const world: World = { panel: 'ok', cores: 'ok', pool: 60, gridSta: 1, outW: 700, line: 'up' };
+  writeFileSync(join(dir, 'house.json'), JSON.stringify({ t0: startMs, now: startMs - 40_000, seq: 0, last: [], world } satisfies Kept)); // a start takes 40 s
+  return dir;
+}
 
 /** The child: joins the parts, runs the steps, and prints the evening. */
 async function child(): Promise<void> {
@@ -144,6 +156,7 @@ async function child(): Promise<void> {
     const body: Record<string, unknown> = {
       'pd303_mc.uploadMark.index': 5_000_000 + seq, 'pd303_mc.uploadMark.time': Math.floor(Date.now() / 1000), // v1.225.0
       'loadInfo.hall1Watt': [seq % 700, 134 + (seq % 91), 104, 302, 341, 70, 287, 70, 512, 88, 240, 60], 'wattInfo.gridWatt': world.importW ?? 0,
+      ...(world.chW ? { 'backupInfo.chWatt': world.chW } : {}),
       backupReserveSoc: reserve, 'pd303_mc.masterIncreInfo.gridSta': world.gridSta, 'backupIncreInfo.backupFullCap': wh,
     };
     if (world.panel !== 'no-pool') Object.assign(body, { 'backupIncreInfo.backupBatPer': world.pool, 'backupIncreInfo.backupDischargeRmainBatCap': Math.round((world.pool / 100) * wh) });
@@ -161,6 +174,7 @@ async function child(): Promise<void> {
     seq += 1;
     return {
       ...(sn === CORES[0] && typeof world.coreCode === 'number' ? { 'hs_yj751_pd_appshow_addr.sysErrCode': world.coreCode } : {}),
+      ...(sn === CORES[0] && world.cell1 != null ? { 'hs_yj751_bms_slave_addr.1.maxCellTemp': world.cell1 } : {}),
       'hs_yj751_pd_appshow_addr.soc': world.pool, 'hs_yj751_pd_appshow_addr.bpNum': 1, 'hs_yj751_pd_appshow_addr.wattsOutSum': world.outW,
       'hs_yj751_pd_backend_addr.batVol': 52_000 + (seq % 500), 'hs_yj751_pd_backend_addr.batAmp': seq % 50,
       'hs_yj751_bms_slave_addr.1.soc': world.pool, 'hs_yj751_bms_slave_addr.1.outputWatts': world.outW, 'hs_yj751_bms_slave_addr.1.inputWatts': 0,
@@ -222,6 +236,7 @@ async function child(): Promise<void> {
   const { startAlertMonitor } = await import('../../src/alertMonitor.js');
   const { startBroadcastMonitor } = await import('../../src/broadcast.js');
   const { isPriorityEnabled } = await import('../../src/alertSettings.js');
+  const { priorityOf } = await import('../../src/alertPriority.js');
   const { livePoolGridBackstop, setPersistedGridAbsentSource, gridPresenceEntityId } = await import('../../src/gridState.js');
   const { setLastKnownHomeRoster } = await import('../../src/shp2Membership.js');
   const { setReserveArbitrageRaised, setOwnerReserveFloorPct } = await import('../../src/nightChargeActuator.js');
@@ -266,8 +281,8 @@ async function child(): Promise<void> {
   startStandingAlarms({
     ack, alerts: () => store.get().alerts ?? [], counted: () => counted, namedAloudAt: (fp) => broadcast.namedAloudAt(fp), onsetOf: voiceOnset,
     speaks: () => { const c = broadcast.config(); return { criticals: c.enabled, warnings: c.enabled && c.minSeverity === 'warning' }; },
-    pushesWarnings: () => true,
-    announce: (p, en, es) => broadcast.announce(p, en, es, { selfRetried: true }),
+    pushesWarnings: () => true, canPush: () => true, allowed: (a) => isPriorityEnabled(priorityOf(a)),
+    announce: (p, en, es, breaksQuiet) => broadcast.announce(p, en, es, { selfRetried: true, quietHeld: !breaksQuiet }),
     push, closeCard: async () => {},
     clock: { ymd: siteYmd, hour: siteHour, at: (ymd, hour) => zonedWallTimeMs(ymd, hour, 0, siteTimeZone()) },
     now: Date.now, bootMs: Date.now(), path: file('said-alarms.json'), log,
@@ -294,7 +309,7 @@ async function child(): Promise<void> {
   CORES.forEach((sn, i) => {
     let n = 0;
     const send = (cmdId: number, param: Record<string, unknown>): void => {
-      if (world.line === 'up' && world.cores === 'ok' && store.get().devices[sn]) store.setMqttMessage(sn, cmdId, param, translateDpuMqtt(cmdId, param, store.getRaw(sn)));
+      if (world.line === 'up' && world.cores === 'ok' && !(i === 0 && world.core1 === 'dark') && store.get().devices[sn]) store.setMqttMessage(sn, cmdId, param, translateDpuMqtt(cmdId, param, store.getRaw(sn)));
     };
     setTimeout(() => {
       setInterval(() => { n += 1; send(1, { soc: world.pool, wattsOutSum: world.outW + (n % 40) }); }, 20_000);

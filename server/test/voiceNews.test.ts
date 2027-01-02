@@ -46,17 +46,19 @@ const T = { timeout: 120_000 };
 const CLEARED = 'The critical alarm has cleared. Earlier warnings remain active.';
 const WHAT: ReadonlyArray<[RegExp, string]> = [
   [/ Reminder\. Energy source error/, 'reminder'], [/Energy source error/, 'the slot'], [/Core three\. Device offline/, 'Core 3'], [/House Panel is flagged offline/, 'the panel'],
-  [/Alarm system is blind/, 'blind'], [/grid presence unconfirmed/, 'the panel is dark'], [/^All clear\./, 'all clear'],
+  [/Alarm system is blind/, 'blind'], [/grid presence unconfirmed/, 'the panel is dark'], [/^All clear\./, 'all clear'], [/cells overheating/, 'the hot cells'],
 ];
-/** What was spoken, and pushed, from one minute up to another. `since`: how long the three Cores have been listed offline (null: as the night finds them). */
-function evening(since: number | null, steps: NightStep[]) {
+/** What was spoken, and pushed, from one minute up to another. `since`: how long the three Cores have been listed offline (null: as the night finds them).
+ *  Each list of steps is a process of its own: between two of them the add-on is restarted. */
+function evening(since: number | null, ...runs: NightStep[][]) {
   const dir = mkdtempSync(join(tmpdir(), 'ef-voice-house-'));
   try {
     if (since != null) {
       writeFileSync(join(dir, 'repair-first-seen.json'), JSON.stringify(Object.fromEntries([1, 2, 3].map((k) => [`${R.CLOUD_OFFLINE_REPAIR_PREFIX}COREXXX00XXX000${k}`, since]))));
     }
-    const e = night({ dir, reserve: 10, steps, env: { BROADCAST_MIN_SEVERITY: 'warning' } });
-    assert.deepEqual(e.unhandled, []);
+    const all = runs.map((steps) => night({ dir, reserve: 10, steps, env: { BROADCAST_MIN_SEVERITY: 'warning' } }));
+    const e = { heard: all.flatMap((r) => r.heard), pushed: all.flatMap((r) => r.pushed), log: all.flatMap((r) => r.log) };
+    assert.deepEqual(all.flatMap((r) => r.unhandled), []);
     return {
       said: (from: number, to: number) => e.heard.filter((h) => h.min >= from && h.min < to).map((h) => WHAT.find(([re]) => re.test(h.words))?.[1] ?? h.words),
       at: (words: RegExp) => e.heard.filter((h) => words.test(h.words)).map((h) => Math.floor(h.min)),
@@ -110,6 +112,40 @@ test('★★★ nothing else the matter: the panel gone for some seconds is not 
   assert.deepEqual(e.said(0, 30), [], '★★★ ninety seconds of speech for five of silence, and an all-clear three minutes on');
   assert.deepEqual(e.said(30, 43), ['the panel', 'all clear']);
   assert.deepEqual(e.at(/House Panel/), [31]);
+});
+
+test('★★★ v1.231.0 the cells of a Core are too hot, and then the Core falls silent: no "All clear" is said over it; of the next alarm it is, with the Core silent still', T, () => {
+  const HOT1 = 'temp-cell-COREXXX00XXX0001-1-critical';
+  const e = evening(null, [
+    { min: 20, pool: 60, slotCode: 0, cell1: 30 }, { min: 15, cell1: 60 }, { min: 30, core1: 'dark' }, { min: 15, slotCode: 63 }, { min: 15, slotCode: 0 },
+  ]);
+  assert.deepEqual(e.said(0, 35), ['the hot cells'], 'control');
+  assert.deepEqual(e.said(35, 65), [], '★★★ "All clear. All stations report normal." of a battery last read at 140 °F');
+  assert.equal(e.logged(new RegExp(`green adopted silently — ${HOT1}: over, but not read as cleared`)), 1);
+  assert.deepEqual(e.said(65, 96), ['the slot', 'all clear'], '★★ a Core that stays away must not silence every later one');
+  const cooled = evening(null, [{ min: 20, pool: 60, slotCode: 0, cell1: 30 }, { min: 15, cell1: 60 }, { min: 15, cell1: 30 }]);
+  assert.deepEqual(cooled.said(0, 51), ['the hot cells', 'all clear'], 'control: read as cool again, it is said');
+  const back = evening(null, [{ min: 20, pool: 60, slotCode: 0, cell1: 30 }, { min: 15, cell1: 60 }, { min: 4, core1: 'dark' }, { min: 15, core1: 'ok', cell1: 30 }]);
+  assert.deepEqual(back.said(0, 55), ['the hot cells', 'all clear'], 'control: and so where the Core was away for some minutes');
+  const late = evening(null, [{ min: 20, pool: 60, slotCode: 0, cell1: 30 }, { min: 15, cell1: 60 }, { min: 8, core1: 'dark' }, { min: 15, core1: 'ok', cell1: 30 }]);
+  assert.deepEqual(late.said(0, 59), ['the hot cells', 'all clear'], '★★ back in the minute in which the all-clear would have been dropped: it waits for the look');
+  const still = evening(null, [{ min: 20, pool: 60, slotCode: 0, cell1: 30 }, { min: 15, cell1: 60 }, { min: 8, core1: 'dark' }, { min: 15, core1: 'ok' }]);
+  assert.ok(!still.said(0, 59).includes('all clear'), `and hot still, none is said: ${still.said(0, 59)}`);
+});
+
+test('★★★ v1.231.0 …nor over a restart: what nobody had read as over when the add-on stopped is not over because it has started', T, () => {
+  const HEAT: NightStep[] = [{ min: 20, pool: 60, slotCode: 0, cell1: 30 }, { min: 15, cell1: 60 }];
+  // Its Core silent, and the all-clear on its way, when the add-on stops: it was said a few minutes after the start.
+  for (const min of [6, 8]) {
+    const e = evening(null, [...HEAT, { min, core1: 'dark' }], [{ min: 25 }]);
+    assert.deepEqual(e.said(0, 75), ['the hot cells'], `★★★ "All clear. All stations report normal." of a battery last read at 140 °F, and silent still (the restart ${min} minutes after)`);
+  }
+  const back = evening(null, [...HEAT, { min: 7, core1: 'dark' }], [{ min: 25, core1: 'ok', cell1: 30 }]);
+  assert.deepEqual(back.said(0, 75), ['the hot cells', 'all clear'], 'control: read as cool after the start, it is said');
+  // Silent from the restart on, beside another alarm, and that one ends.
+  const TWO: NightStep[] = [{ min: 20, pool: 60, slotCode: 63, cell1: 30 }, { min: 15, cell1: 60 }];
+  assert.deepEqual(evening(null, TWO, [{ min: 20, core1: 'dark' }, { min: 15, slotCode: 0 }]).said(0, 75), ['the slot', 'the hot cells'], '★★★ of the slot it is true, of the battery not');
+  assert.deepEqual(evening(null, TWO, [{ min: 20, cell1: 30 }, { min: 15, slotCode: 0 }]).said(0, 75), ['the slot', 'the hot cells', 'all clear'], 'control');
 });
 
 /* ═════════════ 2. rule by rule ═════════════ */
@@ -167,6 +203,34 @@ test('★★★ OUT OF SIGHT: the device is back before the voice has looked: it
   assert.equal(comesBackMissing.at(20, []).length, 1);
   assert.equal(comesBackMissing.at(49, []).length, 1);
   assert.equal(comesBackMissing.at(50, []).length, 0, 'half a minute of it read, and missing');
+});
+
+test('★★★ v1.231.0 ON RECORD: the criticals an all-clear would speak for go on record while nobody has read them as over, and the next start takes them up as out of sight', () => {
+  const w = looks(), spoken = new Set([HOT.id, 'something-else']);
+  assert.deepEqual(V.openCriticals(w.seen, spoken), { [HOT.id]: CORE }, 'one that stands');
+  assert.deepEqual(V.openCriticals(w.seen, new Set()), {}, 'not one the condition has not spoken for');
+  w.at(400, [], false);
+  assert.deepEqual(V.openCriticals(w.seen, spoken), { [HOT.id]: CORE }, 'one that is out of sight');
+  w.at(410, []); w.at(450, []);
+  assert.deepEqual(V.openCriticals(w.seen, spoken), {}, 'one that was read as over is off it');
+  // The next start: nothing is published of it, and it is not over.
+  const t0 = Date.UTC(2026, 11, 31, 4, 0), seen = new Map<string, SeenCritical>();
+  assert.deepEqual(V.takeUpCriticals(seen, { [HOT.id]: CORE }), [HOT.id]);
+  const at = (s: number, alerts: Alert[], isOnline: boolean) => V.withCriticalsOutOfSight({
+    alerts, seen, nowMs: t0 + s * S, devices: { [CORE]: { lastUpdated: isOnline ? t0 + s * S : 0, online: isOnline } },
+  });
+  assert.deepEqual([at(0, [], false), V.criticalsLeftUnread(seen)], [[], [HOT.id]], 'past its time for the voice');
+  assert.deepEqual([at(600, [], false), V.criticalsLeftUnread(seen)], [[], [HOT.id]]);
+  at(610, [], true);
+  assert.equal(V.criticalsLeftUnread(seen).length, 1, 'its Core is read: the alert monitor has not looked yet');
+  at(650, [], true);
+  assert.equal(seen.size, 0, 'it has, and it is over');
+  V.takeUpCriticals(seen, { [HOT.id]: CORE });
+  assert.deepEqual([at(660, [HOT], true), seen.get(HOT.id)?.lost], [[HOT], null], 'published again, it is one like any other');
+  for (const rubbish of [undefined, null, 7, 'x', [1, 2], { [HOT.id]: 5 }]) {
+    const none = new Map<string, SeenCritical>();
+    assert.deepEqual([V.takeUpCriticals(none, rubbish), none.size], [[], 0], JSON.stringify(rubbish));
+  }
 });
 
 test('★★ OUT OF SIGHT: a body that is not new is no reading either, and an alarm that stands on a code no longer sent runs from the last one', () => {

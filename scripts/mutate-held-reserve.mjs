@@ -47,7 +47,7 @@ const WORD_AGE = '    && p.gridWordAtMs != null && Math.abs(nowMs - p.gridWordAt
 const STAMP = '      if (cur.projection.gridConnected != null) cur.gridWordAtMs = dated?.connected === cur.projection.gridConnected ? dated.atMs : undefined;';
 const TAKEN = '      if (served != null && !older) {\n        const word = gridWordAfter(this.gridWords.get(sn), served.bodies, asItCame?.gridConnected ?? null);';
 const CARRY = '        gridWordAtMs: existing?.gridWordAtMs, // v1.226.0 — same trap, same carry';
-const ON_FILE = '        out[sn] = { witness, bodies: bodiesToFile(this.poolBodies.get(sn)), poolLastRead: this.poolLastRead.get(sn), poolHold: this.backupPoolHoldBySn.get(sn), poolRun: this.poolRuns.get(sn), gridWord: this.gridWords.get(sn) };';
+const ON_FILE = '        out[sn] = { witness, bodies: bodiesToFile(this.poolBodies.get(sn)), poolLastRead: this.poolLastRead.get(sn), poolHold: this.backupPoolHoldBySn.get(sn), poolRun: this.poolRuns.get(sn), gridWord: this.gridWords.get(sn), reserveWord: this.reserveWords.get(sn) };';
 const OFF_FILE = '          if (gridWord) this.gridWords.set(sn, gridWord);';
 const FILE_ANSWER = '  return isOne ? { connected, mark, atMs } : undefined;';
 const MARK_TIMES = '  const times = all.filter(([key]) => markOf(key) === mark).map(([, b]) => sentAtMs(b));';

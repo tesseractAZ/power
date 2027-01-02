@@ -596,16 +596,30 @@ on-peak window — energy the overnight charge window buys at a fraction of the 
 **Derivation.** The grid only has to cover what PV does not:
 
 ```
-gridToBatteryW = max(0, gridImportW - max(0, panelLoadW - pvW))
+gridToBatteryW = max(0, gridImportW - max(0, panelLoadW - pvW)) + slotIntakeW
 ```
 
-Inputs come from `aggregateFleetFlow(devices)` (`acIn`, `panelLoad`, `fleetPv`), and SoC/reserve
-from `findShp2().projection` (`backupBatPercent`, `strategy.backupReserveSoc`). `acIn` and
-`fleetPv` are sums over the Cores online in the EcoFlow cloud, without the panel-slot figures that
-the dashboard and the HA power sensors add for a dark Core (v1.188.1). The charging of a dark Core is therefore not seen: with
-every home Core dark the residual is 0, and neither this notice nor the Charge Now responder
-([chapter 12](12-configuration-deployment-security.md)) acts. The idle-pool notice (10.1) reads the
-panel alone and is not affected.
+Grid import, PV and `slotIntakeW` come from `peakDrawFlows` in `alertMonitor.ts`, the panel load from
+`aggregateFleetFlow(devices)`, and SoC/reserve from `findShp2().projection` (`backupBatPercent`,
+`strategy.backupReserveSoc`). Grid import and PV are sums over the Cores that report: online in the
+EcoFlow cloud, and in a panel slot only with a reading that changed in the last 5 minutes
+(`dpuContentFresh`; the device list can go on calling a Core online that sends nothing any more). Any
+other connected Core is read at its panel slot (v1.231.0): `sourceWatts` above 0
+is what the Core takes in, below 0 what it supplies to the house. `slotIntakeW` is the sum of what the
+slots of a panel take in, held to what that panel's main draws from the grid (`gridWatt`), since
+anything above that came from another Core. It goes in as it stands: the slot's meter reads what
+the Core takes, so no house load is taken off it. With every home Core dark it is the whole figure.
+Until v1.230.1 only the Cores' own readings counted, and with all of them dark the residual was 0.
+
+**A slot that is not read.** Such a Core is one of `unreadCores` while no body of its panel has come for
+5 minutes (`shp2ReadbackFresh`; the panel's online flag is no reading), while the panel answers with an
+old copy, or while it leaves the figure out. If the rest is enough for the condition, the notice stands
+on it. If it is not, and one of the Cores that took the power in is among them, the verdict carries the
+last reading (`unread`): the notice stays on the list with those figures and says that they are the last
+ones read, its start is kept, no "Resolved" goes out, and the Charge Now responder
+([chapter 12](12-configuration-deployment-security.md)) decides nothing. It ends when these Cores are
+read again, or with the on-peak hours. After a restart the boot sweep holds a notice pushed before it
+while the charging goes on, or cannot be read.
 
 > **Basis caveat (documented, not incidental).** This subtracts an SHP2-measured house
 > load from a DPU-measured grid import. Those are different meters, and this codebase
@@ -694,10 +708,11 @@ the measured residual. Since v1.80.0, the panel quota's per-channel `ch{n}ForceC
 
 **Per-Core attribution.** `attributeCores(draws)` names the units actually drawing,
 largest first, from each DPU's `acInWatts` (the same field `aggregateFleetFlow` sums into
-`acIn`, so parts reconcile with the total). Cores below `CORE_ATTRIBUTION_MIN_W` (500 W)
+`acIn`, so parts reconcile with the total), and for a Core that is offline in the cloud from what its
+slot takes in. Cores below `CORE_ATTRIBUTION_MIN_W` (500 W)
 are standby and are not named; when none qualify the fact reads `no single Core dominant`.
 
-**Proof.** `scripts/mutate-peak-grid-draw.mjs`, 15 anchor-asserted mutants, 15/15 killed.
+**Proof.** `scripts/mutate-peak-grid-draw.mjs`, 28 anchor-asserted mutants, 28/28 killed.
 
 #### 10.1 On-peak grid while the house pool sits idle (`peakGridDraw.ts`, v1.187.0)
 

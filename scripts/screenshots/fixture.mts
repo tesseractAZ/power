@@ -1399,7 +1399,7 @@ export const ROUTES: Readonly<Record<string, RouteBuilder>> = {
   },
   'api/circuit/history': (q) => circuitHistory(q),
   'api/alerts/history': (q) => clearedHistory(q),
-  'api/device/refresh-cloud-cooldown': () => ({ remainingMs: 0, cooldownMs: 600_000 }),
+  'api/device/refresh-cloud-cooldown': () => ({ remainingMs: 0, cooldownMs: 600_000, sends: { pct: RESERVE_PCT } }),
   'api/db-export': () => ({ ok: true, exists: true, path: '/share/ecoflow-panel/ecoflow.db', bytes: 412_380_160, modifiedAt: new Date(FIXTURE_NOW_MS - 3 * HOUR - 12 * MIN).toISOString(), inProgress: false }),
   'api/self-consumption': () => selfConsumption(),
   'api/thermal-events': () => thermalEvents(),
