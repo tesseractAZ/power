@@ -172,6 +172,27 @@ test("release.yml's changelog step writes a bare heading, demotes headings insid
   assert.ok(headings(readFileSync(join(dir, 'ecoflow_panel', 'CHANGELOG-ARCHIVE.md'), 'utf8')).includes('## 2.0.0'), 'the oldest release moved to the archive');
 });
 
+test('★★ the GitHub release note joins lines that were only wrapped: GitHub shows every line break of a note', (t) => {
+  const step = stepText(readFileSync(join(ROOT, '.github', 'workflows', 'images.yml'), 'utf8'), /^ {6}- name: Extract notes from CHANGELOG\.md$/);
+  const dir = mkdtempSync(join(tmpdir(), 'release-notes-step-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'ecoflow_panel'));
+  const wrapped = [
+    '### A heading', 'A paragraph that goes', 'on here.', '', '- **An item** that goes', '  on,', '  - with a sub-item that', '    goes on.', '- The next item', '',
+    '| a | b |', '|---|---|', '| 1 | 2 |', '', '```yaml', 'one: 1', 'two: 2', '```', 'After the code', 'it joins again.', '', 'A hard break  ', 'stays.', '', '> [!NOTE]', '> A quote stays.', '', '1. First', '   step', '2. Second',
+  ];
+  writeFileSync(join(dir, 'ecoflow_panel', 'CHANGELOG.md'), `## 2.0.1\n\n${wrapped.join('\n')}\n\n## 2.0.0\n\nAn older\nrelease.\n`);
+  const notes = join(dir, 'notes.md');
+  const script = join(dir, 'step.sh');
+  writeFileSync(script, runBlock(step).replaceAll('/tmp/notes.md', notes));
+  const r = spawnSync('bash', [script], { cwd: dir, encoding: 'utf8', env: { ...process.env, NEXT: '2.0.1' } });
+  assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+  assert.deepEqual(readFileSync(notes, 'utf8').trimEnd().split('\n'), [
+    '### A heading', 'A paragraph that goes on here.', '', '- **An item** that goes on,', '  - with a sub-item that goes on.', '- The next item', '',
+    '| a | b |', '|---|---|', '| 1 | 2 |', '', '```yaml', 'one: 1', 'two: 2', '```', 'After the code it joins again.', '', 'A hard break  ', 'stays.', '', '> [!NOTE]', '> A quote stays.', '', '1. First step', '2. Second',
+  ]);
+});
+
 test('★★★ run through a symlinked path, the script still runs: --check fails an over-limit file, and a roll rolls', (t) => {
   // Node gives the entry module its REAL path as import.meta.url; argv[1] keeps the symlink. The
   // main guard compared them unresolved, so a run through a symlink (macOS /tmp, a linked

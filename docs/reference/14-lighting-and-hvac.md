@@ -358,7 +358,9 @@ const CURTAIL_TAPER_BAND_PCT = 10;             // chargeTaper.ts: SoC band below
   - a trusted model exists;
   - the gap is ≥ `CURTAIL_MIN_SURPLUS_W` (300 W);
   - PV does not exceed `CURTAIL_PV_MATCH_LOAD_FACTOR` (2.0) × the SHP2 circuit load when that
-    load is > 100 W. Load is used only as this disqualifier. Otherwise `inactiveReason` is one of:
+    load is > 100 W. Load is used only as this disqualifier.
+
+  Otherwise `inactiveReason` is one of:
   `soc-too-low | pv-too-low | no-daylight | no-model | small-gap | pv-exceeds-load |
   no-shp2 | no-home-dpus`.
 - **Opportunistic loads** are sized against `currentSurplusW`: each load's `fitsInSurplus =

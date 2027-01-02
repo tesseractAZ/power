@@ -66,7 +66,8 @@ If the SHP2 or either capacity field is missing → early return `emptyRunway(..
 1. Live SHP2 panel load = Σ circuit watts (available from MQTT immediately), **only while the panel's projection is a reading** (v1.195.0): the recorder's own gate, `heldSamples.projectionRecordable` — content within `RECORD_FRESH_MS` = 3 min, and the cloud-shadow latch clear or its newest body new. A held panel's channels are skipped and never extend the carry,
 2. a single recent recorded sample,
 3. the previous compute's `recentLoadWatts`, kept in `runwayCarriedLoadW` (a reset of the result cache does not drop it), but only while the last real panel reading (a recorded `panel_load` row or a live channel sum) is within `RUNWAY_LOAD_CARRY_MAX_MS` = 2 h (v1.175.0). The projection's `recentLoadBasis` names the source used (`hour-mean` | `live` | `single-sample` | `carried`),
-else early-return `emptyRunway(..., 'panel-load history insufficient — wait a few minutes')`. This keeps the sensor numeric instead of flapping to HA `unknown`/`unavailable` on an islanded home.
+
+With none of these it early-returns `emptyRunway(..., 'panel-load history insufficient — wait a few minutes')`. This keeps the sensor numeric instead of flapping to HA `unknown`/`unavailable` on an islanded home.
 
 During a panel hold (a cloud replay, or a feed that stopped) the runway therefore falls through to a single recorded row, then the carried load for up to 2 h after the last real reading, then unavailable until the panel reports again; the alarm holds its state meanwhile (2.4).
 
