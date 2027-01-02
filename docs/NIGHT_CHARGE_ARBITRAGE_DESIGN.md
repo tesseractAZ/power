@@ -132,7 +132,7 @@ The schedule's super off-peak period is the winter 10:00–15:00 one. The 23:00�
 
 **Season (APS billing cycles):** Summer bills run May–Oct and winter bills Nov–Apr. Each bill covers the usage since the early-month meter read. By usage month, summer is Apr–Sep and winter Oct–Mar (v1.187.10). The boundary is the 1st of the month, ± the meter-read day.
 
-- **Plan:** The plan is APS **R-EV**, with **no demand charge**. The ~40% of conditional machinery that §0.3 of the original hinged on collapsed when that was confirmed.
+- **Plan:** The plan is APS **R-EV**, with **no demand charge**. About 40% of the original design was there only in case the plan had one (its §0.3). That part fell away when this was confirmed.
 - **Rate source:** The tariff source is **manual**. The EcoFlow API exposes no rates. There is **no expiry check**: a rate change would be silently stale.
 - **Since v1.191.0** the plan is an option. `TARIFF_PLAN` unset is this R-EV preset. The `flat`, `two_tier` and `custom` tables are built from their own options. The night charge plans in the plan's cheap period, unless `NIGHT_CHARGE_CHEAP_PERIOD` overrides it.
 
@@ -165,7 +165,7 @@ On an APS off-peak holiday there is **no** overnight window (v1.187.13).
 - **On-peak exposure:** The truncation's on-peak exposure is the Monday 16:00–19:00 after the weekend. From v1.187.0 the ledger records it as the governed on-peak of the plan owning the Monday window (reference chapter 15, [6. The learning ledger](reference/15-3-night-charge-ledger-and-scoring.md#6-the-learning-ledger-night_charge_ledger-recorderts-v1380)).
 - **Open question for APS:** One call to APS still settles whether Fri 23:00 → Sat 05:00 is a single overnight block. The value of the answer is unmeasured until the ledger holds Monday rows on the corrected basis.
 
-By contrast, the weekend gap itself is nearly worthless. Every weekend hour is off-peak, so the only weekend arbitrage is carrying 13.1 ¢ energy into 17.0 ¢ hours. That is a **1.77 ¢/kWh** spread, ≈ $0.50–0.80 per weekend or **~$25–42/yr**. The hard physical ceiling is $1.28/weekend. Any estimate near $73/yr assumes buying *inside* the missing hours, which price at 17.0 ¢ and would lose money.
+By contrast, the weekend gap itself is nearly worthless. Every weekend hour is off-peak, so the only weekend arbitrage is carrying 13.1 ¢ energy into 17.0 ¢ hours. With a flat efficiency of 0.86 that is a spread of **1.77 ¢/kWh**, ≈ $0.50–0.80 per weekend or **~$25–42/yr**. With the 0.872 above the spread is 1.98 ¢. The hard physical ceiling is $1.28/weekend. Any estimate near $73/yr assumes buying *inside* the missing hours, which price at 17.0 ¢ and would lose money.
 
 **A Thursday pre-buy cannot close it.** The reason is physics, not the planning horizon. The usable 16→90% band is 68.2 kWh, against ~105 kWh/day of house draw, so Friday consumes it before Saturday begins.
 
@@ -204,7 +204,7 @@ The pure function `computeNightChargePlan(inputs)` makes the plan, a module hold
 The behaviour before v1.174.0, kept for the record: **the cost question was only asked on nights that need a buy.** The no-shortfall hold returned before `objectiveMode` was read; the objective was consulted ~120 lines later. On a night whose projected trough already cleared floor + cushion, `ARB_OBJECTIVE` had no effect at all.
 - **Ledger rows and the reordering**
   - Over the trailing seven ledger rows, **one** row held. It held because a one-hour Friday window could not serve the requirement, not because the night was comfortable.
-  - Reordering the check was investigated on 2026-09-06 and **deliberately not shipped**. The addressable population is close to empty, and on-peak import measured 0 on every scored night. The per-night ceiling is 8.09 kWh, the gap between the 41.2% hold bar and the 50% write clamp.
+  - Reordering the check was investigated on 2026-09-06 and **deliberately not shipped**. The addressable population is close to empty, and on-peak import was taken to be 0 on every scored night (§10 has the measured figures). The per-night ceiling is 8.09 kWh, the gap between the 41.2% hold bar and the 50% write clamp.
 - **Correction of v1.187.0**
   - ★ **Qualified (v1.187.0):** The on-peak import column was measured on the pre-v1.187.0 **plan-day anchor**, so it never measured the on-peak each plan governed.
   - Each weekday row integrated the 16:00–19:00 *before* its own ~21:30 plan existed, which is the previous night's outcome. Saturday/Sunday rows counted off-peak afternoons as zeros. Monday 2026-09-28 imported 4.27 kWh on-peak.
@@ -540,8 +540,8 @@ Listed so a quiet reading is not mistaken for a healthy one. Every entry here wa
 
 4. **Make cost mode genuinely rate-optimising** (§3.1) — requested 2026-09-06.
    - **The marginal test** is whether a bought kWh displaces something dearer than the 15.02 ¢ it delivers at. That is on-peak (+26.6 ¢) or off-peak (+1.98 ¢). Morning PV is free, and therefore a **negative** margin.
-   - **Expected gain:** Measured on-peak import is currently 0 kWh on every scored night. The honest expectation is therefore that a rate-aware objective buys little more than resilience on this plant until the Friday-window question (§2.1) is settled.
-   - ★ **Qualified (v1.187.0):** The correction of the on-peak import column in §3.1 applies to that 0 too. The pre-v1.187.0 **plan-day anchor** never measured the on-peak each plan governed, so the 0 is not evidence that governed on-peak import is zero.
+   - **Expected gain:** On 2027-01-02 the ledger held 77 scored nights with a measured on-peak import. On 70 of them it was 0. The other seven, from 2026-08-03 to 2026-09-28, add up to 66 kWh. The honest expectation is therefore that a rate-aware objective buys little more than resilience on this plant until the Friday-window question (§2.1) is settled.
+   - ★ **Qualified (v1.187.0):** The correction of the on-peak import column in §3.1 applies to these figures too. The pre-v1.187.0 **plan-day anchor** never measured the on-peak each plan governed, so its zeros are not evidence that governed on-peak import was zero.
 5. **The mid-day switch.** Since v1.189.0 the winter weekday cycle is computed beside the live overnight cycle and recorded in the ledger's `shadow_*` columns. Nothing of this shadow is armed, written, pushed or spoken.
    - **Its parts:** the cost buy in the 10:00–15:00 super off-peak window, an outage backup in the overnight window before it, and a morning refresh that can lower or cancel but never raise.
    - **Daytime leg since v1.228.0**

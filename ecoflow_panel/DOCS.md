@@ -200,8 +200,8 @@ Home Assistant switches.
   are spoken only at or above `BROADCAST_MIN_SEVERITY` (default: critical only).
 
 **Quiet hours.** By default `BROADCAST_QUIET_HOURS` silences every spoken alarm and
-`NOTIFY_QUIET_HOURS` holds every push, critical included (both `22-06`). The alert for a Core out of
-the backup pool still comes through. So do the notices of the night charge, the Charge Now
+`NOTIFY_QUIET_HOURS` holds every push, critical included (both `22-06`). Some pushes still come
+through: a Core out of the backup pool, and the notices of the night charge, the Charge Now
 responder, a shelved Core and one back after a day offline.
 
 - **When the hours end,** held pushes arrive in one morning digest at `NOTIFY_DIGEST_HOUR`.
@@ -340,8 +340,8 @@ no-plan night says why.
 
 - **Windows a day or more out:** On a Saturday evening, or the Sunday before a Monday holiday, the
   notice names the window in place of "tonight", as in "charging to ~90% Monday 12am–5am
-  (~46.6 kWh)". It opens with "No charge is planned for tonight" and the time. A hold, a refused arm
-  or a missing plan for such a window says that nothing is armed for it.
+  (~46.6 kWh)". It opens with "No charge is planned for tonight" and when the window opens. A
+  hold, a refused arm or a missing plan for such a window says that nothing is armed for it.
 - **The worst case** appears only on the night-charge card, as the basis of the target, and as the
   "(Worst Case)" sensors.
 - **The next morning** a summary says what the night did, including the force charge.
@@ -398,8 +398,9 @@ night-charge card on the **Strategy** page.
 - **To end a charge that runs,** turn `NIGHT_CHARGE_ADVISOR_ENABLED` off. After its restart Power switches its force charge off. It sets back the reserve it raised and the panel's own
   Charge Now limit, unless somebody has set another value since.
 - **Readiness for auto:** The write-readiness gate reads `LEARNING`, `READY_TO_CONSIDER_WRITES` or
-  `BLOCKED`. It needs 21 scored nights on which Power itself raised the reserve, so it never gets there while Power only advises. It informs `auto` only and does not hold back
-  `supervised`. [Planning in full](https://github.com/tesseractAZ/power/blob/main/docs/reference/15-1-night-charge-planning.md).
+  `BLOCKED`. It needs 21 scored nights on which Power raised the reserve, so it never gets there
+  while Power only advises. It holds nothing back: for now `auto` runs exactly as `supervised`.
+  [Planning in full](https://github.com/tesseractAZ/power/blob/main/docs/reference/15-1-night-charge-planning.md).
 
 **Winter daytime charge.** Some tariffs have their lowest rate in the daytime (`super_off_peak`:
 10am–3pm on winter weekdays on APS R-EV). `ARB_COST_WINDOW` `super_off_peak` moves the cost charge
