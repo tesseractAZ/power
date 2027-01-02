@@ -623,6 +623,7 @@ On the server, two alert texts change and the runway payload gains one field.
   - pack health, temperature, cell spread and balancing;
   - round-trip efficiency;
   - the end-of-life projection.
+
   Curtailment showed a green "not curtailing" over zeros. Round-trip efficiency gave a reason that was not the cause.
   - Where the panel measures the figure, the panel's figure is shown. Producing now is the panel's slot PV, labelled "via panel".
   - With only some array Cores reporting, Producing now adds "· N of M Cores". Peak today adds it when its history read's peak summed fewer than all the array Cores, whether or not they all report now. Before its first read it shows "—" with no caption, where it showed "no peak yet".
@@ -5811,8 +5812,8 @@ last stretch, and it starts just late enough to arrive at the target as the wind
 | start at the window open | 23:01 | ~01:55 | ≈57% (drained) |
 | **just in time** | ~03:26 | ~05:00 | **≈64%** |
 
-The start is recomputed every tick from the live pool: the kWh still needed ÷ a **planned 10 kW**
-+ a 15-minute buffer. 10 kW is deliberately below the ~15 kW measured on 2026-09-16, because an EV
+The start is recomputed every tick from the live pool: the kWh still needed ÷ a **planned 10 kW** + a
+15-minute buffer. 10 kW is deliberately below the ~15 kW measured on 2026-09-16, because an EV
 charging at the same time shares the grid input: faster than planned arrives a little early and
 drains a few minutes; slower arrives a little short. It never ends below the reserve.
 
@@ -13083,8 +13084,8 @@ No write path is built; the dormant CHARGE_TIME_TASK probe stays deferred (§6).
 notify-on-hold, and the APS **R-EV rate fields** so you can enter effective
 ¢/kWh — until confirmed, every dollar figure emits null (never a fabricated rate).
 
-**Whole-stack adversarial review (18 agents) confirmed 9 findings — all fixed
-+ regression-tested before ship:**
+**Whole-stack adversarial review (18 agents) confirmed 9 findings — all fixed + regression-tested
+before ship:**
 - **HIGH under-buy — EV de-dup was not atomic:** the embedded expected-value EV
   was stripped from the load unconditionally but the committed p90 block re-added
   only if the separate EV report survived — on a real charging night with a sparse
@@ -18476,8 +18477,8 @@ No other behavior change. Same pipeline as v0.9.70.
 
 ## 0.9.70 — 2026-05-28
 
-**Broadcast / TTS subsystem rewrite — Wyoming-direct + airport chimes
-+ single MA call.**
+**Broadcast / TTS subsystem rewrite — Wyoming-direct + airport chimes + single
+MA call.**
 
 Two-year history of TTS pain in this codebase: v0.9.18 added klaxon
 broadcasts via `media_player.play_media`. v0.9.23 layered Music
@@ -18797,8 +18798,8 @@ the latter under arbitrary clock conditions is shelved.
 
 ## 0.9.65 — 2026-05-27
 
-**Two independent work streams shipping together** (v0.9.64's MPC fix
-+ v0.9.65's no-cloud-TTS controls). Both landed clean in parallel
+**Two independent work streams shipping together** (v0.9.64's MPC fix + v0.9.65's
+no-cloud-TTS controls). Both landed clean in parallel
 agents; one tag and one CI run keeps the release cadence sane.
 
 ### A. Hard "no Cloud TTS, ever" mode (the v0.9.65 work)
@@ -19384,8 +19385,8 @@ Now:
 - 4 parallel agents, all reported their own typecheck + tests clean
 - Final combined state: zero TS errors, all tests green
 - Files touched: analytics.ts, ml.ts, dispatch/mpc.ts, alertMonitor.ts,
-  featureSnapshot.ts, alertOutcomes.ts, index.ts, models/onlineLR.ts,
-  + new alertTelemetry.ts + new alertTelemetry.test.ts
+  featureSnapshot.ts, alertOutcomes.ts, index.ts, models/onlineLR.ts, + new
+  alertTelemetry.ts + new alertTelemetry.test.ts
 
 
 
@@ -20702,8 +20703,8 @@ or which targets we're sending.
 
 ### New: `POST /api/broadcast/test-tts`
 
-Diagnostic harness — fires a single TTS announcement at chosen engine
-+ targets WITHOUT klaxon/staggering/Sonos-restore wrapping. Lets us
+Diagnostic harness — fires a single TTS announcement at chosen engine + targets
+WITHOUT klaxon/staggering/Sonos-restore wrapping. Lets us
 test combinations to find the smallest reproducer:
 
 ```bash
@@ -22362,8 +22363,8 @@ disclosure when the EcoFlow API rejects the command.
   the button. Success message inline; failure message includes the
   exact EcoFlow API error code so the user knows what to investigate.
 
-- **Generic write-command framework** (`server/src/ecoflow/commands.ts`
-  + `ecoflow.sendCommand()` in `rest.ts`). Foundation for every future
+- **Generic write-command framework** (`server/src/ecoflow/commands.ts` + `ecoflow.sendCommand()`
+  in `rest.ts`). Foundation for every future
   write action (boost reserve, skip EV, force rebalance, per-circuit
   on/off, etc.). Each write action gets:
   - Per-(action, sn) rate-limit reservation.
@@ -22523,8 +22524,8 @@ fully go away, but useful things ship anyway.
     coulombic eff, thermal hard-life, charge-curve drift, capacity
     fade rate). Same normalizations as the v0.9.0 heuristic.
   - **Logistic regression** with sigmoid + cross-entropy loss + L2
-    regularization. `predictRisk()` returns probability + 0-100 score
-    + per-feature contributions (interpretability — sums to the
+    regularization. `predictRisk()` returns probability + 0-100 score + per-feature
+    contributions (interpretability — sums to the
     logit input).
   - **Isolation-forest-lite novelty detector** — Mahalanobis-style
     distance from the fleet centroid in feature space. Unsupervised
@@ -22759,8 +22760,8 @@ cleanup. 5 features, 5 new tests, 0 vulnerabilities.
   Operates internally in days to keep the dt² term in F·P·Fᵀ
   numerically conditioned. Process noise tuned so SoH drifts slowly
   and fade rate is near-constant; observation noise matches BMS's
-  ±0.5% reporting jitter. Output: smoothed SoH + drift rate (%/yr)
-  + uncertainty derived directly from posterior covariance — no
+  ±0.5% reporting jitter. Output: smoothed SoH + drift rate (%/yr) + uncertainty
+  derived directly from posterior covariance — no
   t-statistic approximation. Available as `kalmanFilterSoh()`,
   ready to swap into `analysePack` in a follow-up (left out of the
   main projection path for v0.9.0 so we can compare its output
@@ -22831,8 +22832,8 @@ New endpoints:
 - **HACS card is the "stats card", not a full dashboard rebuild.**
   Replicating the entire React dashboard in Lit/Web Components
   would be multi-week work for marginal benefit (the PWA already
-  installs as a native app). The card is scoped to headline numbers
-  + one-click to the PWA.
+  installs as a native app). The card is scoped to headline numbers + one-click
+  to the PWA.
 
 ## 0.8.2 — 2026-05-24
 
@@ -22874,6 +22875,7 @@ automated tests in the codebase.
   Dependabot-reported moderate vulnerabilities:
   - GHSA-???-???-??? — path traversal in directory listing
   - GHSA-???-???-??? — route guard bypass via encoded path separators
+
   `npm audit` now reports **0 vulnerabilities**. Usage in the codebase
   is the minimal `register(fastifyStatic, { root, wildcard: false })`
   shape, so the major-version bump was a drop-in.

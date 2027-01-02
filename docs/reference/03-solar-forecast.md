@@ -270,6 +270,7 @@ load = baseLoad + evLoad
   3. `isSameNightTrimWindow(anchorClock, clock, k)` — the generation-time
      anchor may only trim hours of THIS night (anchor & target in night band,
      `0 ≤ hoursAhead ≤ 9`), so a 04:00 idle anchor can't gut tomorrow evening's AC.
+
   Trim formula, where `rawBase > ratio·recentLoadW`: `max(rawBase·(1−blend) + recentLoadW·blend, rawBase·(1−maxTrim), min(rawBase, recentLoadW))`
   with `blend = FORECAST_NIGHT_BLEND (0.6)`, `maxTrim = FORECAST_NIGHT_MAX_TRIM (0.5)`,
   ratio `FORECAST_NIGHT_OVERPREDICT_RATIO (1.5)`.

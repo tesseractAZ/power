@@ -602,7 +602,7 @@ For a 64-bit host running Home Assistant OS or Supervised:
 ## Development
 
 ```bash
-cd server && npm install && npm test     # 10,353 tests
+cd server && npm install && npm test     # 10,354 tests
 cd server && ./node_modules/.bin/tsc --noEmit -p tsconfig.json      # src
 cd server && ./node_modules/.bin/tsc --noEmit -p tsconfig.test.json # src + tests
 cd web    && npm install && npm run build

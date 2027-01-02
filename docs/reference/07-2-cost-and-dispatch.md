@@ -601,11 +601,13 @@ either would count energy never produced.
   - carbon: a DPU and the panel are projected;
   - tariff: DPUs, plus the panel unless none is listed;
   - curtailment: home Cores, the panel, weather and a solar posterior.
+
   While it is false the HA publishers send the governed fields as null
   (`publishReadiness`):
   - `carbon_kg_avoided_7d`;
   - the three `tariff_*_dollars` figures;
   - `pv_curtailment_active` / `_surplus_watts` / `_kwh_today` / `_kwh_7d`.
+
   A model-less boot 0 therefore never reaches a sensor.
 - **Advisory ≠ control.** `computeDispatchPlan` and `recommendDispatch` are both
   recommend-only and touch no safety alarm or device write.
