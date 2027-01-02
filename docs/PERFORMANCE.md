@@ -155,7 +155,7 @@ The same release repeats a fault of the equipment until somebody acknowledges it
 
 #### Broadcast path
 
-At the fetch the broadcast path was `enabled`, reachable (`audibleReachable: true`) and not degraded, with 2 of 2 usable.
+At the fetch the broadcast path was `enabled`, reachable (`audibleReachable: true`) and not degraded, with both Music Assistant speakers usable (2 of 2).
 
 - **Targets:** 2 Music Assistant and 1 SIP (`targetCount` 3; 2 on 2026-10-15).
 - **Storm suppressions:** 0.
@@ -613,7 +613,7 @@ The host was almost idle at the one moment read, 18:05–18:08:
 | Host | 95.7% idle, load average 0.25–0.86 on 4 cores |
 | Host memory | 4,015 of 7,952 MB used |
 | Server process | 291 MiB resident; peak 1.09 GiB since the 20:32 start, time unknown |
-| Container in `docker stats` | 1.63–1.85 GiB, most of it SQLite page cache (285 MB anonymous against 2.13 GB file cache) |
+| Container in `docker stats` | 1.63–1.85 GiB, most of it SQLite page cache. In all there are 285 MB of anonymous memory and 2.13 GB of file cache; `docker stats` leaves out the inactive part of the cache |
 | For trend, §4b (2026-09-11) | load 0.22, 98.8% idle, 3.7 GB used |
 
 ★ *2026-10-22 (§4d): This process started before the Cores went dark. One started while they were dark held its worker at about 37% of a core until v1.191.2.*
@@ -883,7 +883,7 @@ Adversarial review (independent readers try to refute each finding) is the stand
 |---|---|---|---|
 | 2026-07-10 | 21-dimension adversarial audit of the live system | 79 raised, **58 survived verification** | v1.3.0–v1.5.x (alarm integrity, engines/physics, TUI display clusters) |
 | 2026-07-12 | 30-day ground-truth engine review — 72 agents against the recorder DB + alert telemetry | Findings **F1–F31**. The operator deferred F1 (quiet-hours critical break-through + mobile push), the only finding left open | v1.8.0 → v1.23.0 (remediation completed 2026-07-14) |
-| 2026-07-13 | Adversarial review of the v1.12/v1.13 diff | 4: invented energy, a restart gap judged too early, an outdated push, a way round the rules for dropping rows | v1.14.0 |
+| 2026-07-13 | Adversarial review of the v1.12/v1.13 diff | **12 confirmed**, 0 refuted. The faults in the code were of four kinds: invented energy, a restart gap judged too early, an outdated push, a way round the rules for dropping rows | v1.14.0 |
 | 2026-07-15 | Whole-system log + performance + math audit — 24 agents, 11 dimensions | 6 raw → **3 confirmed** (1 alarm-delivery, 2 display honesty) | v1.24.0 |
 | 2026-07-15 | Ground-truth accuracy assessment — 25 agents; every predictive engine cross-validated against GHI archive, array physics, energy conservation | System graded **A−**. **1 confirmed defect**: the runway simulation left out the DC→AC discharge loss, which made it too optimistic | v1.26.0 (+ v1.27.0 dispatch companion) |
 | 2026-07-17 | P10/P90 band calibration audit + statistical follow-ups | Calibration found dormant since v1.23.0; 4 deeper statistical findings; 1 review-round defect | v1.30.0 (activation), v1.31.0 (integrity) |
@@ -1002,7 +1002,7 @@ The release before became the reference: eight releases from v1.220.2 to v1.228.
 #### 2026-09-06: Weekend-arbitrage investigation
 
 - The refutation rate is the point: more claims were refuted than survived.
-- The weekend gap is **~$25–42/yr**. All weekend hours are off-peak, so the gain is 1.77 c/kWh. There is no on-peak to avoid.
+- The weekend gap is **~$25–42/yr**. All weekend hours are off-peak, so the gain is 1.77 c/kWh at a flat efficiency of 0.86. There is no on-peak to avoid.
 - A Thursday top-off **cannot** help: the usable band is 68.2 kWh, the draw ~105 kWh/day.
 - The six changes that make the plan easier to read: 8/8 mutants caught.
 
@@ -1142,7 +1142,7 @@ Each fix had a three-lens review with a skeptic per finding. One integration rev
 
 - Side by side on random nights, 473 of 480 were the same as in v1.226.0 in every write, message and record. With the new option unset, 480 of 500 were the same as in v1.227.0. The notes name what the others differ in.
 - v1.227.0: 147 deliberate faults, each caught.
-- v1.228.0: the cost charge can run in the super off-peak window, off as shipped (242).
+- v1.228.0: the cost charge can run in the super off-peak window, off as shipped. 242 deliberate faults, each caught.
 - v1.228.1 and v1.229.1 correct what the card and the evening notice say.
 - v1.229.0 always waits for the lowest rate where no outage margin is set. First live charge on 12-30 (§3).
 
@@ -1304,7 +1304,7 @@ Weekends offer little to gain from cheap overnight energy: ≈ **$25–42/yr**. 
 | Saturday | none |
 | Sunday | 5 h |
 
-- Every weekend hour is off-peak. The only thing to gain is to carry 13.1 ¢ energy into 17.0 ¢ hours. That is **1.77 ¢ per delivered kWh**, or ≈ **$0.50–0.80 per weekend** (hard physical ceiling $1.28).
+- Every weekend hour is off-peak. The only thing to gain is to carry 13.1 ¢ energy into 17.0 ¢ hours. At a flat efficiency of 0.86 that is **1.77 ¢ per delivered kWh**, or ≈ **$0.50–0.80 per weekend** (hard physical ceiling $1.28).
 - Buying on Thursday cannot close the gap. The usable 16→90% band is 68.2 kWh against ~105 kWh/day of draw, so Friday uses it up before Saturday starts.
 
 **The open question**
@@ -1353,7 +1353,7 @@ The band is P50 ÷ 1.37 to P50 × 1.37 (§2).
 
 - Core 2 recorded **zero samples of every metric from 2026-08-11 to 2026-08-19**. There was no log line, no alert and no telemetry-gap record.
 - The gap detector sets `sawHomeInsert` on **any** non-bench home SN. Cores 1 and 3 wrote normally and kept resetting the clock of the whole fleet. By its design the detector *could not* see a blackout of a single Core.
-- It came to light six weeks later, only through its effects. Fleet PV sums across that window returned **32%** of true production. The false forecast misses closed the night-charge basis gate.
+- It came to light on 2026-09-11, a month after it began, and only through its effects. Fleet PV sums across that window returned **32%** of true production. The false forecast misses closed the night-charge basis gate.
 
 **What was fixed:** v1.150.0 checks each device for old readings: 6 h threshold, one record per
 blackout, bench spares exempt.
@@ -1481,7 +1481,7 @@ The APS R-EV rates are entered and confirmed. They are **manual and carry no exp
 
 #### The write-readiness gate was unreachable on its inputs (superseded)
 
-The write-readiness gate is still `BLOCKED`, but now on a measured under-buy rate: **12.5%** (2 of 16 measurable nights) against a 10% cap, a HARD block. Its two earlier blockers have cleared. *Superseded 2026-10-15.*
+The gate can reach its inputs now. It is still `BLOCKED`, but on a measured under-buy rate: **12.5%** (2 of 16 measurable nights) against a 10% cap, a HARD block. Its two earlier blockers have cleared. *Superseded 2026-10-15.*
 
 - *2027-01-01:* it is still `BLOCKED`, on the same 2 of 16 nights, and the evidence cannot move. The 41 nights planned on the panel's readings are kept apart (v1.204.0). Only nights that the Cores measure themselves can change the rate (§3).
 - Behind it, sizing bias and both band marginals would still hold the gate at `LEARNING` (§3, as of 2026-10-15).
@@ -1618,7 +1618,7 @@ It is the same kind of false evidence as the nine-day Core 2 blackout (6.1), in 
 **The repair of old rows**
 
 - The first scan moved 241,447 rows to `held_samples` in 196 s; none were deleted.
-- They came from six frozen stretches: the five Cores and the panel from 10-15 01:55, and one August stretch of Core 2.
+- They came from frozen stretches of six devices: the five Cores and the panel from 10-15 01:55, and Core 2 in August as well.
 - The night ledger then reset the 10-14 and 10-15 rows to be captured again. It withheld their PV
   actuals as held (old) telemetry.
 
@@ -1655,7 +1655,7 @@ It is the same kind of false evidence as the nine-day Core 2 blackout (6.1), in 
 - The check of each Core's PV coverage goes by sample times and was a close call. At 19:32 each Core had 238 of 265 elapsed buckets. Passing needs 260 of 288, at most one more missed.
 - If it passed, the row would record PV ≈ 0 kWh against a P50 of 53.43 kWh, `pv_err_frac` ≈ −1.0 and `pv_in_band` 0. It would then enter `pvMae`, `pvBias` and `pvBandCoverage` in a ledger that is never pruned.
 - If it missed, the PV columns would be NULL.
-- The skill scorer drops days with ≤ 0.5 kWh actual. A fully zero 10-15 would thus stay out of the band calibration's scored days. It would still be in the 30-day solar-response fit they are hindcast with (§2). A partially held day would not stay out.
+- The skill scorer drops days with ≤ 0.5 kWh actual. A fully zero 10-15 would thus stay out of the band calibration's scored days. It would still be in the 30-day solar-response fit they are hindcast with (§2). A day held for only part of the daylight would mostly pass that limit, and so be scored.
 
 ---
 

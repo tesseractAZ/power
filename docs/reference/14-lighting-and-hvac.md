@@ -1,36 +1,34 @@
 ## 14. Intelligent Lighting & HVAC Posture (energy-aware automation)
 
-This cluster documents the add-on's **energy-aware automation layer** — the signals the
-add-on computes and publishes so that *Home-Assistant-side* automations can make the
-home's lighting (and, in an aspirational Phase-2 sense, its HVAC) behave according to how
-much stored/harvested energy is actually available overnight.
+This chapter documents the add-on's **energy-aware automation layer**. The add-on computes and
+publishes signals that say how much stored or harvested energy is really available overnight.
+Automations in *Home Assistant* can use these signals to control the home's lighting. They could
+also control its HVAC (heating and cooling), but that part is only a plan for a later Phase 2.
 
-> **Read this first — the division of labor.** The add-on is a *sensor*, not an *actuator*,
-> in this layer.
+> **Read this first — the division of labor.** In this layer the add-on is a *sensor*, not an
+> *actuator*: it reports, and it switches nothing.
 >
-> - **What it publishes:** It computes one runway-driven enum (**Lighting Posture**) and a
->   set of **PV-curtailment / surplus** signals, and publishes them as MQTT sensors. It **never
->   toggles a light, never sets a thermostat, never calls a dimmer**.
-> - **What Home Assistant does:** All of the actuation the design narrative describes —
->   heartbeat pulses, exterior-light policy, "dimmer ceilings", pre-cool — lives in **Home
->   Assistant automations** that the operator writes and that are gated behind
->   `input_boolean.lighting_postures_enabled`.
-> - **Dormant or HA-side features:** Where the code is explicit that a consumer is HA-side
->   or a feature is dormant, this document says so plainly rather than describing behavior
->   that does not exist in the repo.
+> - **What it publishes:** It computes one enum from the runway, the **Lighting Posture**, and a set
+>   of **PV-curtailment / surplus** signals. It publishes them as MQTT sensors. It **never toggles a
+>   light, never sets a thermostat and never calls a dimmer**.
+> - **What Home Assistant does:** Everything that acts lives in **Home Assistant automations** that
+>   the operator writes: heartbeat pulses, the exterior-light policy, "dimmer ceilings" and
+>   pre-cooling. They are gated behind `input_boolean.lighting_postures_enabled`.
+> - **Dormant or HA-side features:** Where a consumer is on the Home Assistant side, or a feature is
+>   dormant, this chapter says so. It describes no behavior that does not exist in the repository.
 
-The two concrete engines that live in the add-on are:
+Two engines live in the add-on:
 
-1. **Lighting Posture sensor** — `server/src/lightingPosture.ts` (the runway-driven enum +
-   asymmetric hysteresis + restart persistence), published by
-   `server/src/mqttDiscovery.ts`.
-2. **PV-curtailment / surplus + opportunistic loads** — `computeCurtailment()` in
-   `server/src/analytics.ts`, which produces the `surplus` posture trigger and the
-   (advisory-only) `ac_precool` / `dehumidifier` HVAC suggestions.
+1. **Lighting Posture sensor:** `server/src/lightingPosture.ts` holds the enum computed from the
+   runway, the asymmetric hysteresis and the persistence across restarts.
+   `server/src/mqttDiscovery.ts` publishes it.
+2. **PV curtailment, surplus and opportunistic loads:** `computeCurtailment()` in
+   `server/src/analytics.ts` produces the trigger of the `surplus` posture. It also produces the
+   HVAC suggestions `ac_precool` and `dehumidifier`, which are advice only.
 
-Everything else in the "HVAC posture framework" is **dormant** — it exists as data
-structures and `null`-valued hint fields, not as running logic. This is stated honestly in
-the relevant section below.
+Everything else in the "HVAC posture framework" is **dormant**. It exists as data structures and as
+hint fields that are always `null`, not as running logic. Section 3 says what exists and what does
+not.
 
 ---
 
@@ -38,24 +36,24 @@ the relevant section below.
 
 #### 1.1 WHAT it does + why
 
-`lightingPosture.ts` distills the whole overnight-energy question into **one enum** that HA
-automations can key on. The central design decision (from the file header) is that the
-posture is driven by the **runway model's forward question** — *"will we reach sunrise
-above the reserve floor?"* — **not by raw State-of-Charge**:
+`lightingPosture.ts` reduces the whole question of overnight energy to **one enum** that Home
+Assistant automations can act on. The posture follows the **forward question of the runway model**:
+*"will we reach sunrise above the reserve floor?"* It does **not follow the raw state of charge**.
+The file header names this as the key design decision and gives the reason:
 
 > *"a 45% pool at 21:00 with a clear-day forecast is fine; the same pool at 01:00 drawing
 > 8 kW is not. Raw-SoC triggers nag on good nights and under-react on bad ones."*
 
-The published enum is a six-level escalating ladder:
+The published enum has six levels, from the calmest to the most severe:
 
 | Posture | Meaning (from header) | Severity rank |
 |---|---|---|
-| `surplus` | PV curtailment active — energy is going unharvested; lighting (and everything) may run freely. Entered from normal after a 10-min dwell, or when a sterner posture relaxes. | 0 |
-| `normal` | Projected dawn minimum comfortably above reserve. | 0 |
-| `conserve` | Projected dawn minimum getting thin (`< CONSERVE_DAWN_PCT`). | 1 |
-| `amber` | A reserve crossing is projected within the horizon. | 2 |
+| `surplus` | PV curtailment is active: energy goes unharvested, so the lighting and everything else may run freely. It is entered from `normal` after a 10-min dwell, or when a sterner posture relaxes. | 0 |
+| `normal` | The projected dawn minimum is comfortably above the reserve. | 0 |
+| `conserve` | The projected dawn minimum is getting thin (`< CONSERVE_DAWN_PCT`). | 1 |
+| `amber` | The pool is projected to cross the reserve within the horizon. | 2 |
 | `red` | The crossing is near (`≤ RED_HOURS_TO_RESERVE` h away). | 3 |
-| `critical` | The pool is at/below its reserve floor **right now**. | 4 |
+| `critical` | The pool is at or below its reserve floor **right now**. | 4 |
 
 The severity ranks come from `POSTURE_RANK`:
 
@@ -65,35 +63,35 @@ const POSTURE_RANK: Record<LightingPosture, number> = {
 };
 ```
 
-Note `surplus` and `normal` **share rank 0** — `surplus` is *not* a warning tier, it is
-"normal with headroom", so a swap between the two skips the 15-min hold and waits out a 10-min
-dwell of its own (section 1.3.2).
+`surplus` and `normal` **share rank 0**. `surplus` is *not* a warning tier: it means "normal with
+headroom". A swap between the two therefore skips the 15-min hold and waits out a 10-min dwell of
+its own (section 1.3.2).
 
 #### 1.2 INPUTS
 
-The classifier takes a `PostureInputs` object (assembled fresh on every MQTT publish in
-`mqttDiscovery.ts`):
+The classifier takes a `PostureInputs` object, which `mqttDiscovery.ts` assembles anew for every
+MQTT publish:
 
 | Field | Type | Source (see §1.5 trace) | Meaning |
 |---|---|---|---|
-| `belowReserveFloor` | `boolean` | `belowReserveFloor(runway)` — the runway report | Pool currently at/below its reserve floor. |
-| `hoursToReserve` | `number \| null` | `runway.hoursToReserve` | Projected hours until the pool crosses reserve; `null` = no crossing in horizon. |
-| `dawnMinSocPct` | `number \| null` | `alarmForecast.minProjectedSoc` | The projected minimum SoC % over the horizon (the "dawn minimum"), from the forecast as the runway counts it (v1.220.0). |
-| `reservePct` | `number \| null` | `ownerFloorOr(shp2.projection.backupReserveSoc, null)` | The reserve kept for an outage, used for the amber margin: the SHP2's setting, or the level before the raise while a charge of the add-on's holds it up (v1.227.0). |
-| `curtailmentActive` | `boolean` | `curtailment.active` (`computeCurtailment`) | PV curtailment currently active (energy going unharvested). |
-| `gridBackstopping` | `boolean?` (v0.87.0) | `liveGridBackstop(snap.devices).backstopping` | The utility grid is genuinely carrying/able to carry the home right now. |
-| `gridImportLive` | `boolean?` (v1.186.3) | `liveGridBackstop(snap.devices).importLive` | Measured grid import is flowing. Selects only the wording of the grid-backstop reason ("grid supplying the house" vs "grid available as backup"). |
-| `nowMs` | `number` | `Date.now()` | Clock injection (deterministic in tests). |
+| `belowReserveFloor` | `boolean` | `belowReserveFloor(runway)` — the runway report | The pool is at or below its reserve floor now. |
+| `hoursToReserve` | `number \| null` | `runway.hoursToReserve` | Projected hours until the pool crosses the reserve. `null` means no crossing within the horizon. |
+| `dawnMinSocPct` | `number \| null` | `alarmForecast.minProjectedSoc` | The lowest SoC % projected over the horizon, called the "dawn minimum". It comes from the forecast as the runway counts it (v1.220.0). |
+| `reservePct` | `number \| null` | `ownerFloorOr(shp2.projection.backupReserveSoc, null)` | The reserve kept for an outage, used for the amber margin. It is the SHP2's setting. While one of the add-on's own charges holds the reserve raised, it is the level before the raise (v1.227.0). |
+| `curtailmentActive` | `boolean` | `curtailment.active` (`computeCurtailment`) | PV curtailment is active now: energy goes unharvested. |
+| `gridBackstopping` | `boolean?` (v0.87.0) | `liveGridBackstop(snap.devices).backstopping` | The utility grid carries the home now, or is really able to carry it. |
+| `gridImportLive` | `boolean?` (v1.186.3) | `liveGridBackstop(snap.devices).importLive` | Measured grid import is flowing. It selects only the wording of the reason when the grid backs up the house ("grid supplying the house" or "grid available as backup"). |
+| `nowMs` | `number` | `Date.now()` | The clock is passed in, so that tests are deterministic. |
 
 #### 1.3 The CALCULATION — `rawPosture(i)` then hysteresis
 
-The classification is a **pure function** `rawPosture()` (no state, exported for tests),
-wrapped by a **stateful tracker** that applies asymmetric hysteresis and restart
-persistence.
+`rawPosture()` classifies the inputs. It is a **pure function**: it keeps no state, and it is
+exported for tests. A **stateful tracker** around it adds the asymmetric hysteresis and the
+persistence across restarts.
 
 ##### 1.3.1 `rawPosture()` — the pure classifier
 
-Real constants (from the file):
+The constants in the file:
 
 ```ts
 const CONSERVE_DAWN_PCT      = 35;   // dawn-min % below which "conserve" engages
@@ -101,46 +99,45 @@ const AMBER_DAWN_MARGIN_PCT  = 5;    // margin above reserve % treated as "grazi
 const RED_HOURS_TO_RESERVE   = 4;    // hoursToReserve at/below which "red" engages
 ```
 
-Evaluation order (first match wins):
+The rules are tried in this order, and the first match wins:
 
-1. **`critical`** — if `belowReserveFloor` is true → `critical`, reason `"pool at/below
-   reserve floor"`. (This is the only branch that fires when below floor; it is checked
-   *before* the grid-backstop short-circuit, so a floored pool is always critical.)
+1. **`critical`:** If `belowReserveFloor` is true, the posture is `critical` with the reason
+   `"pool at/below reserve floor"`. This is the only rule for a pool at its floor. It is checked
+   *before* the grid rule below, so such a pool is always critical.
 
-2. **Grid-backstop short-circuit (v0.87.0)** — if `gridBackstopping` is true (and we are
-   above the floor, since branch 1 already handled the floor): the runway-to-reserve
-   projection is *islanded-only* — on a grid-tied evening the SHP2 simply transfers to
-   mains at the floor, so the depletion escalations must **not** fire. Result:
-   - if `curtailmentActive` → `surplus` (excess solar still applies), else
-   - `normal`, reason `"grid available as backup — depletion projection is for an outage only"` — or `"grid supplying the house — …"` while measured grid import flows (`gridImportLive`, v1.186.3; wording only).
+2. **Grid backup (v0.87.0):** If `gridBackstopping` is true, the rules below are skipped. The
+   projected hours to the reserve describe an *outage only*. With the grid present, the SHP2 simply
+   transfers to mains at the floor, so the postures for a falling pool must **not** fire. The pool
+   is above its floor here, because rule 1 has already handled the floor. The result is:
+   - `surplus` if `curtailmentActive` is true, because excess solar still counts;
+   - otherwise `normal`, with the reason `"grid available as backup — depletion projection is for an outage only"`. While measured grid import flows (`gridImportLive`, v1.186.3), the reason is `"grid supplying the house — …"`. Only the wording differs.
 
-   When `gridBackstopping` is false/absent (islanding — the **safe default**), the full
-   ladder below runs unchanged.
+   When `gridBackstopping` is false or absent, the full ladder below runs unchanged. That is the
+   **safe default**: the house is treated as islanded, that is, without grid.
 
-3. **`red`** — if `hoursToReserve != null && hoursToReserve <= RED_HOURS_TO_RESERVE (4)` →
-   `red`, reason `"reserve crossing in {h}h"`.
+3. **`red`:** If `hoursToReserve != null && hoursToReserve <= RED_HOURS_TO_RESERVE (4)`, the posture
+   is `red` with the reason `"reserve crossing in {h}h"`.
 
-4. **`amber`** — with `reserve = reservePct ?? 15` (the 15% fallback), amber fires if
-   **either**:
-   - `hoursToReserve != null` (a crossing is projected, just >4 h out), **or**
-   - `dawnMinSocPct != null && dawnMinSocPct < reserve + AMBER_DAWN_MARGIN_PCT` (dawn
-     minimum grazes within 5 points of reserve).
+4. **`amber`:** With `reserve = reservePct ?? 15` (15% is the fallback), amber fires if **either**
+   condition holds:
+   - `hoursToReserve != null`: a crossing is projected, but more than 4 h away;
+   - `dawnMinSocPct != null && dawnMinSocPct < reserve + AMBER_DAWN_MARGIN_PCT`: the dawn minimum is
+     less than 5 points above the reserve, or below it.
 
-   Reason is either `"reserve crossing in {h}h"` or `"dawn minimum {n}% grazes reserve
-   {reserve}%"`.
+   The reason is `"reserve crossing in {h}h"` or `"dawn minimum {n}% grazes reserve {reserve}%"`.
 
-5. **`conserve`** — if `dawnMinSocPct != null && dawnMinSocPct < CONSERVE_DAWN_PCT (35)` →
-   `conserve`, reason `"dawn minimum {n}% (< 35%)"`.
+5. **`conserve`:** If `dawnMinSocPct != null && dawnMinSocPct < CONSERVE_DAWN_PCT (35)`, the posture
+   is `conserve` with the reason `"dawn minimum {n}% (< 35%)"`.
 
-6. **`surplus`** — if `curtailmentActive` → `surplus`, reason `"PV curtailment active —
-   surplus energy available"`.
+6. **`surplus`:** If `curtailmentActive` is true, the posture is `surplus` with the reason
+   `"PV curtailment active — surplus energy available"`.
 
-7. **`normal`** (fallthrough) — reason `"dawn minimum {n}%"` when a dawn minimum is available, else `"no
-   depletion projected"`.
+7. **`normal`:** This is the result when nothing above matched. The reason is `"dawn minimum {n}%"`
+   when a dawn minimum is available, else `"no depletion projected"`.
 
 ##### 1.3.2 Asymmetric hysteresis — `createPostureTracker()`
 
-The stateful wrapper enforces **"escalate immediately, de-escalate slowly"**:
+The stateful wrapper follows the rule **"escalate immediately, de-escalate slowly"**.
 
 ```ts
 export const DEESCALATE_HOLD_MS = 15 * 60 * 1000;   // 15 minutes
@@ -148,44 +145,46 @@ export const DEESCALATE_HOLD_MS = 15 * 60 * 1000;   // 15 minutes
 
 On each `update(i)`:
 
-- **First tick** (`current == null`): adopt the raw posture, set `changedAtMs = nowMs`.
-- **Escalation** (`POSTURE_RANK[raw] > POSTURE_RANK[current]`): apply **immediately**
-  (safety first), reset the calmer-hold timer.
-- **De-escalation** (`POSTURE_RANK[raw] < POSTURE_RANK[current]`): start (or continue) a
-  `calmerSinceMs` timer. Only when the calmer raw posture has **held for `holdMs`
-  (15 min)** does `current` actually relax. Otherwise the sterner posture (and its
-  original reason) is held. This stops a cloud edge or a compressor cycle from making the
-  house "breathe up and down".
-- **Same rank, same posture**: adopt the fresh reason immediately; any pending hold or dwell is cleared.
-- **Same rank, different posture** (`normal↔surplus`, v1.63.0): the swap must hold for
+- **First tick** (`current == null`): The tracker adopts the raw posture and sets
+  `changedAtMs = nowMs`.
+- **Escalation** (`POSTURE_RANK[raw] > POSTURE_RANK[current]`): The sterner posture applies
+  **immediately**, for safety. The timer of a calmer posture is reset.
+- **De-escalation** (`POSTURE_RANK[raw] < POSTURE_RANK[current]`): The `calmerSinceMs` timer starts,
+  or goes on.
+  - **Hold:** `current` relaxes only when the raw posture has **stayed calmer for `holdMs` (15
+    min)**. Until then the sterner posture is held, with its original reason.
+  - **Why:** Without the hold, the edge of a cloud or a cycle of a compressor would make the house
+    "breathe up and down".
+- **Same rank, same posture:** The fresh reason is adopted immediately. Any pending hold or dwell is
+  cleared.
+- **Same rank, different posture** (`normal↔surplus`, v1.63.0): The new posture must hold for
   `SURPLUS_DWELL_MS` (10 min) before it is adopted, in both directions. Until then the current
-  posture is held. The posture is an actuation edge for HA-side automations, such as a surplus
-  pre-cool that moves thermostat setpoints on `→ surplus` and restores them on `→ normal`. The
-  upstream curtailment signal is a bare 300 W threshold with no hysteresis of its own. A move
-  from `surplus` to `conserve`/`amber`/`red`/`critical` is a rank increase and still applies on
-  the next tick.
+  posture is held.
+  - **Why it dwells:** Home Assistant automations act on this change. A surplus pre-cool, for
+    example, moves thermostat setpoints on `→ surplus` and restores them on `→ normal`. The
+    curtailment signal behind it is a bare 300 W threshold with no hysteresis of its own.
+  - **No delay for warnings:** A move from `surplus` to `conserve`/`amber`/`red`/`critical` raises
+    the rank, so it still applies on the next tick.
 
-The classifier is deliberately re-evaluated every publish; only the *hold* is asymmetric.
+The classifier runs again at every publish, on purpose. Only the *hold* is asymmetric.
 
 ##### 1.3.3 Restart persistence (v0.15.20)
 
-The tracker was process-local, so an add-on restart mid-event flapped the published
-posture (observed live: `amber → normal → amber` within minutes),
-firing a spurious "restore-then-reclamp" heartbeat in the house. The tracker now
-persists `{posture, reason, changedAtMs, calmerSinceMs, swapSinceMs, savedAtMs}` to disk (`swapSinceMs`, v1.63.0, is absent from older files and read as null, so the dwell restarts):
+The tracker persists `{posture, reason, changedAtMs, calmerSinceMs, swapSinceMs, savedAtMs}` to disk. Files written before v1.63.0 have no `swapSinceMs`: it is read as null, and the dwell starts again. Before v0.15.20 the tracker lived only in the process. A restart in the middle of an event then made the published posture flap (observed live: `amber → normal → amber` within minutes), and the house saw a false "restore-then-reclamp" heartbeat.
 
-- **Write policy (SD-card diet):** persist only on posture changes and hold-window
-  transitions — **not** every tick.
-- **Load-on-start:** on construction with a `statePath`, `loadPersisted()` restores the
-  held posture so a restart **resumes** it. A half-warm calmer reading after restart is
-  merely a de-escalation *candidate* that must still survive the 15-min hold.
-- **Staleness guard:** persisted state older than `PERSIST_MAX_AGE_MS = 60 * 60 * 1000`
-  (1 hour) is discarded (the event is likely over → start fresh). Corrupt JSON or an
-  unknown posture string also → start fresh.
-- Writes go through `atomicWriteFileSync` (`atomicWrite.ts`, shared with battery-soc-alarm
-  / runway-alarm) so a crash mid-write cannot corrupt the file.
+- **When it writes:** The tracker writes only when the posture changes and when a hold starts or
+  ends, **not** at every tick. This spares the SD card.
+- **Loading at start:** If the tracker is created with a `statePath`, `loadPersisted()` restores the
+  held posture, so a restart **resumes** it. Right after a restart the forecast may not be fully
+  warm and may read calmer. Such a reading is only a *candidate* for relaxing and must still survive
+  the 15-min hold.
+- **Staleness guard:** Saved state older than `PERSIST_MAX_AGE_MS = 60 * 60 * 1000` (1 hour) is
+  discarded, because the event is likely over. Corrupt JSON and an unknown posture string are
+  discarded as well. In all these cases the tracker starts fresh.
+- **Safe writes:** Every write goes through `atomicWriteFileSync` (`atomicWrite.ts`, shared with
+  battery-soc-alarm / runway-alarm), so a crash in the middle of a write cannot corrupt the file.
 
-State path resolution:
+The path of the state file:
 
 ```ts
 const STATE_PATH =
@@ -193,20 +192,20 @@ const STATE_PATH =
   resolve(process.cwd(), config.dbPath, '..', 'lighting-posture.json');
 ```
 
-The process-wide singleton `lightingPostureTracker` (created with `DEESCALATE_HOLD_MS` and
-`STATE_PATH`) is shared by every consumer.
+One tracker serves the whole process: `lightingPostureTracker`, created with `DEESCALATE_HOLD_MS`
+and `STATE_PATH`. Every consumer shares it.
 
 #### 1.4 OUTPUTS + API / MQTT
 
-The tracker returns `{ posture, reason, changedAtMs }`. Two values are published as MQTT
-discovery sensors (`mqttDiscovery.ts`):
+The tracker returns `{ posture, reason, changedAtMs }`. `mqttDiscovery.ts` publishes two of these
+values as MQTT discovery sensors:
 
 | MQTT `unique_id` | Sensor name | value_json key | Notes |
 |---|---|---|---|
-| `ecoflow_lighting_posture` | Lighting Posture | `lighting_posture` | icon `mdi:lightbulb-auto`; the enum string. |
-| `ecoflow_lighting_posture_reason` | Lighting Posture Reason | `lighting_posture_reason` | icon `mdi:information-outline`; `entity_category: diagnostic`; human-readable basis. |
+| `ecoflow_lighting_posture` | Lighting Posture | `lighting_posture` | The enum string. Icon `mdi:lightbulb-auto`. |
+| `ecoflow_lighting_posture_reason` | Lighting Posture Reason | `lighting_posture_reason` | The reason in plain words. Icon `mdi:information-outline`, `entity_category: diagnostic`. |
 
-Data shape (fields of the MQTT state payload):
+The fields in the MQTT state payload:
 
 ```json
 {
@@ -215,20 +214,23 @@ Data shape (fields of the MQTT state payload):
 }
 ```
 
-These are **not** exposed on a dedicated REST endpoint — they are computed inside the MQTT
-`buildState` path (`mqttDiscovery.ts`) and delivered to HA via MQTT; `/api/ha-state` does not
-carry them. (The
-underlying inputs — `runway`, `forecast`, `curtailment` — each have their own `/api/*`
-endpoints; see §2 for curtailment.)
+No REST endpoint carries these two values, `/api/ha-state` included. They are computed in the MQTT
+`buildState` path (`mqttDiscovery.ts`), and Home Assistant receives them over MQTT. The reports
+behind them (`runway`, `forecast`, `curtailment`) each have an `/api/*` endpoint of their own.
+Section 2 describes the one for curtailment.
 
 #### 1.5 The TRACE — where inputs come from, where the output goes
 
-**Upstream (inputs):** In `mqttDiscovery.ts` `buildState`, the code settles each analytics
-report on its own with `settleStateReports` (v1.186.0). A report's value is its answer within
-`STATE_REPORT_WAIT_MS` (5 s), otherwise its last good answer if that is no older than the live
-sensors' `expire_after`, otherwise null. The reports are `alarmForecast`, `degradation`, `runway`, `roundTripEfficiency`,
-`clipping`, `selfConsumption`, `carbon`, `tariff`, `curtailment` — then calls
-`lightingPostureTracker.update({...})` with:
+**Upstream (inputs):** In `mqttDiscovery.ts` `buildState`, `settleStateReports` settles each
+analytics report on its own (v1.186.0). The reports are `alarmForecast`, `degradation`, `runway`,
+`roundTripEfficiency`, `clipping`, `selfConsumption`, `carbon`, `tariff` and `curtailment`. The
+value of a report is the first of these that exists:
+
+- its answer, if it arrives within `STATE_REPORT_WAIT_MS` (5 s);
+- its last good answer, if that is no older than the live sensors' `expire_after`;
+- null.
+
+The code then calls `lightingPostureTracker.update({...})` with:
 
 ```
 belowReserveFloor : belowReserveFloor(runway)
@@ -241,60 +243,68 @@ gridImportLive    : liveGridBackstop(snap.devices).importLive   // v1.186.3 — 
 nowMs             : Date.now()
 ```
 
-The `gridBackstopping` resolver `liveGridBackstop()` is the **same** grid-presence
-resolver used by the `off_grid` and `runway_projection_islanded_only` sensors and by the
-floor-alarm engine, so the posture's grid-awareness is coherent with the alarm layer.
+`liveGridBackstop()` decides `gridBackstopping`. The `off_grid` and
+`runway_projection_islanded_only` sensors and the floor-alarm engine use the **same** resolver, so
+the posture and the alarms agree about the grid.
 
-**Downstream (output → actuation):** The two MQTT sensors land in HA. From the file
-header and `mqttDiscovery.ts` comments, the intended HA-side consumers are:
+**Downstream (output → actuation):** The two MQTT sensors arrive in Home Assistant. The file header
+and the comments in `mqttDiscovery.ts` name three intended consumers there:
 
-- a **heartbeat pulse** (a brief light flash on escalation edges),
-- an **exterior-light policy**,
-- **dimmer ceilings** (cap brightness under conserve/amber/red).
+- a **heartbeat pulse**: a brief flash of the lights when the posture escalates;
+- an **exterior-light policy**;
+- **dimmer ceilings**: a cap on brightness under conserve/amber/red.
 
-**All of these are HA automations the operator writes**, and they are **gated behind
-`input_boolean.lighting_postures_enabled`** — the add-on "only ever computes and
-publishes" and "never toggles a light". The escalation-edge-triggered nature of these
-consumers is exactly why the restart-persistence work (§1.3.3) matters: a flap would fire a
-spurious pulse at the household.
+**All of these are Home Assistant automations that the operator writes**, and they are **gated
+behind `input_boolean.lighting_postures_enabled`**. The add-on "only ever computes and publishes"
+and "never toggles a light". These automations act on the moment of an escalation. That is why the
+persistence across restarts matters (§1.3.3): a flap would send a false pulse through the house.
 
 #### 1.6 CONFIG knobs
 
 | Knob | Where | Default | Effect |
 |---|---|---|---|
-| `LIGHTING_POSTURE_STATE_PATH` | env var | `<config.dbPath>/../lighting-posture.json` | Override the persistence file location. |
-| `input_boolean.lighting_postures_enabled` | **HA-side** (operator-created) | — | Master gate for all lighting-posture *consumers*. The add-on ignores it; it only gates HA automations. |
+| `LIGHTING_POSTURE_STATE_PATH` | env var | `<config.dbPath>/../lighting-posture.json` | Sets another location for the state file. |
+| `input_boolean.lighting_postures_enabled` | **HA-side** (operator-created) | — | Master switch for all *consumers* of the lighting posture. It gates only the Home Assistant automations. The add-on ignores it. |
 
-The classification thresholds — `CONSERVE_DAWN_PCT` (35), `AMBER_DAWN_MARGIN_PCT` (5),
-`RED_HOURS_TO_RESERVE` (4), `DEESCALATE_HOLD_MS` (15 min), `SURPLUS_DWELL_MS` (10 min, v1.63.0), `PERSIST_MAX_AGE_MS` (1 h) — are
-**compile-time constants**, not env/config options. There is no config.yaml option to tune
-the posture ladder; changing it requires a code change.
+The thresholds of the classification are **compile-time constants**, not options in the environment
+or in config.yaml. Changing the posture ladder requires a change of the code:
+
+- `CONSERVE_DAWN_PCT` (35);
+- `AMBER_DAWN_MARGIN_PCT` (5);
+- `RED_HOURS_TO_RESERVE` (4);
+- `DEESCALATE_HOLD_MS` (15 min);
+- `SURPLUS_DWELL_MS` (10 min, v1.63.0);
+- `PERSIST_MAX_AGE_MS` (1 h).
 
 #### 1.7 EDGE CASES / guards / honest-null behavior
 
-- **Floor beats everything.** `belowReserveFloor → critical` is checked *before* the
-  grid-backstop short-circuit, so a floored pool is `critical` even on grid.
-- **Grid-tied evenings do not nag.** With `gridBackstopping` true and above floor, the
-  depletion escalations (`red`/`amber`/`conserve`) are suppressed — only `surplus`/`normal`
-  can publish. Absent/false grid signal → full ladder (the islanding-safe default).
-- **Missing reports publish no posture (v1.186.0, v1.187.10).** The tracker is advanced only
-  when the `runway`, `alarmForecast` and `curtailment` reports all settled. It is also not advanced
-  when the forecast (`homeBasisPending`) or the runway (`basisPending`) was built while a home
-  Core's first reading was pending. Otherwise `lighting_posture` and `lighting_posture_reason`
-  publish null ("unknown" in HA) and the held posture is left untouched, so no posture is
-  computed from reports that were never measured.
-- **Missing forecast/runway inputs** are `null`-tolerant: with `hoursToReserve == null` and
-  `dawnMinSocPct == null`, none of the amber/conserve branches fire and the result is
-  `normal` ("no depletion projected") — an honest "no data → no alarm" rather than a
-  fabricated warning. An unavailable runway (the panel not read) is such an input: a sterner
-  posture then relaxes after its 15-min hold unless the dawn minimum, or a last pool reading at or
-  under the floor, keeps it. The posture is no alarm.
-- **`reservePct` fallback** is `15` when the SHP2 reserve is unknown.
-- **Same-rank `surplus↔normal`** swaps do not trip the 15-min de-escalation hold (both rank 0), but they must dwell `SURPLUS_DWELL_MS` (10 min) before they publish (v1.63.0). A restart mid-dwell resumes the countdown because `swapSinceMs` is persisted.
-- **Persistence is best-effort:** save failures are swallowed (`catch {}`) — the only cost
-  is one possible restart flap; corrupt/stale state is discarded, never trusted.
-- **Restart mid-hold resumes the countdown** rather than resetting it (the hold-start
-  timestamp is persisted).
+- **The floor beats everything.** `belowReserveFloor → critical` is checked *before* the grid rule,
+  so a pool at its floor is `critical` even on grid.
+- **Evenings on grid do not nag.** With `gridBackstopping` true and the pool above its floor, `red`,
+  `amber` and `conserve` are suppressed. Only `surplus` and `normal` can be published. If the grid
+  signal is absent or false, the full ladder runs, which is the safe default for an outage.
+- **Missing reports publish no posture (v1.186.0, v1.187.10).** The tracker advances only when both
+  conditions hold:
+  - the `runway`, `alarmForecast` and `curtailment` reports all settled;
+  - neither the forecast (`homeBasisPending`) nor the runway (`basisPending`) was built while a home
+    Core's first reading was pending.
+
+  Otherwise `lighting_posture` and `lighting_posture_reason` publish null ("unknown" in Home
+  Assistant), and the held posture stays as it is. So no posture is computed from reports that were
+  never measured.
+- **Missing forecast or runway figures raise no warning.** With `hoursToReserve == null` and
+  `dawnMinSocPct == null`, no amber or conserve rule fires, and the result is `normal` ("no
+  depletion projected"). Without data the add-on invents no warning.
+  - **Unavailable runway:** A runway is unavailable when the panel is not read, and it counts as
+    such a missing figure. A sterner posture then relaxes after its 15-min hold. It stays only if
+    the dawn minimum, or a last pool reading at or under the floor, keeps it.
+  - **Not an alarm:** The posture is no alarm.
+- **Fallback for `reservePct`:** The value is `15` when the SHP2 reserve is unknown.
+- **Swaps between `surplus` and `normal`:** Both have rank 0, so a swap does not start the 15-min de-escalation hold. It must dwell for `SURPLUS_DWELL_MS` (10 min) before it is published (v1.63.0). A restart during the dwell resumes the countdown, because `swapSinceMs` is persisted.
+- **Persistence is best-effort.** A failed save is ignored (`catch {}`), and the only cost is one
+  possible flap after a restart. Corrupt or stale state is discarded, never trusted.
+- **A restart during a hold** resumes the countdown instead of resetting it, because the start of
+  the hold is persisted.
 
 ---
 
@@ -302,38 +312,45 @@ the posture ladder; changing it requires a code change.
 
 #### 2.1 WHAT it does + why
 
-`computeCurtailment()` (`analytics.ts`) is the engine behind the **`surplus`** posture and
-the surplus/opportunistic-load layer. It answers: *is the fleet's PV being thrown away
-right now because the batteries are saturated, and if so how much surplus power is
-available to soak up?* This is distinct from inverter **clipping** (a separate report) —
-this is **SoC-saturation** curtailment: PV that the array could produce but the pool won't
-accept because it's near its charge ceiling.
+`computeCurtailment()` (`analytics.ts`) is the engine behind the **`surplus`** posture and the
+opportunistic loads. It answers two questions. *Is the fleet's PV being thrown away right now
+because the batteries are full? If so, how much surplus power is available to use?*
 
-Two things flow out of it into the automation layer:
+Curtailment here means PV that the array could produce but the pool does not accept, because its
+**SoC** is near the charge ceiling. Inverter **clipping** is something else and has a report of its
+own.
 
-1. `active` / `currentSurplusW` → the **`curtailmentActive`** input to lighting posture
-   (drives `surplus`) and the `pv_curtailment_*` MQTT sensors.
-2. `opportunisticLoads[]` → a ranked list of loads that could absorb the surplus, each
-   flagged `fitsInSurplus`. This is where the (advisory) HVAC pre-cool suggestion lives.
+Two results go to the automation layer:
+
+1. `active` and `currentSurplusW` feed the **`curtailmentActive`** input of the lighting posture,
+   which drives `surplus`. They also feed the `pv_curtailment_*` MQTT sensors.
+2. `opportunisticLoads[]` is a ranked list of loads that could absorb the surplus, each flagged
+   `fitsInSurplus`. The HVAC pre-cool suggestion, which is advice only, is in this list.
 
 #### 2.2 INPUTS
 
-- Live home-DPU SoC, PV actual (W), and load (W) from the device snapshots
-  (`homeConnectedDpus`, the SHP2 device). The panel's readings do not stand in for a Core's: with
-  no Core read since the start (every Core cloud-offline) the report is inactive and its
-  `basisComplete` false, so `surplus` is not entered and the sensors below read unknown. A Core
-  that goes offline later stays in the judgement with its last readings.
-- Per-DPU charge ceiling `projection.chgMaxSoc` → `homeChargeCeilingPct()` (mean across
-  home DPUs).
-- Weather GHI (`radiationWm2`) for the current hour from the weather cache.
-- The **Bayesian solar posterior** (expected PV given hour-of-day and GHI).
-- 7 days of recorder history for the today/7-day curtailment walk and hour-of-day
-  histogram.
+- **Live readings:** SoC, actual PV (W) and load (W) come from the device snapshots: the home DPUs
+  (`homeConnectedDpus`) and the SHP2. The panel's readings do not stand in for a Core's.
+  - **No Core read since the start:** If no Core has been read since the start, because every Core
+    is offline in the cloud, the report is inactive and its `basisComplete` is false. Then `surplus`
+    is not entered, and the sensors below read unknown.
+  - **A Core that goes offline later** stays in the judgement with its last readings.
+- **Charge ceiling:** `homeChargeCeilingPct()` is the mean of `projection.chgMaxSoc` across the home
+  DPUs.
+- **Solar irradiance:** GHI (`radiationWm2`) for the current hour comes from the weather cache.
+- **Expected PV:** The **Bayesian solar posterior** gives the PV to expect for the hour of the day
+  and the GHI.
+- **History:** 7 days of recorder history serve the curtailment figures for today and the last 7
+  days, and the histogram by hour of day.
 
-Hours of day and days are the **site's** (v1.191.0: `SITE_TIMEZONE`, else `TZ`, else
-`America/Phoenix`), never the host's clock: the posterior is keyed on `siteHour`, the current
-hour is `siteHour(now)`, today starts at the site midnight (`startOfLocalDayMs`), the past days
-step back by site days (`siteShiftDaysMs`) and the histogram buckets on the same hours.
+Hours of the day and days are the **site's**, never those of the host's clock. Since v1.191.0 the
+time zone is `SITE_TIMEZONE`, else `TZ`, else `America/Phoenix`. This applies to each part of the
+calculation:
+
+- the posterior is keyed on `siteHour`, and the current hour is `siteHour(now)`;
+- today starts at the site's midnight (`startOfLocalDayMs`);
+- the past days step back by site days (`siteShiftDaysMs`);
+- the histogram sorts into the same hours.
 
 #### 2.3 The CALCULATION (relevant constants)
 
@@ -344,77 +361,77 @@ const CURTAIL_MIN_BAYES_SAMPLES = 3;           // posterior support required
 const CURTAIL_TAPER_BAND_PCT = 10;             // chargeTaper.ts: SoC band below ceiling where shedding begins
 ```
 
-- **Saturation threshold:** `saturationThresholdPct(ceiling) = max(0, (ceiling>0 ? ceiling
-  : 100) − CURTAIL_TAPER_BAND_PCT)`. With no reported ceiling this is `100 − 10 = 90%`
-  (taper-aware; replaces an older fixed 96).
-- **Expected PV** comes from `predictExpectedPv()` = `posteriorMean × GHI`, but only if the
-  hour's posterior has `≥ CURTAIL_MIN_BAYES_SAMPLES (3)` samples — else `null` (honest
-  "no model").
-- **Surplus** is the expected-minus-actual PV gap (`expected − pvActualW`, not netted against
-  load). Curtailment is `active` only when all of these hold:
-  - the home-DPU mean SoC is ≥ the saturation threshold;
+- **Saturation threshold:**
+  `saturationThresholdPct(ceiling) = max(0, (ceiling>0 ? ceiling : 100) − CURTAIL_TAPER_BAND_PCT)`.
+  With no reported ceiling this is `100 − 10 = 90%`. The band allows for the batteries taking less
+  power just below the ceiling. It replaces an older fixed 96.
+- **Expected PV:** `predictExpectedPv()` returns `posteriorMean × GHI`, but only if the posterior of
+  that hour has `≥ CURTAIL_MIN_BAYES_SAMPLES (3)` samples. Otherwise it returns `null`, which means
+  "no model".
+- **Surplus** is the gap between expected and actual PV (`expected − pvActualW`). The load is not
+  subtracted. Curtailment is `active` only when all of these hold:
+  - the mean SoC of the home DPUs is ≥ the saturation threshold;
   - actual PV is ≥ `CURTAIL_MIN_PV_W` (200 W);
   - GHI is ≥ `CURTAIL_MIN_GHI_WM2` (100 W/m²);
   - a trusted model exists;
   - the gap is ≥ `CURTAIL_MIN_SURPLUS_W` (300 W);
-  - PV does not exceed `CURTAIL_PV_MATCH_LOAD_FACTOR` (2.0) × the SHP2 circuit load when that
-    load is > 100 W. Load is used only as this disqualifier.
+  - PV does not exceed `CURTAIL_PV_MATCH_LOAD_FACTOR` (2.0) × the SHP2 circuit load. This is checked
+    only when that load is > 100 W, and it is the only use of the load.
 
   Otherwise `inactiveReason` is one of:
   `soc-too-low | pv-too-low | no-daylight | no-model | small-gap | pv-exceeds-load |
   no-shp2 | no-home-dpus`.
-- **Opportunistic loads** are sized against `currentSurplusW`: each load's `fitsInSurplus =
-  currentSurplusW >= estimatedW`.
+- **Opportunistic loads** are compared with `currentSurplusW`: for each load,
+  `fitsInSurplus = currentSurplusW >= estimatedW`.
 
 #### 2.4 OUTPUTS + endpoints
 
-**REST:** `GET /api/curtailment` (cached 60 s) returns the full `CurtailmentReport`;
-curtailment fields are also folded into the big `/api/ha-state` payload
-(`pv_curtailment_active`, `pv_curtailment_surplus_watts`, `pv_curtailment_kwh_today`,
-`pv_curtailment_kwh_7d`, …).
+**REST:** `GET /api/curtailment` (cached 60 s) returns the full `CurtailmentReport`. The large
+`/api/ha-state` payload carries curtailment fields too (`pv_curtailment_active`,
+`pv_curtailment_surplus_watts`, `pv_curtailment_kwh_today`, `pv_curtailment_kwh_7d`, …).
 
 **MQTT sensors** (`mqttDiscovery.ts`):
 
 | unique_id | key | notes |
 |---|---|---|
-| `ecoflow_pv_curtailment_active` | `pv_curtailment_active` | binary ON/OFF, unknown while the report's basis is incomplete; the `surplus`-posture trigger. |
-| `ecoflow_pv_curtailment_surplus_watts` | `pv_curtailment_surplus_watts` | power (W). |
-| `ecoflow_pv_curtailment_kwh_today` | `pv_curtailment_kwh_today` | kWh with no device class (an estimate, not a meter), `total` with `last_reset` from `pv_curtailment_kwh_today_since` (v1.187.10). |
-| `ecoflow_pv_curtailment_kwh_7d` | `pv_curtailment_kwh_7d` | 7-day kWh. |
-| `ecoflow_charge_ceiling` | `pv_curtailment_charge_ceiling_pct` | diagnostic, %. |
+| `ecoflow_pv_curtailment_active` | `pv_curtailment_active` | Binary ON/OFF, and the trigger of the `surplus` posture. It is unknown while the report's basis is incomplete. |
+| `ecoflow_pv_curtailment_surplus_watts` | `pv_curtailment_surplus_watts` | Power (W). |
+| `ecoflow_pv_curtailment_kwh_today` | `pv_curtailment_kwh_today` | kWh without a device class, because it is an estimate and not a meter. The state class is `total`, with `last_reset` from `pv_curtailment_kwh_today_since` (v1.187.10). |
+| `ecoflow_pv_curtailment_kwh_7d` | `pv_curtailment_kwh_7d` | kWh over 7 days. |
+| `ecoflow_charge_ceiling` | `pv_curtailment_charge_ceiling_pct` | Diagnostic, in %. |
 
-> Historical note (v0.15.3): the `curtailment` report was originally not fetched in the
-> MQTT `buildState`, so the five `pv_curtailment_*` sensors (added v0.9.77) read permanent
-> "unknown". Wiring the fetch lit them up *and* gave lighting posture its live
-> `pv_curtailment_active` signal.
+> **History:** Before v0.15.3 the MQTT `buildState` did not fetch the `curtailment` report. The five
+> `pv_curtailment_*` sensors (added v0.9.77) therefore always read "unknown". Since the report is
+> fetched, they have values, and the lighting posture has its live `pv_curtailment_active` signal.
 
 #### 2.5 CONFIG knobs
 
-The opportunistic-load catalog below is the built-in default, sized for the reference plant's
-home.
+The list of opportunistic loads below is the built-in default, sized for the home of the reference
+plant.
 
-- **Replacing the catalog:** The add-on option `OPPORTUNISTIC_LOADS` replaces it
-  (`<id>:<watts>:<category>[:<label>]`, comma-separated, the category one of pool, ev, water,
-  hvac or other, an unknown or missing one reading as other, the label defaulting to the id;
-  `none` empties it; `parseOpportunisticLoads`, limits.ts).
-- **Entries that do not parse:** An entry that does not parse is skipped and a repeated id
-  keeps its first entry; while the option is unset, or no entry parses, the list below applies
-  unchanged. A configured entry carries no description.
-- **Fixed constants:** The curtail constants above are compile-time, and there is no knob for
+- **Replacing the list:** The add-on option `OPPORTUNISTIC_LOADS` replaces it
+  (`parseOpportunisticLoads`, limits.ts). Its entries are separated by commas, and each has the form
+  `<id>:<watts>:<category>[:<label>]`. `none` empties the list.
+  - **Category:** It is one of pool, ev, water, hvac or other. An unknown or missing one reads as
+    other.
+  - **Label:** Without a label the id is shown.
+- **Entries that do not parse** are skipped, and a repeated id keeps its first entry. If the option
+  is unset, or none of its entries parses, the list below applies unchanged. An entry from the
+  option carries no description.
+- **Fixed constants:** The curtailment constants above are compile-time constants. No option changes
   the surplus thresholds.
 
 ---
 
 ### 3. HVAC posture framework + surplus pre-cool — DORMANT (honest status)
 
-**This is the section to read carefully, because most of the "HVAC posture" narrative is
-aspirational, not running code.**
+**Most of the "HVAC posture" idea is a plan, not running code.** This section separates the two.
 
 #### 3.1 What actually exists
 
-The only HVAC-related logic in the add-on is **two entries in the built-in opportunistic-load
-catalog** (`DEFAULT_OPPORTUNISTIC_LOADS` in `analytics.ts`, in effect while `OPPORTUNISTIC_LOADS`
-is unset), both `category: 'hvac'`:
+The add-on's only HVAC logic is **two entries in the built-in list of opportunistic loads**
+(`DEFAULT_OPPORTUNISTIC_LOADS` in `analytics.ts`), both with `category: 'hvac'`. The list applies
+while `OPPORTUNISTIC_LOADS` is unset:
 
 ```ts
 { id: 'ac_precool',
@@ -429,48 +446,45 @@ is unset), both `category: 'hvac'`:
   description: 'Reduces moisture load the AC has to remove later — banks comfort into the building envelope.' },
 ```
 
-**Surplus pre-cool rationale:** when PV is being curtailed (surplus energy is free and
-otherwise wasted), it is cheap to over-cool the house now — "banking thermal mass" into the
-building envelope — so the AC runs *less* in the evening when SoC is falling and every watt
-comes out of the battery. The engine surfaces `ac_precool` with `fitsInSurplus = true`
-whenever `currentSurplusW ≥ 3500 W`, and `dehumidifier` when `≥ 700 W`. That is the extent
-of the computation.
+**Why pre-cool on surplus:** While PV is curtailed, the surplus energy is free and otherwise wasted.
+Cooling the house further than usual now stores that energy in the building, which is called
+"banking thermal mass". The AC then runs *less* in the evening, when the SoC is falling and every
+watt comes out of the battery.
+
+**What is computed:** The engine gives `ac_precool` with `fitsInSurplus = true` whenever
+`currentSurplusW ≥ 3500 W`, and `dehumidifier` when it is `≥ 700 W`. It computes nothing more.
 
 #### 3.2 What does NOT exist (dormant / Phase-2)
 
-- **No HVAC posture sensor.** There is no `hvac_posture` / `climate_posture` /
-  `cooling_posture` MQTT sensor or REST field anywhere in the code — grep confirms zero
-  matches. The "posture" concept is implemented only for **lighting**.
-- **No ecobee / thermostat actuation from this layer.** The `ecobee` references in the
-  server (`broadcast.ts`, plus one comment each in `haService.ts` and `audioRenderer.ts`) are about the ecobee units' **speakers** as
-  audible-alert / TTS targets (`media_player.*`), **not** climate control. The add-on never
-  calls `climate.set_temperature` or any thermostat service.
+- **No HVAC posture sensor.** No MQTT sensor and no REST field is named `hvac_posture`,
+  `climate_posture` or `cooling_posture`. A search of the code finds none of them. Only **lighting**
+  has a posture.
+- **No control of ecobee or other thermostats from this layer.** The add-on never calls `climate.set_temperature` or any other thermostat service. Where the server code mentions `ecobee`, it means the **speakers** of the ecobee units. They play audible alerts and TTS (`media_player.*`) and have nothing to do with climate control. The mentions are in `broadcast.ts`, with one comment each in `haService.ts` and `audioRenderer.ts`.
 - **`haServiceHint` is always `null`.** Every opportunistic load is built with
-  `haServiceHint: null // Phase 2 — wire to HA service.call here.` The intended automatic
-  actuation (have the add-on itself call an HA service to start the pre-cool) is an
-  explicitly-deferred Phase-2 feature that is not implemented.
-- **The `sonos.snapshot` / `sonos.restore` services are unrelated.** Only comments name them
-  (`haService.ts`, `index.ts`); no code calls them (Music Assistant's `play_announcement` resumes
-  the music), and they are **not** an HVAC/lighting "snapshot & restore" mechanism. Likewise the "gauge"
-  references in the codebase are the SHP2 backup-pool gauge and self-consumption gauge
-  *icons*, not a "capacity-gauge ceiling" engine.
+  `haServiceHint: null // Phase 2 — wire to HA service.call here.` In Phase 2 the add-on itself
+  would call a Home Assistant service to start the pre-cool. That feature is deferred and not
+  implemented.
+- **Names that mean something else:**
+  - **`sonos.snapshot` and `sonos.restore`:** Only comments name these services (`haService.ts`,
+    `index.ts`), and no code calls them. Music Assistant's `play_announcement` resumes the music.
+    They are **not** a "snapshot & restore" of HVAC or lighting.
+  - **"Gauge":** In the code this word means the SHP2 backup-pool gauge and the *icons* of the
+    self-consumption gauge, not a "capacity-gauge ceiling" engine.
 
 #### 3.3 On "capacity-gauge ceilings" and "dimmer ceilings"
 
-The design narrative refers to "ceilings" in a couple of senses; to be precise about what
-is add-on code vs. HA-side:
+The design texts use the word "ceiling" in two senses. Only one of them is code in the add-on:
 
-- The only **ceiling computed by the add-on** is the battery **charge ceiling**
-  (`homeChargeCeilingPct()` = mean `chgMaxSoc` across home DPUs), used by the curtailment
-  engine to decide when the pool is saturated. This is a battery-charge ceiling, not a
-  lighting/HVAC output ceiling.
-- **"Dimmer ceilings"** (capping light brightness under conserve/amber/red) are named only
-  in comments as an **HA-side consumer** of the posture enum. There is **no dimmer-ceiling
-  code, no snapshot/restore of light state, and no occupancy-sweep logic in the add-on** —
-  those are automations the operator builds in Home Assistant, gated behind
-  `input_boolean.lighting_postures_enabled`. If you are looking for the occupancy-sweep or
-  brightness-ceiling implementation, it is not in this repo; the add-on's contribution ends
-  at publishing `lighting_posture` + `lighting_posture_reason`.
+- **Charge ceiling:** This is the only **ceiling the add-on computes**. `homeChargeCeilingPct()` is
+  the mean `chgMaxSoc` across the home DPUs, and the curtailment engine uses it to decide when the
+  pool is full. It limits the charge of the batteries, not the output of lighting or HVAC.
+- **"Dimmer ceilings"** cap the brightness of lights under conserve/amber/red. Only comments name
+  them, as a **consumer** of the posture enum **on the Home Assistant side**. The add-on's part ends
+  with publishing `lighting_posture` and `lighting_posture_reason`.
+  - **Not in this repository:** The add-on has **no code for dimmer ceilings, none that saves and
+    restores the state of lights, and no occupancy sweeps**.
+  - **Where they belong:** The operator builds these automations in Home Assistant, gated behind
+    `input_boolean.lighting_postures_enabled`.
 
 ---
 
@@ -489,10 +503,10 @@ is add-on code vs. HA-side:
 | Automatic pre-cool actuation (`haServiceHint`) | — | **Dormant / Phase-2 (`null`)** |
 | Ecobee climate control | — | **Not implemented** (ecobee is only an audible-alert speaker target) |
 
-**Bottom line:** the add-on is a *posture publisher and surplus estimator*. It computes the
-signals honestly (including null-safe "no data → normal/inactive" behavior) and hands them
-to Home Assistant. Every actuation — lighting or HVAC — is HA-side automation, and the HVAC
-side is little more than a labeled recommendation today.
+**Bottom line:** The add-on *publishes a posture and estimates a surplus*. It computes these signals
+and hands them to Home Assistant. Missing data gives "normal" or "inactive", never an invented
+warning. Every action on lighting or HVAC is an automation in Home Assistant. On the HVAC side the
+add-on today offers little more than a labeled recommendation.
 
 ---
 
