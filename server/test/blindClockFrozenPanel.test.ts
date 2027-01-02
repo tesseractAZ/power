@@ -158,3 +158,15 @@ test('★★ the store\'s answer: the latch\'s start while latched, else the fir
   assert.equal(s.panelContentSinceMs([PANEL, 'PANEXXX00XXX0002']), t0, 'the earliest of the panels named');
   void realNow;
 });
+
+test('★★ v1.231.0 a poll that fails as a whole is told as one that failed: "ok" stood through the outage, on the sensor and in /api/health', async () => {
+  const store = new SnapshotStore();
+  await polls(n(2, 'moving'), store);
+  assert.deepEqual(B.pollHealth(), { ok: true, reason: null });
+  await polls(n(2, 'down'), store);
+  assert.deepEqual(B.pollHealth(), { ok: false, reason: 'poll-failed' });
+  await polls(n(1, 'offline'), store);
+  assert.deepEqual(B.pollHealth(), { ok: false, reason: 'shp2-not-polled' }, 'the next poll says what it finds');
+  await polls(n(2, 'moving'), store);
+  assert.deepEqual(B.pollHealth(), { ok: true, reason: null });
+});

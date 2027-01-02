@@ -111,7 +111,10 @@ let alerts: Alert[] = [];
 let unread: Array<{ sn: string; name: string }> = [];
 /** v1.225.0 — what the store last heard of Core 1's error code (SnapshotStore.errCodeLast). */
 let lastCode: 'in error' | 'unread' | null = null;
-const store = { get: () => ({ alerts }), poolsUnread: () => unread, errCodeLast: (key: string) => (key === 'DPU-A' ? lastCode : null) } as any;
+/** v1.231.0 — the devices the store has, by serial: read now and online, or not. None in the cases written before. */
+let online: Record<string, boolean> = {};
+const devices = () => Object.fromEntries(Object.entries(online).map(([sn, on]) => [sn, { online: on, lastUpdated: on ? Date.now() : 0 }]));
+const store = { get: () => ({ alerts, devices: devices() }), poolsUnread: () => unread, errCodeLast: (key: string) => (key === 'DPU-A' ? lastCode : null) } as any;
 /** BroadcastMonitorOpts.alertSetSettledSince — 0: settled since long before the restart's green; null:
  *  not settled (a boot store not yet populated). */
 let settledSince: number | null = 0;
@@ -191,6 +194,7 @@ beforeEach(() => {
   announces = 0;
   alerts = [];
   unread = [];
+  online = {};
   lastCode = null;
   process.env.BROADCAST_QUIET_HOURS = '';
   updateAlertSettings({ priorityEnabled: { critical: true } });
@@ -375,6 +379,130 @@ test('★★★ …dropped, and not kept waiting for the reading: the Core comes
   offset += DWELL + MIN;
   await sleep(60);
   assert.equal(announces, 1, '★★ no all-clear then either');
+});
+
+/* ── v1.231.0: a critical without an error code, of a Core that is not read any more ── */
+const CORE = 'COREXXX00XXX0001';
+const HOT = { id: `temp-cell-${CORE}-1-critical`, severity: 'critical', category: 'Thermal', device: 'Core 1', title: 'Core 1 cells overheating', detail: 'x' } as Alert;
+const heldHot = (): Alert => ({ ...HOT, annunciate: false, muteReason: MUTE_REASON_MAINTENANCE, shelvedUntilMs: Date.now() + 3 * 60 * MIN } as Alert);
+/** Its Core is switched off: the alarm leaves the alerts with it, stands five minutes for the voice, and is then out of sight. */
+async function switchedOff(): Promise<void> {
+  online[CORE] = false;
+  alerts = [];
+  await sleep(60);
+  offset += 6 * MIN;
+  await sleep(60);
+  offset += DWELL + MIN;
+}
+async function coreTwo(a: Rig, reds: number): Promise<void> {
+  offset += 30 * MIN;
+  alerts = [CRIT_B];
+  await until(a, () => played(a, 'red') === reds, 'the red of Core 2');
+  alerts = [];
+  await until(a, () => a.count('red → green held') === reds, 'its hold');
+  offset += DWELL + MIN;
+}
+
+test('★★★ v1.231.0 a held critical that has no error code, and its Core falls silent in the window: the all-clear held back is dropped, and that of the next alarm is said', async () => {
+  online = { [CORE]: true };
+  const a = rig();
+  await sleep(80);
+  offset += 11 * MIN;
+  alerts = [HOT];
+  await until(a, () => played(a, 'red') === 1, 'the red announced');
+  await sleep(40);
+  alerts = [heldHot()];
+  await until(a, () => a.has('red → green held'), 'the hold');
+  offset += DWELL + MIN;
+  await until(a, () => a.has(OWED_NOW), 'owed: a held alarm is not over');
+  await sleep(60);
+  await switchedOff();
+  await until(a, () => a.has(OWED_DROPPED), 'the owed all-clear settled');
+  assert.ok(a.has(`${HOT.id}: over, but not read as cleared`), a.logs.filter((l) => l.includes('held back')).join('\n'));
+  assert.equal(announces, 1, '★★★ no "All clear. All stations report normal." of cells last read as too hot');
+  await coreTwo(a, 2);
+  await until(a, () => played(a, 'green') === 1, '★★ the all-clear of Core 2');
+});
+
+test('★★★ v1.231.0 …and so over a restart: owed on record, its Core switched off before it, and dropped after it; read as over after it, the all-clear is said', async () => {
+  for (const [mins, over] of [[1, false], [7, false], [7, true]] as const) {
+    online = { [CORE]: true };
+    const heard = announces;
+    const a = rig();
+    await sleep(80);
+    offset += 11 * MIN;
+    alerts = [HOT];
+    await until(a, () => played(a, 'red') === 1, 'the red announced');
+    await sleep(40);
+    alerts = [heldHot()];
+    await until(a, () => a.has('red → green held'), 'the hold');
+    offset += DWELL + MIN;
+    await until(a, () => a.has(OWED_NOW), 'owed: a held alarm is not over');
+    await sleep(60);
+    online[CORE] = false;
+    alerts = [];
+    await sleep(60);
+    offset += mins * MIN;
+    await sleep(60);
+    assert.equal(typeof owedAt(), 'number', 'on record as the add-on stops');
+    a.stop();
+    offset += MIN;
+    online[CORE] = over;
+    const b = rig();
+    await until(b, () => b.has(OWED_RESTORED), 'and taken up by the next start');
+    for (let i = 0; i < 8; i++) { await sleep(40); offset += MIN; }
+    if (over) await until(b, () => played(b, 'green') === 1, 'control: the all-clear');
+    else {
+      await until(b, () => b.has(OWED_DROPPED), 'the owed all-clear settled');
+      assert.ok(b.has(`${HOT.id}: over, but not read as cleared`), b.logs.filter((l) => l.includes('held back')).join('\n'));
+    }
+    assert.equal(announces - heard, over ? 2 : 1, '★★★ no "All clear. All stations report normal." of cells last read as too hot, and silent before the restart and after it');
+    b.stop();
+    rmSync(STATUS_PATH, { force: true });
+  }
+});
+
+test('★★ v1.231.0 …and where its Core is read again in the half minute in which that is decided, and it is over: the all-clear is said, once', async () => {
+  online = { [CORE]: true };
+  const a = rig();
+  await sleep(80);
+  offset += 11 * MIN;
+  alerts = [HOT];
+  await until(a, () => played(a, 'red') === 1, 'the red announced');
+  await sleep(40);
+  alerts = [heldHot()];
+  await until(a, () => a.has('red → green held'), 'the hold');
+  offset += DWELL + MIN;
+  await until(a, () => a.has(OWED_NOW), 'owed');
+  online[CORE] = false;
+  alerts = [];
+  await sleep(60);
+  offset += 6 * MIN; // out of sight: open since now
+  await sleep(60);
+  offset += DWELL - 10_000;
+  await sleep(60);
+  online[CORE] = true;
+  await sleep(60);
+  offset += 15_000;
+  await sleep(80);
+  assert.ok(!a.has(OWED_DROPPED) && played(a, 'green') === 0, 'not decided before the alert monitor has looked');
+  offset += 20_000;
+  await until(a, () => played(a, 'green') === 1, '★★ the all-clear');
+  assert.ok(!a.has(OWED_DROPPED));
+});
+
+test('★★ v1.231.0 a critical that never counted (a Core muted as a spare) and then falls silent: the all-clear of another Core\'s alarm is said beside it', async () => {
+  online = { [CORE]: true };
+  const a = rig();
+  await sleep(80);
+  offset += 11 * MIN;
+  const spare = { ...HOT, annunciate: false, muteReason: 'bench spare' } as Alert;
+  alerts = [spare];
+  await sleep(60);
+  await switchedOff();
+  await sleep(60);
+  await coreTwo(a, 1);
+  await until(a, () => played(a, 'green') === 1, '★★ the all-clear of Core 2');
 });
 
 test('★★★ …and so where the fault arose inside the window and never counted: the all-clear of another Core\'s fault, held back for it, is dropped when its Core is switched off in fault', async () => {

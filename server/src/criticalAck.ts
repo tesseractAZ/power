@@ -30,8 +30,9 @@ export const REMIND_LATE_MS = 3 * 60 * 60_000;
 
 /** The criticals that say a part of the equipment itself is at fault, by id. Every critical temperature counts as well (category Thermal). */
 const EQUIPMENT_FAULTS: readonly string[] = ['shp2-src-err-', 'dpu-err-', 'shp2-pool-out', 'vdiff-crit-', 'cell-ovp-', 'soh-crit-'];
-/** The warnings that say so: a battery's slot without its hardware link, the error code of a solar input, a pack with a confirmed defect. */
-const EQUIPMENT_WARNINGS: readonly string[] = ['shp2-src-hw-', 'dpu-pvh-err-', 'dpu-pvl-err-', 'pack-defective-'];
+/** The warnings that say so: a battery's slot without its hardware link, a battery out of the pool (a warning while more than half of the pool is
+ *  left and the grid is there: one of three), the error code of a solar input, a pack with a confirmed defect. */
+const EQUIPMENT_WARNINGS: readonly string[] = ['shp2-src-hw-', 'shp2-pool-out', 'dpu-pvh-err-', 'dpu-pvl-err-', 'pack-defective-'];
 
 /** An alarm about a physical part: an error code, a battery out of the pool, a cell, a temperature. Not the battery level, the reserve,
  *  the weather, the feeds or the computer this runs on: those have alarms of their own. */
@@ -52,6 +53,13 @@ export interface CriticalRecord {
   lastMs: number;
   ackMs: number | null;
   ackBy: AckSource | null;
+  /** v1.231.0 — of a fault that is a warning and a critical in turn (standsAs): since when it is a warning, and no critical; 0, it has never been
+   *  one. Not there while it is a critical… */
+  warnMs?: number;
+  /** …since when it is a critical, where it was a warning before… */
+  worseMs?: number;
+  /** …and that it was acknowledged before that. */
+  ackedBefore?: true;
   /** The reminder last pushed, and last spoken, by the time it fell due. */
   pushedForMs: number | null;
   spokenForMs: number | null;
@@ -59,6 +67,21 @@ export interface CriticalRecord {
   dated?: true;
 }
 export type CriticalRecords = Map<string, CriticalRecord>;
+
+/** v1.231.0 — it has been no critical for longer than CRITICAL_GONE_MS, or never one: as a critical it is a new one, as a fault that was gone is. */
+const newAsCritical = (rec: Pick<CriticalRecord, 'warnMs'>, nowMs: number): boolean => rec.warnMs != null && nowMs - rec.warnMs > CRITICAL_GONE_MS;
+
+/**
+ * v1.231.0 — THE RECORD AS THE ALERT STANDS NOW: since when, from when its reminders count, and when it was acknowledged. One battery of three out
+ * of the pool is a warning while the grid is there, and a critical in every outage. A new critical (newAsCritical) stands since it became one: its
+ * first reminder falls due an hour later, and what was acknowledged before does not count for it, as a warning or in the last outage. What was
+ * acknowledged of the critical holds for the warning. The page tells by `sinceMs` whether what was acknowledged on it is still this one.
+ */
+export function standsAs(rec: CriticalRecord, a: Pick<Alert, 'severity'>, nowMs: number): Pick<CriticalRecord, 'sinceMs' | 'seenMs' | 'ackMs'> {
+  if (a.severity !== 'critical') return rec;
+  if (newAsCritical(rec, nowMs)) return { sinceMs: nowMs, seenMs: nowMs, ackMs: null };
+  return { sinceMs: rec.worseMs ?? rec.sinceMs, seenMs: rec.worseMs ?? rec.seenMs, ackMs: rec.ackedBefore === true ? null : rec.ackMs };
+}
 
 /** One fault: the alert and, where the same alert stands for different ones, its error code. */
 export const criticalKey = (a: Pick<Alert, 'id' | 'fault'>): string => (a.fault ? `${a.id}|${a.fault}` : a.id);
@@ -81,9 +104,21 @@ export function syncCriticals(recs: CriticalRecords, alerts: readonly Alert[], n
         // The onset is the id's: of an alert whose code has just changed it is the first code's, and the new fault is as old as its code.
         sinceMs: onset != null && onset <= nowMs && ![...recs.keys()].some((k) => k.startsWith(`${a.id}|`)) ? onset : nowMs,
         seenMs: nowMs, lastMs: nowMs, ackMs: null, ackBy: null, pushedForMs: null, spokenForMs: null, dated: true,
+        ...(a.severity === 'critical' ? {} : { warnMs: 0 }),
       });
       changed = true;
-    } else rec.lastMs = nowMs;
+    } else {
+      rec.lastMs = nowMs;
+      const critical = a.severity === 'critical'; // v1.231.0
+      if (critical && newAsCritical(rec, nowMs)) {
+        rec.worseMs = nowMs;
+        if (rec.ackMs != null) rec.ackedBefore = true;
+      }
+      if (critical === (rec.warnMs != null)) {
+        if (critical) delete rec.warnMs; else rec.warnMs = nowMs;
+        changed = true;
+      }
+    }
   }
   for (const [key, rec] of recs) {
     if (standing.has(key)) continue;
@@ -142,10 +177,8 @@ export function criticalsView(recs: CriticalRecords, alerts: readonly Alert[], n
   return criticalsOf(alerts).map((a) => {
     const key = criticalKey(a);
     const rec = recs.get(key);
-    return {
-      key, title: a.title, device: a.device, detail: a.detail, equipment: isEquipmentFault(a),
-      sinceMs: rec?.sinceMs ?? Math.min(onsetOf(a.id) ?? nowMs, nowMs), ackMs: rec?.ackMs ?? null,
-    };
+    const now = rec == null ? { sinceMs: Math.min(onsetOf(a.id) ?? nowMs, nowMs), ackMs: null } : standsAs(rec, a, nowMs);
+    return { key, title: a.title, device: a.device, detail: a.detail, equipment: isEquipmentFault(a), sinceMs: now.sinceMs, ackMs: now.ackMs };
   }).sort((x, y) => Number(x.ackMs != null) - Number(y.ackMs != null) || Number(y.equipment) - Number(x.equipment) || x.sinceMs - y.sinceMs);
 }
 
@@ -167,6 +200,8 @@ export function parseCriticals(text: string, nowMs: number): CriticalRecords {
     const ackMs = timeOrNull(v.ackMs);
     out.set(key, {
       sinceMs: v.sinceMs, seenMs: v.seenMs, lastMs: nowMs, ackMs, ackBy: ackMs != null && (v.ackBy === 'web' || v.ackBy === 'api') ? v.ackBy : null,
+      ...(v.warnMs === 0 || time(v.warnMs) ? { warnMs: v.warnMs } : {}), ...(time(v.worseMs) ? { worseMs: v.worseMs } : {}),
+      ...(ackMs != null && v.ackedBefore === true ? { ackedBefore: true } : {}),
       pushedForMs: timeOrNull(v.pushedForMs), spokenForMs: timeOrNull(v.spokenForMs), ...(v.dated === true ? { dated: true } : {}),
     });
   }
@@ -200,7 +235,7 @@ export interface CriticalAck {
   /** Acknowledge one critical that stands, or all of them (`key` null). Saved before the answer: unsaved, nothing is acknowledged. */
   ack: (key: string | null, by: AckSource, alerts: readonly Alert[], from?: Requester) => { ok: true; acknowledged: number } | { ok: false; code: 404 | 500; error: string };
   /** The faults in the equipment that owe a reminder now, and when it fell due. */
-  due: (alerts: readonly Alert[], clock: SiteClock) => Array<{ alert: Alert; rec: CriticalRecord; dueMs: number }>;
+  due: (alerts: readonly Alert[], clock: SiteClock) => Array<{ alert: Alert; rec: CriticalRecord; sinceMs: number; dueMs: number }>;
   /** A reminder was pushed, or spoken. */
   reminded: (how: 'pushed' | 'spoken', items: ReadonlyArray<{ rec: CriticalRecord; dueMs: number }>) => void;
 }
@@ -258,10 +293,11 @@ export function createCriticalAck(deps: CriticalAckDeps): CriticalAck {
       const nowMs = deps.now();
       const named = criticalsOf(alerts).filter((a) => key == null || criticalKey(a) === key);
       if (named.length === 0) return { ok: false, code: 404, error: 'that alarm does not stand any more' };
-      const fresh = named.map((a) => ({ a, rec: recs.get(criticalKey(a)) })).filter((x): x is { a: Alert; rec: CriticalRecord } => x.rec != null && x.rec.ackMs == null);
-      for (const { rec } of fresh) { rec.ackMs = nowMs; rec.ackBy = by; }
+      const fresh = named.map((a) => ({ a, rec: recs.get(criticalKey(a)) })).filter((x): x is { a: Alert; rec: CriticalRecord } => x.rec != null && standsAs(x.rec, x.a, nowMs).ackMs == null);
+      const before = fresh.map(({ rec }) => ({ ...rec }));
+      for (const { rec } of fresh) { rec.ackMs = nowMs; rec.ackBy = by; delete rec.ackedBefore; }
       if (fresh.length > 0 && !persist()) {
-        for (const { rec } of fresh) { rec.ackMs = null; rec.ackBy = null; }
+        fresh.forEach(({ rec }, i) => Object.assign(rec, before[i]));
         return { ok: false, code: 500, error: 'the acknowledgement could not be saved, so nothing is acknowledged' };
       }
       for (const { a } of fresh) {
@@ -274,8 +310,9 @@ export function createCriticalAck(deps: CriticalAckDeps): CriticalAck {
       const nowMs = deps.now();
       return criticalsOf(alerts).filter(isEquipmentFault).flatMap((alert) => {
         const rec = recs.get(criticalKey(alert));
-        const dueMs = rec == null ? null : reminderDueAt(rec, nowMs, clock);
-        return rec == null || dueMs == null ? [] : [{ alert, rec, dueMs }];
+        const now = rec == null ? null : standsAs(rec, alert, nowMs);
+        const dueMs = now == null ? null : reminderDueAt(now, nowMs, clock);
+        return rec == null || now == null || dueMs == null ? [] : [{ alert, rec, sinceMs: now.sinceMs, dueMs }];
       });
     },
     reminded: (how, items) => {

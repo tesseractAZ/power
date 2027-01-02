@@ -10,10 +10,10 @@
  *
  * THE BOOT GATE. Until the store is hydrated (SnapshotStore.firstPollSettledAt) a tick reads a
  * PARTIAL device map: the device list has landed, but only the devices whose quota already answered
- * carry a projection. On 2026-10-12 the first tick after a host reboot (22:04:09) had no panel pool %
- * and one of the three roster Cores (49 %); the fallback mean read 49 % against a real 52 %, the
- * armed 50 % rung fired, and the house heard it at 22:06:33 and again for the real crossing at
- * 22:26:45. The ladders are a DEDICATED audible path (broadcast.announce, outside the broadcast's
+ * carry a projection. The first tick after one host reboot had no panel pool % and one of the three
+ * roster Cores (49 %); the fallback mean read 49 % against a real 52 %, the armed 50 % rung fired,
+ * and the house heard it two minutes later and again for the real crossing twenty minutes after
+ * that. The ladders are a DEDICATED audible path (broadcast.announce, outside the broadcast's
  * boot-confirmation holds), so they wait here for the hydrated map, bounded by BOOT_HYDRATION_MAX_MS
  * from start (the alert monitor's bound): past it, what exists is fed exactly as before, so a cloud
  * outage at boot never holds a real alarm for good. The 'hydrated' event and the bound each run a

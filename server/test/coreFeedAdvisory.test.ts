@@ -82,9 +82,10 @@ test('★★ index.ts: the speakers, the phone, the page and the route hang on t
     '  onCounted: (counted) => { countedByVoice = counted; },', '  counted: () => countedByVoice,', '  ack: criticalAck,',
     '  namedAloudAt: (fp) => broadcast.namedAloudAt(fp),', '  alerts: () => store.get().alerts ?? [],',
     "  pushesWarnings: () => loadNotifyConfig().minSeverity === 'warning',",
+    '  canPush: () => isConfigured(loadNotifyConfig()),', '  allowed: (a) => isPriorityEnabled(priorityOf(a)),', // v1.231.0
     '    return s == null ? null : recorder.runSince?.(s.sn, s.metric, s.code, Date.now() - CODE_RUN_LOOKBACK_MS) ?? null;',
     '  push: async (msg) => { const cfg = loadNotifyConfig(); if (isConfigured(cfg)) await sendNotification(cfg, msg); },',
-    '  announce: (priority, message, messageEs) => broadcast.announce(priority, message, messageEs, { selfRetried: true }),',
+    '  announce: (priority, message, messageEs, breaksQuiet) => broadcast.announce(priority, message, messageEs, { selfRetried: true, quietHeld: !breaksQuiet }),',
   ]) assert.equal(src.split(`\n${line}\n`).length - 1, 1, line);
   assert.match(src, /criticals: criticalAck\.view\(s\.alerts \?\? \[\]\) \};/);
   assert.match(src, /'\/api\/criticals\/ack',\n {2}\{ preHandler: \[requireWriteAuth, criticalAckRateLimit\] \},/);

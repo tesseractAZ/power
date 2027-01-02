@@ -28,10 +28,10 @@ export const REMINDER_CARD = 'critical_reminder';
 const hourText = (h: number): string => `${h % 12 === 0 ? 12 : h % 12} ${h < 12 ? 'AM' : 'PM'}`;
 
 /** The phone's words for the faults that owe a reminder. */
-export function reminderPush(items: ReadonlyArray<{ alert: Alert; rec: { sinceMs: number } }>, nowMs: number): NotifyMessage {
+export function reminderPush(items: ReadonlyArray<{ alert: Alert; sinceMs: number }>, nowMs: number): NotifyMessage {
   const alerts = items.map((x) => x.alert);
   const first = pickPrimaryAlert(alerts, 'red') ?? pickPrimaryAlert(alerts, 'yellow') ?? alerts[0]!;
-  const since = items.find((x) => x.alert === first)!.rec.sinceMs;
+  const since = items.find((x) => x.alert === first)!.sinceMs;
   const others = items.filter((x) => x.alert !== first).map((x) => `Also: ${x.alert.title} — ${x.alert.detail}`);
   return {
     title: `Not acknowledged: ${first.title}`,
@@ -58,7 +58,13 @@ export interface StandingAlarmsDeps {
   speaks: () => { criticals: boolean; warnings: boolean };
   /** Whether the phone gets warnings at all. */
   pushesWarnings: () => boolean;
-  announce: (priority: AlarmPriority, message: string, messageEs: string) => Promise<{ ok: boolean; error?: string }>;
+  /** v1.231.0 — whether a push goes anywhere: nothing is noted as pushed where there is no channel. */
+  canPush: () => boolean;
+  /** v1.231.0 — whether alarms of this one's priority are sent at all (Alert Settings): one switched off is not repeated either. */
+  allowed: (a: Alert) => boolean;
+  /** `breaksQuiet` (v1.231.0): whether it may sound in the quiet hours where critical alarms may. A warning never does, whatever its priority: the
+   *  broadcast holds the yellow condition then, too. */
+  announce: (priority: AlarmPriority, message: string, messageEs: string, breaksQuiet: boolean) => Promise<{ ok: boolean; error?: string }>;
   push: (msg: NotifyMessage) => Promise<void>;
   /** Take the reminder's card down. */
   closeCard: (msg: NotifyMessage) => Promise<void>;
@@ -94,8 +100,8 @@ export function startStandingAlarms(deps: StandingAlarmsDeps, everyMs = TICK_MS)
 
   const remind = async (alerts: readonly Alert[]): Promise<void> => {
     const nowMs = deps.now();
-    const due = deps.ack.due(alerts, deps.clock);
-    const toPush = due.filter((x) => (x.rec.pushedForMs ?? 0) < x.dueMs && (x.alert.severity === 'critical' || deps.pushesWarnings()));
+    const due = deps.ack.due(alerts, deps.clock).filter((x) => deps.allowed(x.alert));
+    const toPush = !deps.canPush() ? [] : due.filter((x) => (x.rec.pushedForMs ?? 0) < x.dueMs && (x.alert.severity === 'critical' || deps.pushesWarnings()));
     if (toPush.length > 0 && nowMs - pushTriedMs >= RETRY_MS) {
       pushTriedMs = nowMs;
       try {
@@ -111,9 +117,9 @@ export function startStandingAlarms(deps: StandingAlarmsDeps, everyMs = TICK_MS)
     const toSay = due.filter((x) => (x.rec.spokenForMs ?? 0) < x.dueMs && (x.alert.severity === 'critical' ? speaks.criticals : speaks.warnings));
     if (toSay.length > 0 && nowMs - spokenTriedMs >= RETRY_MS) {
       spokenTriedMs = nowMs;
-      const since = new Map(toSay.map((x) => [x.alert, x.rec.sinceMs]));
+      const since = new Map(toSay.map((x) => [x.alert, x.sinceMs]));
       const words = buildReminderMessage(toSay.map((x) => x.alert), (a) => nowMs - (since.get(a) ?? nowMs));
-      const r = words == null ? { ok: true } : await deps.announce(words.priority, words.en, words.es);
+      const r = words == null ? { ok: true } : await deps.announce(words.priority, words.en, words.es, toSay.some((x) => x.alert.severity === 'critical'));
       if (r.ok) deps.ack.reminded('spoken', toSay);
       if (r.ok && words != null) deps.log(`standing-alarms: reminder spoken — ${toSay.map((x) => `"${x.alert.title}"`).join(', ')}, not acknowledged`);
       else if (!r.ok && !QUIET.test(r.error ?? '')) deps.log(`standing-alarms: the reminder was not spoken (${r.error ?? 'no answer'}); tried again in ${RETRY_MS / 60_000} min`);
@@ -132,7 +138,7 @@ export function startStandingAlarms(deps: StandingAlarmsDeps, everyMs = TICK_MS)
     if (a == null || deps.now() < newsNextMs) return;
     newsNextMs = deps.now() + RETRY_MS;
     const level = a.severity === 'critical' ? 'red' : 'yellow';
-    const r = await deps.announce(priorityOf(a), buildAlertMessage(level, [a]), buildAlertMessageEs(level, [a]));
+    const r = await deps.announce(priorityOf(a), buildAlertMessage(level, [a]), buildAlertMessageEs(level, [a]), level === 'red');
     if (r.ok) {
       const s = seen.get(alertFingerprint(a));
       if (s != null) s.doneMs = deps.now();

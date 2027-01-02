@@ -156,7 +156,7 @@ test('#4: a genuinely successful dispatch still earns verification', () => {
 
 test('THE DEFECT (#12): the consent notice bypasses the same-level storm gate', () => {
   // v1.213.0 — beside selfRetried (the caller retries the notice itself: no deferred replay of it here).
-  assert.match(SRC, /opts\?: \{ consentNotice\?: boolean; selfRetried\?: boolean; replayStale\?: \(\) => string \| null \},\n    \): Promise</,
+  assert.match(SRC, /opts\?: \{ consentNotice\?: boolean; selfRetried\?: boolean; quietHeld\?: boolean; replayStale\?: \(\) => string \| null \},\n    \): Promise</,
     'announce() must accept a consent-notice flag');
   assert.match(SRC, /runBroadcast\(level, priority, message, opts\?\.consentNotice === true, messageEs, false, 'dedicated', null, undefined, undefined, undefined, ownRetry, opts\?\.replayStale\)/,
     'the flag must reach runBroadcast as bypassStormGate');

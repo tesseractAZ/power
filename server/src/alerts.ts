@@ -3267,8 +3267,8 @@ export function computeAlerts(
         // band note the dpu-err alert uses.
         const n = srcErr.code;
         // v1.14.0 — debounce, mirroring the dpu-err pattern (same 3-min window):
-        // a transient device-reported error (fired 05:35:01, cleared 05:36:01 on
-        // 2026-07-12) woke the house with a 64-s audible red + critical push. The
+        // a transient device-reported error that cleared after a minute went out as
+        // a 64-s audible red + critical push. The
         // CRITICAL is held until the SAME count has stood for the window; no
         // onset context (older callers) fires immediately — a real fault is
         // never silently lost, it just waits one debounce. v1.225.0 — standingErrCode.

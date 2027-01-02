@@ -223,7 +223,7 @@ interface PersistState {
 
 /** v0.15.22 — a calmer classification must hold this long before the latch
  *  steps down. Without it, a projection hovering at a tier boundary (observed
- *  Jun 12: hoursToEmpty oscillating around the 3.0 h critical threshold while
+ *  live: hoursToEmpty oscillating around the 3.0 h critical threshold while
  *  the EV charged) flapped critical→high→critical, and every re-cross
  *  re-announced the SAME critical message — the household heard it 4+ times
  *  in under an hour. Escalations are unaffected (always immediate). */

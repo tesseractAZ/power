@@ -172,9 +172,9 @@ export interface PostureTracker {
 /* ─── v0.15.20 — persistence across restarts ─────────────────────────────
  * The tracker was process-local, so an add-on restart mid-event flapped the
  * published posture (amber → normal-on-a-half-warm-forecast → amber within a
- * couple of minutes; observed live Jun 11 19:28 local). The HA consumers are
+ * couple of minutes; observed live). The HA consumers are
  * escalation-edge-triggered, so a flap fires a spurious restore-then-reclamp
- * (and a heartbeat pulse) at the family. Persisting {posture, changedAtMs,
+ * (and a heartbeat pulse) at the lights. Persisting {posture, changedAtMs,
  * calmerSinceMs} means a restart resumes the HELD posture: a half-warm calmer
  * reading is just a de-escalation candidate that has to survive the 15-min
  * hold — by which time the forecast is warm and the flap never reaches HA. */

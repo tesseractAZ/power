@@ -240,7 +240,7 @@ gated by **five** layers (`server/src/index.ts`, `server/src/ecoflow/commands.ts
    (env, default `30000` ms) returning `429` while cooling down.
 
 The non-debug device writes all use the documented `PD303_APP_SET` shape and the audit log:
-- `POST /api/device/refresh-cloud/:sn`: a cloud-presence refresh that re-sends the last `backupReserveSoc` read, a no-op while that is still the panel's value. Cooldown `REFRESH_COOLDOWN_MS = 30_000` per SN.
+- `POST /api/device/refresh-cloud/:sn`: a cloud-presence refresh that sends the `backupReserveSoc` that is meant to be set once more ([what goes out](02-2-home-assistant-wiring.md#refreshshp2cloudpresence--the-documented-no-op-write)), a no-op while that is the panel's value. Refused (409) while a charge holds the reserve, and where no reserve of the panel is known (v1.231.0). Cooldown `REFRESH_COOLDOWN_MS = 30_000` per SN.
 - `setBackupReserveSoc` (audit action `night-charge-reserve`, 5-min per-SN cooldown, integer within the reserve write envelope). Used by the supervised night-charge reserve write (v1.50.0, §15.8b) and, since v1.114.0, by the owner reserve floor `POST /api/reserve-floor`. That route requires write-auth, shares a 10/h limit, and is refused with 409 while a night-charge write holds the reserve up (§12h).
 - `setChannelForceCharge` (audit action `charge-now-ch{n}`, slot 1–3, 5-min cooldown; since v1.186.0 an OFF is limited only by earlier OFFs). Used by the Charge Now responder's OFF (`CHARGE_NOW_RESPONSE: supervised`, v1.84.0, §12c) and by the night force-charge ON/OFF (v1.165.0).
 - `setForceChargeCeiling` (audit action `force-charge-ceiling`, `foceChargeHight` 80–100, 5-min cooldown). Used by the night force-charge ceiling sync (v1.165.0).
@@ -752,6 +752,7 @@ multi-arch image — it does **not** build on the host. Once the GitHub Release 
 - `maintenance-windows.json` — the Cores' maintenance windows, open and ended within 24 h, longer while a telemetry gap one absorbs stands (v1.197.0; atomic; an unreadable file shelves nothing, and an end that cannot be saved removes the file).
 - `energy-settings-check.json` — the Energy settings check's record of announced problems and their notifications (atomic; an unreadable file is kept as `.bad` and the check starts afresh; closed rows pruned after 30 days).
 - `panel-slot-temp.json` — the panel-slot battery temperature alarm's standing levels and the transitions of the last 24 h (v1.219.0; beside the database; atomic; with a missing or unreadable file no alarm is carried across the restart).
+- `reserve-orders.json` — the last order of each panel's backup reserve that was to stay (a restore, a floor set through `POST /api/reserve-floor`, one that "Refresh cloud" sent), and when it was sent (v1.231.0; keyed by serial; atomic; with a missing or unreadable file "Refresh cloud" goes by the panel's own last answer).
 - `audio/` — startup-generated klaxon WAVs (served at `/audio/*`).
 - `audio-render/` — on-demand rendered klaxon+TTS announcements (served at `/audio-render/*`, `wildcard:true`).
 - Operator-uploaded chimes dir (served at `/chimes/*`).
@@ -948,9 +949,9 @@ re-adoption). Harness: `scripts/mutate-settings-drift.mjs` (6 mutants).
 Consumes the peak-grid-draw observation (verdict + slot-numbered force-charge
 states) published by the alert monitor (`setLastPeakDrawObservation`) — never
 re-derives the economics; a stale observation (>3 min) is no basis to act. The
-draw is the AC input of the Cores that report (`aggregateFleetFlow`): a Core that is
-offline in the EcoFlow cloud is not in it, so on-peak charging of that Core alone gives
-no verdict, no push and no OFF.
+draw is the AC input of the Cores that report and, for a Core that sends no reading, what the
+panel meters at its slot (v1.231.0, `peakDrawFlows`). While that slot is not read either, the
+verdict is `unread`: the responder pushes and writes nothing, and the episode goes on.
 Modes via `CHARGE_NOW_RESPONSE` (fail-safe to `advisory`): advisory = one
 [Medium] push per episode; supervised = announce + audited
 `setChannelForceCharge` write (PD303_APP_SET, 5-min per-slot cooldown) +
@@ -963,7 +964,7 @@ read every slot OFF; a slot it says nothing of is not confirmed, and one it has 
 is not written again if someone switches it ON. Six minutes after the write
 (`FORCE_OFF_RETRY_AFTER_MS`, past the write path's own cooldown) a slot that is not
 confirmed gets its one retry, but only while the on-peak draw itself, measured at the
-Cores, goes on, and not while a storm advisory stands. Twelve minutes after the first write (six after the retry) a push says
+Cores or their slots, goes on, and not while a storm advisory stands. Twelve minutes after the first write (six after the retry) a push says
 that the OFF did not take effect, where a body from three minutes or more after the
 write reads ON, or that it is not confirmed, where none shows what came of it. Once the
 night's own force charge has switched slots ON (`forceChargeInFlight`) the check ends
@@ -973,7 +974,7 @@ write path refused it every time. Rails: storm-prep hold (stand-down while any `
 is active, logged once per episode); episode latch (releases when the verdict
 clears or force charge reads OFF); daily cap 2 (past it: advise, never
 write); OFF is the only writable value. Harness:
-`scripts/mutate-charge-now.mjs` (15 mutants).
+`scripts/mutate-charge-now.mjs` (17 mutants).
 
 ### 12d. HA statistics export (`haStatistics.ts`, v1.89.0)
 
@@ -1223,7 +1224,7 @@ non-throwing failure and "was the operator told" was unanswerable from any
 artifact. ★ An add-on write always appears in the write log — an EXTERNAL move
 is provable by that log being empty for the transition.
 
-Harness: `scripts/mutate-reserve-posture.mjs` (8 mutants) covers both silent
+Harness: `scripts/mutate-reserve-posture.mjs` (55 mutants, 47 of them on what "Refresh cloud" may send) covers both silent
 inversions — the magnitude proxy returning, and the arbitrage window paging
 nightly — plus the runway regression and a corrupt-prior fallback.
 

@@ -470,19 +470,43 @@ force-charge path, which the daytime cost charge uses as well (v1.228.0).
 
 #### `refreshShp2CloudPresence` — the documented no-op write
 
-A documented **no-op**: re-send the current `backupReserveSoc` back to the SHP2
-(`{ cmdCode: 'PD303_APP_SET', params: { backupReserveSoc } }`). No state changes while that value is
-still the panel's: it is the last one read, whatever its age, and a reserve changed since then is set
-back to it. The round-trip forces EcoFlow's cloud to refresh the device's presence — the actual fix for
-the "cloud says offline, LAN says online" wedge.
+A documented **no-op**: send the SHP2 its `backupReserveSoc` once more
+(`{ cmdCode: 'PD303_APP_SET', params: { backupReserveSoc } }`). The round-trip forces EcoFlow's cloud to
+refresh the device's presence: the actual fix for the "cloud says offline, LAN says online" wedge.
+
+No state changes while that value is what is set, and the last reading may not be: it can be the raise
+of a charge that is over. `reserveToSendAgain` (v1.231.0; `nightChargeActuator.ts`) sends the last word
+on the reserve, whoever gave it. Two are compared by their times:
+
+- the panel's newest answer, as of when the panel sent it (`reserveWord`; kept in `shadow-witness.json`,
+  so that neither an older answer of the cloud nor a restart takes its place);
+- the last order of this add-on that was to stay (`reserve-orders.json`): a restore, a floor set through
+  `POST /api/reserve-floor`, or one that this button sent, as of when it was sent. The raise of a charge is
+  none. An order whose answer was lost counts; one that never went out, or that EcoFlow's cloud refused,
+  does not. Nor does a charge, if that is how every try of its raise ended (`attemptRefusedAtMs` on its
+  record).
+
+| State | Sent |
+|---|---|
+| A charge of ours holds the reserve, or may (any leg of the cycle), and nothing was ordered since its raise | nothing (`reserve-held`) |
+| …its window is over or it was cancelled, and still nothing was ordered | what its restore puts back, or somebody else's value that the panel has read since the raise |
+| The panel sent its answer more than 2 minutes after the order (`RESERVE_TAKEN_MS`), and it is not the raise | that answer |
+| It did not | the order |
+| Neither is known | nothing (`no-snapshot`) |
+
+With night charging switched off, a raise is taken back for a day after its close; a reading of it that
+the panel sent later than that is a reserve like any other. A charge counts for the house panel alone. A
+reserve changed in the EcoFlow app since the panel last reported is set back; the dialog names the value
+and says so.
 
 - **Rate limit:** `REFRESH_COOLDOWN_MS = 30 s` per (action, sn); returns
   `rate-limited` + remaining ms when hot.
 - **Sanity bound:** `backupReserveSoc` must be an integer in **[10, 50]** (raised to 90 in v1.161.0, returned to 50 in v1.164.0 when the device proved the limit) or the write is
   refused (`no-reserve-soc`) rather than pushing a garbage value.
 - Endpoint: **`POST /api/device/refresh-cloud/:sn`** (`preHandler: requireWriteAuth`).
-  404 unknown sn; 409 `no-snapshot` when no current reserve is available; 429 rate-limited;
-  502 other failure. Cooldown readable at `GET /api/device/refresh-cloud-cooldown?sn=…`.
+  404 unknown sn; 409 with one of the codes above; 429 rate-limited; 502 other failure. With `?pct=`, the value that the dialog named, another one is not
+  sent (409 `reserve-changed`). `GET /api/device/refresh-cloud-cooldown?sn=…` gives the cooldown and, as
+  `sends`, the value that would go out now or the reason why none would.
 
 #### `debugSendCommand` — arbitrary command (admin, off by default)
 
@@ -526,8 +550,8 @@ first); surfaced at **`GET /api/writes/log`**.
 | `/api/debug/pool-out` | GET | none | the pool-out tracker per panel, by role and never by serial (the reference, the four verdicts on the newest body with their inputs, the streak, the episode, the reader's view of that body) and the event capture files by index; it takes no parameter (v1.208.0) |
 | `/api/debug/mqtt-summary` | GET | none | per-SN msg counts + cmdIds seen |
 | `/api/version` | GET | none | `{ version, builtAt, ref }` (build-time env) |
-| `/api/device/refresh-cloud/:sn` | POST | write | cloud-presence refresh: re-sends the last reserve read to the panel |
-| `/api/device/refresh-cloud-cooldown?sn=` | GET | none | cooldown state |
+| `/api/device/refresh-cloud/:sn` | POST | write | cloud-presence refresh: sends the panel the reserve that is meant to be set once more |
+| `/api/device/refresh-cloud-cooldown?sn=` | GET | none | cooldown state, and what the refresh would send |
 | `/api/device/send-command` | POST | write + debug token | arbitrary allow-listed command |
 | `/api/writes/log?limit=` | GET | write | tail of the audit log (default 50, max 500 entries); write-auth because rows carry source IPs and attempted command shapes |
 | `/api/maintenance` | GET | none (120 a minute) | the maintenance windows in force and those ended in the last 24 h (the alert monitor's API summary) |
@@ -620,7 +644,7 @@ self-consumption, carbon and tariff 15 min, forecast and degradation 30 min.
 | `POOL_UNKNOWN_PATH` | `pool-unknown.json` beside the DB (supervised), else disabled | since when each pool has not been read, carried across a restart (v1.187.4; every panel outage since v1.224.0); `''` disables |
 | `PACK_GHOSTS_PATH` | `pack-ghosts.json` beside the DB (supervised), else disabled | hidden ghost pack slots carried across a restart (v1.187.1); `''` disables |
 | `POOL_ENERGY_BASIS_DIR` | beside the DB (supervised), else disabled | directory for `pool-energy-basis.json` (the analytics worker's held per-Core capacity ratios and applied scale) and `pool-energy-basis-panels.json` (the main thread's, secondary panels) — v1.187.19, §5.1.3a; and `pool-energy-basis-cushion.json` (the main thread's, the house panel, read by the night-charge cushion line) — v1.199.0; and `pool-energy-basis-bridge.json` (the main thread's, the recorder's: the energy bridge's per-slot capacity) — v1.207.0; `''` disables |
-| `SHADOW_WITNESS_PATH` | `shadow-witness.json` beside the DB | last SHP2 shadow witness (v1.148.0); since v1.220.3 also where a new process starts its memory of panel bodies seen (the last 64 a panel, since v1.225.0, with its last pool reading and what the next one is judged by; since v1.226.0 its last word on the grid) |
+| `SHADOW_WITNESS_PATH` | `shadow-witness.json` beside the DB | last SHP2 shadow witness (v1.148.0); since v1.220.3 also where a new process starts its memory of panel bodies seen (the last 64 a panel, since v1.225.0, with its last pool reading and what the next one is judged by; since v1.226.0 its last word on the grid; since v1.231.0 its last backup reserve) |
 | `POLL_SUMMARY_EVERY` | `30` | polls per poll-duration summary line (v1.148.0) |
 
 (`BACKUP_POOL_COHERENCE_SLACK_PCT = 5`, `BACKUP_POOL_HEALTHY_BASELINE_PCT = 30`,

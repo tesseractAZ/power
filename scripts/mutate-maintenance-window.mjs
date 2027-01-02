@@ -314,6 +314,48 @@ const MUTANTS = [
     to: "      if (w.action === 'drop') return { drop: w.reason, unread }; /* MUTANT */",
     why: 'The all-clear that failed at the speakers is never retried once a Core is shelved before its retry: nobody heard it.',
   },
+  {
+    id: "xl. ★★★ the all-clear a window held back is said over a Core that fell silent in it (v1.231.0)",
+    file: BC,
+    find: "        const lost = lostFromSight(); // v1.231.0",
+    to: "        const lost: string[] = []; /* MUTANT */",
+    why: "The alarm has no error code, so the rule of v1.225.0 does not see it.",
+  },
+  {
+    id: "xli. ★★★ …and so where only the window holds it",
+    file: BC,
+    find: "    if (shelvedAllClearOwed != null) for (const id of heldNow) spokenFor.add(id); // v1.231.0\n",
+    to: "    /* MUTANT */\n",
+    why: "The green of the hold has emptied the set: what the window holds must be put back.",
+  },
+  {
+    id: "xlii. ★★ an alarm that never counted silences the all-clear of another",
+    file: BC,
+    find: ".filter((id) => spokenFor.has(id));",
+    to: "; /* MUTANT */",
+    why: "A bench spare that is switched off while it is hot, and the house is never told that its own alarm is over.",
+  },
+  {
+    id: "xliii. ★★ the one that was dropped silences the next as well",
+    file: BC,
+    find: "        const lost = lostFromSight(); // v1.231.0\n        spokenFor.clear();\n",
+    to: "        const lost = lostFromSight(); /* MUTANT */\n",
+    why: "One all-clear is not said over it, not every one after.",
+  },
+  {
+    id: "xliv. ★★ …and so where the window held it back",
+    file: BC,
+    find: " && deferredCondition == null && !lostReadAgain()) {",
+    to: " && deferredCondition == null) { /* MUTANT */",
+    why: "The Core is back, its cells are cool, and the all-clear is dropped for half a minute's sake.",
+  },
+  {
+    id: "xlv. ★★★ what only the window holds is not written down when it is put back",
+    file: BC,
+    find: "    if (JSON.stringify(openCriticals(criticalsSeen, spokenFor)) !== openWritten) persistStatus(); // v1.231.0\n",
+    to: "    /* MUTANT */\n",
+    why: "The green of the hold was the last thing on record, and it had emptied the set: after a restart the all-clear is said over the Core that was switched off.",
+  },
 ];
 
 // Mutants run in parallel, each in its own copy of the tree (scripts/lib/mutateParallel.mjs).

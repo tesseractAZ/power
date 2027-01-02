@@ -3,9 +3,9 @@ import type { Alert } from './alerts.js';
 /**
  * v1.69.0 — TELEMETRY-BLIND self-alert.
  *
- * On 2026-08-04 the house was powered down to reset the SHP2. The Pi has no
+ * The house was once powered down to reset the SHP2. The Pi has no
  * battery-backed RTC, so it booted with a stale clock, and DNS was still coming up
- * (EAI_AGAIN at 16:20) so systemd-timesyncd could not sync. The clock sat 170 s
+ * (EAI_AGAIN) so systemd-timesyncd could not sync. The clock sat 170 s
  * behind real time. EcoFlow signs every API request with a timestamp, so every poll
  * returned `8521: signature is wrong` and the add-on held ZERO telemetry:
  *

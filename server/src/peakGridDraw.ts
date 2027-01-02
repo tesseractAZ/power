@@ -78,6 +78,11 @@ export interface PeakDrawInputs {
   panelLoadW: number | null;
   /** Fleet PV production, watts. */
   pvW: number | null;
+  /** v1.231.0 — what the Cores that send no reading of their own take from the grid, as the panel meters it at their slots (alertMonitor.ts
+   *  peakDrawFlows). Added as it stands: the slot's meter reads what goes into the battery, so no house load is taken off it. */
+  slotIntakeW?: number;
+  /** v1.231.0 — the Cores, by serial, of which nobody knows now what they take in: they send no reading, and their slot is not read either. */
+  unreadCores?: readonly string[];
   /** Pack state of charge, percent. */
   socPct: number | null;
   /** The configured backup reserve, percent. heldByChargeWrite: the prior floor while a
@@ -101,8 +106,11 @@ export interface PeakDrawInputs {
 }
 
 /** One Core's grid intake. `acInWatts` is the DPU's own AC input — the same field
- *  `aggregateFleetFlow` sums into `acIn`, so the parts always agree with the total. */
+ *  `aggregateFleetFlow` sums into `acIn`, so the parts always agree with the total. v1.231.0: for a Core that
+ *  sends no reading, what the panel meters at its slot. */
 export interface CoreDraw {
+  /** v1.231.0 — its serial: evaluatePeakDraw keeps who took the power in. */
+  sn?: string;
   label: string;
   acInWatts: number;
 }
@@ -142,6 +150,8 @@ export interface PeakDrawVerdict {
   /** heldByChargeWrite: measured against the prior floor because the night charge's restore did
    *  not take; the alert then says so, with the reserve the panel reads and the one to restore. */
   heldByChargeWrite?: { panelReservePct: number | null; floorPct: number | null } | null;
+  /** v1.231.0 — charging that was seen and cannot be read now, as it was last read: it is not known to be over (evaluatePeakDraw). */
+  unread?: PeakDrawVerdict & { readAtMs: number };
 }
 
 /**
@@ -184,7 +194,7 @@ export function assessPeakDraw(
     return idle('below-reserve');
   }
 
-  const toBattery = gridToBatteryW(i.gridImportW, i.panelLoadW, i.pvW);
+  const toBattery = gridToBatteryW(i.gridImportW, i.panelLoadW, i.pvW) + Math.max(0, i.slotIntakeW ?? 0);
   if (toBattery < cfg.minChargeW) return idle(null);
 
   const heldForMs = i.onsetMs == null ? 0 : i.nowMs - i.onsetMs;
@@ -227,8 +237,10 @@ export function trackOnset(conditionHolds: boolean, nowMs: number): number | nul
   if (onsetMs == null) onsetMs = nowMs;
   return onsetMs;
 }
+/** v1.231.0 — the charging as it was last read, and the Cores that took the power in then, those among them that were not read included. */
+let lastRead: { verdict: PeakDrawVerdict & { readAtMs: number }; cores: readonly string[] } | null = null;
 /** Test seam. */
-export function resetPeakDrawOnset(): void { onsetMs = null; }
+export function resetPeakDrawOnset(): void { onsetMs = null; lastRead = null; }
 
 /**
  * The whole evaluation for one tick — the ONLY entry point callers should use.
@@ -248,8 +260,15 @@ export function evaluatePeakDraw(
 ): PeakDrawVerdict {
   const probe = assessPeakDraw({ ...i, onsetMs: null }, tariff, cfg);
   const holds = probe.suppressed === null && probe.gridToBatteryW > 0;
+  // v1.231.0 — WHAT CANNOT BE READ HAS NOT ENDED. While one of the Cores that took the power in is not read, the charging stands as it was last read: on
+  // the list, in words that say so (peakGridDrawAlerts), and since when it did. Read again it goes on or is over. The end of on-peak is the clock's.
+  const still = (i.unreadCores ?? []).filter((sn) => lastRead?.cores.includes(sn));
+  if (!holds && probe.onPeak && lastRead != null && still.length > 0) return { ...probe, unread: lastRead.verdict };
   const onset = trackOnset(holds, i.nowMs);
-  return assessPeakDraw({ ...i, onsetMs: onset }, tariff, cfg);
+  const verdict = assessPeakDraw({ ...i, onsetMs: onset }, tariff, cfg);
+  const took = i.coreDraws.flatMap((c) => (c.sn != null && c.acInWatts > 0 ? [c.sn] : []));
+  lastRead = holds ? { verdict: { ...verdict, readAtMs: i.nowMs }, cores: [...took, ...still] } : null;
+  return verdict;
 }
 
 /* ─── the last observation (for the v1.84.0 Charge Now responder) ─────────── */
@@ -290,7 +309,12 @@ export function forceChargeText(on: string[] | null): string {
     + ' setting — check each unit\'s task mode and AC charging power in the EcoFlow app.';
 }
 
+/** v1.231.0 — what the notice says first while the charging cannot be read. */
+export const PEAK_DRAW_UNREAD_TEXT = 'This is the last reading: what the batteries take in cannot be read now, and whether the charging goes on is not known.';
+
 export function peakGridDrawAlerts(v: PeakDrawVerdict, nowMs: number): Alert[] {
+  // v1.231.0 — off the list, it was "All clear" to the speakers after three minutes, and news again once it was read.
+  if (v.unread != null) return peakGridDrawAlerts(v.unread, v.unread.readAtMs).map((a) => ({ ...a, detail: `${PEAK_DRAW_UNREAD_TEXT} ${a.detail}` }));
   if (!v.active) return [];
   const kw = (v.gridToBatteryW / 1000).toFixed(1);
   const mins = Math.max(1, Math.round(v.heldForMs / 60_000));

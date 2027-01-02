@@ -41,6 +41,19 @@ test('THE 08-04 RESPONSE: supervised turns OFF exactly the ON channels, once per
   assert.equal(decideChargeNowResponse(s, inputs({ nowMs: T0 + 60_000 })).kind, 'none');
 });
 
+test('★★ v1.231.0 the slots are not read for some minutes: nothing is decided on them, and the episode is not over: one advice, not two', () => {
+  const s = freshResponderState();
+  const on = (over: Partial<ResponderInputs>) => decideChargeNowResponse(s, inputs({ mode: 'advisory', ...over })).kind;
+  assert.equal(on({ verdictActive: false, verdictUnread: true }), 'none');
+  assert.equal(on({}), 'advise');
+  assert.equal(on({ nowMs: T0 + 60_000, verdictActive: false, verdictUnread: true }), 'none');
+  assert.equal(on({ nowMs: T0 + 120_000 }), 'none', '★★ it was advised a second time');
+  assert.equal(on({ nowMs: T0 + 180_000, verdictActive: false }), 'none');
+  assert.equal(on({ nowMs: T0 + 240_000 }), 'advise', 'control: read as over, the next one is another');
+  const src = readFileSync(new URL('../src/index.ts', import.meta.url), 'utf8');
+  assert.ok(src.includes('      verdictUnread: obs.verdict.unread != null,\n'), 'and the tick passes it on');
+});
+
 test('readback: device shows OFF → verified; still ON past grace → one retry → honest failure', () => {
   const s = freshResponderState();
   decideChargeNowResponse(s, inputs());

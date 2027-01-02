@@ -60,6 +60,13 @@ test('★★★ taskLabel: a DISCHARGE task reads "Scheduled discharge", not "Sc
   assert.doesNotMatch(panel, /function taskLabel\(/, 'one definition, in strategyText.ts');
 });
 
+test('★★ v1.231.0 the night-charge card, and with it the Cancel of a charge that is armed or under way, is on the tab while the panel is offline, too', () => {
+  const offline = panel.slice(panel.indexOf('  if (!p) {'), panel.indexOf('  const s = p.strategy;'));
+  assert.match(offline, /SHP2 not available/);
+  assert.match(offline, /^ +<NightChargeCard \/>$/m);
+  assert.equal(panel.match(/^ +<NightChargeCard \/>$/gm)?.length, 2, 'and once in the other case');
+});
+
 test('fmtClock: a minute of the day on a 12-hour clock', () => {
   assert.equal(fmtClock(0), '12:00a');
   assert.equal(fmtClock(640), '10:40a');

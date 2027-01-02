@@ -30,8 +30,9 @@ import { fileURLToPath } from 'node:url';
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SERVER = resolve(REPO, 'server');
 const PEAK = resolve(SERVER, 'src/peakGridDraw.ts');
+const AM = resolve(SERVER, 'src/alertMonitor.ts'); // v1.231.0
 
-const SUBSET = ['test/peakGridDraw.test.ts'];
+const SUBSET = ['test/peakGridDraw.test.ts', 'test/peakSilentCores.test.ts'];
 
 const MUTANTS = [
   {
@@ -128,6 +129,159 @@ const MUTANTS = [
     find: '    .filter((c) => c.acInWatts >= CORE_ATTRIBUTION_MIN_W)',
     to: '    .filter(() => true) /* MUTANT */',
     why: 'Every Core would be listed, including ones at 0 W, making the report useless.',
+  },
+  {
+    id: "xvi. ★★★ what the panel's slots take in is not counted (v1.231.0)",
+    find: " + Math.max(0, i.slotIntakeW ?? 0);",
+    to: "; /* MUTANT */",
+    why: "With every Core silent the check reads 0 W, whatever is charging.",
+  },
+  {
+    id: "xvii. ★★★ …nor handed over",
+    file: AM,
+    find: "      slotIntakeW: peakCores.slotIntakeW,\n",
+    to: "      /* MUTANT */\n",
+    why: "The rule stands, and is not fed.",
+  },
+  {
+    id: "xviii. ★★ a Core charged from another one counts as grid energy",
+    file: AM,
+    find: "Math.min(s.takenW, s.gridW)",
+    to: "s.takenW /* MUTANT */",
+    why: "The main draws less than the slots take in: the rest is not bought.",
+  },
+  {
+    id: "xix. ★★ a battery that supplies the house counts",
+    file: AM,
+    find: "    if (w <= 0) continue;\n",
+    to: "    /* MUTANT */\n",
+    why: "The sign of the meter says which way it goes.",
+  },
+  {
+    id: "xx. ★★★ a Core that reports counts twice",
+    file: AM,
+    find: "    if (own.some((d) => d.sn === sn)) continue;\n",
+    to: "    /* MUTANT */\n",
+    why: "By its own reading, and at its slot.",
+  },
+  {
+    id: "xxi. ★★ a Core on the bench counts",
+    file: AM,
+    find: "filter((d) => isShp2Connected(d.sn, connected) && (dpuContentFresh(d, nowMs) || !listings.some((l) => l.src.sn === d.sn)));",
+    to: "filter((d) => (dpuContentFresh(d, nowMs) || !listings.some((l) => l.src.sn === d.sn))); /* MUTANT */ void isShp2Connected; void connected;",
+    why: "The total never took it in; the names must agree with it.",
+  },
+  {
+    id: "xxii. ★★★ the figures of a panel that is not read now are taken",
+    file: AM,
+    find: " || !shp2ReadbackFresh(panel, nowMs)) { unreadCores.push(sn); continue; }",
+    to: ") { unreadCores.push(sn); continue; } /* MUTANT */",
+    why: "A charge would stand on a reading of an hour ago.",
+  },
+  {
+    id: "xxiii. ★★ …and those of a body that is an older one",
+    file: AM,
+    find: "panel.bodyOlder === true || ",
+    to: "/* MUTANT */ ",
+    why: "The cloud answers, with an older one of its own.",
+  },
+  {
+    id: "xxiv. ★★★ \"Resolved\" of a charge that can no longer be seen",
+    find: "  if (v.unread != null) return peakGridDrawAlerts(v.unread, v.unread.readAtMs).map((a) => ({ ...a, detail: `${PEAK_DRAW_UNREAD_TEXT} ${a.detail}` }));\n",
+    to: "  /* MUTANT */\n",
+    why: "Nobody has read it as over; and after three minutes the speakers say \"All clear\".",
+  },
+  {
+    id: "xxv. ★★★ …because the check is not told",
+    file: AM,
+    find: "      unreadCores: peakCores.unreadCores,\n",
+    to: "      /* MUTANT */\n",
+    why: "The same.",
+  },
+  {
+    id: "xxvi. ★★ …or takes it as an end",
+    find: "  if (!holds && probe.onPeak && lastRead != null && still.length > 0) return { ...probe, unread: lastRead.verdict };\n",
+    to: "  /* MUTANT */\n",
+    why: "Read again it would need its ten minutes once more, and be told a second time.",
+  },
+  {
+    id: "xxvii. ★★ the end of the on-peak hours does not end it",
+    find: " && probe.onPeak && lastRead != null && still.length > 0)",
+    to: " && lastRead != null && still.length > 0) /* MUTANT */",
+    why: "The clock says so, whatever is read.",
+  },
+  {
+    id: "xxviii. ★★ any Core that is not read keeps it open",
+    find: "(i.unreadCores ?? []).filter((sn) => lastRead?.cores.includes(sn));",
+    to: "[...(i.unreadCores ?? [])]; /* MUTANT */",
+    why: "The Cores that took the power in are read as over, and the notice stands on for one that never did.",
+  },
+  {
+    id: "xxix. ★★★ the online flag of a panel is taken for a reading",
+    file: AM,
+    find: "!shp2ReadbackFresh(panel, nowMs)",
+    to: "!deviceEvidencePositive(panel, nowMs) || !shp2AnswerCurrent(panel, nowMs) /* MUTANT */",
+    why: "A panel whose polls fail flips offline and back: what it said half an hour ago is taken as read now.",
+  },
+  {
+    id: "xxx. ★★★ a Core that sends nothing any more counts by what it read last",
+    file: AM,
+    find: "(dpuContentFresh(d, nowMs) || !listings.some((l) => l.src.sn === d.sn))",
+    to: "true /* MUTANT */",
+    why: "The device list goes on calling it online: 18 kW unnoticed, or a notice that stands on a figure of an hour ago.",
+  },
+  {
+    id: "xxxi. ★★ …and in a home without a panel it does not count at all",
+    file: AM,
+    find: "(dpuContentFresh(d, nowMs) || !listings.some((l) => l.src.sn === d.sn))",
+    to: "dpuContentFresh(d, nowMs) /* MUTANT */",
+    why: "There is no slot to read it at.",
+  },
+  {
+    id: "xxxii. ★★ a Core that is not read is forgotten while another one goes on",
+    find: "cores: [...took, ...still]",
+    to: "cores: took /* MUTANT */",
+    why: "Then that one ends, and \"Resolved\" goes out of both.",
+  },
+  {
+    id: "xxxiii. ★★ a Core that took nothing in keeps it",
+    find: "(c.sn != null && c.acInWatts > 0 ? [c.sn] : [])",
+    to: "(c.sn != null ? [c.sn] : []) /* MUTANT */",
+    why: "As xxviii.",
+  },
+  {
+    id: "xxxiv. ★★ the notice does not say that it is the last reading",
+    find: "detail: `${PEAK_DRAW_UNREAD_TEXT} ${a.detail}`",
+    to: "detail: a.detail /* MUTANT */",
+    why: "It would state as of now what nobody can see.",
+  },
+  {
+    id: "xxxv. ★★★ a restart in the middle of it: \"Resolved\", and pushed again a minute later",
+    file: AM,
+    find: "\n          || (id === PEAK_GRID_DRAW_ALERT_ID && peakChargeOpen), // v1.231.0\n",
+    to: ", /* MUTANT */\n",
+    why: "The sweep after the start comes before the ten minutes are over.",
+  },
+  {
+    id: "xxxvi. ★★ …where the panel is read",
+    file: AM,
+    find: "peakDraw.onPeak && (peakCores.unreadCores.length > 0 || (peakDraw.suppressed == null && peakDraw.gridToBatteryW > 0));",
+    to: "peakDraw.onPeak && peakCores.unreadCores.length > 0; /* MUTANT */",
+    why: "As xxxv.",
+  },
+  {
+    id: "xxxvii. ★★ …and where it is not",
+    file: AM,
+    find: "peakDraw.onPeak && (peakCores.unreadCores.length > 0 || (peakDraw.suppressed == null && peakDraw.gridToBatteryW > 0));",
+    to: "peakDraw.onPeak && peakDraw.suppressed == null && peakDraw.gridToBatteryW > 0; /* MUTANT */",
+    why: "Nobody has read it as over.",
+  },
+  {
+    id: "xxxviii. ★★ …and it is held for ever once on-peak is over",
+    file: AM,
+    find: "peakDraw.onPeak && (peakCores.unreadCores.length > 0 || ",
+    to: "(peakCores.unreadCores.length > 0 || /* MUTANT */ ",
+    why: "With the panel away for a day the notice of yesterday would still be open on the phone.",
   },
 ];
 

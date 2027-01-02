@@ -136,8 +136,9 @@ test('of the content clock only the witness STRING is persisted — never its ti
   const s = src('snapshot.ts');
   const i = s.indexOf('private saveContentFreshness');
   const body = s.slice(i, s.indexOf('\n  }\n', i));
-  // v1.225.0 — beside it the last bodies, the pool's last reading, and what the next one is judged by: no clock of the replay latch.
-  assert.match(body, /out\[sn\] = \{ witness, bodies: bodiesToFile\(this\.poolBodies\.get\(sn\)\), poolLastRead: this\.poolLastRead\.get\(sn\), poolHold: this\.backupPoolHoldBySn\.get\(sn\), poolRun: this\.poolRuns\.get\(sn\), gridWord: this\.gridWords\.get\(sn\) \};/);
+  // v1.225.0 — beside it the last bodies, the pool's last reading, and what the next one is judged by: no clock of the replay latch. v1.231.0 — nor is the
+  // time of the panel's last word on its reserve one: that is when the panel sent it.
+  assert.match(body, /out\[sn\] = \{ witness, bodies: bodiesToFile\(this\.poolBodies\.get\(sn\)\), poolLastRead: this\.poolLastRead\.get\(sn\), poolHold: this\.backupPoolHoldBySn\.get\(sn\), poolRun: this\.poolRuns\.get\(sn\), gridWord: this\.gridWords\.get\(sn\), reserveWord: this\.reserveWords\.get\(sn\) \};/);
   assert.ok(!/firstSeenMs|repeats/.test(body));
 });
 

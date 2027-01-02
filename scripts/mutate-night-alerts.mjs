@@ -415,6 +415,10 @@ const MUTANTS = [
     find: '    return since.length > 0 ? Math.min(...since) : null;',
     to: '    return since.length > 0 ? Math.max(...since) : null; /* MUTANT */',
     why: 'With two panels named, the fresher one sets the clock.' },
+  { id: 'B6-poll-failed', file: SN, tests: [T_BLIND],
+    find: "      notePollHealth(false, 'poll-failed'); // v1.231.0",
+    to: '      // MUTANT',
+    why: 'A poll that fails as a whole leaves the last verdict standing: "ok" through a whole outage of the cloud.' },
 ];
 
 await runMutantsParallel({
