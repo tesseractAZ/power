@@ -376,7 +376,7 @@ test('★★★ F2.1 the "Ended" notice of a standing alarm whose slot went unre
 
 /* ═══════════ F2.2 — an owed "Resolved" whose slot read a fault again and then went unread ═══════════ */
 
-const OWED_ENDED_BODY = (since: string) => 'SHP2 slot 3 reports error code 533 (battery/BMS protection band). The battery unit in that slot reports it itself. EcoFlow\'s public code list does not have this code; EcoFlow support can say what it means.\n\n'
+const OWED_ENDED_BODY = (since: string) => 'SHP2 slot 3 reports error code 533 (battery/BMS protection band). The battery unit in that slot reports it itself. EcoFlow\'s public code list does not have this code; the EcoFlow app or EcoFlow support can say what it means.\n\n'
   + `This alarm was read as cleared, and its "Resolved" was still to be sent when slot 3 reported an error code again. Since ${since} the panel has answered without an error code for slot 3, or has not listed the slot as connected. `
   + 'This alarm is closed on that, not on a reading that shows the fault cleared: whether it has cleared is not known here.';
 
@@ -485,7 +485,7 @@ test('F2.2 control: a clear reading still ends the debt with "Resolved", and a d
     await owedThenFaultThenOut(h);
     await h.go(at(14, 30), OK());                           // back in its slot, connected, code 0
     assert.deepEqual(h.timed(), [`14:04 ${RAISED}`, `14:30 ${RESOLVED}`], 'a reading decides it: "Resolved"');
-    assert.equal(h.pushes.at(-1)!.body, 'SHP2 slot 3 reports error code 533 (battery/BMS protection band). The battery unit in that slot reports it itself. EcoFlow\'s public code list does not have this code; EcoFlow support can say what it means.\n\n(condition cleared)');
+    assert.equal(h.pushes.at(-1)!.body, 'SHP2 slot 3 reports error code 533 (battery/BMS protection band). The battery unit in that slot reports it itself. EcoFlow\'s public code list does not have this code; the EcoFlow app or EcoFlow support can say what it means.\n\n(condition cleared)');
     for (const m of [31, 62]) await h.go(at(14, m), OUT());
     assert.equal(h.timed().length, 2, 'and no "Ended" follows it');
   } finally { h.stop(); }

@@ -55,6 +55,8 @@ export interface CriticalRecord {
   /** The reminder last pushed, and last spoken, by the time it fell due. */
   pushedForMs: number | null;
   spokenForMs: number | null;
+  /** v1.230.1 — its start is not looked up in the recorded readings: this version noted it, or has looked already. */
+  dated?: true;
 }
 export type CriticalRecords = Map<string, CriticalRecord>;
 
@@ -78,7 +80,7 @@ export function syncCriticals(recs: CriticalRecords, alerts: readonly Alert[], n
       recs.set(key, {
         // The onset is the id's: of an alert whose code has just changed it is the first code's, and the new fault is as old as its code.
         sinceMs: onset != null && onset <= nowMs && ![...recs.keys()].some((k) => k.startsWith(`${a.id}|`)) ? onset : nowMs,
-        seenMs: nowMs, lastMs: nowMs, ackMs: null, ackBy: null, pushedForMs: null, spokenForMs: null,
+        seenMs: nowMs, lastMs: nowMs, ackMs: null, ackBy: null, pushedForMs: null, spokenForMs: null, dated: true,
       });
       changed = true;
     } else rec.lastMs = nowMs;
@@ -92,6 +94,16 @@ export function syncCriticals(recs: CriticalRecords, alerts: readonly Alert[], n
     }
   }
   return changed;
+}
+
+/** How far back the recorded readings are asked for the start of an error code: some 9,000 samples, one every 5 minutes. */
+export const CODE_RUN_LOOKBACK_MS = 30 * 24 * 60 * 60_000;
+
+/** v1.230.1 — the recorded series that holds the error code of a slot's alarm, and the code it stands on; null for every other alarm. */
+export function slotCodeSeries(a: Pick<Alert, 'id' | 'fault' | 'sourceSn'>): { sn: string; metric: string; code: number } | null {
+  const slot = /^shp2-src-err-(\d+)(?:-|$)/.exec(a.id)?.[1];
+  const code = /^err(\d+)$/.exec(a.fault ?? '')?.[1];
+  return slot != null && code != null && a.sourceSn != null ? { sn: a.sourceSn, metric: `src${slot}_err`, code: Number(code) } : null;
 }
 
 /** The site clock, as the reminders read it. */
@@ -155,7 +167,7 @@ export function parseCriticals(text: string, nowMs: number): CriticalRecords {
     const ackMs = timeOrNull(v.ackMs);
     out.set(key, {
       sinceMs: v.sinceMs, seenMs: v.seenMs, lastMs: nowMs, ackMs, ackBy: ackMs != null && (v.ackBy === 'web' || v.ackBy === 'api') ? v.ackBy : null,
-      pushedForMs: timeOrNull(v.pushedForMs), spokenForMs: timeOrNull(v.spokenForMs),
+      pushedForMs: timeOrNull(v.pushedForMs), spokenForMs: timeOrNull(v.spokenForMs), ...(v.dated === true ? { dated: true } : {}),
     });
   }
   return out;
@@ -173,6 +185,8 @@ export interface CriticalAckDeps {
   now: () => number;
   /** When the alert with this id began, kept over restarts (alertOnset.getAlertOnset). */
   onsetOf: (id: string) => number | undefined;
+  /** v1.230.1 — since when the recorded readings say this very fault (slotCodeSeries, recorder.runSince); null where nothing is recorded. */
+  readSince?: (a: Alert) => number | null;
   log: { info: (m: string) => void; warn: (m: string) => void };
   /** The write log's line for an acknowledgement. */
   audit?: (e: { action: string; params: Record<string, unknown>; source: Requester }) => void;
@@ -211,8 +225,30 @@ export function createCriticalAck(deps: CriticalAckDeps): CriticalAck {
       return false;
     }
   };
+  const asked = new WeakSet<CriticalRecord>();
+  /** v1.230.1 — v1.230.0 took the time of an update for the start of an error code that stood before it: the noted start of such an alarm does not
+   *  outlive a start of the add-on. Its records are put right once, from the recorded readings, and only to an earlier time. Not a record made
+   *  since: the readings may reach back, over hours without any, to a fault that has ended. */
+  const sinceRead = (a: Alert, rec: CriticalRecord): boolean => {
+    if (rec.dated === true || asked.has(rec)) return false;
+    asked.add(rec);
+    try {
+      const since = deps.readSince?.(a) ?? null;
+      if (since != null) rec.sinceMs = Math.min(rec.sinceMs, since);
+    } catch (e) {
+      deps.log.warn(`critical-ack: since when "${a.title}" is read could not be looked up (${(e as Error)?.message ?? e})`);
+      return false; // asked again after the next start
+    }
+    rec.dated = true;
+    return true;
+  };
   const step = (alerts: readonly Alert[]): void => {
-    if (syncCriticals(recs, alerts, deps.now(), deps.onsetOf)) persist();
+    let changed = syncCriticals(recs, alerts, deps.now(), deps.onsetOf);
+    for (const a of criticalsOf(alerts)) {
+      const rec = recs.get(criticalKey(a));
+      if (rec != null && sinceRead(a, rec)) changed = true;
+    }
+    if (changed) persist();
   };
   return {
     step,

@@ -2,7 +2,8 @@
 /**
  * mutate-critical-ack.mjs — committed mutation harness for v1.230.0: the alarms that stand (server/src/criticalAck.ts, newAlarms.ts,
  * standingAlarms.ts), the critical the words name (voiceNews.criticalNewsFirst, redReplayGate), and the battery units whose own connection is
- * an advisory (shp2Membership.coreFeedIsAdvisory).
+ * an advisory (shp2Membership.coreFeedIsAdvisory). v1.230.1: the faults that the EcoFlow app explains (ecoflow/errorCodes.ts), and when
+ * a fault began (criticalAck.ts, recorder.runSince).
  *
  * WHY COMMITTED: a battery unit's error code was announced once, early on a weekend morning, and stood for days before anybody knew of it; and
  * the alarm that came beside it later was announced in its words. Each rule here makes the house say something, or keeps it from saying
@@ -25,8 +26,12 @@ const RG = resolve(REPO, 'server/src/redReplayGate.ts');
 const MB = resolve(REPO, 'server/src/shp2Membership.ts');
 const AL = resolve(REPO, 'server/src/alerts.ts');
 const TT = resolve(REPO, 'server/src/ttsService.ts');
+const EC = resolve(REPO, 'server/src/ecoflow/errorCodes.ts');
+const AM = resolve(REPO, 'server/src/alertMonitor.ts');
+const RC = resolve(REPO, 'server/src/recorder.ts');
+const IX = resolve(REPO, 'server/src/index.ts');
 
-const SUBSET = ['test/criticalAck.test.ts', 'test/coreFeedAdvisory.test.ts', 'test/redReplayGate.test.ts'];
+const SUBSET = ['test/criticalAck.test.ts', 'test/coreFeedAdvisory.test.ts', 'test/redReplayGate.test.ts', 'test/codeRunSince.test.ts'];
 
 const MUTANTS = [
   {
@@ -357,6 +362,104 @@ const MUTANTS = [
     find: "spare || (isDpuProduct(d.productName) && viaPanel(d.sn)) ? 'info' : 'warning',",
     to: "spare ? 'info' : 'warning', /* MUTANT */",
     why: 'The same silence under another name.',
+  },
+  {
+    id: "h1. ★★★ the app's number is worked out for every code",
+    file: EC,
+    find: 'export const appFault = (code: number): AppFault | null => APP_FAULTS.get(code) ?? null;',
+    to: 'export const appFault = (code: number): AppFault | null => (code > 0 ? { ...APP_FAULTS.get(63)!, app: 1000 + code } : null); /* MUTANT */',
+    why: 'Every code would be told as the one fault that is known, with an advice to shut the unit down.',
+  },
+  {
+    id: "h2. ★★ the alert leaves out the app's number and its advice",
+    file: EC,
+    find: '    ? ` The EcoFlow app shows it as ${f.app}, ${f.en}. Its advice: ${f.advice}. ${f.how}.`',
+    to: "    ? ` EcoFlow's code list: ${f.en}.` /* MUTANT */",
+    why: 'The list does not have it, and what to do about it is left out.',
+  },
+  {
+    id: 'h3. ★★ the speakers say only the number of the panel',
+    file: EC,
+    find: '    ? { en: `an ${f.en}, code ${f.app} in the EcoFlow app`,',
+    to: '    ? { en: `error code ${code}`, /* MUTANT */',
+    why: 'Nobody finds that number in the EcoFlow app.',
+  },
+  {
+    id: 'h4. ★★ …and the Spanish announcement too',
+    file: EC,
+    find: ' es: `un ${f.es}, código ${f.app} en la aplicación de EcoFlow` }',
+    to: ' es: `el código de error ${code}` } /* MUTANT */',
+    why: 'As above, in the other language.',
+  },
+  {
+    id: 'h5. ★★ how to do what is advised is left out',
+    file: EC,
+    find: ' Its advice: ${f.advice}. ${f.how}.`',
+    to: ' Its advice: ${f.advice}.` /* MUTANT */',
+    why: 'The advice alone does not say which button, nor for how long; held too long, it resets the unit\'s radios.',
+  },
+  {
+    id: 'i1. ★★★ the noted start of an error code outlives a start of the add-on',
+    file: AM,
+    find: '    alertFeedOwning(id) != null ? !coldFeedOwns(id) : storeHydrated();',
+    to: "    alertFeedOwning(id) != null ? !coldFeedOwns(id) : storeHydrated() && !id.startsWith('shp2-src-err-'); /* MUTANT */",
+    why: 'THE FINDING: a fault of the quiet hours would be old news after a power cut, and said at 9 AM with the reminder; another code would be as old as the first.',
+  },
+  {
+    id: 'i2. ★★★ the record of v1.230.0 keeps the time of the update',
+    file: CA,
+    find: '      if (since != null) rec.sinceMs = Math.min(rec.sinceMs, since);',
+    to: '      /* MUTANT */',
+    why: 'THE CASE: a fault of six days began at the update, on the page and in the reminders.',
+  },
+  {
+    id: 'i3. ★★ readings that reach back less far make a fault younger',
+    file: CA,
+    find: '      if (since != null) rec.sinceMs = Math.min(rec.sinceMs, since);',
+    to: '      if (since != null) rec.sinceMs = since; /* MUTANT */',
+    why: 'Recorded readings are kept for a time; a fault that is older would get younger.',
+  },
+  {
+    id: 'i4. ★★ readings that cannot be read are asked for at every look',
+    file: CA,
+    find: '    if (rec.dated === true || asked.has(rec)) return false;',
+    to: '    if (rec.dated === true) return false; /* MUTANT */',
+    why: 'A warning in the log twice a minute, and a busy database asked as often.',
+  },
+  {
+    id: 'i5. ★★ the run is taken from the first reading there is',
+    file: RC,
+    find: 'other == null ? sinceMs : other.ts + 1, Number.MAX_SAFE_INTEGER)',
+    to: 'sinceMs /* MUTANT */, Number.MAX_SAFE_INTEGER)',
+    why: 'A code that came and went last week would be told as standing since then.',
+  },
+  {
+    id: 'i6. ★★ the recorder is not asked',
+    file: IX,
+    find: '    return s == null ? null : recorder.runSince?.(s.sn, s.metric, s.code, Date.now() - CODE_RUN_LOOKBACK_MS) ?? null;',
+    to: '    return null; /* MUTANT */',
+    why: 'As i2.',
+  },
+  {
+    id: 'i7. ★★★ the recorded readings are asked again after every start',
+    file: CA,
+    find: '...(v.dated === true ? { dated: true } : {}),',
+    to: '/* MUTANT */',
+    why: 'After hours without a reading the same code would be told as standing since the fault that had ended.',
+  },
+  {
+    id: 'i8. ★★★ … and for a fault whose alarm came with this version',
+    file: CA,
+    find: 'pushedForMs: null, spokenForMs: null, dated: true,',
+    to: 'pushedForMs: null, spokenForMs: null, /* MUTANT */',
+    why: 'The same, without any start.',
+  },
+  {
+    id: 'i9. ★★ a look-up that failed counts as made',
+    file: CA,
+    find: '      return false; // asked again after the next start',
+    to: '      /* MUTANT */',
+    why: 'A database that is locked once would leave the time of an update as the start of the fault.',
   },
 ];
 

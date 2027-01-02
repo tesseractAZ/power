@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  createCriticalAck, criticalKey, criticalsView, isEquipmentFault, parseCriticals, reminderDueAt, serializeCriticals, syncCriticals,
+  createCriticalAck, criticalKey, criticalsView, isEquipmentFault, parseCriticals, reminderDueAt, serializeCriticals, slotCodeSeries, syncCriticals,
   CRITICAL_GONE_MS, REMIND_FIRST_MS, REMIND_HOURS, REMIND_LATE_MS, type CriticalRecords, type SiteClock,
 } from '../src/criticalAck.js';
 import {
@@ -17,7 +17,7 @@ import {
 import { startStandingAlarms, reminderPush, NEXT_CRITICAL_MS, REMINDER_CARD, RETRY_MS, SETTLE_MS, type StandingAlarmsDeps } from '../src/standingAlarms.js';
 import { buildReminderMessage, pickPrimaryAlert, stoodFor } from '../src/ttsService.js';
 import { criticalNewsFirst } from '../src/voiceNews.js';
-import { errorCodeMeaning, errorCodeSentence } from '../src/ecoflow/errorCodes.js';
+import { appFault, errorCodeMeaning, errorCodeSentence, errorCodeSpoken } from '../src/ecoflow/errorCodes.js';
 import { zonedParts, zonedWallTimeMs } from '../src/siteTime.js';
 import { alertFingerprint } from '../src/redReplayGate.js';
 import type { Alert } from '../src/alerts.js';
@@ -145,6 +145,62 @@ test('★★ the controller: nothing is acknowledged unless it is saved, and one
   assert.equal(again.view([slot()])[0]!.ackMs, now - DAY, 'kept over a restart');
   assert.equal(again.view([reserve])[0]!.ackMs, null);
   assert.deepEqual(again.ack(null, 'api', [slot(), reserve]), { ok: true, acknowledged: 1 }, 'all: the one that was left');
+});
+
+test('★★★ v1.230.1 a start that v1.230.0 took from an update is put right from the recorded readings: once, never to a later one, and not that of a record made since', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ack-since-'));
+  const path = join(dir, 'a.json');
+  const now = at(D, 12);
+  const PANEL = 'PANEXXX00XXX0001';
+  const s63 = slot(3, 63, { sourceSn: PANEL }), s64 = slot(3, 64, { sourceSn: PANEL });
+  assert.deepEqual(slotCodeSeries(s63), { sn: PANEL, metric: 'src3_err', code: 63 });
+  assert.deepEqual(slotCodeSeries({ ...s63, id: `shp2-src-err-2-${PANEL}` }), { sn: PANEL, metric: 'src2_err', code: 63 }, 'a second panel has its serial in the id');
+  for (const a of [slot(), { ...s63, fault: undefined }, { ...s63, id: 'shp2-src-hw-3' }, { ...reserve, sourceSn: PANEL }]) assert.equal(slotCodeSeries(a), null, a.id);
+
+  let read = now - 6 * DAY, broken = false;
+  const asked: number[] = [], warns: string[] = [];
+  const start = () => createCriticalAck({
+    path, now: () => now, onsetOf: () => now - HOUR, log: { info: () => {}, warn: (m) => warns.push(m) },
+    readSince: (a) => {
+      const q = slotCodeSeries(a);
+      if (q == null) return null;
+      asked.push(q.code);
+      if (broken) throw new Error('database is locked');
+      return read;
+    },
+  });
+  const since = (c: ReturnType<typeof start>, a: Alert) => c.view([a])[0]!.sinceMs;
+  const onFile = (a: Alert) => (JSON.parse(readFileSync(path, 'utf8')) as { alarms: Record<string, { sinceMs: number; ackMs: number | null }> }).alarms[criticalKey(a)]!;
+  /** As v1.230.0 left it. */
+  const wrote = (sinceMs: number, ackMs: number | null = null) => writeFileSync(path, JSON.stringify({ version: 1, alarms: { [criticalKey(s63)]: { sinceMs, seenMs: sinceMs, lastMs: now, ackMs, ackBy: ackMs == null ? null : 'web' } } }));
+
+  // THE CASE: read for six days, on file since an update an hour ago, and acknowledged meanwhile.
+  wrote(now - HOUR, now - MIN);
+  const ack = start();
+  ack.step([s63, reserve]); ack.step([s63, reserve]);
+  assert.deepEqual([since(ack, s63), since(ack, reserve)], [now - 6 * DAY, now - HOUR], 'one that is no error code keeps its noted start');
+  assert.deepEqual([onFile(s63).sinceMs, onFile(s63).ackMs], [now - 6 * DAY, now - MIN], 'saved, and still acknowledged');
+  start().step([s63]);
+  assert.deepEqual(asked, [63], 'a look through days of readings is made once, and not again after the next start');
+  // Readings that reach back less far than what is known do not make it younger.
+  wrote(now - 6 * DAY); read = now - DAY;
+  start().step([s63]);
+  assert.equal(onFile(s63).sinceMs, now - 6 * DAY);
+  // None that can be read change nothing, and are asked for again after the next start.
+  wrote(now - HOUR); read = now - 6 * DAY; broken = true;
+  const locked = start();
+  locked.step([s63]); locked.step([s63]);
+  assert.deepEqual([since(locked, s63), warns.length], [now - HOUR, 1]);
+  assert.match(warns[0]!, /since when "Energy source error" is read could not be looked up \(database is locked\)/);
+  broken = false;
+  start().step([s63]);
+  assert.equal(onFile(s63).sinceMs, now - 6 * DAY);
+  // One whose alarm came with this version is as old as its alarm: its readings may reach back, over hours without any, to one that has ended.
+  const looks = asked.length;
+  rmSync(path);
+  start().step([s64]); start().step([s64]);
+  assert.deepEqual([onFile(s64).sinceMs, asked.length], [now - HOUR, looks], 'also after the next start');
+  rmSync(dir, { recursive: true, force: true });
 });
 
 /* ───────────────────────────── new warnings ───────────────────────────── */
@@ -376,8 +432,10 @@ test('★★★ a critical the broadcast has not named is said in its own words:
   assert.ok(night.log.every((l) => !/not announced/.test(l)), 'quiet hours are not logged at every try');
   night.answer = { ok: true };
   const t0 = night.now;
-  await night.run(RETRY_MS + MIN + NEXT_CRITICAL_MS);
-  assert.deepEqual(night.said.map((m) => /slot 3/.test(m) ? 'slot' : /blind/.test(m) ? 'blind' : m), ['slot', 'blind'], `both, within ${Math.round((night.now - t0) / MIN)} minutes of their end`);
+  while (night.said.length === 0 && night.now - t0 < RETRY_MS + MIN) await night.run(MIN / 2);
+  assert.equal(night.said.length, 1, 'the first with the next try');
+  await night.run(NEXT_CRITICAL_MS);
+  assert.deepEqual(night.said.map((m) => /slot 3/.test(m) ? 'slot' : /blind/.test(m) ? 'blind' : m), ['slot', 'blind'], 'the second a minute after the first, not at the pace of the tries');
 });
 
 test('★★★ the words of a red name the critical that has come, not the one that ranks first by its kind', () => {
@@ -432,6 +490,81 @@ test('★★★ a fault in the equipment is repeated after an hour, on the speak
   assert.ok(seen!.cards.at(-1)!.some((a) => a.id === 'shp2-src-err-1' && a.severity === 'critical'), 'the alarm itself stands');
 });
 
+/** The record of slot 1's error code in a house's folder, and that of the recorder. */
+const recordOf = (dir: string, code = 63) => (JSON.parse(readFileSync(join(dir, 'critical-ack.json'), 'utf8')) as { alarms: Record<string, { sinceMs: number; seenMs: number }> }).alarms[`shp2-src-err-1|err${code}`]!;
+const houseOf = (dir: string) => JSON.parse(readFileSync(join(dir, 'house.json'), 'utf8')) as { t0: number; codeRead: { sinceMs: number } };
+
+test('★★★ v1.230.1 after the update from v1.230.0 a fault that stands is neither said nor pushed again, and the page gives the time of its first reading', T, (t) => {
+  let folder = '';
+  const [, after] = house(t, [{ min: 20, pool: 60, slotCode: 63, cores: 'dark' }], (dir) => {
+    folder = dir;
+    const file = JSON.parse(readFileSync(join(dir, 'critical-ack.json'), 'utf8')) as { alarms: Record<string, { sinceMs: number; dated?: true }> };
+    const rec = file.alarms['shp2-src-err-1|err63']!;
+    rec.sinceMs += 10 * MIN; delete rec.dated; // as that version left it: the time of its own start
+    writeFileSync(join(dir, 'critical-ack.json'), JSON.stringify(file));
+    return [{ min: 25 }];
+  });
+  assert.deepEqual([after!.said, after!.pushed], [[], []]);
+  assert.equal(recordOf(folder).sinceMs, houseOf(folder).codeRead.sinceMs);
+});
+
+test('★★★ v1.230.1 … and one that came in the last moments before the stop, neither pushed nor said, is both after it', T, (t) => {
+  const [before, after] = house(t, [{ min: 3.5, pool: 60, slotCode: 63, cores: 'dark' }], [{ min: 20 }]);
+  assert.deepEqual([before!.said, before!.pushed], [[], []]);
+  assert.ok(before!.cards.at(-1)!.some((a) => a.id === 'shp2-src-err-1'), 'it stood');
+  assert.deepEqual([after!.said, after!.pushed], [['the slot'], ['[Critical] Energy source error — House Panel']]);
+});
+
+test('★★★ v1.230.1 … also in the quiet hours, where its code was read before the stop and its alarm came after it: it is said as soon as they end', T, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'standing-quiet-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (steps: NightStep[]) => night({ dir, reserve: 10, env: { BROADCAST_MIN_SEVERITY: 'warning', BROADCAST_QUIET_HOURS: '9-11' }, steps }); // the rig's clock begins at 10 AM
+  const before = run([{ min: 12, pool: 60, slotCode: 0, cores: 'dark' }, { min: 2, slotCode: 63 }]);
+  assert.ok(before.cards.at(-1)!.every((a) => a.id !== 'shp2-src-err-1'), 'control: not raised yet');
+  const after = run([{ min: 60 }]);
+  assert.deepEqual(before.heard.concat(after.heard).map((h) => [Math.floor(h.min), /Energy source error/.test(h.words), /Reminder/.test(h.words)]), [[60, true, false]], 'at 11 AM, and not as a reminder');
+  assert.deepEqual(after.pushed.map((p) => p.title), ['Power · [Critical] Energy source error — House Panel']);
+  const rec = recordOf(dir);
+  assert.ok(Math.abs(rec.seenMs - rec.sinceMs) < MIN, 'its alarm came after the start: the page gives that time');
+});
+
+test('★★★ v1.230.1 … and where the code changes in the quiet hours after a start: the new one is said as soon as they end, not only with the reminder', T, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'standing-change-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (steps: NightStep[]) => night({ dir, reserve: 10, env: { BROADCAST_MIN_SEVERITY: 'warning', BROADCAST_QUIET_HOURS: '11-12' }, steps }); // the rig's clock begins at 10 AM
+  run([{ min: 65, pool: 60, slotCode: 63, cores: 'dark' }]);
+  const after = run([{ min: 70, slotCode: 64 }]);
+  assert.deepEqual(after.heard.map((h) => [Math.floor(h.min), /error code 64/.test(h.words), /Reminder/.test(h.words)]), [[120, true, false], [129, true, true]]);
+});
+
+test('★★★ v1.230.1 a code that comes again after an hour without a reading counts from then, also after a start of the add-on', T, (t) => {
+  let folder = '';
+  const since = () => (recordOf(folder).sinceMs - houseOf(folder).t0) / MIN;
+  let first = 0;
+  house(t, (dir) => { folder = dir; return [{ min: 20, pool: 60, slotCode: 63, cores: 'dark' }, { min: 60, slotCode: 'unread' }, { min: 10, slotCode: 63 }]; }, () => { first = since(); return [{ min: 10 }]; });
+  assert.ok(first > 80 && first < 85, `the alarm came again after minute 80, not at minute 0: ${first}`);
+  assert.equal(since(), first);
+});
+
+test('★★★ v1.230.1 THE FINDING: a fault of the quiet hours, then a power cut, and the cloud away for the first ten minutes after it: it is said as soon as they end, not with the reminder', T, (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'standing-cut-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const run = (steps: NightStep[]) => night({ dir, reserve: 10, env: { BROADCAST_MIN_SEVERITY: 'warning', BROADCAST_QUIET_HOURS: '9-11' }, steps }); // the rig's clock begins at 10 AM
+  const before = run([{ min: 12, pool: 60, slotCode: 0, cores: 'dark' }, { min: 8, slotCode: 63 }, { min: 0.5, line: 'down' }]);
+  assert.ok(before.cards.some((c) => c.some((a) => a.id === 'shp2-src-err-1')), 'control: it was raised');
+  const after = run([{ min: 10 }, { min: 35, line: 'up' }]);
+  const heard = before.heard.concat(after.heard);
+  assert.deepEqual(heard.map((h) => [/Energy source error/.test(h.words), /Reminder/.test(h.words)]), [[true, false]]);
+  assert.ok(heard[0]!.min >= 60 && heard[0]!.min < 64, `minute ${heard[0]!.min}: the quiet hours end at minute 60`);
+});
+
+test('★★★ v1.230.1 THE FINDING: another code after a power cut, and the cloud away for more than half an hour: it counts from its own coming, not from that of the first', T, (t) => {
+  let folder = '';
+  house(t, (dir) => { folder = dir; return [{ min: 12, pool: 60, slotCode: 63, cores: 'dark' }, { min: 1, line: 'down' }]; }, [{ min: 40, slotCode: 64 }, { min: 12, line: 'up' }]);
+  const min = (recordOf(folder, 64).sinceMs - houseOf(folder).t0) / MIN;
+  assert.ok(min > 53 && min < 60, `minute ${min}: the cloud answers again at minute 53`);
+});
+
 test('★★★ the battery units fall silent and the panel goes on reading them: on the card, not said, not pushed; and the warnings an older version had pushed end in no false "Resolved"', T, (t) => {
   const [e] = house(t, [{ min: 15, pool: 60, slotCode: 0, cores: 'ok' }, { min: 25, cores: 'dark' }]);
   assert.deepEqual([e!.said, e!.pushed], [[], []]);
@@ -463,5 +596,14 @@ test('★ an error code is explained from EcoFlow\'s own list, and one that is n
   assert.equal(errorCodeMeaning(66), 'communication failure with the Smart Home Panel 2');
   assert.deepEqual([402, 408, 401, 409].map(errorCodeMeaning), ['overload of AC output socket 1', 'overload of AC output socket 7', null, null]);
   assert.equal(errorCodeSentence(511), " EcoFlow's code list: high temperature while charging.");
-  assert.match(errorCodeSentence(63), /does not have this code; EcoFlow support can say what it means\.$/);
+  assert.match(errorCodeSentence(461), /does not have this code; the EcoFlow app or EcoFlow support can say what it means\.$/);
+});
+
+test('★★ v1.230.1 a fault that only the EcoFlow app explains: its number, name and advice are told; no number is worked out for another code', () => {
+  assert.equal(errorCodeMeaning(63), null, 'the public list still does not have it');
+  assert.equal(appFault(63)?.app, 1063);
+  assert.match(errorCodeSentence(63), /^ The EcoFlow app shows it as 1063, internal software communication error\. Its advice: force the unit to shut down, then switch it on again;/);
+  assert.deepEqual([62, 64, 66, 461, 533].map(appFault), [null, null, null, null, null], 'one pair is no rule for the others');
+  assert.deepEqual(errorCodeSpoken(461), { en: 'error code 461', es: 'el código de error 461' });
+  assert.deepEqual(errorCodeSpoken(66), { en: 'error code 66', es: 'el código de error 66' }, 'a code of the public list is said by its number, as before');
 });

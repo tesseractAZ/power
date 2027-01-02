@@ -30,6 +30,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { atomicWriteFileSync } from './atomicWrite.js';
 import { config, option } from './config.js';
+import { BLIND_RETRIES_MAX } from './blindRemediation.js';
 
 /**
  * v1.144.0 — F7 was investigated and DELIBERATELY NOT CHANGED. Recorded here so
@@ -99,6 +100,9 @@ export interface SelfHealState {
   /** v1.90.0 — timestamps of every heal in (at least) the last 24 h; pruned on
    *  each evaluation. Replaces the UTC-day counter (dayKey/healsToday). */
   healTimesMs: number[];
+  /** v1.230.1 — the further rebuilds that blind episodes were given beside their alarms (canRetryWhileBlind), those of the last 24 h. They take
+   *  nothing from the budget and do not move the cooldown: through one stall every rebuild made without them is still made, and at the same time. */
+  retryTimesMs?: number[];
 }
 
 /* ─── budget sidecar ──────────────────────────────────────────────────────
@@ -130,6 +134,9 @@ export function loadSelfHealState(nowMs: number = Date.now()): SelfHealState {
     if (typeof raw?.lastHealMs === 'number' && Number.isFinite(raw.lastHealMs)) {
       fresh.lastHealMs = raw.lastHealMs;  // the cooldown must also survive a restart
     }
+    if (Array.isArray(raw?.retryTimesMs)) {
+      fresh.retryTimesMs = raw.retryTimesMs.filter((t: unknown): t is number => typeof t === 'number' && Number.isFinite(t));
+    }
     // starvedSinceMs is deliberately NOT restored: the dwell must be re-earned
     // against live telemetry after a restart, not inherited from a dead process.
     return fresh;
@@ -141,7 +148,7 @@ export function loadSelfHealState(nowMs: number = Date.now()): SelfHealState {
 export function saveSelfHealState(state: SelfHealState): void {
   try {
     atomicWriteFileSync(SIDECAR(), JSON.stringify({
-      healTimesMs: state.healTimesMs, lastHealMs: state.lastHealMs,
+      healTimesMs: state.healTimesMs, lastHealMs: state.lastHealMs, retryTimesMs: state.retryTimesMs,
     }));
   } catch { /* best-effort: the budget is a guard, never a data source */ }
 }
@@ -237,20 +244,46 @@ export function idleExclusionEdges(logged: Set<string>, excluded: readonly HealQ
  * failed — so a fresh blind episode gets a remedy unless one ran under this long
  * ago, which means the last remedy did not HOLD (and that is a failure: alarm now).
  * The rolling-24h budget is SHARED with the rate-floor healer, so the two paths
- * together can never exceed `maxPerDay` rebuilds.
+ * together can never exceed `maxPerDay` rebuilds (v1.230.1: and, beside it, the
+ * BLIND_RETRIES_MAX further ones of canRetryWhileBlind).
  */
 export const BLIND_REMEDIATION_MIN_GAP_MS = 15 * 60_000;
 
-/** PURE. May a telemetry-blind remediation run now? Budget + minimum gap. */
+const retriesOfTheDay = (s: Pick<SelfHealState, 'retryTimesMs'>, nowMs: number): number[] => (s.retryTimesMs ?? []).filter((t) => nowMs - t < HEAL_BUDGET_WINDOW_MS);
+
+/** PURE. May a telemetry-blind remediation run now? Budget + minimum gap, from the last rebuild of any kind. */
 export function canRemediateNow(
-  state: Pick<SelfHealState, 'lastHealMs' | 'healTimesMs'>,
+  state: Pick<SelfHealState, 'lastHealMs' | 'healTimesMs' | 'retryTimesMs'>,
   nowMs: number,
   cfg: Pick<SelfHealConfig, 'maxPerDay'> = DEFAULT_SELF_HEAL_CONFIG,
 ): boolean {
   const inWindow = state.healTimesMs.filter((t) => nowMs - t < HEAL_BUDGET_WINDOW_MS).length;
   if (inWindow >= cfg.maxPerDay) return false;
   if (state.lastHealMs != null && nowMs - state.lastHealMs < BLIND_REMEDIATION_MIN_GAP_MS) return false;
+  if (retriesOfTheDay(state, nowMs).some((t) => nowMs - t < BLIND_REMEDIATION_MIN_GAP_MS)) return false; // v1.230.1 — a further one (canRetryWhileBlind) did not hold either
   return true;
+}
+
+/** v1.230.1 — EcoFlow's cloud answers: its device list, asked every minute, came within this time. */
+export const CLOUD_ANSWERS_MS = 3 * 60_000;
+
+/**
+ * v1.230.1 — PURE. May a blind episode that outlived its first answer be given another rebuild now, beside its alarm? BLIND_RETRIES_MAX in 24 hours,
+ * beside the budget: taken from it, the quick ones at the start of a long episode would be missing at its end, and the add-on would stay blind until
+ * the next day. The same gap after the last rebuild of any kind, and only while the cloud answers: where it does not, a new session finds nothing
+ * at the other end.
+ */
+export function canRetryWhileBlind(state: Pick<SelfHealState, 'lastHealMs' | 'retryTimesMs'>, nowMs: number, cloudAnsweredAtMs: number): boolean {
+  const retries = retriesOfTheDay(state, nowMs);
+  return nowMs - cloudAnsweredAtMs < CLOUD_ANSWERS_MS
+    && retries.length < BLIND_RETRIES_MAX
+    && nowMs - Math.max(state.lastHealMs ?? -Infinity, ...retries) >= BLIND_REMEDIATION_MIN_GAP_MS;
+}
+
+/** v1.230.1 — book such a rebuild, and say which one of the 24 hours it is. MUTATES `state`. */
+export function recordBlindRetry(state: SelfHealState, nowMs: number): number {
+  state.retryTimesMs = [...retriesOfTheDay(state, nowMs), nowMs];
+  return state.retryTimesMs.length;
 }
 
 /** Book a telemetry-blind remediation against the SHARED heal budget and cooldown,

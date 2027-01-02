@@ -20,7 +20,7 @@ import {
 import {
   createMaintenanceController, guardHomeSet, MAINT_CHOICES_MIN, MAINT_DEFAULT_MS, MAINT_ENDED_KEEP_MS, MAINT_MAX_MS, MAINT_MIN_MS,
 } from './maintenanceWindow.js';
-import { createCriticalAck } from './criticalAck.js';
+import { CODE_RUN_LOOKBACK_MS, createCriticalAck, slotCodeSeries } from './criticalAck.js';
 import { startStandingAlarms } from './standingAlarms.js';
 import { voiceOnset } from './voiceNews.js';
 import { siteTimeBootLines, checkHaTimeZone, siteTimeRepairIssues } from './siteTimeHa.js';
@@ -230,8 +230,8 @@ import { installProcessGuards } from './processGuard.js';
 import { createLoadShedAdvisor } from './loadShedAdvisor.js';
 import { RateFloorTracker, isElectricallyIdle, decideCollapseSurfacing, rateFloorSampleSet, DEFAULT_RATE_FLOOR_CONFIG, type RateFloorPersisted } from './messageRateFloor.js';
 import { listConfirmedRecords, clearConfirmedPack } from './defectivePackLatch.js';
-import { evaluateSelfHeal, selfHealQuorum, idleExclusionEdges, loadSelfHealState, saveSelfHealState, DEFAULT_SELF_HEAL_CONFIG, canRemediateNow, recordRemediationHeal, HEAL_BUDGET_WINDOW_MS } from './sessionSelfHeal.js';
-import { setBlindRemediationHooks } from './blindRemediation.js';
+import { evaluateSelfHeal, selfHealQuorum, idleExclusionEdges, loadSelfHealState, saveSelfHealState, DEFAULT_SELF_HEAL_CONFIG, canRemediateNow, canRetryWhileBlind, recordBlindRetry, recordRemediationHeal, HEAL_BUDGET_WINDOW_MS } from './sessionSelfHeal.js';
+import { BLIND_RETRIES_MAX, setBlindRemediationHooks } from './blindRemediation.js';
 import { assessBlind, pollState, pollHealth, healthPollErrorKind } from './telemetryBlind.js';
 import { setClockOffsetLogger } from './ecoflow/rest.js';
 // v0.93.0 (audit #1 phase-2) — publish rate-floor collapses so alertMonitor turns
@@ -736,6 +736,10 @@ const criticalAck = createCriticalAck({
   path: config.dataFile('critical-ack.json'),
   now: Date.now,
   onsetOf: voiceOnset,
+  readSince: (a) => {
+    const s = slotCodeSeries(a);
+    return s == null ? null : recorder.runSince?.(s.sn, s.metric, s.code, Date.now() - CODE_RUN_LOOKBACK_MS) ?? null;
+  },
   log: { info: (m) => app.log.info(m), warn: (m) => app.log.warn(m) },
   audit: (e) => appendWriteLog({ ts: Date.now(), action: e.action, sn: '-', params: e.params, source: e.source, outcome: 'success' }),
 });
@@ -2677,13 +2681,18 @@ const MQTT_RETRY_MS = [10_000, 30_000, 60_000, 120_000, 300_000];
 // 10+30+60+120+300s backoff ≈ first ~9 min; a failure still recurring after that
 // is genuinely persistent and escalates back to error so it stands out.
 const MQTT_BOOT_GRACE_ATTEMPTS = Number(process.env.MQTT_BOOT_GRACE_ATTEMPTS ?? 5);
-const startMqttWithRetry = async (attempt = 0): Promise<void> => {
-  if (stopMqtt) return; // already connected (or a prior attempt won the race)
+/** v1.230.1 — the newest chain of attempts: it alone keeps a session. An attempt can take a minute (the certificate), and a rebuild can begin in it;
+ *  two sessions under one client id throw each other out for good. */
+let mqttChain = 0;
+const startMqttWithRetry = async (attempt = 0, chain = ++mqttChain): Promise<void> => {
+  if (stopMqtt || chain !== mqttChain) return; // already connected, or a newer chain has taken over
   try {
     const mqttHandle = await startMqtt(store, (m) => app.log.info(m), (m) => app.log.warn(m));
+    if (chain !== mqttChain) { mqttHandle.stop(); return; }
     stopMqtt = mqttHandle.stop;
     if (attempt > 0) app.log.info(`mqtt: connected after ${attempt} retr${attempt === 1 ? 'y' : 'ies'}`);
   } catch (e: any) {
+    if (chain !== mqttChain) return;
     const delay = MQTT_RETRY_MS[Math.min(attempt, MQTT_RETRY_MS.length - 1)];
     const msg = e?.message ?? String(e);
     // v0.75.0 — the first few boot-window failures are almost always a DNS race:
@@ -2699,7 +2708,7 @@ const startMqttWithRetry = async (attempt = 0): Promise<void> => {
     const line = `mqtt: start failed (REST polling continues): ${msg} — retry in ${delay / 1000}s${transientBoot ? ' (boot-window transient)' : ''}`;
     if (transientBoot) app.log.warn(line);
     else app.log.error(line);
-    setTimeout(() => { void startMqttWithRetry(attempt + 1); }, delay).unref();
+    setTimeout(() => { void startMqttWithRetry(attempt + 1, chain); }, delay).unref();
   }
 };
 await startMqttWithRetry();
@@ -3163,12 +3172,18 @@ function rebuildMqttSession(): void {
 // The budget is the SHARED rolling-24h one; the gap is the blind path's own 15 min.
 setBlindRemediationHooks({
   canHeal: () => canRemediateNow(selfHealState, Date.now()),
-  heal: (reason) => {
+  canRetry: () => canRetryWhileBlind(selfHealState, Date.now(), store.lastDeviceListSuccessAt), // v1.230.1 — beside the alarm
+  heal: (reason, retry) => {
     const now = Date.now();
-    selfHealState.healTimesMs = selfHealState.healTimesMs.filter((t) => now - t < HEAL_BUDGET_WINDOW_MS);
-    recordRemediationHeal(selfHealState, now);
+    let booked: string;
+    if (retry) booked = `further rebuild ${recordBlindRetry(selfHealState, now)}/${BLIND_RETRIES_MAX} in the rolling 24h, beside the budget`; // v1.230.1
+    else {
+      selfHealState.healTimesMs = selfHealState.healTimesMs.filter((t) => now - t < HEAL_BUDGET_WINDOW_MS);
+      recordRemediationHeal(selfHealState, now);
+      booked = `heal ${selfHealState.healTimesMs.length}/${DEFAULT_SELF_HEAL_CONFIG.maxPerDay} in the rolling 24h`;
+    }
     saveSelfHealState(selfHealState); // persist the budget BEFORE the rebuild
-    app.log.warn(`self-heal: ${reason} — rebuilding the EcoFlow MQTT session now (heal ${selfHealState.healTimesMs.length}/${DEFAULT_SELF_HEAL_CONFIG.maxPerDay} in the rolling 24h)`);
+    app.log.warn(`self-heal: ${reason} — rebuilding the EcoFlow MQTT session now (${booked})`);
     rebuildMqttSession();
   },
 });
@@ -3410,9 +3425,8 @@ const rateFloorTick = setInterval(() => {
     // fresh. Read-path only — REST polling (the alarm data path) is untouched, and
     // a failed rebuild falls back to the existing retry backoff. Cooldown + daily
     // cap make thrash impossible (the 08-08 flap storm is the sizing case).
-    // If a prior rebuild's retry chain is still running (stopMqtt === null), a
-    // duplicate chain is benign: whichever connects first wins, the loser sees
-    // stopMqtt set and returns.
+    // If a prior rebuild's retry chain is still running (stopMqtt === null), the
+    // new one takes over (v1.230.1, mqttChain).
     // v1.121.0 — the SHP2 alone satisfies the quorum (see evaluateSelfHeal): it is
     // the alarm chain's single-point-critical input, so a wedge confined to it must
     // be able to start the heal clock. Dwell/cooldown/budget are unchanged.

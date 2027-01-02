@@ -526,6 +526,11 @@ export interface Recorder {
    * OPTIONAL so lightweight test stubs keep compiling; callers must fall
    * back to query() when absent. */
   queryFirstLast?: (sn: string, metric: string, sinceMs: number, untilMs: number) => Array<{ ts: number; value: number }>;
+  /** v1.230.1 — when the run of `value` that reaches up to the newest sample of a series began: its first sample after the
+   * newest one with another value, looking back to `sinceMs` at most. Null when the newest sample has another value, or
+   * there is none. For a series of states (an error code): it reads every sample of the run, so it is asked rarely.
+   * OPTIONAL as above; absent reads as null. */
+  runSince?: (sn: string, metric: string, value: number, sinceMs: number) => number | null;
   /** v0.9.29 — batched read: one SQL call returns rows for many (sn, metric)
    * pairs, keyed by metric. Cuts per-query overhead (statement-bind +
    * page-cache lookups) by ~6× when the caller has many metrics to pull
@@ -2998,6 +3003,10 @@ export function createRecorder(
   );
   const queryLastStmt = db.prepare(
     `SELECT ts, value FROM samples WHERE sn = ? AND metric = ? AND ts >= ? AND ts <= ? ORDER BY ts DESC LIMIT 1`,
+  );
+  // v1.230.1 — the newest sample that is NOT `value`: the end of whatever stood before the run that stands now (runSince).
+  const queryLastOtherStmt = db.prepare(
+    `SELECT ts FROM samples WHERE sn = ? AND metric = ? AND ts >= ? AND value <> ? ORDER BY ts DESC LIMIT 1`,
   );
   // v0.9.14 — SQL-side bucketing. Before this, query() read every raw sample
   // (potentially tens of thousands over a 7-day window) and the caller bucketed
@@ -5607,6 +5616,11 @@ export function createRecorder(
       if (!first) return [];
       const last = queryLastStmt.get(sn, metric, sinceMs, untilMs) as { ts: number; value: number } | undefined;
       return last && last.ts !== first.ts ? [first, last] : [first];
+    },
+    runSince: (sn, metric, value, sinceMs) => {
+      const other = queryLastOtherStmt.get(sn, metric, sinceMs, value) as { ts: number } | undefined;
+      const first = queryFirstStmt.get(sn, metric, other == null ? sinceMs : other.ts + 1, Number.MAX_SAFE_INTEGER) as { ts: number } | undefined;
+      return first?.ts ?? null; // none after it: the newest sample is the other value
     },
     queryMulti: (sn, metrics, sinceMs, untilMs, bucketSec) => {
       const out = new Map<string, Array<{ ts: number; value: number }>>();

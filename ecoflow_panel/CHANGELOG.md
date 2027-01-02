@@ -1,3 +1,21 @@
+## 1.230.1
+
+### A fault that only the EcoFlow app explains is explained here too
+
+EcoFlow's public code list leaves out faults that its app does explain. An alert on such a code said that only EcoFlow's support could tell what it means.
+
+- **Error code 63 of a battery unit has a name.** The EcoFlow app shows it as 1063, "internal software communication error". The alert, its notification and the red box on the page now give that number, the name and the app's advice: force the unit to shut down, then switch it on again, and contact customer service if the fault stays. They add how EcoFlow's guide switches a unit off and on: its main power button, held for 2 to 3 seconds and then for 1 second. The speakers say the name and the app's number.
+- **For a code that is not explained here**, the alert points to the EcoFlow app as well as to EcoFlow's support.
+- **On the panel's card, "SHP2 errors" is now "Error code".** It is the code that the battery unit in that slot reports, not a number of errors.
+
+### The red box gives the true start of a fault
+
+- **A start that was lost at an update is put right.** For an error code that had stood for days, v1.230.0 gave the time of its own first start as the time at which the fault began. The red box and the reminders now take it from the recorded readings of that code.
+
+### Without readings, the add-on reconnects again after 15 minutes instead of an hour
+
+- **Further reconnects while the alarm stands.** When the readings of the panel stop, the add-on renews its connection to EcoFlow's cloud and raises the alarm if that does not help, or at once if the last renewal was less than 15 minutes ago. The next try came an hour after the last one. There are now up to three more in 24 hours, 15 minutes apart, while the alarm stands and EcoFlow's cloud answers. They are made beside the hourly ones and take nothing from their limit of six a day.
+
 ## 1.230.0
 
 ### A fault in the equipment is repeated until somebody has seen it

@@ -62,7 +62,7 @@ import { LADDER_PANEL_KEPT_MS, STAND_IN_CONFIRM_MS, panelPoolFigureAtMs, readsSt
 import { poolOutAlertId, poolOutDelivery, type PoolOutAlertParts } from './poolOut.js';
 import { panelSlotTempPass } from './panelSlotTemp.js';
 import { coreNumber, isDpuProduct, isShp2Product } from './topology.js';
-import { errorCodeSentence } from './ecoflow/errorCodes.js';
+import { errorCodeSentence, errorCodeSpoken } from './ecoflow/errorCodes.js';
 import { MAINS_V, SOH_WARN_PCT, SOH_CRIT_PCT } from './hwSpec.js';
 import { liveHostPower } from './hostPower.js';
 import { mpptProducing } from './mppt.js';
@@ -1706,8 +1706,8 @@ export const ERR_CODE_UNREAD_END_MS = 30 * 60_000;
 const SLOT_CODE_UNREAD = " The panel's newest replies carry no error code for this slot: this is the last one it gave.";
 /** v1.230.0 — the slot alarm as it is said aloud: whose code it is, in words a room understands. An unread code keeps the sentence of its detail. */
 const slotCodeSpoken = (slot: number, e: { code: number; unread: boolean }): Pick<Alert, 'spokenDetail' | 'spokenDetailEs'> => (e.unread ? {} : {
-  spokenDetail: `The battery unit in slot ${slot} reports error code ${e.code}.`,
-  spokenDetailEs: `La unidad de batería de la ranura ${slot} informa el código de error ${e.code}.`,
+  spokenDetail: `The battery unit in slot ${slot} reports ${errorCodeSpoken(e.code).en}.`,
+  spokenDetailEs: `La unidad de batería de la ranura ${slot} informa ${errorCodeSpoken(e.code).es}.`,
 });
 const CORE_CODE_UNREAD = ' Its newest replies carry no error code: this is the last one it gave.';
 /** v1.225.0 — an alert's text without them: what is said of the alarm once it has left the list, by a reading or without one. PURE. */
